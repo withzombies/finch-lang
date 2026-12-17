@@ -1,0 +1,176 @@
+/// Generic traits with default methods & `any Trait`, custom `Iterable`/`Cursor`,
+/// UTF-8 `String` equality/NFC/graphemes/checked byte slicing, `Array`,
+/// `Dictionary`/`Map`, and `Set` (`book/traits.md`, `book/everyday.md`).
+
+trait Scored {
+    func points() -> Int
+
+    func label() -> String {
+        "\(self.points()) points"
+    }
+}
+
+struct Bonus {
+    let amount: Int
+}
+
+impl Scored for Bonus {
+    func points() -> Int {
+        return self.amount
+    }
+}
+
+struct Medal {
+    let name: String
+    let value: Int
+}
+
+impl Scored for Medal {
+    func points() -> Int { self.value }
+    func label() -> String { self.name }
+}
+
+func twice<T: Scored>(_ item: T) -> Int {
+    return item.points() + item.points()
+}
+
+func caption<T: Scored>(_ item: T) -> String {
+    item.label()
+}
+
+func pointsOf(_ item: any Scored) -> Int {
+    return item.points()
+}
+
+func labelOf(_ item: any Scored) -> String {
+    return item.label()
+}
+
+class ScoreCursor {
+    let values: [Int]
+    var index: Int
+}
+
+impl Cursor for ScoreCursor {
+    func next() -> Int? {
+        if self.index >= self.values.count {
+            return nil
+        }
+        let value = self.values[self.index]
+        self.index += 1
+        return .some(value)
+    }
+}
+
+struct Scores {
+    let values: [Int]
+}
+
+impl Iterable for Scores {
+    func cursor(in scope: Scope) -> ScoreCursor {
+        let _ = scope
+        return ScoreCursor(values: self.values, index: 0)
+    }
+}
+
+func sumIterable<C: Iterable>(_ items: C) -> Int where C.Iter.Item == Int {
+    var total = 0
+    for item in items {
+        total += item
+    }
+    return total
+}
+
+func formatIntArray(_ items: [Int]) -> String {
+    let parts = items.map { n in "\(n)" }
+    return parts.join(",")
+}
+
+func main() {
+    // 1. Generic traits, default method replacement, and `any Scored`
+    let bonus = Bonus(amount: 21)
+    let medal = Medal(name: "Gold", value: 50)
+    print("twice(bonus): \(twice(bonus))")
+    print("caption(bonus): \(caption(bonus))")
+    print("caption(medal): \(caption(medal))")
+    print("any Scored bonus: \(pointsOf(bonus)) / \(labelOf(bonus))")
+    print("any Scored medal: \(pointsOf(medal)) / \(labelOf(medal))")
+
+    // 2. Custom Iterable & class Cursor
+    let board = Scores(values: [10, 12, 20])
+    print("Scores sum: \(sumIterable(board))")
+
+    // 3. UTF-8 String exact equality, NFC normalization, graphemes, and slice(utf8:)
+    let composed = "\u{E9}"
+    let decomposed = "e\u{301}"
+    print("utf8 exact eq: \(composed == decomposed)")
+    print("utf8 nfc eq: \(composed.normalized(.nfc) == decomposed.normalized(.nfc))")
+
+    let text = "e\u{301}👩🏽‍💻"
+    print("text counts: clusters=\(text.count) scalars=\(text.scalars.count) bytes=\(text.utf8.count)")
+    var clusters: [String] = []
+    for ch in text {
+        clusters = clusters.appending(ch)
+    }
+    print("text clusters: \(clusters.join(" | "))")
+
+    let word = "e\u{301}"
+    let validSlice = word.slice(utf8: 0..<1) ?? "invalid"
+    let invalidSlice = word.slice(utf8: 0..<2) ?? "invalid"
+    print("slice(utf8:): ok=\(validSlice) bad=\(invalidSlice)")
+
+    // 4. Array transformations
+    let nums = [5, 1, 4, 2, 3]
+    let doubled = nums.map { n in n * 2 }
+    let big = doubled.filter { n in n >= 6 }
+    let parsed = nums.compactMap { n in
+        if n > 2 { return .some(n * 10) }
+        return nil
+    }
+    let total = nums.reduce(0) { acc, n in acc + n }
+    let ordered = nums.sorted()
+    print("array map+filter: \(formatIntArray(big))")
+    print("array compactMap: \(formatIntArray(parsed))")
+    print("array reduce: \(total)")
+    print("array sorted: \(formatIntArray(ordered))")
+
+    // 5. Dictionary / Map including `[String: Int?]` `.some(nil)` vs `.none`
+    var optScores: [String: Int?] = [:]
+    optScores["Ada"] = .some(42)
+    let saved = optScores
+    optScores["Ada"] = nil
+    let present = optScores["Ada"]
+    optScores = optScores.removing("Ada")
+    let absent = optScores["Ada"]
+
+    let savedTag = match saved["Ada"] {
+        case let .some(.some(v)) => "some(some(\(v)))"
+        case .some(.none) => "some(nil)"
+        case .none => "none"
+    }
+    let presentTag = match present {
+        case let .some(.some(v)) => "some(some(\(v)))"
+        case .some(.none) => "some(nil)"
+        case .none => "none"
+    }
+    let absentTag = match absent {
+        case let .some(.some(v)) => "some(some(\(v)))"
+        case .some(.none) => "some(nil)"
+        case .none => "none"
+    }
+    print("dict optional: saved=\(savedTag) present=\(presentTag) absent=\(absentTag)")
+
+    let limits: Map<String, Int> = ["local": 4, "remote": 8]
+    let updatedLimits = limits.inserting(16, forKey: "batch")
+    print("map counts: base=\(limits.count) updated=\(updatedLimits.count) batch=\(updatedLimits.get("batch", default: 0))")
+
+    // 6. Set operations (sorted before printing for deterministic output)
+    let leftSet = Set.from([1, 2, 3])
+    let rightSet = Set.from([3, 4, 5])
+    let u = leftSet.union(rightSet).toArray().sorted()
+    let inter = leftSet.intersection(rightSet).toArray().sorted()
+    let diff = leftSet.subtracting(rightSet).toArray().sorted()
+    print("set union: \(formatIntArray(u))")
+    print("set intersection: \(formatIntArray(inter))")
+    print("set subtracting: \(formatIntArray(diff))")
+}

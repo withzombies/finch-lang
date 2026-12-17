@@ -1,0 +1,11 @@
+/// Milestone 1: First native Finch executable (`book/compiler.md`).
+/// Computes `add(19, 23)` and prints `42`.
+
+func add(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+func main() {
+    let answer = add(19, 23)
+    print(answer)
+}
