@@ -131,6 +131,19 @@ pub enum BindgenError {
         /// Actual value found in the summary.
         actual: String,
     },
+    /// Invoking `cargo build` to compile the generated Rust `staticlib` wrapper failed.
+    WrapperBuildFailed {
+        /// Finch package name (`[rust.<pkg>]`).
+        package: String,
+        /// Path to the generated wrapper crate's `Cargo.toml`.
+        manifest_path: PathBuf,
+        /// Exit status code from Cargo (if available).
+        status_code: Option<i32>,
+        /// Captured Cargo stdout.
+        stdout: String,
+        /// Captured Cargo stderr.
+        stderr: String,
+    },
 }
 
 impl From<TargetError> for BindgenError {
@@ -235,6 +248,30 @@ impl BindgenError {
             ))
             .with_code("E0914")
             .with_help("regenerate the Rust wrapper shim and `.meta` summary"),
+            Self::WrapperBuildFailed {
+                package,
+                manifest_path,
+                status_code,
+                stderr,
+                ..
+            } => {
+                let code_desc = match status_code {
+                    Some(c) => format!("exit status {c}"),
+                    None => "terminated by signal".to_string(),
+                };
+                let mut diag = Diagnostic::error(format!(
+                    "failed to build Rust wrapper staticlib for `[rust.{package}]` ({code_desc})"
+                ))
+                .with_code("E0915")
+                .with_note(format!("wrapper manifest: {}", manifest_path.display()));
+                let trimmed = stderr.trim();
+                if !trimmed.is_empty() {
+                    diag = diag.with_note(format!("cargo stderr:\n{trimmed}"));
+                }
+                diag.with_help(
+                    "inspect the Rust dependency and `[rust.<pkg>]` configuration in `finch.toml`",
+                )
+            }
         }
     }
 }
@@ -325,6 +362,21 @@ impl fmt::Display for BindgenError {
                 write!(
                     f,
                     "binding summary `{field}` mismatch: expected `{expected}`, found `{actual}`"
+                )
+            }
+            Self::WrapperBuildFailed {
+                package,
+                manifest_path,
+                status_code,
+                stderr,
+                ..
+            } => {
+                write!(
+                    f,
+                    "failed to build Rust wrapper staticlib for `[rust.{package}]` at `{}` (status: {:?}): {}",
+                    manifest_path.display(),
+                    status_code,
+                    stderr.trim()
                 )
             }
         }

@@ -1,9 +1,38 @@
-//! Finch native compiler driver library.
+//! Finch native compiler CLI and package driver (`finchc`).
 //!
-//! Populated in Wave 3 by the CLI driver worker.
+//! Combines `swiftc`-style single-file compilation (`finchc build answer.finch -o answer`)
+//! with `cargo`-style `finch.toml` package management (`finchc build`, `finchc run`,
+//! `finchc check`, `finchc test`, `finchc new`, `finchc init`, and `dump-*`
+//! compiler inspection subcommands).
 
+pub mod cache;
+pub mod cli;
+pub mod driver;
+pub mod project;
+pub mod runtime_locator;
+pub mod scaffold;
+
+pub use cache::{
+    CacheError, CacheUpdateReport, CachedLookup, CachedModuleInputs, DEFAULT_CACHE_DIR_NAME,
+    DependencyCheckError, InvalidationReason, InvalidationStatus, MetaCache,
+    ModuleCacheEntryReport, classify_invalidation, fingerprint_module_input,
+};
+pub use cli::{
+    BuildArgs, CheckArgs, CliError, Command, DumpArgs, DumpMirArgs, InitArgs, NewArgs, RunArgs,
+    TestArgs, parse_args, render_help,
+};
+pub use driver::{
+    BuildOutcome, CheckOutcome, DriverError, RunOutcome, build, check, dump_ast, dump_clif,
+    dump_hir, dump_mir, format_typed_package_hir, run_captured, run_interactive, test_interactive,
+};
 pub use finch_abi::SupportedTarget;
-pub use finch_diagnostics::{DiagnosticBag, SourceMap};
+pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
+pub use project::{LoadedProject, ProjectError, ProjectKind, ResolvedRustDep, load_project};
+pub use runtime_locator::{
+    FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RuntimeLocateError, RuntimeSearchConfig,
+    find_finch_workspace_root, locate_runtime_lib,
+};
+pub use scaffold::{ScaffoldError, ScaffoldOutcome, create_new_package, init_existing_package};
 
 /// Returns the version banner for `finchc`.
 pub fn version_string() -> &'static str {

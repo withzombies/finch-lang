@@ -1,0 +1,637 @@
+//! End-to-end CLI and driver tests for `finchc`.
+//!
+//! Exercises the compiled `finchc` binary and library API across:
+//! - `new` / `init` scaffolding + `check` on generated projects
+//! - single-file and `finch.toml` directory `check` (positive & **Reject** cases)
+//! - 2-function Rust crate in `TempDir` with selective export rejecting the
+//!   unselected function BEFORE linking (`book/plan.md` line 43)
+//! - missing explicit `--runtime-lib` clean diagnostic (`book/plan.md` line 39)
+//! - `.finch-cache/` `.meta` incremental invalidation across edits
+//! - `dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`, and `--version`/`--help`
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use finchc::cache::{InvalidationReason, InvalidationStatus};
+use finchc::cli::{BuildArgs, CheckArgs, DumpArgs, DumpMirArgs};
+use finchc::driver::{DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir};
+use finchc::runtime_locator::RuntimeLocateError;
+use tempfile::TempDir;
+
+fn run_finchc(args: &[&str], cwd: Option<&Path>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_finchc"));
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.output().expect("failed to execute finchc binary")
+}
+
+#[test]
+fn version_and_help_flags_succeed() {
+    let ver = run_finchc(&["--version"], None);
+    assert!(ver.status.success());
+    let stdout = String::from_utf8_lossy(&ver.stdout);
+    assert!(stdout.starts_with("finchc "), "got: {stdout}");
+
+    let help = run_finchc(&["--help"], None);
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    for sub in [
+        "build",
+        "run",
+        "check",
+        "test",
+        "new",
+        "init",
+        "dump-ast",
+        "dump-hir",
+        "dump-mir",
+        "dump-clif",
+    ] {
+        assert!(help_out.contains(sub), "help missing `{sub}`:\n{help_out}");
+    }
+
+    let build_help = run_finchc(&["build", "--help"], None);
+    assert!(build_help.status.success());
+    assert!(String::from_utf8_lossy(&build_help.stdout).contains("--runtime-lib"));
+}
+
+#[test]
+fn scaffold_new_and_init_projects_pass_finchc_check() {
+    let tmp = TempDir::new().expect("tempdir");
+    let app_dir = tmp.path().join("demo_app");
+
+    // `finchc new demo_app`
+    let new_out = run_finchc(&["new", app_dir.to_str().unwrap()], None);
+    assert!(
+        new_out.status.success(),
+        "finchc new failed: {}",
+        String::from_utf8_lossy(&new_out.stderr)
+    );
+    assert!(app_dir.join("finch.toml").is_file());
+    assert!(app_dir.join("src/main.finch").is_file());
+    assert!(app_dir.join(".gitignore").is_file());
+
+    // `finchc check` inside the newly scaffolded directory (default cwd discovery)
+    let check_out = run_finchc(&["check"], Some(&app_dir));
+    assert!(
+        check_out.status.success(),
+        "finchc check failed on scaffolded project:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    // `.finch-cache/meta/` should be populated.
+    assert!(app_dir.join(".finch-cache/meta").is_dir());
+
+    // `finchc init` in an existing directory with custom main.finch
+    let existing = tmp.path().join("existing_app");
+    fs::create_dir_all(existing.join("src")).unwrap();
+    fs::write(
+        existing.join("src/main.finch"),
+        "func add(_ a: Int, _ b: Int) -> Int { return a + b }\nfunc main() { print(add(19, 23)) }\n",
+    )
+    .unwrap();
+
+    let init_out = run_finchc(&["init", existing.to_str().unwrap()], None);
+    assert!(
+        init_out.status.success(),
+        "finchc init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let check_existing = run_finchc(&["check", existing.to_str().unwrap()], None);
+    assert!(
+        check_existing.status.success(),
+        "finchc check failed on initialized project:\n{}",
+        String::from_utf8_lossy(&check_existing.stderr)
+    );
+}
+
+#[test]
+fn check_and_build_reject_invalid_program_with_located_diagnostic_and_no_output() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // Positive single-file case (`book/compiler.md` first program).
+    let good_file = tmp.path().join("answer.finch");
+    fs::write(
+        &good_file,
+        "\
+func add(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+func main() {
+    let answer = add(19, 23)
+    print(answer)
+}
+",
+    )
+    .unwrap();
+
+    let good_check = run_finchc(&["check", good_file.to_str().unwrap()], None);
+    assert!(
+        good_check.status.success(),
+        "valid answer.finch failed check:\n{}",
+        String::from_utf8_lossy(&good_check.stderr)
+    );
+
+    // Reject case (`book/compiler.md` line 36): `let answer = add(19, print(23))`
+    let bad_file = tmp.path().join("bad_answer.finch");
+    fs::write(
+        &bad_file,
+        "\
+func add(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+func main() {
+    let answer = add(19, print(23))
+    print(answer)
+}
+",
+    )
+    .unwrap();
+
+    let out_bin = tmp.path().join("bad_answer_bin");
+    let bad_build = run_finchc(
+        &[
+            "build",
+            bad_file.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--keep-obj",
+        ],
+        None,
+    );
+    assert!(!bad_build.status.success(), "bad program must fail build");
+    let stderr = String::from_utf8_lossy(&bad_build.stderr);
+    assert!(
+        stderr.contains("bad_answer.finch:6:"),
+        "expected file:line location in diagnostic:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Int") && stderr.contains("Void"),
+        "expected Int vs Void type mismatch in diagnostic:\n{stderr}"
+    );
+    // Crucial: NO object or executable emitted after a front-end error!
+    assert!(!out_bin.exists(), "no binary may be created after error");
+    assert!(
+        !tmp.path().join("bad_answer_bin.o").exists(),
+        "no object file may be created after error"
+    );
+}
+
+#[test]
+fn two_function_rust_crate_rejects_unselected_function_before_linking() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // 2-function Rust crate (`book/plan.md` line 41-43).
+    let math_dir = tmp.path().join("math_rs");
+    fs::create_dir_all(math_dir.join("src")).unwrap();
+    fs::write(
+        math_dir.join("Cargo.toml"),
+        "[package]\nname = \"math_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        math_dir.join("src/lib.rs"),
+        r#"
+pub fn add_ints(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+pub fn multiply_ints(a: i64, b: i64) -> i64 {
+    a * b
+}
+"#,
+    )
+    .unwrap();
+
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("finch.toml"),
+        r#"
+[package]
+name = "app"
+version = "0.1.0"
+
+[rust.math]
+crate = "math_rs"
+path = "../math_rs"
+exports = ["add_ints"]
+"#,
+    )
+    .unwrap();
+
+    // 1. Positive case: calling selected `math.addInts(19, 23)` passes `finchc check`.
+    fs::write(
+        app_dir.join("src/main.finch"),
+        r#"
+import math
+
+func main() {
+    let answer = math.addInts(19, 23)
+    print(answer)
+}
+"#,
+    )
+    .unwrap();
+
+    let ok_check = run_finchc(&["check", app_dir.to_str().unwrap()], None);
+    assert!(
+        ok_check.status.success(),
+        "calling selected Rust function should pass finchc check:\n{}",
+        String::from_utf8_lossy(&ok_check.stderr)
+    );
+
+    // 2. Reject case (`book/plan.md` line 43): calling unselected `math.multiplyInts(6, 7)`
+    //    MUST fail `finchc check` AND `finchc build` BEFORE linking (and before building any Rust .a)!
+    fs::write(
+        app_dir.join("src/main.finch"),
+        r#"
+import math
+
+func main() {
+    let answer = math.multiplyInts(6, 7)
+    print(answer)
+}
+"#,
+    )
+    .unwrap();
+
+    let bad_check = run_finchc(&["check", app_dir.to_str().unwrap()], None);
+    assert!(
+        !bad_check.status.success(),
+        "calling unselected Rust function must fail finchc check"
+    );
+    let stderr = String::from_utf8_lossy(&bad_check.stderr);
+    assert!(
+        stderr.contains("multiplyInts") && stderr.contains("not exported"),
+        "expected unselected export error:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("multiply_ints") && stderr.contains("finch.toml"),
+        "expected actionable finch.toml suggestion:\n{stderr}"
+    );
+
+    let out_bin = tmp.path().join("app_bin");
+    let bad_build = run_finchc(
+        &[
+            "build",
+            app_dir.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(
+        !bad_build.status.success(),
+        "calling unselected Rust function must fail finchc build before linking"
+    );
+    assert!(!out_bin.exists());
+    assert!(
+        !app_dir.join(".finch-cache/rust").exists(),
+        "must fail semantic checking BEFORE invoking cargo build for Rust wrapper staticlib"
+    );
+
+    // 3. Whole-crate `exports = "*"` rejects an added generic `pub fn parse<T>(...)` naming it,
+    //    while selected `exports = ["add_ints"]` continues to pass (`book/plan.md` line 1112).
+    fs::write(
+        math_dir.join("src/lib.rs"),
+        r#"
+pub fn add_ints(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+pub fn multiply_ints(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+pub fn parse<T>(input: &str) -> Option<T> {
+    let _ = input;
+    None
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.finch"),
+        "import math\nfunc main() { print(math.addInts(19, 23)) }\n",
+    )
+    .unwrap();
+
+    // Selected export still succeeds cleanly!
+    let selected_still_ok = run_finchc(&["check", app_dir.to_str().unwrap()], None);
+    assert!(
+        selected_still_ok.status.success(),
+        "selected export must ignore unrelated generic item:\n{}",
+        String::from_utf8_lossy(&selected_still_ok.stderr)
+    );
+
+    // Switch to whole-crate `exports = "*"` -> MUST fail naming `parse`!
+    fs::write(
+        app_dir.join("finch.toml"),
+        r#"
+[package]
+name = "app"
+version = "0.1.0"
+
+[rust.math]
+crate = "math_rs"
+path = "../math_rs"
+exports = "*"
+"#,
+    )
+    .unwrap();
+    let whole_fails = run_finchc(&["check", app_dir.to_str().unwrap()], None);
+    assert!(
+        !whole_fails.status.success(),
+        "whole-crate export must reject unsupported generic `parse<T>`"
+    );
+    let whole_stderr = String::from_utf8_lossy(&whole_fails.stderr);
+    assert!(
+        whole_stderr.contains("parse") && whole_stderr.contains("E0909"),
+        "expected whole-crate rejection naming `parse`:\n{whole_stderr}"
+    );
+}
+
+#[test]
+fn missing_explicit_runtime_lib_returns_clean_diagnostic_without_panicking() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("hello.finch");
+    fs::write(&file, "func main() {\n    print(42)\n}\n").unwrap();
+
+    let missing_rt = tmp.path().join("missing_libfinch_rt.a");
+    let out_bin = tmp.path().join("hello_bin");
+
+    // Library API verification
+    let err = build(
+        &BuildArgs {
+            path: Some(file.clone()),
+            output: Some(out_bin.clone()),
+            release: false,
+            keep_obj: false,
+            runtime_lib: Some(missing_rt.clone()),
+            target: Some("aarch64-apple-darwin".to_string()),
+            no_cache: true,
+        },
+        false,
+    )
+    .expect_err("missing --runtime-lib must fail cleanly");
+    assert!(
+        matches!(
+            &err,
+            DriverError::Runtime(RuntimeLocateError::ExplicitMissing { path }) if path == &missing_rt
+        ),
+        "expected ExplicitMissing, got {err:?}"
+    );
+
+    // CLI binary verification
+    let cli_out = run_finchc(
+        &[
+            "build",
+            file.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--runtime-lib",
+            missing_rt.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(!cli_out.status.success());
+    let stderr = String::from_utf8_lossy(&cli_out.stderr);
+    assert!(
+        stderr.contains("--runtime-lib") && stderr.contains("does not exist"),
+        "expected clean runtime-lib error:\n{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "must never panic:\n{stderr}");
+    assert!(!out_bin.exists());
+}
+
+#[test]
+fn unsupported_target_is_rejected_upfront() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("hello.finch");
+    fs::write(&file, "func main() { print(42) }\n").unwrap();
+
+    let out = run_finchc(
+        &[
+            "check",
+            file.to_str().unwrap(),
+            "--target",
+            "x86_64-pc-windows-msvc",
+        ],
+        None,
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("x86_64-pc-windows-msvc") || stderr.contains("unsupported target"),
+        "expected unsupported target diagnostic:\n{stderr}"
+    );
+}
+
+#[test]
+fn dump_ast_and_dump_hir_succeed_on_valid_program_and_fail_cleanly_on_errors() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("prog.finch");
+    fs::write(
+        &file,
+        "\
+pub struct Point {
+    pub let x: Int
+    pub let y: Int
+}
+
+func sum(_ p: Point) -> Int {
+    return p.x + p.y
+}
+
+func main() {
+    let p = Point(x: 19, y: 23)
+    print(sum(p))
+}
+",
+    )
+    .unwrap();
+
+    // `dump-ast` via library & CLI
+    let ast_text = dump_ast(&DumpArgs {
+        path: file.clone(),
+        target: None,
+    })
+    .expect("dump-ast should succeed");
+    assert!(ast_text.contains("module main"));
+    assert!(ast_text.contains("Point"));
+
+    let ast_cli = run_finchc(&["dump-ast", file.to_str().unwrap()], None);
+    assert!(ast_cli.status.success());
+    assert!(String::from_utf8_lossy(&ast_cli.stdout).contains("Point"));
+
+    // `dump-hir` via library & CLI
+    let hir_text = dump_hir(&DumpArgs {
+        path: file.clone(),
+        target: None,
+    })
+    .expect("dump-hir should succeed");
+    assert!(hir_text.contains("struct Point"));
+    assert!(hir_text.contains("[Send]"));
+    assert!(hir_text.contains("func sum(_ p: Point) -> Int"));
+    assert!(hir_text.contains("func main() -> Void"));
+
+    let hir_cli = run_finchc(&["dump-hir", file.to_str().unwrap()], None);
+    assert!(hir_cli.status.success());
+    assert!(String::from_utf8_lossy(&hir_cli.stdout).contains("func sum(_ p: Point) -> Int"));
+
+    // Syntax error fails `dump-ast` cleanly with located diagnostic.
+    let syntax_err_file = tmp.path().join("broken.finch");
+    fs::write(&syntax_err_file, "func main( { print(42) }\n").unwrap();
+    let bad_ast = run_finchc(&["dump-ast", syntax_err_file.to_str().unwrap()], None);
+    assert!(!bad_ast.status.success());
+    assert!(String::from_utf8_lossy(&bad_ast.stderr).contains("broken.finch:1:"));
+}
+
+#[test]
+fn incremental_meta_cache_tracks_private_vs_public_edits_through_driver_check() {
+    let tmp = TempDir::new().expect("tempdir");
+    let pkg_dir = tmp.path().join("inc_pkg");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::write(
+        pkg_dir.join("finch.toml"),
+        "[package]\nname = \"inc_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let main_path = pkg_dir.join("src/main.finch");
+
+    // 1. Clean check
+    fs::write(
+        &main_path,
+        "\
+func helper(_ x: Int) -> Int {
+    return x + 1
+}
+
+pub func answer(_ x: Int) -> Int {
+    return helper(x)
+}
+
+func main() {
+    print(answer(41))
+}
+",
+    )
+    .unwrap();
+
+    let c1 = check(&CheckArgs {
+        path: Some(pkg_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("clean check");
+    let r1 = c1.cache_report.expect("cache report");
+    assert_eq!(r1.modules.len(), 1);
+    assert_eq!(r1.modules[0].status, InvalidationStatus::Clean);
+
+    // 2. Edit private body without changing public interface or effects -> Unchanged!
+    fs::write(
+        &main_path,
+        "\
+func helper(_ x: Int) -> Int {
+    let next = x + 1
+    return next
+}
+
+pub func answer(_ x: Int) -> Int {
+    return helper(x)
+}
+
+func main() {
+    print(answer(41))
+}
+",
+    )
+    .unwrap();
+
+    let c2 = check(&CheckArgs {
+        path: Some(pkg_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("private edit check");
+    let r2 = c2.cache_report.expect("cache report");
+    assert_eq!(r2.modules[0].status, InvalidationStatus::Unchanged);
+    assert!(!r2.any_invalidated());
+
+    // 3. Edit private helper to park (`print`) -> changes exported exit summary -> Invalidated!
+    fs::write(
+        &main_path,
+        "\
+func helper(_ x: Int) -> Int {
+    print(x)
+    return x + 1
+}
+
+pub func answer(_ x: Int) -> Int {
+    return helper(x)
+}
+
+func main() {
+    print(answer(41))
+}
+",
+    )
+    .unwrap();
+
+    let c3 = check(&CheckArgs {
+        path: Some(pkg_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("exit-effect edit check");
+    let r3 = c3.cache_report.expect("cache report");
+    assert!(r3.any_invalidated());
+    assert!(
+        matches!(
+            &r3.modules[0].status,
+            InvalidationStatus::Invalidated { reasons }
+                if reasons.iter().any(|r| matches!(r, InvalidationReason::PublicFunctionChanged(n) if n.contains("answer")))
+        ),
+        "expected PublicFunctionChanged(answer), got {:?}",
+        r3.modules[0].status
+    );
+}
+
+#[test]
+fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("hello.finch");
+    fs::write(&file, "func main() {\n    print(42)\n}\n").unwrap();
+
+    // On Wave 2B parallel branch before `mir-lower` merges, `lower_typed_package` returns
+    // a clean `MirLowering` diagnostic; once `mir-lower` lands, these succeed with MIR/CLIF text.
+    // Either way, they must NEVER panic and must produce structured output or diagnostics.
+    match dump_mir(&DumpMirArgs {
+        path: file.clone(),
+        release: false,
+        target: Some("aarch64-apple-darwin".to_string()),
+    }) {
+        Ok(mir_text) => assert!(!mir_text.is_empty()),
+        Err(DriverError::MirLowering { diagnostics, .. }) => {
+            assert!(diagnostics.has_errors());
+        }
+        Err(other) => panic!("unexpected dump-mir error: {other:?}"),
+    }
+
+    match dump_clif(&DumpMirArgs {
+        path: file,
+        release: false,
+        target: Some("aarch64-apple-darwin".to_string()),
+    }) {
+        Ok(clif_text) => assert!(!clif_text.is_empty()),
+        Err(DriverError::MirLowering { diagnostics, .. }) => {
+            assert!(diagnostics.has_errors());
+        }
+        Err(other) => panic!("unexpected dump-clif error: {other:?}"),
+    }
+}

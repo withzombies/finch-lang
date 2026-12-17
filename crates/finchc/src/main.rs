@@ -1,20 +1,113 @@
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use finchc::cli::{Command, parse_args, render_help};
+use finchc::driver::{
+    DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, run_interactive,
+    test_interactive,
+};
+use finchc::scaffold::{create_new_package, init_existing_package};
+use finchc::{ColorMode, version_string};
+
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("--version" | "-V") => {
-            println!("{}", finchc::version_string());
-            ExitCode::SUCCESS
+    let color = if std::io::stderr().is_terminal() {
+        ColorMode::Ansi
+    } else {
+        ColorMode::Plain
+    };
+
+    let cmd = match parse_args(std::env::args().skip(1)) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            eprint!("{}", DriverError::Cli(err).render(color));
+            return ExitCode::FAILURE;
         }
-        Some("--help" | "-h") | None => {
-            println!("{}", finchc::version_string());
-            println!("Usage: finchc <build|run|check|test|new|init> [options]");
-            ExitCode::SUCCESS
-        }
-        Some(cmd) => {
-            eprintln!("error: subcommand `{cmd}` is not yet implemented");
+    };
+
+    match dispatch(cmd) {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            eprint!("{}", err.render(color));
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(cmd: Command) -> Result<u8, DriverError> {
+    match cmd {
+        Command::Version => {
+            println!("{}", version_string());
+            Ok(0)
+        }
+        Command::Help(topic) => {
+            println!("{}", render_help(topic.as_deref()));
+            Ok(0)
+        }
+        Command::Check(args) => {
+            let outcome = check(&args)?;
+            eprintln!(
+                "checked `{}` ({})",
+                outcome.package_name,
+                outcome.target.canonical_triple()
+            );
+            Ok(0)
+        }
+        Command::Build(args) => {
+            let outcome = build(&args, false)?;
+            eprintln!(
+                "built `{}` ({})",
+                outcome.linked.output_path.display(),
+                outcome.target.canonical_triple()
+            );
+            Ok(0)
+        }
+        Command::Run(args) => {
+            let code = run_interactive(&args)?;
+            Ok(u8::try_from(code).unwrap_or(1))
+        }
+        Command::Test(args) => {
+            let code = test_interactive(&args)?;
+            Ok(u8::try_from(code).unwrap_or(1))
+        }
+        Command::New(args) => {
+            let outcome = create_new_package(&args.dir, args.name.as_deref())?;
+            println!(
+                "created Finch package `{}` at `{}`",
+                outcome.package_name,
+                outcome.root_dir.display()
+            );
+            Ok(0)
+        }
+        Command::Init(args) => {
+            let dir = args.dir.unwrap_or_else(|| PathBuf::from("."));
+            let outcome = init_existing_package(&dir, args.name.as_deref())?;
+            println!(
+                "initialized Finch package `{}` in `{}`",
+                outcome.package_name,
+                outcome.root_dir.display()
+            );
+            Ok(0)
+        }
+        Command::DumpAst(args) => {
+            let out = dump_ast(&args)?;
+            print!("{out}");
+            Ok(0)
+        }
+        Command::DumpHir(args) => {
+            let out = dump_hir(&args)?;
+            print!("{out}");
+            Ok(0)
+        }
+        Command::DumpMir(args) => {
+            let out = dump_mir(&args)?;
+            print!("{out}");
+            Ok(0)
+        }
+        Command::DumpClif(args) => {
+            let out = dump_clif(&args)?;
+            print!("{out}");
+            Ok(0)
         }
     }
 }
