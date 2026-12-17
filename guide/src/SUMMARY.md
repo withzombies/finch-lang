@@ -52,3 +52,7 @@
 - [Pluggable Transports, TLS & HTTP (`io`, `tls`, `http`)](stdlib/tls-and-http.md)
 - [Composable SQL & Redis (`sql`, `sqlite`, `postgres`, `mysql`, `redis`)](stdlib/sql-and-redis.md)
 - [Structured Logging & Distributed Tracing (`log`, `trace`)](stdlib/observability.md)
+
+# Part VII: Project Walkthroughs
+
+- [Building a Concurrent Website Archiver](projects/website-archiver.md)
