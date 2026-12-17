@@ -1,4 +1,721 @@
-/// Standard library `tempfile` module placeholder.
-pub func _placeholder() -> Bool {
-    return true
+/// Deterministic scoped and RAII temporary files and directories (`tempfile`).
+///
+/// Backed by `__rt_fs_op(14, ...)` creating unpredictable 128-bit random names
+/// with strict owner-only POSIX permissions (`0o600` for files, `0o700` for
+/// directories) and automatic cleanup via both `scoped { ... } onExit: { ... }`
+/// helpers (`withTempFile`, `withTempDir`) and `Drop` on `TempFile`/`TempDir`.
+
+import fs
+import io
+import sync
+
+let TF_OP_REMOVE: Int = 5
+let TF_OP_CREATE_TEMP: Int = 14
+let TF_REMOVE_FILE: Int = 0
+let TF_REMOVE_DIR_ALL: Int = 2
+let TF_CREATE_FILE: Int = 0
+let TF_CREATE_DIR: Int = 1
+
+func unwrapTempPath(_ wire: [UInt8]) -> Result<String, fs.FsError> {
+    if wire.isEmpty {
+        return .err(.io("empty runtime tempfile response"))
+    }
+    if Int(wire[0]) == 0 {
+        return .err(fs.decodeWireError(wire))
+    }
+    if Int(wire[0]) != 1 {
+        return .err(.io("unexpected runtime tempfile wire tag"))
+    }
+    if wire.count == 1 {
+        return .err(.io("missing tempfile path in runtime response"))
+    }
+    return fs.decodeUtf8(wire.slice(1..<wire.count))
+}
+
+/// Owned temporary file created with mode `0o600` that deletes itself automatically
+/// when `cleanup()` runs, when exiting `withTempFile`, or on final `Drop` unless
+/// disarmed with `persist(to:)`.
+pub class TempFile {
+    var filePath: String
+    var armed: Bool
+}
+
+impl TempFile {
+    /// Creates a new exclusive (`O_CREAT | O_EXCL`, mode `0o600`) temporary file
+    /// using the default prefix `"finch-"`, suffix `".tmp"`, and OS temp directory.
+    pub static func create() -> Result<TempFile, fs.FsError> {
+        TempFile.create(prefix: "finch-", suffix: ".tmp", inDir: "")
+    }
+
+    /// Creates a new exclusive (`0o600`) temporary file with a custom `prefix`.
+    pub static func create(prefix: String) -> Result<TempFile, fs.FsError> {
+        TempFile.create(prefix: prefix, suffix: ".tmp", inDir: "")
+    }
+
+    /// Creates a new exclusive (`0o600`) temporary file with a custom `suffix`.
+    pub static func create(suffix: String) -> Result<TempFile, fs.FsError> {
+        TempFile.create(prefix: "finch-", suffix: suffix, inDir: "")
+    }
+
+    /// Creates a new exclusive (`0o600`) temporary file inside directory `inDir`.
+    pub static func create(inDir: String) -> Result<TempFile, fs.FsError> {
+        TempFile.create(prefix: "finch-", suffix: ".tmp", inDir: inDir)
+    }
+
+    /// Creates a new exclusive (`0o600`) temporary file with custom `prefix` and `suffix`.
+    pub static func create(prefix: String, suffix: String) -> Result<TempFile, fs.FsError> {
+        TempFile.create(prefix: prefix, suffix: suffix, inDir: "")
+    }
+
+    /// Creates a new exclusive (`O_CREAT | O_EXCL`, mode `0o600`) temporary file.
+    ///
+    /// When `inDir` is empty, the operating system's default temporary directory is used.
+    pub static func create(
+        prefix: String,
+        suffix: String,
+        inDir: String
+    ) -> Result<TempFile, fs.FsError> {
+        let suffixBytes = suffix.utf8.toArray()
+        let wire = __rt_fs_op(TF_OP_CREATE_TEMP, inDir, prefix, suffixBytes, TF_CREATE_FILE)
+        let created = unwrapTempPath(wire)?
+        return .ok(TempFile(filePath: created, armed: true))
+    }
+
+    /// Returns the filesystem path of this temporary file.
+    pub func path() -> String {
+        self.filePath
+    }
+
+    /// Returns `true` if automatic deletion on exit/drop is still active.
+    pub func isArmed() -> Bool {
+        self.armed
+    }
+
+    /// Overwrites the temporary file with raw `data` bytes.
+    pub func writeBytes(_ data: [UInt8]) -> Result<Void, fs.FsError> {
+        fs.writeBytes(self.filePath, data)
+    }
+
+    /// Overwrites the temporary file with UTF-8 `text`.
+    pub func writeString(_ text: String) -> Result<Void, fs.FsError> {
+        fs.writeString(self.filePath, text)
+    }
+
+    /// Reads the entire temporary file as raw bytes.
+    pub func readBytes() -> Result<[UInt8], fs.FsError> {
+        fs.readBytes(self.filePath)
+    }
+
+    /// Reads the entire temporary file as strict UTF-8 text.
+    pub func readString() -> Result<String, fs.FsError> {
+        fs.readString(self.filePath)
+    }
+
+    /// Atomically renames this temporary file to `target`, disarming auto-delete on success
+    /// and returning `target`. If the rename fails, auto-delete remains armed.
+    pub func persist(to target: String) -> Result<String, fs.FsError> {
+        if !self.armed {
+            return .err(.invalidInput("temporary file has already been persisted or cleaned up"))
+        }
+        fs.rename(from: self.filePath, to: target)?
+        self.armed = false
+        self.filePath = target
+        return .ok(target)
+    }
+
+    /// Immediately deletes the temporary file (if still armed) and disarms auto-delete.
+    /// Succeeds idempotently if already cleaned up or already removed externally.
+    pub func cleanup() -> Result<Void, fs.FsError> {
+        if !self.armed {
+            return .ok(())
+        }
+        self.armed = false
+        match fs.removeFile(self.filePath) {
+            case .ok(_) => { return .ok(()) }
+            case .err(.notFound(_)) => { return .ok(()) }
+            case let .err(e) => { return .err(e) }
+        }
+    }
+
+    func dropQuietly() {
+        if self.armed {
+            self.armed = false
+            let empty: [UInt8] = []
+            let _ = __rt_fs_op(TF_OP_REMOVE, self.filePath, "", empty, TF_REMOVE_FILE)
+        }
+    }
+}
+
+impl Drop for TempFile {
+    func drop() {
+        if self.armed {
+            self.armed = false
+            let empty: [UInt8] = []
+            let _ = __rt_fs_op(TF_OP_REMOVE, self.filePath, "", empty, TF_REMOVE_FILE)
+        }
+    }
+}
+
+/// Owned temporary directory created with mode `0o700` that recursively removes itself
+/// when `cleanup()` runs, when exiting `withTempDir`, or on final `Drop` unless
+/// disarmed with `keep()`.
+pub class TempDir {
+    var dirPath: String
+    var armed: Bool
+}
+
+impl TempDir {
+    /// Creates a new exclusive (mode `0o700`) temporary directory with defaults.
+    pub static func create() -> Result<TempDir, fs.FsError> {
+        TempDir.create(prefix: "finch-dir-", inDir: "")
+    }
+
+    /// Creates a new exclusive (mode `0o700`) temporary directory with a custom `prefix`.
+    pub static func create(prefix: String) -> Result<TempDir, fs.FsError> {
+        TempDir.create(prefix: prefix, inDir: "")
+    }
+
+    /// Creates a new exclusive (mode `0o700`) temporary directory inside `inDir`.
+    pub static func create(inDir: String) -> Result<TempDir, fs.FsError> {
+        TempDir.create(prefix: "finch-dir-", inDir: inDir)
+    }
+
+    /// Creates a new exclusive (mode `0o700`) temporary directory.
+    ///
+    /// When `inDir` is empty, the operating system's default temporary directory is used.
+    pub static func create(
+        prefix: String,
+        inDir: String
+    ) -> Result<TempDir, fs.FsError> {
+        let empty: [UInt8] = []
+        let wire = __rt_fs_op(TF_OP_CREATE_TEMP, inDir, prefix, empty, TF_CREATE_DIR)
+        let created = unwrapTempPath(wire)?
+        return .ok(TempDir(dirPath: created, armed: true))
+    }
+
+    /// Returns the filesystem path of this temporary directory.
+    pub func path() -> String {
+        self.dirPath
+    }
+
+    /// Returns `true` if automatic recursive deletion on exit/drop is still active.
+    pub func isArmed() -> Bool {
+        self.armed
+    }
+
+    /// Joins relative path `rel` under this temporary directory.
+    pub func childPath(_ rel: String) -> String {
+        io.joinPath(self.dirPath, rel)
+    }
+
+    /// Disarms automatic deletion and returns the directory path so the caller owns it.
+    pub func keep() -> String {
+        self.armed = false
+        return self.dirPath
+    }
+
+    /// Immediately removes this temporary directory recursively (if still armed) and disarms.
+    /// Succeeds idempotently if already cleaned up or already removed externally.
+    pub func cleanup() -> Result<Void, fs.FsError> {
+        if !self.armed {
+            return .ok(())
+        }
+        self.armed = false
+        match fs.removeDirAll(self.dirPath) {
+            case .ok(_) => { return .ok(()) }
+            case .err(.notFound(_)) => { return .ok(()) }
+            case let .err(e) => { return .err(e) }
+        }
+    }
+
+    func dropQuietly() {
+        if self.armed {
+            self.armed = false
+            let empty: [UInt8] = []
+            let _ = __rt_fs_op(TF_OP_REMOVE, self.dirPath, "", empty, TF_REMOVE_DIR_ALL)
+        }
+    }
+}
+
+impl Drop for TempDir {
+    func drop() {
+        if self.armed {
+            self.armed = false
+            let empty: [UInt8] = []
+            let _ = __rt_fs_op(TF_OP_REMOVE, self.dirPath, "", empty, TF_REMOVE_DIR_ALL)
+        }
+    }
+}
+
+// ---- Lexical Scoped Helpers ----
+
+/// Creates a `TempFile` with default prefix `"finch-"` and suffix `".tmp"`, runs `body`,
+/// and deterministically deletes the file on every normal or error exit unless persisted.
+pub func withTempFile<T>(
+    body: (TempFile) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempFile(prefix: "finch-", suffix: ".tmp", inDir: "", body: body)
+}
+
+/// Creates a `TempFile` with a custom `prefix`, runs `body`, and deterministically deletes it on exit.
+pub func withTempFile<T>(
+    prefix: String,
+    body: (TempFile) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempFile(prefix: prefix, suffix: ".tmp", inDir: "", body: body)
+}
+
+/// Creates a `TempFile` with custom `prefix` and `suffix`, runs `body`, and deletes it on exit.
+pub func withTempFile<T>(
+    prefix: String,
+    suffix: String,
+    body: (TempFile) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempFile(prefix: prefix, suffix: suffix, inDir: "", body: body)
+}
+
+/// Creates a `TempFile` inside `inDir`, runs `body`, and deterministically deletes it on exit.
+pub func withTempFile<T>(
+    inDir: String,
+    body: (TempFile) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempFile(prefix: "finch-", suffix: ".tmp", inDir: inDir, body: body)
+}
+
+/// Creates a `TempFile`, runs `body`, and deterministically deletes the file on every
+/// normal or error exit unless `body` disarmed it via `persist(to:)`.
+pub func withTempFile<T>(
+    prefix: String,
+    suffix: String,
+    inDir: String,
+    body: (TempFile) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    let tf = TempFile.create(prefix: prefix, suffix: suffix, inDir: inDir)?
+    return scoped {
+        body(tf)
+    } onExit: {
+        tf.dropQuietly()
+    }
+}
+
+/// Creates a `TempDir` with default prefix `"finch-dir-"`, runs `body`, and deterministically
+/// removes the directory and all its contents on every normal or error exit unless kept.
+pub func withTempDir<T>(
+    body: (TempDir) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempDir(prefix: "finch-dir-", inDir: "", body: body)
+}
+
+/// Creates a `TempDir` with a custom `prefix`, runs `body`, and removes it on exit.
+pub func withTempDir<T>(
+    prefix: String,
+    body: (TempDir) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempDir(prefix: prefix, inDir: "", body: body)
+}
+
+/// Creates a `TempDir` inside `inDir`, runs `body`, and removes it on exit.
+pub func withTempDir<T>(
+    inDir: String,
+    body: (TempDir) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    withTempDir(prefix: "finch-dir-", inDir: inDir, body: body)
+}
+
+/// Creates a `TempDir`, runs `body`, and deterministically removes the directory and
+/// all its contents on every normal or error exit unless `body` disarmed it via `keep()`.
+pub func withTempDir<T>(
+    prefix: String,
+    inDir: String,
+    body: (TempDir) -> Result<T, fs.FsError>
+) -> Result<T, fs.FsError> {
+    let td = TempDir.create(prefix: prefix, inDir: inDir)?
+    return scoped {
+        body(td)
+    } onExit: {
+        td.dropQuietly()
+    }
+}
+
+// ---- Tests (17 `@Test` functions) ----
+
+@Test
+func tempfileCreatesWithMode0600AndCleansUpOnOk() {
+    var capturedPath = ""
+    let res: Result<String, fs.FsError> = withTempFile(body: { tf in
+        capturedPath = tf.path()
+        #expect(tf.isArmed())
+        #expect(fs.isFile(capturedPath))
+        let meta = fs.metadata(capturedPath)?
+        // 0o600 == 384
+        #expect((meta.permissions & 511) == 384)
+        tf.writeString("hello tempfile")?
+        return tf.readString()
+    })
+    #expect(res.unwrapOr("") == "hello tempfile")
+    #expect(!capturedPath.isEmpty)
+    #expect(!fs.exists(capturedPath))
+}
+
+@Test
+func tempfileCleansUpDeterministicallyOnErrReturn() {
+    var capturedPath = ""
+    let res: Result<Int, fs.FsError> = withTempFile(body: { tf in
+        capturedPath = tf.path()
+        tf.writeString("transient")?
+        #expect(fs.exists(capturedPath))
+        return .err(.io("simulated failure"))
+    })
+    #expect(res.isErr)
+    #expect(!capturedPath.isEmpty)
+    #expect(!fs.exists(capturedPath))
+}
+
+@Test
+func tempfileBytesAndUtf8Roundtrip() {
+    let res: Result<Bool, fs.FsError> = withTempFile(body: { tf in
+        let raw: [UInt8] = [UInt8(0), UInt8(1), UInt8(127), UInt8(255)]
+        tf.writeBytes(raw)?
+        let readBack = tf.readBytes()?
+        #expect(readBack.count == 4 && Int(readBack[0]) == 0 && Int(readBack[3]) == 255)
+
+        let text = "Finch \u{E9} \u{4E2D} \u{1F680}"
+        tf.writeString(text)?
+        #expect(tf.readString()? == text)
+        return .ok(true)
+    })
+    #expect(res.unwrapOr(false))
+}
+
+@Test
+func tempfileCustomPrefixSuffixAndInDir() {
+    let res: Result<Bool, fs.FsError> = withTempDir(prefix: "finch-parent-", body: { dir in
+        var filePath = ""
+        let inner: Result<Bool, fs.FsError> = withTempFile(
+            prefix: "cfg-",
+            suffix: ".json",
+            inDir: dir.path(),
+            body: { tf in
+                filePath = tf.path()
+                let name = io.fileName(filePath) ?? ""
+                #expect(name.hasPrefix("cfg-"))
+                #expect(name.hasSuffix(".json"))
+                #expect(filePath.hasPrefix(dir.path()))
+                tf.writeString("{\"ok\":true}")?
+                return .ok(true)
+            }
+        )
+        #expect(inner.unwrapOr(false))
+        #expect(!fs.exists(filePath))
+        return .ok(true)
+    })
+    #expect(res.unwrapOr(false))
+}
+
+@Test
+func tempfilePersistSurvivesExitAndMovesAtomically() {
+    let res: Result<Bool, fs.FsError> = withTempDir(prefix: "finch-persist-", body: { dir in
+        let dest = dir.childPath("final.txt")
+        var originalTemp = ""
+        let persisted: Result<String, fs.FsError> = withTempFile(inDir: dir.path(), body: { tf in
+            originalTemp = tf.path()
+            tf.writeString("durable payload")?
+            let finalPath = tf.persist(to: dest)?
+            #expect(!tf.isArmed())
+            #expect(tf.path() == dest)
+            return .ok(finalPath)
+        })
+        #expect(persisted.unwrapOr("") == dest)
+        #expect(!fs.exists(originalTemp))
+        #expect(fs.isFile(dest))
+        #expect(fs.readString(dest)? == "durable payload")
+        return .ok(true)
+    })
+    #expect(res.unwrapOr(false))
+}
+
+@Test
+func tempfilePersistFailureKeepsArmedAndCleansUp() {
+    var tempPath = ""
+    let res: Result<String, fs.FsError> = withTempFile(body: { tf in
+        tempPath = tf.path()
+        tf.writeString("will-not-persist")?
+        let bad = tf.persist(to: "/nonexistent_finch_dir_xyz/file.txt")
+        #expect(bad.isErr)
+        #expect(tf.isArmed())
+        return bad
+    })
+    #expect(res.isErr)
+    #expect(!tempPath.isEmpty)
+    #expect(!fs.exists(tempPath))
+}
+
+@Test
+func tempfileDoublePersistRejected() {
+    let res: Result<Bool, fs.FsError> = withTempDir(body: { dir in
+        let dest1 = dir.childPath("a.txt")
+        let dest2 = dir.childPath("b.txt")
+        let tf = TempFile.create(inDir: dir.path())?
+        let _ = tf.persist(to: dest1)?
+        let second = tf.persist(to: dest2)
+        let isInvalid = match second {
+            case .err(.invalidInput(_)) => true
+            case _ => false
+        }
+        #expect(isInvalid)
+        return .ok(true)
+    })
+    #expect(res.unwrapOr(false))
+}
+
+@Test
+func tempdirCreatesWithMode0700AndCleansUpRecursivelyOnOk() {
+    var capturedDir = ""
+    var nestedFile = ""
+    let res: Result<String, fs.FsError> = withTempDir(body: { dir in
+        capturedDir = dir.path()
+        #expect(dir.isArmed())
+        #expect(fs.isDir(capturedDir))
+        let meta = fs.metadata(capturedDir)?
+        // 0o700 == 448
+        #expect((meta.permissions & 511) == 448)
+
+        let sub = dir.childPath("a/b")
+        fs.createDirAll(sub)?
+        nestedFile = dir.childPath("a/b/leaf.txt")
+        fs.writeString(nestedFile, "deep")?
+        return fs.readString(nestedFile)
+    })
+    #expect(res.unwrapOr("") == "deep")
+    #expect(!fs.exists(nestedFile))
+    #expect(!fs.exists(capturedDir))
+}
+
+@Test
+func tempdirCleansUpRecursivelyOnErrReturn() {
+    var capturedDir = ""
+    let res: Result<Int, fs.FsError> = withTempDir(body: { dir in
+        capturedDir = dir.path()
+        fs.writeString(dir.childPath("work.txt"), "wip")?
+        return .err(.permissionDenied("abort"))
+    })
+    #expect(res.isErr)
+    #expect(!capturedDir.isEmpty)
+    #expect(!fs.exists(capturedDir))
+}
+
+@Test
+func tempdirKeepDisarmsAutoDelete() {
+    var keptDir = ""
+    let res: Result<String, fs.FsError> = withTempDir(prefix: "finch-keep-", body: { dir in
+        fs.writeString(dir.childPath("saved.txt"), "stay")?
+        let p = dir.keep()
+        #expect(!dir.isArmed())
+        return .ok(p)
+    })
+    keptDir = res.unwrapOr("")
+    #expect(!keptDir.isEmpty)
+    #expect(fs.isDir(keptDir))
+    #expect(fs.readString(io.joinPath(keptDir, "saved.txt")).unwrapOr("") == "stay")
+    // Manually clean up after verifying survival
+    #expect(fs.removeDirAll(keptDir).isOk)
+    #expect(!fs.exists(keptDir))
+}
+
+@Test
+func tempdirCustomPrefixAndInDirAndChildPath() {
+    let res: Result<Bool, fs.FsError> = withTempDir(prefix: "outer-", body: { outer in
+        var innerPath = ""
+        let ok: Result<Bool, fs.FsError> = withTempDir(prefix: "inner-", inDir: outer.path(), body: { inner in
+            innerPath = inner.path()
+            let name = io.fileName(innerPath) ?? ""
+            #expect(name.hasPrefix("inner-"))
+            #expect(innerPath.hasPrefix(outer.path()))
+            let child = inner.childPath("sub/data.txt")
+            #expect(child.hasPrefix(innerPath))
+            #expect(child.hasSuffix("sub/data.txt"))
+            return .ok(true)
+        })
+        #expect(ok.unwrapOr(false))
+        #expect(!fs.exists(innerPath))
+        return .ok(true)
+    })
+    #expect(res.unwrapOr(false))
+}
+
+@Test
+func tempfileCleanupIdempotentAndHandlesExternalDeletion() {
+    match TempFile.create() {
+        case let .ok(tf) => {
+            let p = tf.path()
+            #expect(fs.exists(p))
+            #expect(tf.cleanup().isOk)
+            #expect(!fs.exists(p))
+            #expect(!tf.isArmed())
+            // Calling cleanup again is a no-op
+            #expect(tf.cleanup().isOk)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match TempFile.create() {
+        case let .ok(tf) => {
+            let p = tf.path()
+            #expect(fs.removeFile(p).isOk)
+            #expect(tf.cleanup().isOk)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tempdirCleanupIdempotentAndHandlesExternalDeletion() {
+    match TempDir.create() {
+        case let .ok(td) => {
+            let p = td.path()
+            #expect(fs.isDir(p))
+            #expect(td.cleanup().isOk)
+            #expect(!fs.exists(p))
+            #expect(!td.isArmed())
+            #expect(td.cleanup().isOk)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match TempDir.create() {
+        case let .ok(td) => {
+            let p = td.path()
+            #expect(fs.removeDirAll(p).isOk)
+            #expect(td.cleanup().isOk)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+func makeAndDropTempFile() -> String {
+    var out = ""
+    match TempFile.create(prefix: "finch-raii-f-") {
+        case let .ok(tf) => {
+            out = tf.path()
+            #expect(fs.isFile(out))
+        }
+        case .err(_) => {}
+    }
+    return out
+}
+
+func makeAndDropTempDir() -> String {
+    var out = ""
+    match TempDir.create(prefix: "finch-raii-d-") {
+        case let .ok(td) => {
+            out = td.path()
+            let _ = fs.writeString(td.childPath("a.txt"), "hi")
+            #expect(fs.isDir(out))
+        }
+        case .err(_) => {}
+    }
+    return out
+}
+
+@Test
+func tempfileAndTempdirDropCleansUpAutomaticallyOnScopeExit() {
+    let fPath = makeAndDropTempFile()
+    #expect(!fPath.isEmpty)
+    #expect(!fs.exists(fPath))
+
+    let dPath = makeAndDropTempDir()
+    #expect(!dPath.isEmpty)
+    #expect(!fs.exists(dPath))
+}
+
+@Test
+func tempfileRejectsInvalidPrefixSuffixAndMissingParentDir() {
+    let badPrefix = TempFile.create(prefix: "bad/prefix")
+    let isBadPrefix = match badPrefix {
+        case .err(.invalidInput(_)) => true
+        case _ => false
+    }
+    #expect(isBadPrefix)
+
+    let badSuffix = TempFile.create(suffix: "../escape")
+    let isBadSuffix = match badSuffix {
+        case .err(.invalidInput(_)) => true
+        case _ => false
+    }
+    #expect(isBadSuffix)
+
+    let missingDir = TempDir.create(inDir: "/nonexistent_finch_temp_parent_xyz")
+    let isMissing = match missingDir {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isMissing)
+}
+
+@Test
+func tempfileConcurrentCreationUniquePathsAndZeroLeaks() {
+    let paths = Mutex<[String]>([])
+    let okCount = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 8 {
+            let id = i
+            scope.spawn {
+                let res: Result<String, fs.FsError> = withTempFile(prefix: "conc-\(id)-", body: { tf in
+                    tf.writeString("worker-\(id)")?
+                    let text = tf.readString()?
+                    if text == "worker-\(id)" {
+                        return .ok(tf.path())
+                    }
+                    return .err(.io("mismatch"))
+                })
+                match res {
+                    case let .ok(p) => {
+                        _ = paths.update { prev in prev.appending(p) }
+                        _ = okCount.add(1)
+                    }
+                    case .err(_) => {}
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(okCount.read() == 8)
+    let recorded = paths.read()
+    #expect(recorded.count == 8)
+    for p in recorded {
+        #expect(!fs.exists(p))
+    }
+}
+
+@Test
+func tempdirConcurrentCreationUniquePathsAndZeroLeaks() {
+    let dirs = Mutex<[String]>([])
+    let okCount = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 6 {
+            let id = i
+            scope.spawn {
+                let res: Result<String, fs.FsError> = withTempDir(prefix: "conc-d-\(id)-", body: { td in
+                    fs.writeString(td.childPath("f.txt"), "d-\(id)")?
+                    return .ok(td.path())
+                })
+                match res {
+                    case let .ok(p) => {
+                        _ = dirs.update { prev in prev.appending(p) }
+                        _ = okCount.add(1)
+                    }
+                    case .err(_) => {}
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(okCount.read() == 6)
+    let recorded = dirs.read()
+    #expect(recorded.count == 6)
+    for d in recorded {
+        #expect(!fs.exists(d))
+    }
 }
