@@ -12,5 +12,8 @@ finch-syntax.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+kani-check = []
+
 [lints]
 workspace = true
