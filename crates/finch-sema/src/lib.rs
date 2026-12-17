@@ -18,6 +18,9 @@ pub mod resolve;
 pub mod traits;
 pub mod ty;
 
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
