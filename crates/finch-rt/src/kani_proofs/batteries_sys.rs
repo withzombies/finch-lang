@@ -6,6 +6,7 @@
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
 
+#[cfg(not(kani))]
 use std::collections::BTreeSet;
 
 use finch_abi::{EMPTY_OBJ_HANDLE, ObjHeader};
@@ -44,11 +45,39 @@ use crate::batteries_sys::wire_sys::{
 #[cfg_attr(kani, kani::unwind(12))]
 pub(super) fn proof_batt_sys_u8_array_and_string_handles() {
     // Null handles must never dereference and always yield empty results.
-    assert!(alloc_u8_array_handle(&[]).is_null());
     // SAFETY: Null pointer is explicitly handled by `read_bytes_handle` and `read_string_handle`.
     unsafe {
         assert!(read_bytes_handle(EMPTY_OBJ_HANDLE).is_empty());
         assert_eq!(read_string_handle(EMPTY_OBJ_HANDLE), Ok(String::new()));
+    }
+
+    // Live `Array<UInt8>` and `String` handles built through the `Once`-free raw
+    // allocation kernels (production `rt_array_new` registers a global free hook
+    // through `std::sync::Once`, which CBMC cannot model) are read back exactly.
+    #[cfg(kani)]
+    {
+        use crate::batteries::wire::alloc_u8_array_raw_from_parts;
+        use crate::collections::array::array_free_storage_only;
+        use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+
+        let p0: u8 = kani::any();
+        let p1: u8 = kani::any();
+        let arr = alloc_u8_array_raw_from_parts(&[p0], &[p1]);
+        assert!(!arr.is_null());
+        // SAFETY: `arr` is a live, uniquely owned `Array<UInt8>` freed exactly once below;
+        // `s_obj` is a live `String` buffer freed exactly once below.
+        unsafe {
+            let got = read_bytes_handle(arr.cast_const());
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0], p0);
+            assert_eq!(got[1], p1);
+            array_free_storage_only(arr);
+
+            let s_obj = alloc_string_buffer_raw("hi").cast::<ObjHeader>();
+            assert!(!s_obj.is_null());
+            assert_eq!(read_string_handle(s_obj.cast_const()), Ok("hi".to_owned()));
+            string_free_storage_only(s_obj);
+        }
     }
 
     let b0: u8 = kani::any();
@@ -84,6 +113,7 @@ pub(super) fn proof_batt_sys_u8_array_and_string_handles() {
         use crate::arc::header::rt_rc_dec;
         use crate::collections::string::string_from_str;
 
+        assert!(alloc_u8_array_handle(&[]).is_null());
         let arr_h = alloc_u8_array_handle(&[10, 20, 30]);
         assert!(!arr_h.is_null());
         // SAFETY: `arr_h` is a live RC=1 `Array<UInt8>` handle.
@@ -201,31 +231,37 @@ pub(super) fn proof_batt_sys_watch_wire_and_diff() {
     );
     assert_eq!(classify_vnode_fflags(VNODE_NOTE_ATTRIB), WATCH_KIND_ATTRIB);
 
-    let mut w = WireWriter::with_capacity(16);
-    w.push_u32_be(1);
-    let _ = w.push_len_prefixed_str("/tmp");
-    let wire = w.into_vec();
-    let parsed = parse_watch_paths_wire(&wire);
-    assert_eq!(parsed, Ok(vec!["/tmp".to_owned()]));
+    // String/`Vec`-heavy concrete checks below exercise safe-code parsers with no
+    // `unsafe` sites; they are intractable for CBMC within CI time bounds, so they
+    // run concretely in the `kani-check` smoke suite (native + Miri) instead.
+    #[cfg(not(kani))]
+    {
+        let mut w = WireWriter::with_capacity(16);
+        w.push_u32_be(1);
+        let _ = w.push_len_prefixed_str("/tmp");
+        let wire = w.into_vec();
+        let parsed = parse_watch_paths_wire(&wire);
+        assert_eq!(parsed, Ok(vec!["/tmp".to_owned()]));
 
-    assert_eq!(join_dir_child("/tmp/", "a"), "/tmp/a");
-    assert_eq!(join_dir_child("/tmp", "a"), "/tmp/a");
+        assert_eq!(join_dir_child("/tmp/", "a"), "/tmp/a");
+        assert_eq!(join_dir_child("/tmp", "a"), "/tmp/a");
 
-    let mut before = BTreeSet::new();
-    before.insert("old".to_owned());
-    let mut after = BTreeSet::new();
-    after.insert("new".to_owned());
-    let diff = diff_dir_snapshots("/tmp", &before, &after, VNODE_NOTE_WRITE);
-    assert_eq!(diff.len(), 2);
-    assert_eq!(diff[0].kind, WATCH_KIND_CREATED);
-    assert_eq!(diff[1].kind, WATCH_KIND_REMOVED);
+        let mut before = BTreeSet::new();
+        before.insert("old".to_owned());
+        let mut after = BTreeSet::new();
+        after.insert("new".to_owned());
+        let diff = diff_dir_snapshots("/tmp", &before, &after, VNODE_NOTE_WRITE);
+        assert_eq!(diff.len(), 2);
+        assert_eq!(diff[0].kind, WATCH_KIND_CREATED);
+        assert_eq!(diff[1].kind, WATCH_KIND_REMOVED);
 
-    let enc = encode_watch_events_wire(&[WatchEventRecord {
-        kind: WATCH_KIND_CREATED,
-        raw_fflags: VNODE_NOTE_WRITE,
-        path: "/tmp/new".to_owned(),
-    }]);
-    assert!(enc.is_ok());
+        let enc = encode_watch_events_wire(&[WatchEventRecord {
+            kind: WATCH_KIND_CREATED,
+            raw_fflags: VNODE_NOTE_WRITE,
+            path: "/tmp/new".to_owned(),
+        }]);
+        assert!(enc.is_ok());
+    }
 }
 
 /// Proves UTC 12-byte big-endian timestamp encoding, pre-epoch sign normalization,
@@ -245,24 +281,30 @@ pub(super) fn proof_batt_sys_datetime_and_tz_validation() {
     assert_eq!(pnsec, 750_000_000);
     assert_eq!(pre_epoch_to_utc(5, 0), (-5, 0));
 
-    // Path traversal, leading slash, NUL, and empty names MUST be rejected.
-    assert!(validate_tz_name("").is_err());
-    assert!(validate_tz_name("/etc/passwd").is_err());
-    assert!(validate_tz_name("../etc/passwd").is_err());
-    assert!(validate_tz_name("America/../UTC").is_err());
-    assert!(validate_tz_name("UTC\0evil").is_err());
-    assert!(validate_tz_name("America/New_York").is_ok());
-    assert!(validate_tz_name("UTC").is_ok());
+    // String/`Vec`-heavy concrete checks below exercise safe-code parsers with no
+    // `unsafe` sites; they are intractable for CBMC within CI time bounds, so they
+    // run concretely in the `kani-check` smoke suite (native + Miri) instead.
+    #[cfg(not(kani))]
+    {
+        // Path traversal, leading slash, NUL, and empty names MUST be rejected.
+        assert!(validate_tz_name("").is_err());
+        assert!(validate_tz_name("/etc/passwd").is_err());
+        assert!(validate_tz_name("../etc/passwd").is_err());
+        assert!(validate_tz_name("America/../UTC").is_err());
+        assert!(validate_tz_name("UTC\0evil").is_err());
+        assert!(validate_tz_name("America/New_York").is_ok());
+        assert!(validate_tz_name("UTC").is_ok());
 
-    assert_eq!(
-        extract_zoneinfo_tz("/var/db/timezone/zoneinfo/America/New_York"),
-        Some("America/New_York")
-    );
-    assert_eq!(
-        extract_zoneinfo_tz("/var/db/timezone/zoneinfo/../etc/passwd"),
-        None
-    );
-    assert_eq!(normalize_tz_env_value(":UTC"), Some("UTC"));
+        assert_eq!(
+            extract_zoneinfo_tz("/var/db/timezone/zoneinfo/America/New_York"),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            extract_zoneinfo_tz("/var/db/timezone/zoneinfo/../etc/passwd"),
+            None
+        );
+        assert_eq!(normalize_tz_env_value(":UTC"), Some("UTC"));
+    }
 }
 
 /// Proves SQLite open flags mapping (`SQLITE_OPEN_FULLMUTEX`), return code clamping,
@@ -288,23 +330,29 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let rc: i32 = kani::any();
     assert_ne!(sqlite_rc_to_u8(rc), 0);
 
-    assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));
-    assert!(resolve_sqlite_open_path("", 0).is_err());
-    assert!(resolve_sqlite_open_path("a\0b", 0).is_err());
+    // String/`Vec`-heavy concrete checks below exercise safe-code parsers with no
+    // `unsafe` sites; they are intractable for CBMC within CI time bounds, so they
+    // run concretely in the `kani-check` smoke suite (native + Miri) instead.
+    #[cfg(not(kani))]
+    {
+        assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));
+        assert!(resolve_sqlite_open_path("", 0).is_err());
+        assert!(resolve_sqlite_open_path("a\0b", 0).is_err());
 
-    assert_eq!(parse_sql_params_wire(&[]), Ok(Vec::new()));
-    let params = vec![
-        SqlValue::Null,
-        SqlValue::Int(42),
-        SqlValue::Text("ok".to_owned()),
-    ];
-    if let Ok(wire) = encode_sql_params_wire(&params) {
-        let decoded = parse_sql_params_wire(&wire);
-        assert_eq!(decoded, Ok(params));
+        assert_eq!(parse_sql_params_wire(&[]), Ok(Vec::new()));
+        let params = vec![
+            SqlValue::Null,
+            SqlValue::Int(42),
+            SqlValue::Text("ok".to_owned()),
+        ];
+        if let Ok(wire) = encode_sql_params_wire(&params) {
+            let decoded = parse_sql_params_wire(&wire);
+            assert_eq!(decoded, Ok(params));
+        }
+
+        let res = encode_sql_result_wire(1, 7, &["id".to_owned()], &[vec![SqlValue::Int(7)]]);
+        assert!(res.is_ok());
     }
-
-    let res = encode_sql_result_wire(1, 7, &["id".to_owned()], &[vec![SqlValue::Int(7)]]);
-    assert!(res.is_ok());
 }
 
 /// Proves HTTP method/URL/header injection guards, version preference & negotiated
@@ -340,40 +388,46 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     let curl_rc: i32 = kani::any();
     assert_ne!(curl_rc_to_u8(curl_rc), 0);
 
-    assert!(validate_http_method("GET").is_ok());
-    assert!(validate_http_method("GET\r\n").is_err());
-    assert!(validate_http_url("https://example.com").is_ok());
-    assert!(validate_http_url("file:///etc/passwd").is_err());
-    assert!(validate_http_url("http://x\r\n").is_err());
-    assert!(validate_http_header_pair("X-Test", "ok").is_ok());
-    assert!(validate_http_header_pair("X-Bad\r\n", "ok").is_err());
-    assert!(validate_http_header_pair("X-Test", "bad\nval").is_err());
+    // String/`Vec`-heavy concrete checks below exercise safe-code parsers with no
+    // `unsafe` sites; they are intractable for CBMC within CI time bounds, so they
+    // run concretely in the `kani-check` smoke suite (native + Miri) instead.
+    #[cfg(not(kani))]
+    {
+        assert!(validate_http_method("GET").is_ok());
+        assert!(validate_http_method("GET\r\n").is_err());
+        assert!(validate_http_url("https://example.com").is_ok());
+        assert!(validate_http_url("file:///etc/passwd").is_err());
+        assert!(validate_http_url("http://x\r\n").is_err());
+        assert!(validate_http_header_pair("X-Test", "ok").is_ok());
+        assert!(validate_http_header_pair("X-Bad\r\n", "ok").is_err());
+        assert!(validate_http_header_pair("X-Test", "bad\nval").is_err());
 
-    assert_eq!(
-        parse_http_header_line(b"Content-Type: text/plain\r\n"),
-        Some(("Content-Type".to_owned(), "text/plain".to_owned()))
-    );
-    assert_eq!(parse_http_header_line(b"HTTP/1.1 200 OK\r\n"), None);
+        assert_eq!(
+            parse_http_header_line(b"Content-Type: text/plain\r\n"),
+            Some(("Content-Type".to_owned(), "text/plain".to_owned()))
+        );
+        assert_eq!(parse_http_header_line(b"HTTP/1.1 200 OK\r\n"), None);
 
-    let mut w = WireWriter::with_capacity(32);
-    w.push_u8(HTTP_VER_1_1);
-    w.push_u8(1);
-    w.push_i64_be(5000);
-    w.push_u32_be(1);
-    let _ = w.push_len_prefixed_str("Accept");
-    let _ = w.push_len_prefixed_str("*/*");
-    let _ = w.push_len_prefixed_bytes(b"hi");
-    let req_wire = w.into_vec();
-    let parsed = parse_http_request_wire(&req_wire);
-    assert!(parsed.is_ok());
+        let mut w = WireWriter::with_capacity(32);
+        w.push_u8(HTTP_VER_1_1);
+        w.push_u8(1);
+        w.push_i64_be(5000);
+        w.push_u32_be(1);
+        let _ = w.push_len_prefixed_str("Accept");
+        let _ = w.push_len_prefixed_str("*/*");
+        let _ = w.push_len_prefixed_bytes(b"hi");
+        let req_wire = w.into_vec();
+        let parsed = parse_http_request_wire(&req_wire);
+        assert!(parsed.is_ok());
 
-    let resp = encode_http_response_wire(
-        200,
-        HTTP_VER_1_1,
-        &[("content-type".to_owned(), "text/plain".to_owned())],
-        b"ok",
-    );
-    assert!(resp.is_ok());
+        let resp = encode_http_response_wire(
+            200,
+            HTTP_VER_1_1,
+            &[("content-type".to_owned(), "text/plain".to_owned())],
+            b"ok",
+        );
+        assert!(resp.is_ok());
+    }
 }
 
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
