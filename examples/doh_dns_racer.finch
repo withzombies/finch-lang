@@ -49,32 +49,34 @@ pub struct RaceSuiteReport: Equatable, Debug {
 
 /// Decodes a Cloudflare or Google DoH JSON payload by checking `"Status"` and strictly
 /// decoding each `"Answer"` object into the flat `DnsAnswer: Decode` struct.
+func parseDohStatus(_ body: String, re: regex.Regex) -> Int {
+    guard let caps = re.captures(body) else { return 0 }
+    guard let raw = caps.textAt(1) else { return 0 }
+    return if raw == "0" { 0 } else { 1 }
+}
+
+func extractAnswerArraySlice(_ body: String) -> String? {
+    guard let ansKey = body.byteOffset(of: "\"Answer\"") else { return nil }
+    let tail = body.slice(utf8: ansKey..<body.utf8.count) ?? ""
+    guard let lb = tail.byteOffset(of: "[") else { return nil }
+    let afterLb = tail.slice(utf8: (lb + 1)..<tail.utf8.count) ?? ""
+    guard let rb = afterLb.byteOffset(of: "]") else { return nil }
+    return afterLb.slice(utf8: 0..<rb)
+}
+
 func parseDohJson(_ body: String) -> Result<ParsedDoh, String> {
     let statusRe = regex.Regex.compile("\"Status\"\\s*:\\s*([0-9]+)").mapError { e in "\(e)" }?
-    var status = 0
-    if let caps = statusRe.captures(body) {
-        if let raw = caps.textAt(1) {
-            if raw != "0" {
-                status = 1
-            }
-        }
-    }
+    let status = parseDohStatus(body, re: statusRe)
     var answers: [DnsAnswer] = []
-    if let ansKey = body.byteOffset(of: "\"Answer\"") {
-        let tail = body.slice(utf8: ansKey..<body.utf8.count) ?? ""
-        if let lb = tail.byteOffset(of: "[") {
-            let afterLb = tail.slice(utf8: (lb + 1)..<tail.utf8.count) ?? ""
-            if let rb = afterLb.byteOffset(of: "]") {
-                let arraySlice = afterLb.slice(utf8: 0..<rb) ?? ""
-                let objRe = regex.Regex.compile("\\{[^}]+\\}").mapError { e in "\(e)" }?
-                for m in objRe.findAll(arraySlice, maxMatches: 0) {
-                    let item: Result<DnsAnswer, JsonError> = json.decode(m.text)
-                    match item {
-                        case let .ok(ans) => { answers = answers.appending(ans) }
-                        case .err(_) => {}
-                    }
-                }
-            }
+    guard let arraySlice = extractAnswerArraySlice(body) else {
+        return .ok(ParsedDoh(status: status, answers: answers))
+    }
+    let objRe = regex.Regex.compile("\\{[^}]+\\}").mapError { e in "\(e)" }?
+    for m in objRe.findAll(arraySlice, maxMatches: 0) {
+        let item: Result<DnsAnswer, JsonError> = json.decode(m.text)
+        match item {
+            case let .ok(ans) => { answers = answers.appending(ans) }
+            case .err(_) => {}
         }
     }
     return .ok(ParsedDoh(status: status, answers: answers))
@@ -215,6 +217,50 @@ func failedReply(
     )
 }
 
+func collectARecords(_ answers: [DnsAnswer]) -> ([String], Int) {
+    var ips: [String] = []
+    var ttl = 0
+    for ans in answers {
+        guard ans.type == 1 else { continue }
+        ips = ips.appending(ans.data)
+        if ttl == 0 {
+            ttl = ans.TTL
+        }
+    }
+    return (ips, ttl)
+}
+
+func decodeResolverResponse(
+    _ resp: http.Response,
+    span: trace.ActiveSpan,
+    endpoint: ResolverEndpoint,
+    hostname: String,
+    elapsed: Int
+) -> ResolverReply {
+    let proto = formatVersion(resp.version)
+    if !resp.isSuccess() {
+        span.setStatus(.error("HTTP \(resp.status)"))
+        return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "HTTP \(resp.status)")
+    }
+    match parseDohJson(resp.text().unwrapOr("")) {
+        case let .ok(parsed) => {
+            let (ips, ttl) = collectARecords(parsed.answers)
+            span.setStatus(.ok)
+            span.addAttr(trace.TraceAttr.int("dns.answer_count", ips.count))
+            return ResolverReply(
+                provider: endpoint.provider, hostname: hostname,
+                ok: parsed.status == 0 && !ips.isEmpty, status: resp.status,
+                protocol: proto, latencyMs: elapsed, ips: ips, ttl: ttl,
+                error: if parsed.status == 0 { nil } else { .some("rcode=\(parsed.status)") }
+            )
+        }
+        case let .err(err) => {
+            span.setStatus(.error("decode failed"))
+            return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "decode: \(err)")
+        }
+    }
+}
+
 func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
     client: http.Client<T>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
@@ -241,35 +287,7 @@ func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
 
         match res {
             case let .ok(resp) => {
-                let proto = formatVersion(resp.version)
-                if !resp.isSuccess() {
-                    span.setStatus(.error("HTTP \(resp.status)"))
-                    return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "HTTP \(resp.status)")
-                }
-                match parseDohJson(resp.text().unwrapOr("")) {
-                    case let .ok(parsed) => {
-                        var ips: [String] = []
-                        var ttl = 0
-                        for ans in parsed.answers {
-                            if ans.type == 1 {
-                                ips = ips.appending(ans.data)
-                                if ttl == 0 { ttl = ans.TTL }
-                            }
-                        }
-                        span.setStatus(.ok)
-                        span.addAttr(trace.TraceAttr.int("dns.answer_count", ips.count))
-                        return ResolverReply(
-                            provider: endpoint.provider, hostname: hostname,
-                            ok: parsed.status == 0 && !ips.isEmpty, status: resp.status,
-                            protocol: proto, latencyMs: elapsed, ips: ips, ttl: ttl,
-                            error: if parsed.status == 0 { nil } else { .some("rcode=\(parsed.status)") }
-                        )
-                    }
-                    case let .err(err) => {
-                        span.setStatus(.error("decode failed"))
-                        return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "decode: \(err)")
-                    }
-                }
+                return decodeResolverResponse(resp, span: span, endpoint: endpoint, hostname: hostname, elapsed: elapsed)
             }
             case let .err(err) => {
                 span.setStatus(.error("\(err)"))

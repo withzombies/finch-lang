@@ -78,6 +78,13 @@ func parseNonNegativeInt(_ flag: String, _ raw: String) -> Result<Int, CliError>
     return .ok(n)
 }
 
+func requireFlagValue(_ args: [String], at i: Int) -> Result<String, CliError> {
+    if i + 1 >= args.count {
+        return .err(.missingValue(args[i]))
+    }
+    return .ok(args[i + 1])
+}
+
 /// Parses CLI arguments *excluding* `argv[0]` (the program name).
 pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     let defaults = defaultConfig()
@@ -93,44 +100,49 @@ pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     var i = 0
     while i < args.count {
         let arg = args[i]
-        if arg == "--help" || arg == "-h" {
-            showHelp = true
-            i += 1
-        } else if arg == "--gzip" {
-            gzip = true
-            i += 1
-        } else if arg == "--out" {
-            if i + 1 >= args.count {
-                return .err(.missingValue(arg))
+        match arg {
+            case "--help" => {
+                showHelp = true
+                i += 1
             }
-            outDir = args[i + 1]
-            i += 2
-        } else if arg == "--max-pages" {
-            if i + 1 >= args.count {
-                return .err(.missingValue(arg))
+            case "-h" => {
+                showHelp = true
+                i += 1
             }
-            maxPages = parseNonNegativeInt(arg, args[i + 1])?
-            i += 2
-        } else if arg == "--max-depth" {
-            if i + 1 >= args.count {
-                return .err(.missingValue(arg))
+            case "--gzip" => {
+                gzip = true
+                i += 1
             }
-            maxDepth = parseNonNegativeInt(arg, args[i + 1])?
-            i += 2
-        } else if arg == "--concurrency" {
-            if i + 1 >= args.count {
-                return .err(.missingValue(arg))
+            case "--out" => {
+                outDir = requireFlagValue(args, at: i)?
+                i += 2
             }
-            concurrency = parseNonNegativeInt(arg, args[i + 1])?
-            i += 2
-        } else if arg.hasPrefix("-") {
-            return .err(.unknownFlag(arg))
-        } else if !sawSeed {
-            seedUrl = arg
-            sawSeed = true
-            i += 1
-        } else {
-            return .err(.unexpectedArg(arg))
+            case "--max-pages" => {
+                let raw = requireFlagValue(args, at: i)?
+                maxPages = parseNonNegativeInt(arg, raw)?
+                i += 2
+            }
+            case "--max-depth" => {
+                let raw = requireFlagValue(args, at: i)?
+                maxDepth = parseNonNegativeInt(arg, raw)?
+                i += 2
+            }
+            case "--concurrency" => {
+                let raw = requireFlagValue(args, at: i)?
+                concurrency = parseNonNegativeInt(arg, raw)?
+                i += 2
+            }
+            case _ => {
+                if arg.hasPrefix("-") {
+                    return .err(.unknownFlag(arg))
+                }
+                if sawSeed {
+                    return .err(.unexpectedArg(arg))
+                }
+                seedUrl = arg
+                sawSeed = true
+                i += 1
+            }
         }
     }
 

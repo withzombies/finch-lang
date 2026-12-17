@@ -20,9 +20,9 @@ fn warning_codes(src: &str) -> Vec<String> {
 }
 
 #[test]
-fn catalog_has_nine_unique_rules() {
+fn catalog_has_ten_unique_rules() {
     let all = LintRule::all();
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 10);
     for (idx, rule) in all.iter().enumerate() {
         assert_eq!(LintCode::parse(rule.code.code()), Some(rule.code));
         assert_eq!(LintCode::parse(rule.name), Some(rule.code));
@@ -549,6 +549,131 @@ func makeTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTran
 }
 "#;
     assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0010_deep_nesting_positive_clean_else_if_and_suppressed() {
+    let bad = r#"
+func deep(_ a: Bool, _ xs: [Int], _ opt: Int?) -> Int {
+    if a {
+        for x in xs {
+            while x > 0 {
+                match opt {
+                    case let .some(v) => {
+                        if v > 1 {
+                            return v
+                        }
+                    }
+                    case nil => {}
+                }
+            }
+        }
+    }
+    return 0
+}
+"#;
+    let bad_report = lint_source("test.finch", bad, &LintConfig::new());
+    assert_eq!(
+        warning_codes(bad),
+        vec!["L0010"],
+        "{}",
+        bad_report.render(ColorMode::Plain)
+    );
+
+    let bad_with_closure_and_scoped = r#"
+func deepScoped(_ a: Bool) {
+    if a {
+        if a {
+            if a {
+                withScope { _ in
+                    scoped {
+                        print("too deep")
+                    } onExit: {}
+                }
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(warning_codes(bad_with_closure_and_scoped), vec!["L0010"]);
+
+    let clean_depth_four = r#"
+func ok(_ a: Bool, _ xs: [Int], _ opt: Int?) -> Int {
+    guard let v = opt else {
+        return 0
+    }
+    if a {
+        for x in xs {
+            while x > 0 {
+                if v > 1 {
+                    return v
+                }
+            }
+        }
+    }
+    return 0
+}
+"#;
+    assert_eq!(warning_codes(clean_depth_four), Vec::<String>::new());
+
+    let clean_else_if_chain = r#"
+func classify(_ n: Int) -> Int {
+    return if n == 0 {
+        0
+    } else if n == 1 {
+        1
+    } else if n == 2 {
+        2
+    } else if n == 3 {
+        3
+    } else if n == 4 {
+        4
+    } else if n == 5 {
+        5
+    } else if n == 6 {
+        6
+    } else {
+        -1
+    }
+}
+"#;
+    assert_eq!(warning_codes(clean_else_if_chain), Vec::<String>::new());
+
+    let suppressed_by_name = r#"
+// finch-lint: allow(deep-nesting)
+func deep(_ a: Bool) {
+    if a {
+        if a {
+            if a {
+                if a {
+                    if a {
+                        print("allowed")
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(warning_codes(suppressed_by_name), Vec::<String>::new());
+
+    let suppressed_by_code = r#"
+func deep(_ a: Bool) {
+    if a {
+        if a {
+            if a {
+                if a {
+                    // finch-lint: allow(L0010)
+                    if a {
+                        print("allowed")
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(warning_codes(suppressed_by_code), Vec::<String>::new());
 }
 
 #[test]

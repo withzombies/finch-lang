@@ -11,7 +11,7 @@ Along the way, you will combine almost the entire batteries-included standard li
 | `fs` | `FileSystem` trait (`OsFs` in production, `MemFs` in tests), `createDirAll`, `atomicWriteBytes`, and `atomicWriteString`. |
 | `sql` & `sqlite` | Database-agnostic `SqlExecutor` (`ManifestStore<DB>`), `SqliteDb`, and `MockSqlDb`. |
 | `regex` | Linear-time extraction of `<a>`, `<iframe>`, `<link>`, `<script>`, `<img>`, CSS `url(...)`, `toc*.js`, and `window.path_to_searchindex_js` references. |
-| `tasks` & `sync` | Structured `withScope` streaming green threads, `Atomic<Int>` in-flight tracking, optional `Semaphore` concurrency gating, `Mutex`, and a `Service<FrontierState>` actor for URL deduplication. |
+| `sync` | Structured `par let` + `?` recursive wave fan-out (with automatic sibling cancellation) and parallel hash/gzip/disk I/O, `withScope`, optional `Semaphore` concurrency gating, `Atomic<Int>` + `Mutex<Int>` peak-concurrency tracking, and a `Service<FrontierState>` actor for URL deduplication. |
 | `hash` & `compress` | `hash.sha256Hex` payload digests (for integrity & duplicate detection) and `compress.gzip` companion files. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and RFC 8259 JSON manifest encoding. |
 | `log` & `trace` | Custom `LogFormatter` with ANSI/Unicode badges, `FanoutSink`, `RedactingSink`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
@@ -80,11 +80,18 @@ func parseNonNegativeInt(_ flag: String, _ raw: String) -> Result<Int, CliError>
     return .ok(n)
 }
 
+func requireFlagValue(_ args: [String], at i: Int) -> Result<String, CliError> {
+    if i + 1 >= args.count {
+        return .err(.missingValue(args[i]))
+    }
+    return .ok(args[i + 1])
+}
+
 func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     var seedUrl = "https://www.iana.org/domains/reserved"
     var outDir = ""
     var maxPages = 1000
-    var maxDepth = 64
+    let maxDepth = 64
     var concurrency = 0
     var gzip = false
     var showHelp = false
@@ -92,29 +99,40 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     var i = 0
     while i < args.count {
         let arg = args[i]
-        if arg == "--help" || arg == "-h" {
-            showHelp = true
-            i += 1
-        } else if arg == "--gzip" {
-            gzip = true
-            i += 1
-        } else if arg == "--out" {
-            if i + 1 >= args.count { return .err(.missingValue(arg)) }
-            outDir = args[i + 1]
-            i += 2
-        } else if arg == "--max-pages" {
-            if i + 1 >= args.count { return .err(.missingValue(arg)) }
-            maxPages = parseNonNegativeInt(arg, args[i + 1])?
-            i += 2
-        } else if arg == "--concurrency" {
-            if i + 1 >= args.count { return .err(.missingValue(arg)) }
-            concurrency = parseNonNegativeInt(arg, args[i + 1])?
-            i += 2
-        } else if arg.hasPrefix("-") {
-            return .err(.unknownFlag(arg))
-        } else {
-            seedUrl = arg
-            i += 1
+        match arg {
+            case "--help" => {
+                showHelp = true
+                i += 1
+            }
+            case "-h" => {
+                showHelp = true
+                i += 1
+            }
+            case "--gzip" => {
+                gzip = true
+                i += 1
+            }
+            case "--out" => {
+                outDir = requireFlagValue(args, at: i)?
+                i += 2
+            }
+            case "--max-pages" => {
+                let raw = requireFlagValue(args, at: i)?
+                maxPages = parseNonNegativeInt(arg, raw)?
+                i += 2
+            }
+            case "--concurrency" => {
+                let raw = requireFlagValue(args, at: i)?
+                concurrency = parseNonNegativeInt(arg, raw)?
+                i += 2
+            }
+            case _ => {
+                if arg.hasPrefix("-") {
+                    return .err(.unknownFlag(arg))
+                }
+                seedUrl = arg
+                i += 1
+            }
         }
     }
 
@@ -227,16 +245,12 @@ import regex
 func relativePath(from fromFile: String, to toFile: String) -> String {
     let fromParts = fromFile.split(separator: "/")
     let toParts = toFile.split(separator: "/")
-    var fromDirs: [String] = []
-    if fromParts.count > 1 {
-        for part in fromParts.slice(0..<(fromParts.count - 1)) {
-            if !part.isEmpty { fromDirs = fromDirs.appending(part) }
-        }
+    let fromDirs: [String] = if fromParts.count > 1 {
+        fromParts.slice(0..<(fromParts.count - 1)).filter { p in !p.isEmpty }
+    } else {
+        []
     }
-    var toClean: [String] = []
-    for part in toParts {
-        if !part.isEmpty { toClean = toClean.appending(part) }
-    }
+    let toClean = toParts.filter { p in !p.isEmpty }
     var common = 0
     while common < fromDirs.count && common < toClean.count - 1 {
         if fromDirs[common] == toClean[common] { common += 1 } else { break }
@@ -266,11 +280,11 @@ func countHtmlTags(_ html: String) -> Result<Int, regex.RegexError> {
 
 ---
 
-## 5. Streaming Green-Thread Fan-Out (`Service` + `Atomic` + Optional `Semaphore`)
+## 5. Structured Concurrency with `par let` & `Service<FrontierState>`
 
 Multiple concurrent green threads discover links simultaneously while fetching pages and assets. To guarantee zero duplicate fetches and count **only HTML pages** against `--max-pages` (default `1000`, `0` = unlimited; page-requisite assets are always fetched even at `--max-pages` or `--max-depth`), `crawler.finch` keeps the frontier inside a **`Service<FrontierState>` actor**.
 
-To avoid lockstep BFS wave stalls, the coordinator spawns a green thread for every newly discovered URL immediately inside `withScope`, tracking active tasks with `sync.Atomic<Int>` (decremented via `scoped { ... } onExit: { let _ = inFlight.add(-1) }`) and recording `peak_concurrency`. Concurrency is **unbounded by default** (`--concurrency 0`); pass `--concurrency <k>` to gate in-flight requests with `sync.Semaphore(k)`:
+Instead of manually coordinating `scope.spawn`, an `inFlight` atomic counter, sleep-polling loops, a shared `collected` mutex, and a `firstErr` mutex, `CrawlContext.archiveWave` fans out each frontier wave with **recursive divide-and-conquer `par let` + `?`**. Each branch returns `[FetchedResource]` directly as a value, and any fatal disk or gzip error immediately cancels sibling branches and propagates cleanly. Inside `runTrackedArchive`, `withOptionalPermit(ctx.sem)` leaves concurrency **unbounded by default** (`--concurrency 0`) or gates in-flight fetches with `sync.Semaphore(k)` when `--concurrency <k>` is set:
 
 ```finch
 import sync
@@ -311,42 +325,50 @@ func makeFrontier(maxPages: Int) -> Result<FrontierState, Never> {
     let w: [String] = []
     return .ok(FrontierState(visited: v, wave: w, pagesScheduled: 0, maxPages: maxPages))
 }
+
+func enqueueWave(
+    _ urls: [(String, Bool)],
+    actor: sync.Service<FrontierState>
+) -> Result<[String], String> {
+    if urls.isEmpty {
+        let empty: [String] = []
+        return .ok(empty)
+    }
+    if urls.count == 1 {
+        let item = urls[0]
+        let accepted = (actor.call { st in st.enqueue(item.0, isAsset: item.1) }).unwrapOr(false)
+        if accepted {
+            return .ok([item.0])
+        }
+        let empty: [String] = []
+        return .ok(empty)
+    }
+    let mid = urls.count / 2
+    par let left = enqueueWave(urls.slice(0..<mid), actor: actor)?
+    par let right = enqueueWave(urls.slice(mid..<urls.count), actor: actor)?
+    return .ok(left.appending(contentsOf: right))
+}
 # func main() {
-#     let inFlight = sync.Atomic(0)
-#     let _: Void = withScope { scope in
+#     let result: Result<[String], String> = withScope { scope in
 #         let actor = sync.Service<FrontierState>()
-#         match scope.serve(actor, { makeFrontier(maxPages: 2) }) {
-#             case .err(_) => assert(false)
-#             case .ok(_) => {
-#                 let _: Void = withScope { workers in
-#                     let urls = [
-#                         ("https://a.test/", false),
-#                         ("https://a.test/1", false),
-#                         ("https://a.test/1", false),
-#                         ("https://a.test/2", false),
-#                         ("https://a.test/app.css", true),
-#                     ]
-#                     for item in urls {
-#                         let _ = inFlight.add(1)
-#                         workers.spawn {
-#                             let _: Void = scoped {
-#                                 let _ = actor.call { st in st.enqueue(item.0, isAsset: item.1) }
-#                                 return ()
-#                             } onExit: {
-#                                 let _ = inFlight.add(-1)
-#                             }
-#                         }
-#                     }
-#                     return ()
-#                 }
-#                 let empty: [String] = []
-#                 let batch = (actor.call { st in st.drain() }).unwrapOr(empty)
-#                 // 2 unique HTML pages (capped by maxPages) + 1 CSS asset (always allowed)
-#                 assert(batch.count == 3)
-#                 assert(inFlight.read() == 0)
-#             }
-#         }
-#         return ()
+#         scope.serve(actor, { makeFrontier(maxPages: 2) }).mapError { e in "\(e)" }?
+#         let urls = [
+#             ("https://a.test/", false),
+#             ("https://a.test/1", false),
+#             ("https://a.test/1", false),
+#             ("https://a.test/2", false),
+#             ("https://a.test/app.css", true),
+#         ]
+#         let accepted = enqueueWave(urls, actor: actor)?
+#         let empty: [String] = []
+#         let drained = (actor.call { st in st.drain() }).unwrapOr(empty)
+#         assert(accepted.count == 3)
+#         return .ok(drained)
+#     }
+#     match result {
+#         // 2 unique HTML pages (capped by maxPages) + 1 CSS asset (always allowed)
+#         case let .ok(batch) => assert(batch.count == 3)
+#         case .err(_) => assert(false)
 #     }
 # }
 ```
@@ -421,15 +443,15 @@ Each concurrent HTTP request creates a child span linked to `root.context`, atta
 
 ## 7. Linear 3-Stage Pipeline: Network → CPU → Storage
 
-Each spawned green thread runs one straightforward top-to-bottom function (`archiveOne`) that streams every resource directly to `--out` as soon as it arrives — keeping **zero** response bodies buffered in memory across the crawl:
+Each task runs one flat, top-to-bottom pipeline (`executeUrlPipeline` → `finishUrlPipeline`) that streams every resource directly to `--out` as soon as it arrives — keeping **zero** response bodies buffered in memory across the crawl, and using **`par let`** inside each file for independent CPU and disk steps:
 
 1. **Stage 1 — Network (`netMs`):** `client.send(req)` fetches the URL over a pooled thread-local libcurl handle (reusing DNS cache, TLS 1.3 sessions, and live HTTP/2 connections).
-2. **Stage 2 — CPU (`cpuMs`):** decodes UTF-8 via native `String.fromUtf8`, submits discovered links to `frontier.enqueueAndResolvePaths` (which records deterministic `localPathForUrl` mappings immediately), rewrites HTML links and CSS `url(...)` references, computes `hash.sha256Hex`, and (when `--gzip` is set) compresses a sibling `.gz` buffer via `compress.gzip`.
-3. **Stage 3 — Storage (`diskMs`):** creates the parent directory once and writes the file (plus optional `.gz`) with `filesystem.writeBytes` (avoiding per-file `fsync` serialization for bulk crawled assets).
+2. **Stage 2 — CPU (`cpuMs`):** decodes UTF-8 via native `String.fromUtf8`, submits discovered links to `frontier.enqueueAndResolvePaths` (returning only the paths referenced on the current page), rewrites HTML links and CSS `url(...)` references, and runs `hash.sha256Hex` and optional `compress.gzip` **in parallel** with `par let`.
+3. **Stage 3 — Storage (`diskMs`):** creates the parent directory once and writes the raw file and optional `.gz` sidecar **in parallel** with `par let` using `filesystem.writeBytes` (avoiding per-file `fsync` serialization for bulk crawled assets).
 
 Every saved file logs `saved <localPath> status=200 proto=HTTP/2 bytes=... net=...ms cpu=...ms disk=...ms`, and the final **Archive Summary** sums task-milliseconds per stage so you can immediately see whether a run is `NETWORK-LIMITED`, `CPU-LIMITED`, or `STORAGE-LIMITED`.
 
-Once the worker scope drains, `recordManifest` inserts every `ArchivedEntry` (including `netMs`, `cpuMs`, `diskMs`) into `ManifestStore<DB>` and writes `manifest.json` atomically with `filesystem.atomicWriteString`.
+Once the frontier drains, `recordManifest` inserts every `ArchivedEntry` (including `netMs`, `cpuMs`, `diskMs`) into `ManifestStore<DB>` and writes `manifest.json` atomically with `filesystem.atomicWriteString`.
 
 ```finch
 import compress
@@ -438,19 +460,23 @@ import hash
 import sql
 # import sqlite
 
-func persistEntry<FS: fs.FileSystem, DB: sql.SqlExecutor>(
+func persistEntry<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
     filesystem: FS,
     db: DB,
     dir: String,
     localPath: String,
     body: [UInt8]
 ) -> Result<String, String> {
-    let digest = hash.sha256Hex(body)
     let fullPath = "\(dir)/\(localPath)"
     filesystem.createDirAll(dir).mapError { e in "mkdir failed: \(e)" }?
-    filesystem.atomicWriteBytes(fullPath, body).mapError { e in "write failed: \(e)" }?
-    let gz = compress.gzip(body).mapError { e in "gzip failed: \(e)" }?
-    filesystem.atomicWriteBytes("\(fullPath).gz", gz).mapError { e in "gzip write failed: \(e)" }?
+
+    par let digest = hash.sha256Hex(body)
+    par let gz = compress.gzip(body).mapError { e in "gzip failed: \(e)" }?
+
+    par let rawOk = filesystem.writeBytes(fullPath, body).mapError { e in "write failed: \(e)" }?
+    par let gzOk = filesystem.writeBytes("\(fullPath).gz", gz).mapError { e in "gzip write failed: \(e)" }?
+    let _ = rawOk
+    let _ = gzOk
 
     let _ = sql.exec(
         db,

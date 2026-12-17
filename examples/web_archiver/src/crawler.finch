@@ -7,7 +7,6 @@ import json
 import log
 import sql
 import sync
-import tasks
 import trace
 
 /// A queued URL awaiting fetch in a frontier wave.
@@ -28,20 +27,20 @@ class FrontierState {
 }
 
 impl FrontierState {
+    func recordAliasIfAbsent(_ alias: String, localPath lp: String) {
+        if !self.acceptedLocalPaths.containsKey(alias) {
+            self.acceptedLocalPaths[alias] = lp
+        }
+    }
+
     func recordAcceptedPath(_ u: String, localPath lp: String) {
         self.acceptedLocalPaths[u] = lp
-        if !u.contains("?") {
-            if u.hasSuffix("/") {
-                let idxUrl = u + "index.html"
-                if !self.acceptedLocalPaths.containsKey(idxUrl) {
-                    self.acceptedLocalPaths[idxUrl] = lp
-                }
-            } else if u.hasSuffix("/index.html") {
-                let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
-                if !self.acceptedLocalPaths.containsKey(dirUrl) {
-                    self.acceptedLocalPaths[dirUrl] = lp
-                }
-            }
+        guard !u.contains("?") else { return }
+        if u.hasSuffix("/") {
+            self.recordAliasIfAbsent(u + "index.html", localPath: lp)
+        } else if u.hasSuffix("/index.html") {
+            let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
+            self.recordAliasIfAbsent(dirUrl, localPath: lp)
         }
     }
 
@@ -137,7 +136,6 @@ impl FrontierActor {
 struct FetchedResource: Equatable, Debug {
     let entry: ArchivedEntry
     let isHtml: Bool
-    let writeError: String?
 }
 
 func elapsedSince(_ startMs: Int) -> Int {
@@ -220,6 +218,9 @@ struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: l
     let webRoot: String
     let maxDepth: Int
     let rx: CrawlRegexes
+    let sem: sync.Semaphore?
+    let activeFetches: sync.Atomic<Int>
+    let peakInFlight: Mutex<Int>
 }
 
 struct CrawlPlan {
@@ -237,6 +238,11 @@ struct CrawlOutput {
     let peakConcurrency: Int
 }
 
+func matchesWebRoot(_ candidate: http.Url, webRoot: String?) -> Bool {
+    guard let root = webRoot else { return true }
+    return isWithinWebRoot(webRoot: root, candidate: candidate)
+}
+
 func appendSameOrigin(
     _ links: [ExtractedLink],
     seedUrl: http.Url,
@@ -247,17 +253,10 @@ func appendSameOrigin(
 ) -> [FrontierItem] {
     var out = queue
     for link in links {
-        if let candidate = resultOk(http.Url.parse(link.resolved)) {
-            if !isSameOrigin(seedUrl, candidate) {
-                continue
-            }
-            if let root = webRoot {
-                if !isWithinWebRoot(webRoot: root, candidate: candidate) {
-                    continue
-                }
-            }
-            out = out.appending(FrontierItem(url: link.resolved, depth: depth, isAsset: isAsset))
-        }
+        guard let candidate = resultOk(http.Url.parse(link.resolved)) else { continue }
+        guard isSameOrigin(seedUrl, candidate) else { continue }
+        guard matchesWebRoot(candidate, webRoot: webRoot) else { continue }
+        out = out.appending(FrontierItem(url: link.resolved, depth: depth, isAsset: isAsset))
     }
     return out
 }
@@ -384,6 +383,14 @@ func rewriteTextBytes(
     return rewriteCssUrls(bodyText, base: baseUrl, currentLocalPath: kind.localPath, urlToLocal: urlToLocal, rx: rx).utf8.toArray()
 }
 
+func compressPayload(_ bytes: [UInt8], localPath: String, enabled: Bool) -> Result<[UInt8]?, String> {
+    if !enabled {
+        return .ok(nil)
+    }
+    let gz = compress.gzip(bytes).mapError { e in "gzip failed for '\(localPath)': \(e)" }?
+    return .ok(.some(gz))
+}
+
 func preparePayload<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
     ctx: CrawlContext<T, FS, S, E>,
     item: FrontierItem,
@@ -405,13 +412,27 @@ func preparePayload<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: l
     } else {
         resp.body
     }
-    let digest = hash.sha256Hex(payloadBytes)
-    let gzBytes: [UInt8]? = if ctx.gzip {
-        .some(compress.gzip(payloadBytes).mapError { e in "gzip failed for '\(kind.localPath)': \(e)" }?)
-    } else {
-        nil
-    }
+    par let digest = hash.sha256Hex(payloadBytes)
+    par let gzBytes = compressPayload(payloadBytes, localPath: kind.localPath, enabled: ctx.gzip)?
     return .ok(PreparedPayload(payloadBytes: payloadBytes, gzBytes: gzBytes, digest: digest, cpuMs: elapsedSince(cpuStart)))
+}
+
+func writeRawFile<FS: fs.FileSystem & Send>(
+    _ filesystem: FS,
+    fullPath: String,
+    bytes: [UInt8]
+) -> Result<Void, String> {
+    filesystem.writeBytes(fullPath, bytes).mapError { e in "failed to write '\(fullPath)': \(e)" }
+}
+
+func writeGzipSidecar<FS: fs.FileSystem & Send>(
+    _ filesystem: FS,
+    fullPath: String,
+    gzBytes: [UInt8]?
+) -> Result<Void, String> {
+    guard let gz = gzBytes else { return .ok(()) }
+    let gzPath = fullPath + ".gz"
+    return filesystem.writeBytes(gzPath, gz).mapError { e in "failed to write '\(gzPath)': \(e)" }
 }
 
 func writePayloadToDisk<FS: fs.FileSystem & Send>(
@@ -425,166 +446,225 @@ func writePayloadToDisk<FS: fs.FileSystem & Send>(
     let diskStart = nowEpochMillis()
     let fullPath = joinPath(outDir, localPath)
     ensureParentDir(filesystem: filesystem, seenDirs: seenDirs, fullPath: fullPath)?
-    filesystem.writeBytes(fullPath, payloadBytes).mapError { e in "failed to write '\(fullPath)': \(e)" }?
-    if let gz = gzBytes {
-        let gzPath = fullPath + ".gz"
-        filesystem.writeBytes(gzPath, gz).mapError { e in "failed to write '\(gzPath)': \(e)" }?
-    }
+    par let rawOk = writeRawFile(filesystem, fullPath: fullPath, bytes: payloadBytes)?
+    par let gzOk = writeGzipSidecar(filesystem, fullPath: fullPath, gzBytes: gzBytes)?
+    let _ = rawOk
+    let _ = gzOk
     return .ok(elapsedSince(diskStart))
 }
 
-/// Linear 3-stage pipeline executed on each worker green thread:
-/// Stage 1 (Network) -> Stage 2 (CPU: decode, discover, rewrite, hash, gzip) -> Stage 3 (Storage).
-func archiveOne<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+func classifyResource(_ item: FrontierItem, contentType: String, webRoot: String) -> ResourceKind {
+    let html = classifyIsHtml(item, contentType: contentType)
+    let css = !html && isCssResource(contentType, url: item.url)
+    let tocJs = !html && !css && isTocScriptUrl(item.url)
+    let localPath = if let parsed = resultOk(http.Url.parse(item.url)) {
+        localPathForUrl(parsed, webRoot: webRoot, isHtml: html)
+    } else {
+        "_assets/unknown.bin"
+    }
+    return ResourceKind(localPath: localPath, isHtml: html, isCss: css, isTocJs: tocJs)
+}
+
+func recordFetchFailure<S: log.LogSink>(
+    logger: log.Logger<S>,
+    span: trace.ActiveSpan,
+    item: FrontierItem,
+    errMsg: String,
+    netMs: Int,
+    archivedAt: String
+) -> FetchedResource {
+    span.setStatus(.error(errMsg))
+    logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
+        log.Attr.int("depth", item.depth),
+        log.Attr.str("error", errMsg),
+        log.Attr.str("net", "\(netMs)ms"),
+    ])
+    return FetchedResource(entry: failedResource(item, netMs: netMs, archivedAt: archivedAt), isHtml: false)
+}
+
+func logResourceEntry<S: log.LogSink>(_ logger: log.Logger<S>, level: log.Level, label: String, entry: ArchivedEntry) {
+    logger.log(level, "saved \(label)", attrs: [
+        log.Attr.int("status", entry.status),
+        log.Attr.str("proto", entry.httpVersion),
+        log.Attr.str("bytes", formatBytes(entry.bytes)),
+        log.Attr.str("net", "\(entry.netMs)ms"),
+        log.Attr.str("cpu", "\(entry.cpuMs)ms"),
+        log.Attr.str("disk", "\(entry.diskMs)ms"),
+    ])
+}
+
+struct FetchMeta {
+    let startMs: Int
+    let netMs: Int
+    let archivedAt: String
+}
+
+/// Linear 3-stage pipeline executed for a single URL:
+/// Stage 1 (Network) -> Stage 2 (CPU: decode, discover, rewrite, parallel hash + gzip) -> Stage 3 (Storage: parallel raw + `.gz` writes).
+func executeUrlPipeline<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
     ctx: CrawlContext<T, FS, S, E>,
     item: FrontierItem,
-    firstErr: Mutex<String?>
-) -> (ArchivedEntry, Bool) {
+    span: trace.ActiveSpan,
+    startMs: Int
+) -> Result<FetchedResource, String> {
+    let traceparent = span.context.toTraceparent()
+    let req = http.Request.get(item.url)
+        .withHeader("traceparent", traceparent)
+        .withTimeoutMs(10000)
+
+    span.addAttr(trace.TraceAttr.str("http.url", item.url))
+    span.addAttr(trace.TraceAttr.int("crawl.depth", item.depth))
+    span.addAttr(trace.TraceAttr.str("traceparent", traceparent))
+
+    // Stage 1 — Network: HTTP/TLS exchange (reusing thread-local CURL* keep-alive handle).
+    let result = ctx.client.send(req)
+    let meta = FetchMeta(startMs: startMs, netMs: elapsedSince(startMs), archivedAt: datetime.Instant.now().toRfc3339())
+
+    return match result {
+        case let .ok(resp) => finishUrlPipeline(ctx: ctx, item: item, resp: resp, span: span, meta: meta)
+        case let .err(err) => .ok(recordFetchFailure(
+            logger: ctx.logger, span: span, item: item,
+            errMsg: "\(err)", netMs: meta.netMs, archivedAt: meta.archivedAt
+        ))
+    }
+}
+
+func finishUrlPipeline<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
+    item: FrontierItem,
+    resp: http.Response,
+    span: trace.ActiveSpan,
+    meta: FetchMeta
+) -> Result<FetchedResource, String> {
+    let proto = formatHttpVersion(resp.version)
+    let contentType = resp.headers.contentType() ?? "application/octet-stream"
+    let kind = classifyResource(item, contentType: contentType, webRoot: ctx.webRoot)
+    span.addAttr(trace.TraceAttr.int("http.status_code", resp.status))
+    span.addAttr(trace.TraceAttr.str("http.protocol", proto))
+
+    if !resp.isSuccess() || kind.localPath.isEmpty {
+        span.setStatus(.error("HTTP \(resp.status)"))
+        let entry = ArchivedEntry(
+            url: item.url, localPath: kind.localPath, status: resp.status, httpVersion: proto,
+            contentType: contentType, depth: item.depth, bytes: resp.body.count,
+            sha256: "", latencyMs: elapsedSince(meta.startMs), netMs: meta.netMs, cpuMs: 0, diskMs: 0,
+            archivedAt: meta.archivedAt, gzipped: false, ok: false
+        )
+        logResourceEntry(ctx.logger, level: .warn, label: shortSpanLabel(item.url), entry: entry)
+        return .ok(FetchedResource(entry: entry, isHtml: kind.isHtml))
+    }
+    span.setStatus(.ok)
+
+    // Stage 2 — CPU: decode UTF-8, discover & enqueue links, rewrite, parallel SHA-256 + optional gzip.
+    let prepared = preparePayload(ctx: ctx, item: item, resp: resp, kind: kind)?
+
+    // Stage 3 — Storage: create parent dir and write payload + optional `.gz` in parallel.
+    let diskMs = writePayloadToDisk(
+        filesystem: ctx.filesystem, seenDirs: ctx.seenDirs, outDir: ctx.outDir,
+        localPath: kind.localPath, payloadBytes: prepared.payloadBytes, gzBytes: prepared.gzBytes
+    )?
+
+    let entry = ArchivedEntry(
+        url: item.url, localPath: kind.localPath, status: resp.status, httpVersion: proto,
+        contentType: contentType, depth: item.depth, bytes: prepared.payloadBytes.count,
+        sha256: prepared.digest, latencyMs: elapsedSince(meta.startMs),
+        netMs: meta.netMs, cpuMs: prepared.cpuMs, diskMs: diskMs,
+        archivedAt: meta.archivedAt, gzipped: prepared.gzBytes != nil, ok: true
+    )
+    logResourceEntry(ctx.logger, level: .info, label: kind.localPath, entry: entry)
+    return .ok(FetchedResource(entry: entry, isHtml: kind.isHtml))
+}
+
+func archiveOne<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
+    item: FrontierItem
+) -> Result<FetchedResource, String> {
     let label = "get " + shortSpanLabel(item.url)
     return ctx.tracer.withSpan(name: label, parent: .some(ctx.parent)) { span in
         let startMs = nowEpochMillis()
-        let traceparent = span.context.toTraceparent()
-        let req = http.Request.get(item.url)
-            .withHeader("traceparent", traceparent)
-            .withTimeoutMs(10000)
-
-        span.addAttr(trace.TraceAttr.str("http.url", item.url))
-        span.addAttr(trace.TraceAttr.int("crawl.depth", item.depth))
-        span.addAttr(trace.TraceAttr.str("traceparent", traceparent))
-
-        // Stage 1 — Network: HTTP/TLS exchange (reusing thread-local CURL* keep-alive handle).
-        let result = ctx.client.send(req)
-        let netMs = elapsedSince(startMs)
-        let archivedAt = datetime.Instant.now().toRfc3339()
-
-        match result {
-            case let .ok(resp) => {
-                let proto = formatHttpVersion(resp.version)
-                let contentType = resp.headers.contentType() ?? "application/octet-stream"
-                let html = classifyIsHtml(item, contentType: contentType)
-                let css = !html && isCssResource(contentType, url: item.url)
-                let tocJs = !html && !css && isTocScriptUrl(item.url)
-                let localPath = if let parsed = resultOk(http.Url.parse(item.url)) {
-                    localPathForUrl(parsed, webRoot: ctx.webRoot, isHtml: html)
-                } else {
-                    "_assets/unknown.bin"
-                }
-                let ok = resp.isSuccess()
-                span.addAttr(trace.TraceAttr.int("http.status_code", resp.status))
-                span.addAttr(trace.TraceAttr.str("http.protocol", proto))
-                if ok { span.setStatus(.ok) } else { span.setStatus(.error("HTTP \(resp.status)")) }
-
-                if !ok || localPath.isEmpty {
-                    let totalMs = elapsedSince(startMs)
-                    span.addAttr(trace.TraceAttr.int("start_ms", startMs))
-                    span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
-                    ctx.logger.warn("saved \(shortSpanLabel(item.url))", attrs: [
-                        log.Attr.int("status", resp.status),
-                        log.Attr.str("proto", proto),
-                        log.Attr.str("bytes", formatBytes(resp.body.count)),
-                        log.Attr.str("net", "\(netMs)ms"),
-                        log.Attr.str("cpu", "0ms"),
-                        log.Attr.str("disk", "0ms"),
-                    ])
-                    return (ArchivedEntry(
-                        url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
-                        contentType: contentType, depth: item.depth, bytes: resp.body.count,
-                        sha256: "", latencyMs: totalMs, netMs: netMs, cpuMs: 0, diskMs: 0,
-                        archivedAt: archivedAt, gzipped: false, ok: false
-                    ), html)
-                }
-
-                // Stage 2 — CPU: decode UTF-8, discover & enqueue links, rewrite, SHA-256, optional gzip.
-                let kind = ResourceKind(localPath: localPath, isHtml: html, isCss: css, isTocJs: tocJs)
-                let prepResult = preparePayload(ctx: ctx, item: item, resp: resp, kind: kind)
-                match prepResult {
-                    case let .err(msg) => {
-                        let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }
-                        let totalMs = elapsedSince(startMs)
-                        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
-                        span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
-                        return (ArchivedEntry(
-                            url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
-                            contentType: contentType, depth: item.depth, bytes: resp.body.count,
-                            sha256: "", latencyMs: totalMs, netMs: netMs, cpuMs: elapsedSince(startMs + netMs), diskMs: 0,
-                            archivedAt: archivedAt, gzipped: false, ok: false
-                        ), html)
-                    }
-                    case let .ok(prepared) => {
-                        // Stage 3 — Storage: create parent dir and write payload (+ optional .gz) immediately.
-                        var diskMs = 0
-                        var savedOk = true
-                        var wroteGzip = prepared.gzBytes != nil
-                        match writePayloadToDisk(
-                            filesystem: ctx.filesystem, seenDirs: ctx.seenDirs, outDir: ctx.outDir,
-                            localPath: localPath, payloadBytes: prepared.payloadBytes, gzBytes: prepared.gzBytes
-                        ) {
-                            case let .ok(ms) => { diskMs = ms }
-                            case let .err(msg) => {
-                                savedOk = false
-                                wroteGzip = false
-                                let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }
-                            }
-                        }
-
-                        let totalMs = elapsedSince(startMs)
-                        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
-                        span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
-
-                        let lvl: log.Level = if savedOk { .info } else { .warn }
-                        ctx.logger.log(lvl, "saved \(localPath)", attrs: [
-                            log.Attr.int("status", resp.status),
-                            log.Attr.str("proto", proto),
-                            log.Attr.str("bytes", formatBytes(prepared.payloadBytes.count)),
-                            log.Attr.str("net", "\(netMs)ms"),
-                            log.Attr.str("cpu", "\(prepared.cpuMs)ms"),
-                            log.Attr.str("disk", "\(diskMs)ms"),
-                        ])
-
-                        let entry = ArchivedEntry(
-                            url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
-                            contentType: contentType, depth: item.depth, bytes: prepared.payloadBytes.count,
-                            sha256: prepared.digest, latencyMs: totalMs,
-                            netMs: netMs, cpuMs: prepared.cpuMs, diskMs: diskMs,
-                            archivedAt: archivedAt, gzipped: wroteGzip, ok: savedOk
-                        )
-                        return (entry, html)
-                    }
-                }
-            }
-            case let .err(err) => {
-                let errMsg = "\(err)"
-                span.addAttr(trace.TraceAttr.int("start_ms", startMs))
-                span.addAttr(trace.TraceAttr.int("duration_ms", netMs))
-                span.setStatus(.error(errMsg))
-                ctx.logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
-                    log.Attr.int("depth", item.depth),
-                    log.Attr.str("error", errMsg),
-                    log.Attr.str("net", "\(netMs)ms"),
-                ])
-                return (failedResource(item, netMs: netMs, archivedAt: archivedAt), false)
-            }
-        }
+        let res = executeUrlPipeline(ctx: ctx, item: item, span: span, startMs: startMs)
+        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
+        span.addAttr(trace.TraceAttr.int("duration_ms", elapsedSince(startMs)))
+        return res
     }
+}
+
+func withOptionalPermit<R>(_ sem: sync.Semaphore?, _ body: () -> R) -> R {
+    guard let s = sem else { return body() }
+    return s.withPermit(body)
 }
 
 func runTrackedArchive<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
     ctx: CrawlContext<T, FS, S, E>,
-    item: FrontierItem,
-    firstErr: Mutex<String?>,
-    activeFetches: sync.Atomic<Int>,
-    peakInFlight: Mutex<Int>
-) -> FetchedResource {
-    let active = activeFetches.add(1)
-    if active > peakInFlight.read() {
-        let _ = peakInFlight.update { old in if active > old { active } else { old } }
+    item: FrontierItem
+) -> Result<FetchedResource, String> {
+    withOptionalPermit(ctx.sem) {
+        let active = ctx.activeFetches.add(1)
+        if active > ctx.peakInFlight.read() {
+            let _ = ctx.peakInFlight.update { old in if active > old { active } else { old } }
+        }
+        return scoped {
+            archiveOne(ctx: ctx, item: item)
+        } onExit: {
+            let _ = ctx.activeFetches.add(-1)
+        }
     }
-    let (entry, isHtml) = scoped {
-        archiveOne(ctx: ctx, item: item, firstErr: firstErr)
-    } onExit: {
-        let _ = activeFetches.add(-1)
+}
+
+impl <T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter> CrawlContext<T, FS, S, E> {
+    /// Recursively fans out a frontier wave using structured `par let` + `?`, returning
+    /// archived resources directly as values and canceling sibling branches on fatal error.
+    func archiveWave(_ wave: [FrontierItem]) -> Result<[FetchedResource], String> {
+        if wave.isEmpty {
+            let empty: [FetchedResource] = []
+            return .ok(empty)
+        }
+        if wave.count == 1 {
+            let item = runTrackedArchive(ctx: self, item: wave[0])?
+            return .ok([item])
+        }
+        let mid = wave.count / 2
+        let leftSlice = wave.slice(0..<mid)
+        let rightSlice = wave.slice(mid..<wave.count)
+        par let left = self.archiveWave(leftSlice)?
+        par let right = self.archiveWave(rightSlice)?
+        return .ok(left.appending(contentsOf: right))
     }
-    return FetchedResource(entry: entry, isHtml: isHtml, writeError: nil)
+}
+
+func drainFrontier<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
+    seedUrl: String
+) -> Result<[FetchedResource], String> {
+    let _ = ctx.frontier.enqueue(FrontierItem(url: seedUrl, depth: 0, isAsset: false))
+    var wave = ctx.frontier.drainWave()
+    var fetched: [FetchedResource] = []
+    while !wave.isEmpty {
+        let batch = ctx.archiveWave(wave)?
+        fetched = fetched.appending(contentsOf: batch)
+        wave = ctx.frontier.drainWave()
+    }
+    return .ok(fetched)
+}
+
+func recordCrawlStart<S: log.LogSink>(_ root: trace.ActiveSpan, logger: log.Logger<S>, plan: CrawlPlan) {
+    let config = plan.config
+    root.addAttr(trace.TraceAttr.int("start_ms", plan.startMs))
+    root.addAttr(trace.TraceAttr.str("seed_url", plan.canonicalSeed))
+    root.addAttr(trace.TraceAttr.str("web_root", plan.webRoot))
+    root.addAttr(trace.TraceAttr.int("max_pages", config.maxPages))
+    root.addAttr(trace.TraceAttr.int("max_depth", config.maxDepth))
+    root.addAttr(trace.TraceAttr.int("concurrency", config.concurrency))
+
+    logger.info("starting archive crawl", attrs: [
+        log.Attr.str("seed", plan.canonicalSeed),
+        log.Attr.str("web_root", plan.webRoot),
+        log.Attr.str("out", config.outDir),
+        log.Attr.int("max_pages", config.maxPages),
+        log.Attr.int("max_depth", config.maxDepth),
+        log.Attr.int("concurrency", config.concurrency),
+        log.Attr.str("trace_id", root.context.traceId.toHex().prefix(16)),
+    ])
 }
 
 func runStreamingCrawl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
@@ -596,106 +676,40 @@ func runStreamingCrawl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S
 ) -> Result<CrawlOutput, String> {
     let config = plan.config
     return tracer.withSpan(name: "archive.crawl") { root in
-        let rootCtx = root.context
-        root.addAttr(trace.TraceAttr.int("start_ms", plan.startMs))
-        root.addAttr(trace.TraceAttr.str("seed_url", plan.canonicalSeed))
-        root.addAttr(trace.TraceAttr.str("web_root", plan.webRoot))
-        root.addAttr(trace.TraceAttr.int("max_pages", config.maxPages))
-        root.addAttr(trace.TraceAttr.int("max_depth", config.maxDepth))
-        root.addAttr(trace.TraceAttr.int("concurrency", config.concurrency))
-
-        logger.info("starting archive crawl", attrs: [
-            log.Attr.str("seed", plan.canonicalSeed),
-            log.Attr.str("web_root", plan.webRoot),
-            log.Attr.str("out", config.outDir),
-            log.Attr.int("max_pages", config.maxPages),
-            log.Attr.int("max_depth", config.maxDepth),
-            log.Attr.int("concurrency", config.concurrency),
-            log.Attr.str("trace_id", rootCtx.traceId.toHex().prefix(16)),
-        ])
-
-        let emptyFetched: [FetchedResource] = []
-        let collected = Mutex(emptyFetched)
-        let inFlight = sync.Atomic(0)
-        let activeFetches = sync.Atomic(0)
+        recordCrawlStart(root, logger: logger, plan: plan)
         let peakInFlight = Mutex(0)
-        let maybeSem: sync.Semaphore? = if config.concurrency > 0 { .some(sync.Semaphore(config.concurrency)) } else { nil }
+        let activeFetches = sync.Atomic(0)
+        let sem: sync.Semaphore? = if config.concurrency > 0 { .some(sync.Semaphore(config.concurrency)) } else { nil }
         let emptyDirs: [String: Bool] = [:]
         let seenDirs = Mutex(emptyDirs)
-        let noErr: String? = nil
-        let firstErr = Mutex(noErr)
-        var startErr: String? = nil
 
-        let _: Void = withScope { actorScope in
-            match FrontierActor.start(in: actorScope, maxPages: config.maxPages, webRoot: plan.webRoot) {
-                case let .err(e) => { startErr = .some("failed to start frontier actor: \(e)") }
-                case let .ok(frontier) => {
-                    let ctx = CrawlContext(
-                        client: client, filesystem: filesystem, seenDirs: seenDirs,
-                        outDir: config.outDir, gzip: config.gzip,
-                        logger: logger, tracer: tracer, frontier: frontier,
-                        parent: rootCtx, seedUrl: plan.seedUrl, webRoot: plan.webRoot, maxDepth: config.maxDepth, rx: plan.rx
-                    )
-                    let _ = frontier.enqueue(FrontierItem(url: plan.canonicalSeed, depth: 0, isAsset: false))
-                    let _: Void = withScope { workerScope in
-                        while true {
-                            var batch = frontier.drainWave()
-                            if batch.isEmpty && inFlight.read() == 0 {
-                                batch = frontier.drainWave()
-                                if batch.isEmpty { break }
-                            }
-                            if batch.isEmpty {
-                                tasks.sleep(milliseconds: 2)
-                                continue
-                            }
-                            for item in batch {
-                                let _ = inFlight.add(1)
-                                match maybeSem {
-                                    case let .some(sem) => {
-                                        workerScope.spawn {
-                                            let _: Void = scoped {
-                                                let res = sem.withPermit {
-                                                    runTrackedArchive(ctx: ctx, item: item, firstErr: firstErr, activeFetches: activeFetches, peakInFlight: peakInFlight)
-                                                }
-                                                let _ = collected.update { list in list.appending(res) }
-                                                return ()
-                                            } onExit: { let _ = inFlight.add(-1) }
-                                        }
-                                    }
-                                    case nil => {
-                                        workerScope.spawn {
-                                            let _: Void = scoped {
-                                                let res = runTrackedArchive(ctx: ctx, item: item, firstErr: firstErr, activeFetches: activeFetches, peakInFlight: peakInFlight)
-                                                let _ = collected.update { list in list.appending(res) }
-                                                return ()
-                                            } onExit: { let _ = inFlight.add(-1) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        return ()
-                    }
-                }
-            }
-            return ()
+        let result: Result<[FetchedResource], String> = withScope { actorScope in
+            let frontier = FrontierActor.start(in: actorScope, maxPages: config.maxPages, webRoot: plan.webRoot)
+                .mapError { e in "failed to start frontier actor: \(e)" }?
+            let ctx = CrawlContext(
+                client: client, filesystem: filesystem, seenDirs: seenDirs,
+                outDir: config.outDir, gzip: config.gzip,
+                logger: logger, tracer: tracer, frontier: frontier,
+                parent: root.context, seedUrl: plan.seedUrl, webRoot: plan.webRoot,
+                maxDepth: config.maxDepth, rx: plan.rx,
+                sem: sem, activeFetches: activeFetches, peakInFlight: peakInFlight
+            )
+            return drainFrontier(ctx: ctx, seedUrl: plan.canonicalSeed)
         }
 
         let peak = peakInFlight.read()
-        let crawlEnd = nowEpochMillis()
-        let crawlDur = if crawlEnd >= plan.startMs { crawlEnd - plan.startMs } else { 0 }
-        root.addAttr(trace.TraceAttr.int("duration_ms", crawlDur))
+        root.addAttr(trace.TraceAttr.int("duration_ms", elapsedSince(plan.startMs)))
         root.addAttr(trace.TraceAttr.int("peak_concurrency", peak))
-        if let msg = startErr {
-            root.setStatus(.error(msg))
-            return .err(msg)
+        match result {
+            case let .err(msg) => {
+                root.setStatus(.error(msg))
+                return .err(msg)
+            }
+            case let .ok(fetched) => {
+                root.setStatus(.ok)
+                return .ok(CrawlOutput(fetched: fetched, peakConcurrency: peak))
+            }
         }
-        if let msg = firstErr.read() {
-            root.setStatus(.error(msg))
-            return .err(msg)
-        }
-        root.setStatus(.ok)
-        return .ok(CrawlOutput(fetched: collected.read(), peakConcurrency: peak))
     }
 }
 
@@ -761,9 +775,6 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
     var totalBytes = 0
 
     for item in crawl.fetched {
-        if let err = item.writeError {
-            return .err(err)
-        }
         let entry = item.entry
         finalEntries = finalEntries.appending(entry)
         if !entry.ok || entry.localPath.isEmpty {

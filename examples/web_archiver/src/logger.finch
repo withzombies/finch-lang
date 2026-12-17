@@ -236,13 +236,10 @@ pub func printArchiveReport(
 
 func spanIntAttr(_ span: trace.CompletedSpan, _ key: String) -> Int? {
     for attr in span.attrs {
-        if attr.key == key {
-            match attr.value {
-                case let .int(n) => {
-                    return .some(n)
-                }
-                case _ => {}
-            }
+        guard attr.key == key else { continue }
+        match attr.value {
+            case let .int(n) => { return .some(n) }
+            case _ => {}
         }
     }
     return nil
@@ -270,24 +267,9 @@ func isSpanError(_ status: trace.SpanStatus) -> Bool {
 }
 
 func sortSpanRows(_ rows: [SpanRow]) -> [SpanRow] {
-    var out: [SpanRow] = []
-    for row in rows {
-        var inserted = false
-        var next: [SpanRow] = []
-        for existing in out {
-            let rowBefore = !inserted && (row.startUnit < existing.startUnit || (row.startUnit == existing.startUnit && !row.isChild && existing.isChild))
-            if rowBefore {
-                next = next.appending(row)
-                inserted = true
-            }
-            next = next.appending(existing)
-        }
-        if !inserted {
-            next = next.appending(row)
-        }
-        out = next
-    }
-    return out
+    rows.sorted(by: { a, b in
+        a.startUnit < b.startUnit || (a.startUnit == b.startUnit && !a.isChild && b.isChild)
+    })
 }
 
 /// Renders a Unicode/ASCII concurrency span waterfall for `spans`.

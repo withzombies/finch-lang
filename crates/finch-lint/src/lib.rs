@@ -23,7 +23,7 @@ use finch_syntax::{TargetEnv, ast, parse_with_target};
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0009`).
+/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0010`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintCode {
     /// `never-mutated-var`: `var` local binding never reassigned or mutated.
@@ -44,11 +44,13 @@ pub enum LintCode {
     L0008,
     /// `manual-middleware-stack`: manual 3-layer nested HTTP transport stack.
     L0009,
+    /// `deep-nesting`: control-flow or closure block nesting depth exceeds 4.
+    L0010,
 }
 
 impl LintCode {
     /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::L0001,
         Self::L0002,
         Self::L0003,
@@ -58,6 +60,7 @@ impl LintCode {
         Self::L0007,
         Self::L0008,
         Self::L0009,
+        Self::L0010,
     ];
 
     /// Stable code string (e.g. `"L0001"`).
@@ -72,6 +75,7 @@ impl LintCode {
             Self::L0007 => "L0007",
             Self::L0008 => "L0008",
             Self::L0009 => "L0009",
+            Self::L0010 => "L0010",
         }
     }
 
@@ -87,6 +91,7 @@ impl LintCode {
             Self::L0007 => "repeated-compile-in-loop",
             Self::L0008 => "sequential-work-in-loop",
             Self::L0009 => "manual-middleware-stack",
+            Self::L0010 => "deep-nesting",
         }
     }
 
@@ -115,6 +120,9 @@ impl LintCode {
             }
             Self::L0009 => {
                 "manual 3-layer nested `RetryingTransport`/`DefaultHeadersTransport`/`NativeHttpTransport` stack"
+            }
+            Self::L0010 => {
+                "control-flow or closure nesting depth exceeds 4; flatten with `guard let`, `?`, or helper functions"
             }
         }
     }
@@ -171,7 +179,7 @@ pub struct LintRule {
 
 impl LintRule {
     /// Returns the complete catalog of built-in `finch-lint` rules.
-    pub const fn all() -> [Self; 9] {
+    pub const fn all() -> [Self; 10] {
         [
             LintCode::L0001.rule(),
             LintCode::L0002.rule(),
@@ -182,6 +190,7 @@ impl LintRule {
             LintCode::L0007.rule(),
             LintCode::L0008.rule(),
             LintCode::L0009.rule(),
+            LintCode::L0010.rule(),
         ]
     }
 }
@@ -390,6 +399,7 @@ pub fn lint_checked_package(
     // Surface AST passes
     for ast_file in asts.values() {
         rules::loops::check_file(ast_file, &mut ctx);
+        rules::nesting::check_file(ast_file, &mut ctx);
         rules::signatures::check_file(ast_file, &mut ctx);
         rules::perf_and_concurrency::check_file(ast_file, &mut ctx);
     }

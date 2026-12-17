@@ -4,6 +4,7 @@ pub mod booleans;
 pub mod loops;
 pub mod matches;
 pub mod mutability;
+pub mod nesting;
 pub mod perf_and_concurrency;
 pub mod signatures;
 
