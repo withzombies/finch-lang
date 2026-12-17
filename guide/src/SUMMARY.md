@@ -4,6 +4,7 @@
 
 - [Welcome to Finch](intro.md)
 - [Installing & Your First Finch Project](getting-started.md)
+- [Coming from Swift, Go, Ruby, or Python](coming-from.md)
 
 # Part II: Language Fundamentals
 

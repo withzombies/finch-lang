@@ -148,4 +148,4 @@ finchc check examples/travel_quote.finch
 finchc test my_test.finch
 ```
 
-With the toolchain running, you are ready to dive into the language itself in [Variables, Types, and Control Flow](basics.md).
+With the toolchain running, compare Finch with your current language in [Coming from Swift, Go, Ruby, or Python](coming-from.md), or dive straight into the language fundamentals in [Variables, Types, and Control Flow](basics.md).
