@@ -1,0 +1,557 @@
+//! CLIF IR snapshot & structural verification tests matching `book/cranelift.md`.
+
+use finch_abi::{TypeFlags, symbols};
+use finch_codegen::{
+    CodegenOptions, EntryMode, OutcomeAllocation, dump_clif, dump_clif_with_options,
+};
+use finch_diagnostics::Span;
+use finch_mir::{
+    BinaryOp, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId,
+    MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue, TraitId,
+    run_module_pipeline,
+};
+
+#[test]
+fn clif_snapshot_checked_vs_wrapping_arithmetic() {
+    let mut m = MirModule::new("arith_clif");
+
+    // Checked: add_checked(a, b) = a + b
+    let mut b1 = MirBuilder::new_function(
+        FuncId::new(0),
+        "add_checked",
+        vec![
+            (Some("a".into()), MirType::i64(), Span::DUMMY),
+            (Some("b".into()), MirType::i64(), Span::DUMMY),
+        ],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b1.func_mut().is_cancellable = false;
+    b1.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(LocalId::new(1)),
+            rhs: Operand::copy_local(LocalId::new(2)),
+        },
+        Span::DUMMY,
+    );
+    b1.ret(Span::DUMMY);
+    m.add_function(b1.finish());
+
+    // Wrapping: add_wrap(a, b) = a &+ b
+    let mut b2 = MirBuilder::new_function(
+        FuncId::new(1),
+        "add_wrap",
+        vec![
+            (Some("a".into()), MirType::i64(), Span::DUMMY),
+            (Some("b".into()), MirType::i64(), Span::DUMMY),
+        ],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b2.func_mut().is_cancellable = false;
+    b2.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::BinaryOp {
+            op: BinaryOp::WrapAdd,
+            lhs: Operand::copy_local(LocalId::new(1)),
+            rhs: Operand::copy_local(LocalId::new(2)),
+        },
+        Span::DUMMY,
+    );
+    b2.ret(Span::DUMMY);
+    m.add_function(b2.finish());
+
+    let clif = dump_clif(&m).expect("CLIF dump should succeed");
+    let checked_section = clif
+        .split("; === add_wrap ===")
+        .next()
+        .expect("checked section");
+    let wrap_section = clif
+        .split("; === add_wrap ===")
+        .nth(1)
+        .expect("wrap section");
+
+    assert!(
+        checked_section.contains("sadd_overflow"),
+        "checked add must emit sadd_overflow:\n{checked_section}"
+    );
+    assert!(
+        checked_section.contains("trapnz") && checked_section.contains("int_ovf"),
+        "checked add must trap on overflow:\n{checked_section}"
+    );
+
+    assert!(
+        wrap_section.contains("iadd "),
+        "wrapping add must emit iadd:\n{wrap_section}"
+    );
+    assert!(
+        !wrap_section.contains("sadd_overflow") && !wrap_section.contains("trapnz"),
+        "wrapping add must NOT emit overflow traps:\n{wrap_section}"
+    );
+}
+
+#[test]
+fn clif_snapshot_diamond_cfg_produces_block_argument() {
+    let mut m = MirModule::new("diamond");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "choose",
+        vec![(Some("cond".into()), MirType::Bool, Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = false;
+    let res = b.new_local(MirType::i64(), true, Some("res".into()), Span::DUMMY);
+    let bb_then = b.new_block();
+    let bb_else = b.new_block();
+    let bb_join = b.new_block();
+
+    b.switch_int(
+        Operand::copy_local(LocalId::new(1)),
+        vec![(1, bb_then)],
+        bb_else,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_then);
+    b.assign(res, Rvalue::Use(Operand::const_i64(10)), Span::DUMMY);
+    b.goto(bb_join, Span::DUMMY);
+
+    b.switch_to_block(bb_else);
+    b.assign(res, Rvalue::Use(Operand::const_i64(20)), Span::DUMMY);
+    b.goto(bb_join, Span::DUMMY);
+
+    b.switch_to_block(bb_join);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(res)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+    m.add_function(b.finish());
+
+    let clif = dump_clif(&m).expect("diamond CLIF should verify");
+    // Cranelift SSA builder inserts a block argument on the join block for `res`.
+    assert!(
+        clif.contains("block3(v"),
+        "diamond join block should receive SSA block param:\n{clif}"
+    );
+}
+
+#[test]
+fn clif_snapshot_optimized_array_sum_loop_shape() {
+    // Matches `book/cranelift.md#an-array-cursor-as-a-loop`:
+    // entry -> header(index, total) with checked_add, back-edge PollCheck, and zero cursor allocation.
+    let mut m = MirModule::new("array_sum_loop");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "sum_array",
+        vec![(
+            Some("arr".into()),
+            MirType::array(MirType::i64()),
+            Span::DUMMY,
+        )],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = false;
+
+    let len = b.new_temp(MirType::i64(), Some("len".into()), Span::DUMMY);
+    let idx = b.new_local(MirType::i64(), true, Some("idx".into()), Span::DUMMY);
+    let total = b.new_local(MirType::i64(), true, Some("total".into()), Span::DUMMY);
+    let cond = b.new_temp(MirType::Bool, Some("cond".into()), Span::DUMMY);
+    let item = b.new_temp(MirType::i64(), Some("item".into()), Span::DUMMY);
+
+    let bb_after_len = b.new_block();
+    let bb_header = b.new_block();
+    let bb_body = b.new_block();
+    let bb_done = b.new_block();
+
+    b.call(
+        MirCallee::runtime(symbols::RT_ARRAY_LEN),
+        vec![Operand::copy_local(LocalId::new(1))],
+        Some(Place::local(len)),
+        bb_after_len,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_after_len);
+    b.assign(idx, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
+    b.assign(total, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
+    b.goto(bb_header, Span::DUMMY);
+
+    b.switch_to_block(bb_header);
+    b.assign(
+        cond,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Lt,
+            lhs: Operand::copy_local(idx),
+            rhs: Operand::copy_local(len),
+        },
+        Span::DUMMY,
+    );
+    b.switch_int(
+        Operand::move_local(cond),
+        vec![(1, bb_body)],
+        bb_done,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_body);
+    b.assign(
+        item,
+        Rvalue::Use(Operand::Copy(Place::local(LocalId::new(1)).index(idx))),
+        Span::DUMMY,
+    );
+    b.assign(
+        total,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(total),
+            rhs: Operand::move_local(item),
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        idx,
+        Rvalue::BinaryOp {
+            op: BinaryOp::WrapAdd,
+            lhs: Operand::copy_local(idx),
+            rhs: Operand::const_i64(1),
+        },
+        Span::DUMMY,
+    );
+    b.poll_check(Span::DUMMY);
+    b.goto(bb_header, Span::DUMMY);
+
+    b.switch_to_block(bb_done);
+    b.rc_dec(LocalId::new(1), false, Span::DUMMY);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(total)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+    m.add_function(b.finish());
+
+    let clif = dump_clif(&m).expect("array sum loop CLIF should verify");
+    assert!(
+        clif.contains("sadd_overflow"),
+        "checked sum add missing:\n{clif}"
+    );
+    assert!(
+        clif.contains("rt_poll_check"),
+        "back-edge poll check missing:\n{clif}"
+    );
+    assert!(
+        !clif.contains("rt_alloc_obj"),
+        "optimized array loop must have ZERO cursor allocation:\n{clif}"
+    );
+}
+
+#[test]
+fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
+    let mut m = MirModule::new("witness_and_outcomes");
+
+    // Concrete trait method: `impl_score(self: Int) -> Int` (ThreeExit)
+    let mut bm = MirBuilder::new_function(
+        FuncId::new(0),
+        "impl_score",
+        vec![(Some("x".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    bm.func_mut().is_cancellable = true;
+    bm.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(LocalId::new(1)),
+            rhs: Operand::const_i64(1),
+        },
+        Span::DUMMY,
+    );
+    bm.ret(Span::DUMMY);
+    let method_fid = m.add_function(bm.finish());
+
+    let wt_id = m.add_witness_table(
+        "witness$Int$Scorable",
+        TraitId::new(7),
+        MirType::i64(),
+        vec![method_fid],
+        TypeFlags::SHAREABLE,
+    );
+
+    // Caller invoking via WitnessTable slot 0 with heap outcome records (`book/cranelift.md`)
+    let mut bc = MirBuilder::new_function(
+        FuncId::new(1),
+        "call_witness",
+        vec![(Some("v".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    bc.func_mut().is_cancellable = true;
+    let bb_ok = bc.new_block();
+    let bb_cancel = bc.new_block();
+    bc.call(
+        MirCallee::Witness {
+            table: wt_id,
+            slot: 0,
+        },
+        vec![Operand::copy_local(LocalId::new(1))],
+        Some(Place::local(LocalId::RETURN_PLACE)),
+        bb_ok,
+        None,
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    bc.switch_to_block(bb_ok);
+    bc.ret(Span::DUMMY);
+    bc.switch_to_block(bb_cancel);
+    bc.propagate_cancel(Span::DUMMY);
+    m.add_function(bc.finish());
+
+    let opts = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::Library)
+        .with_outcome_allocation(OutcomeAllocation::Heap);
+    let clif = dump_clif_with_options(&m, &opts).expect("witness CLIF should verify");
+
+    assert!(
+        clif.contains("call_indirect"),
+        "expected call_indirect:\n{clif}"
+    );
+    assert!(
+        clif.contains("rt_outcome_new"),
+        "expected rt_outcome_new:\n{clif}"
+    );
+    assert!(
+        clif.contains("rt_outcome_free"),
+        "expected rt_outcome_free:\n{clif}"
+    );
+    assert!(
+        clif.contains("trap user1"),
+        "expected invalid CallStatus trap:\n{clif}"
+    );
+}
+
+#[test]
+fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
+    // Matches `book/cranelift.md` line 176:
+    // "two sends differing only in `reaches_cycle`"
+    let mut m = MirModule::new("handoff_clif");
+
+    let acyclic_class = m.add_class(
+        "AcyclicMsg",
+        vec![FieldDef::immutable("x", MirType::i64())],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let cyclic_class = m.add_class(
+        "CyclicMsg",
+        vec![FieldDef::immutable("x", MirType::i64())],
+        false,
+        true,
+        true,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let chan_opaque = m.add_opaque("Channel", true, true, false, false, false);
+
+    // Function 1: send acyclic message -> NO `rt_flush_suspects`!
+    let mut b1 = MirBuilder::new_function(
+        FuncId::new(0),
+        "send_acyclic",
+        vec![
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(chan_opaque),
+                Span::DUMMY,
+            ),
+            (
+                Some("msg".into()),
+                MirType::Class(acyclic_class),
+                Span::DUMMY,
+            ),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b1.func_mut().is_cancellable = false;
+    let bb1_done = b1.new_block();
+    let call_bb1 = b1.current_block();
+    b1.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(LocalId::new(2)),
+        ],
+        None,
+        bb1_done,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b1.func_mut().handoff_sites.insert(
+        call_bb1,
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        },
+    );
+    b1.switch_to_block(bb1_done);
+    b1.ret(Span::DUMMY);
+    m.add_function(b1.finish());
+
+    // Function 2: send cyclic message -> MUST emit `rt_flush_suspects`!
+    let mut b2 = MirBuilder::new_function(
+        FuncId::new(1),
+        "send_cyclic",
+        vec![
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(chan_opaque),
+                Span::DUMMY,
+            ),
+            (
+                Some("msg".into()),
+                MirType::Class(cyclic_class),
+                Span::DUMMY,
+            ),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b2.func_mut().is_cancellable = false;
+    let bb2_done = b2.new_block();
+    let call_bb2 = b2.current_block();
+    b2.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(LocalId::new(2)),
+        ],
+        None,
+        bb2_done,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b2.func_mut().handoff_sites.insert(
+        call_bb2,
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        },
+    );
+    b2.switch_to_block(bb2_done);
+    b2.ret(Span::DUMMY);
+    m.add_function(b2.finish());
+
+    run_module_pipeline(&mut m).expect("MIR pipeline should succeed");
+    let clif = dump_clif(&m).expect("handoff CLIF should verify");
+
+    let acyclic_ir = clif
+        .split("; === send_acyclic ===")
+        .nth(1)
+        .unwrap()
+        .split("; === send_cyclic ===")
+        .next()
+        .unwrap();
+    let cyclic_ir = clif.split("; === send_cyclic ===").nth(1).unwrap();
+
+    assert!(
+        !acyclic_ir.contains("rt_flush_suspects"),
+        "acyclic send should omit rt_flush_suspects:\n{acyclic_ir}"
+    );
+    assert!(
+        cyclic_ir.contains("rt_flush_suspects"),
+        "cyclic send must emit rt_flush_suspects:\n{cyclic_ir}"
+    );
+}
+
+#[test]
+fn clif_snapshot_typedesc_hooks_destroy_visit_promote_and_drop() {
+    let mut m = MirModule::new("desc_hooks");
+    let leaf_cid = m.add_class(
+        "Leaf",
+        vec![FieldDef::immutable("x", MirType::i64())],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let node_cid = m.add_class(
+        "Holder",
+        vec![
+            FieldDef::immutable("child", MirType::Class(leaf_cid)),
+            FieldDef::weak("back", MirType::Class(leaf_cid)),
+        ],
+        true,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    let mut b_drop = MirBuilder::new_function(
+        FuncId::new(0),
+        "holder_drop",
+        vec![(Some("self".into()), MirType::Class(node_cid), Span::DUMMY)],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b_drop.func_mut().is_cancellable = false;
+    b_drop.rc_dec(LocalId::new(1), false, Span::DUMMY);
+    b_drop.ret(Span::DUMMY);
+    let drop_fid = m.add_function(b_drop.finish());
+    m.classes[node_cid.index()].drop_fn = Some(drop_fid);
+
+    let clif = dump_clif(&m).expect("descriptor hooks CLIF should verify");
+    assert!(
+        clif.contains("__finch_class_1_Holder__drop_hook"),
+        "missing drop_hook thunk:\n{clif}"
+    );
+    assert!(
+        clif.contains("__finch_class_1_Holder__destroy_fields"),
+        "missing destroy_fields hook:\n{clif}"
+    );
+    assert!(
+        clif.contains("__finch_class_1_Holder__visit_strong"),
+        "missing visit_strong hook:\n{clif}"
+    );
+    assert!(
+        clif.contains("__finch_class_1_Holder__promote_children"),
+        "missing promote_children hook:\n{clif}"
+    );
+    // `drop_hook` elides `RcDec(self)` so `holder_drop` never calls `rt_rc_dec_*` on dead `self`.
+    let holder_drop_ir = clif.split("; === holder_drop ===").nth(1).unwrap();
+    assert!(
+        !holder_drop_ir.contains("rt_rc_dec"),
+        "drop_fn must not emit rt_rc_dec on self:\n{holder_drop_ir}"
+    );
+}
