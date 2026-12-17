@@ -23,7 +23,7 @@ Finch is a compiled native application language with Go-style lightweight green 
 - **Explicit typed errors.** Fallible operations return `Result<T, E>` with postfix `?` — no exceptions, `try`, `catch`, or `throws`.
 - **Single native executable.** Compiles ahead of time to native machine code linked with the runtime, with seamless `[rust.<pkg>]` crate imports when needed.
 
-**Platform status:** The `finch` project CLI, `finchc` compiler, `finch-lsp` language server, M:N runtime (`finch-rt`), standard library, Rust import bridge (`finch-bindgen`), editor integrations (`editors/`), and native examples (`examples/`) are implemented and tested on **macOS arm64** (`aarch64-apple-darwin`). Linux arm64 and Linux x86-64 ports remain planned.
+**Platform status:** The `finch` project CLI, `finchc` compiler, `finch-lsp` language server, M:N runtime (`finch-rt`), standard library (35 modules), Rust import bridge (`finch-bindgen`), editor integrations (`editors/`), and native examples (`examples/`) are implemented and tested on **macOS arm64** (`aarch64-apple-darwin`) and **Linux arm64** (`aarch64-unknown-linux-gnu` with native `io_uring`). Linux x86-64 remains planned.
 
 ## Quickstart (macOS arm64)
 
@@ -76,7 +76,7 @@ If `hotel(trip)` fails while `flight(trip)` is still waiting, `?` immediately re
 Finch ships one unified developer book plus the archived historical design record:
 
 - **[The Finch Programming Language](guide/src/intro.md)** (`guide/`) — Complete user guide and [Standard Library Reference](guide/src/stdlib/intro.md) covering installation, language fundamentals, value types, traits, workspaces, green threads, isolation, actors (`Service`), mutexes, streams, TCP networking, JSON codecs, Rust interop, testing, formatting, editor setup, and full API reference for the prelude, core types, `math`, `strings`, `collections`, `time`, `tasks`, `sync`, `streams`, `io`, `json`, and `codec`.
-- **[Verification Report: Kani, Miri & AArch64 Assembly Proofs](docs/verification-report.md)** — Engineering write-up of Finch's 467 Kani harnesses, 100% `finch-rt` `unsafe` coverage gate, Miri Stacked/Tree Borrows suite, 4-layer ARMv8-A assembly decoder, and every real bug caught and fixed.
+- **[Verification Report: Kani, Miri & AArch64 Assembly Proofs](docs/verification-report.md)** — Engineering write-up of Finch's 490 Kani harnesses (93 direct CBMC proofs), 100% `finch-rt` `unsafe` coverage gate (1,316 tagged sites), Miri Stacked/Tree Borrows suite, 4-layer ARMv8-A assembly decoder (macOS Mach-O & Linux ELF), `io_uring` buffer-ownership proofs, and every real bug caught and fixed.
 - **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).
 
 To read locally, install [mdBook](https://rust-lang.github.io/mdBook/) and run from the repository root:
