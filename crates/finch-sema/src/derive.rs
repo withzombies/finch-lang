@@ -381,7 +381,6 @@ pub fn verify_synthesized_field_bounds(
     pending: &[PendingSynthesisCheck],
     bag: &mut DiagnosticBag,
 ) {
-    let empty_where = crate::assoc::WhereEnv::default();
     let mut visited = HashSet::new();
 
     for check in pending {
@@ -393,10 +392,17 @@ pub fn verify_synthesized_field_bounds(
             let Some(e) = ctx.enums.get(&check.owner_def) else {
                 continue;
             };
+            let where_env = crate::assoc::WhereEnv::build(
+                ctx,
+                &e.generics,
+                &[],
+                e.span,
+                &mut DiagnosticBag::new(),
+            );
             for c in &e.cases {
                 for pty in &c.payload {
                     if !pty.is_error()
-                        && !crate::traits::satisfies_trait(ctx, pty, check.trait_def, &empty_where)
+                        && !crate::traits::satisfies_trait(ctx, pty, check.trait_def, &where_env)
                     {
                         bag.emit(
                             Diagnostic::error(format!(
@@ -422,14 +428,16 @@ pub fn verify_synthesized_field_bounds(
             let Some(s) = ctx.structs.get(&check.owner_def) else {
                 continue;
             };
+            let where_env = crate::assoc::WhereEnv::build(
+                ctx,
+                &s.generics,
+                &[],
+                s.span,
+                &mut DiagnosticBag::new(),
+            );
             for field in &s.fields {
                 if !field.ty.is_error()
-                    && !crate::traits::satisfies_trait(
-                        ctx,
-                        &field.ty,
-                        check.trait_def,
-                        &empty_where,
-                    )
+                    && !crate::traits::satisfies_trait(ctx, &field.ty, check.trait_def, &where_env)
                 {
                     bag.emit(
                         Diagnostic::error(format!(

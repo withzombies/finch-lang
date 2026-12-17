@@ -96,6 +96,7 @@ struct InitChecker<'a> {
     self_local: Option<LocalId>,
     init_fields: Vec<FieldInfo>,
     is_init: bool,
+    continue_states: Vec<Vec<FlowState>>,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -179,6 +180,7 @@ pub fn check_function_definite_init(
         self_local,
         init_fields,
         is_init,
+        continue_states: Vec::new(),
         bag,
     };
 
@@ -317,17 +319,75 @@ impl<'a> InitChecker<'a> {
                             ..
                         })
                     );
-                let mut loop_state = state.clone();
+                let pre_loop = state.clone();
+                let mut pass1 = state.clone();
+                let diags_before = self.bag.len();
+                self.continue_states.push(Vec::new());
                 for cond in conditions {
-                    self.check_condition(cond, &mut loop_state);
+                    self.check_condition(cond, &mut pass1);
                 }
-                self.check_block(body, &mut loop_state);
+                self.check_block(body, &mut pass1);
+                let conts = self.continue_states.pop().unwrap_or_default();
+
+                // Second back-edge pass: catches assigning an outer `let` or `self.letField`
+                // on a second iteration (including via `continue`) while resetting
+                // loop-body-local declarations so `while ... { let y: Int; y = 1 }` remains valid!
+                let mut back_exit = pass1.clone();
+                for c in &conts {
+                    back_exit = FlowState::join(&back_exit, c);
+                }
+                let mut back_state = FlowState::join(&pre_loop, &back_exit);
+                let body_declared = collect_block_declared_locals(body);
+                for loc in &body_declared {
+                    back_state.locals.remove(loc);
+                }
+                let seen_keys: HashSet<(Option<Span>, Option<&'static str>, String)> =
+                    self.bag.diagnostics()[diags_before..]
+                        .iter()
+                        .map(|d| {
+                            (
+                                d.primary_span(),
+                                d.code.map(|c| c.as_str()),
+                                d.message.clone(),
+                            )
+                        })
+                        .collect();
+                let mut pass2_bag = DiagnosticBag::new();
+                {
+                    let mut pass2_checker = InitChecker {
+                        ctx: self.ctx,
+                        func: self.func,
+                        local_is_var: self.local_is_var.clone(),
+                        local_is_param: self.local_is_param.clone(),
+                        local_names: self.local_names.clone(),
+                        self_local: self.self_local,
+                        init_fields: self.init_fields.clone(),
+                        is_init: self.is_init,
+                        continue_states: Vec::new(),
+                        bag: &mut pass2_bag,
+                    };
+                    for cond in conditions {
+                        pass2_checker.check_condition(cond, &mut back_state);
+                    }
+                    pass2_checker.check_block(body, &mut back_state);
+                }
+                for d in pass2_bag.into_vec() {
+                    let key = (
+                        d.primary_span(),
+                        d.code.map(|c| c.as_str()),
+                        d.message.clone(),
+                    );
+                    if !seen_keys.contains(&key) {
+                        self.bag.emit(d);
+                    }
+                }
+
                 if is_while_true && !block_contains_break(body) {
                     // `while true` with no `break` diverges (never falls through)!
                     state.reachable = false;
                 } else {
                     // Loop might execute 0 times, so join pre-loop state with post-body state.
-                    *state = FlowState::join(state, &loop_state);
+                    *state = FlowState::join(&pre_loop, &pass1);
                 }
             }
             HirStmtKind::For {
@@ -337,12 +397,74 @@ impl<'a> InitChecker<'a> {
                 ..
             } => {
                 self.check_expr(iterable, state);
-                let mut loop_state = state.clone();
-                self.mark_pattern_init(pattern, InitState::Init, &mut loop_state);
-                self.check_block(body, &mut loop_state);
-                *state = FlowState::join(state, &loop_state);
+                let pre_loop = state.clone();
+                let mut pass1 = state.clone();
+                let diags_before = self.bag.len();
+                self.continue_states.push(Vec::new());
+                self.mark_pattern_init(pattern, InitState::Init, &mut pass1);
+                self.check_block(body, &mut pass1);
+                let conts = self.continue_states.pop().unwrap_or_default();
+
+                // Second back-edge pass for `for` loops (catches outer `let` / `self.letField`
+                // double-initialization across iterations, including via `continue`, while
+                // keeping loop-local `let` valid).
+                let mut back_exit = pass1.clone();
+                for c in &conts {
+                    back_exit = FlowState::join(&back_exit, c);
+                }
+                let mut back_state = FlowState::join(&pre_loop, &back_exit);
+                let body_declared = collect_block_declared_locals(body);
+                for loc in &body_declared {
+                    back_state.locals.remove(loc);
+                }
+                let seen_keys: HashSet<(Option<Span>, Option<&'static str>, String)> =
+                    self.bag.diagnostics()[diags_before..]
+                        .iter()
+                        .map(|d| {
+                            (
+                                d.primary_span(),
+                                d.code.map(|c| c.as_str()),
+                                d.message.clone(),
+                            )
+                        })
+                        .collect();
+                let mut pass2_bag = DiagnosticBag::new();
+                {
+                    let mut pass2_checker = InitChecker {
+                        ctx: self.ctx,
+                        func: self.func,
+                        local_is_var: self.local_is_var.clone(),
+                        local_is_param: self.local_is_param.clone(),
+                        local_names: self.local_names.clone(),
+                        self_local: self.self_local,
+                        init_fields: self.init_fields.clone(),
+                        is_init: self.is_init,
+                        continue_states: Vec::new(),
+                        bag: &mut pass2_bag,
+                    };
+                    pass2_checker.mark_pattern_init(pattern, InitState::Init, &mut back_state);
+                    pass2_checker.check_block(body, &mut back_state);
+                }
+                for d in pass2_bag.into_vec() {
+                    let key = (
+                        d.primary_span(),
+                        d.code.map(|c| c.as_str()),
+                        d.message.clone(),
+                    );
+                    if !seen_keys.contains(&key) {
+                        self.bag.emit(d);
+                    }
+                }
+
+                *state = FlowState::join(&pre_loop, &pass1);
             }
-            HirStmtKind::Break | HirStmtKind::Continue => {
+            HirStmtKind::Break => {
+                state.reachable = false;
+            }
+            HirStmtKind::Continue => {
+                if let Some(top) = self.continue_states.last_mut() {
+                    top.push(state.clone());
+                }
                 state.reachable = false;
             }
             HirStmtKind::Expr(expr) => {
@@ -831,5 +953,102 @@ fn expr_contains_break(e: &HirExpr) -> bool {
         HirExprKind::Match { arms, .. } => arms.iter().any(|a| expr_contains_break(&a.body)),
         HirExprKind::Block(b) => block_contains_break(b),
         _ => false,
+    }
+}
+
+/// Collects all locals declared by `let`/`var`/`par let`/`for`/`if let`/`guard let`
+/// inside `blk` so loop back-edge re-checking resets loop-body-local bindings.
+fn collect_block_declared_locals(blk: &HirBlock) -> HashSet<LocalId> {
+    let mut out = HashSet::new();
+    collect_block_locals_inner(blk, &mut out);
+    out
+}
+
+fn collect_pat_locals(pat: &HirPattern, out: &mut HashSet<LocalId>) {
+    match &pat.kind {
+        HirPatternKind::Binding(loc) => {
+            out.insert(*loc);
+        }
+        HirPatternKind::Tuple(es)
+        | HirPatternKind::EnumCase { args: es, .. }
+        | HirPatternKind::Or(es) => {
+            for e in es {
+                collect_pat_locals(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_cond_locals(cond: &HirCondition, out: &mut HashSet<LocalId>) {
+    match cond {
+        HirCondition::Let { local, .. } => {
+            out.insert(*local);
+        }
+        HirCondition::Case { pattern, .. } => collect_pat_locals(pattern, out),
+        HirCondition::Expr(_) => {}
+    }
+}
+
+fn collect_block_locals_inner(blk: &HirBlock, out: &mut HashSet<LocalId>) {
+    for s in &blk.stmts {
+        match &s.kind {
+            HirStmtKind::Let { pattern, .. } | HirStmtKind::Var { pattern, .. } => {
+                collect_pat_locals(pattern, out);
+            }
+            HirStmtKind::ParLet { local, .. } => {
+                out.insert(*local);
+            }
+            HirStmtKind::Guard {
+                conditions,
+                else_body,
+            } => {
+                for c in conditions {
+                    collect_cond_locals(c, out);
+                }
+                collect_block_locals_inner(else_body, out);
+            }
+            HirStmtKind::While { conditions, body } => {
+                for c in conditions {
+                    collect_cond_locals(c, out);
+                }
+                collect_block_locals_inner(body, out);
+            }
+            HirStmtKind::For { pattern, body, .. } => {
+                collect_pat_locals(pattern, out);
+                collect_block_locals_inner(body, out);
+            }
+            HirStmtKind::Expr(e) => collect_expr_locals(e, out),
+            _ => {}
+        }
+    }
+    if let Some(tail) = &blk.tail_expr {
+        collect_expr_locals(tail, out);
+    }
+}
+
+fn collect_expr_locals(e: &HirExpr, out: &mut HashSet<LocalId>) {
+    match &e.kind {
+        HirExprKind::If {
+            conditions,
+            then_branch,
+            else_branch,
+        } => {
+            for c in conditions {
+                collect_cond_locals(c, out);
+            }
+            collect_block_locals_inner(then_branch, out);
+            if let Some(eb) = else_branch {
+                collect_expr_locals(eb, out);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_pat_locals(&arm.pattern, out);
+                collect_expr_locals(&arm.body, out);
+            }
+        }
+        HirExprKind::Block(b) => collect_block_locals_inner(b, out),
+        _ => {}
     }
 }

@@ -1020,3 +1020,333 @@ fn external_module_function_with_sending_param_enforces_transfer() {
         out.diagnostics.diagnostics()
     );
 }
+
+#[test]
+fn isolation_if_and_block_tail_roots_propagate_aliases_without_premature_ret_sending() {
+    // `if` tail expression alias must invalidate `a` when `picked` is transferred.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+func consume(_ b: sending Buffer) {}
+func bad(_ flag: Bool) {
+    let a = Buffer(n: 1)
+    let b = Buffer(n: 2)
+    let picked = if flag { a } else { b }
+    consume(picked)
+    print(a.n)
+}
+"#,
+        "cannot use `a` after its region was transferred",
+    );
+
+    // `else` branch alias `b` is also merged into `picked` and invalidated on transfer.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+func consume(_ b: sending Buffer) {}
+func bad(_ flag: Bool) {
+    let a = Buffer(n: 1)
+    let b = Buffer(n: 2)
+    let picked = if flag { a } else { b }
+    consume(picked)
+    print(b.n)
+}
+"#,
+        "cannot use `b` after its region was transferred",
+    );
+
+    // Block expression tail alias (e.g. `match` arm block `{ a }`) must also propagate into the binding.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+func consume(_ b: sending Buffer) {}
+func bad(_ flag: Bool) {
+    let a = Buffer(n: 1)
+    let picked = match flag {
+        case true => { a }
+        case false => { Buffer(n: 2) }
+    }
+    consume(picked)
+    print(a.n)
+}
+"#,
+        "cannot use `a` after its region was transferred",
+    );
+
+    // Inner `if` tail inside a `-> sending Buffer` function must NOT prematurely transfer `a`/`b`!
+    assert_ok(
+        r#"
+class Buffer { var n: Int }
+func pick(_ flag: Bool) -> sending Buffer {
+    let a = Buffer(n: 1)
+    let b = Buffer(n: 2)
+    let picked = if flag { a } else { b }
+    let _ = picked.n
+    return picked
+}
+"#,
+    );
+}
+
+#[test]
+fn isolation_same_call_sending_vs_non_sending_arg_and_receiver_overlap_rejected() {
+    // `sending` first arg aliasing non-`sending` second arg.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+func take(first: sending Buffer, second: Buffer) {}
+func bad() {
+    let a = Buffer(n: 1)
+    let b = a
+    take(first: a, second: b)
+}
+"#,
+        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+    );
+
+    // Non-`sending` first arg aliasing `sending` second arg.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+func takeRev(first: Buffer, second: sending Buffer) {}
+func bad() {
+    let a = Buffer(n: 1)
+    let b = a
+    takeRev(first: a, second: b)
+}
+"#,
+        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+    );
+
+    // Receiver aliasing `sending` argument in a method call.
+    assert_reject(
+        r#"
+class Buffer { var n: Int }
+impl Buffer {
+    func absorb(other: sending Buffer) {}
+}
+func bad() {
+    let a = Buffer(n: 1)
+    let b = a
+    a.absorb(other: b)
+}
+"#,
+        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+    );
+
+    // Disjoint regions remain allowed.
+    assert_ok(
+        r#"
+class Buffer { var n: Int }
+func take(first: sending Buffer, second: Buffer) {}
+func ok() {
+    let a = Buffer(n: 1)
+    let c = Buffer(n: 2)
+    take(first: a, second: c)
+    print(c.n)
+}
+"#,
+    );
+}
+
+#[test]
+fn definite_init_loop_back_edge_rejects_outer_let_and_self_let_field_reassignment() {
+    // Assigning outer `let` inside `for` loop may execute multiple iterations.
+    assert_reject(
+        r#"
+func bad(_ xs: [Int]) {
+    let x: Int
+    for n in xs {
+        x = n
+    }
+}
+"#,
+        "cannot assign to immutable `let` binding `x` more than once",
+    );
+
+    // Assigning outer `let` inside `while` loop may execute multiple iterations.
+    assert_reject(
+        r#"
+func bad(_ cond: Bool) {
+    let x: Int
+    while cond {
+        x = 1
+    }
+}
+"#,
+        "cannot assign to immutable `let` binding `x` more than once",
+    );
+
+    // Assigning outer `let` before `continue` also loops back to a second iteration.
+    assert_reject(
+        r#"
+func bad(_ cond: Bool, _ c: Bool) {
+    let x: Int
+    while cond {
+        if c {
+            x = 1
+            continue
+        }
+        break
+    }
+}
+"#,
+        "cannot assign to immutable `let` binding `x` more than once",
+    );
+
+    // Assigning `self.letField` inside a loop in `init` may initialize it more than once.
+    assert_reject(
+        r#"
+struct Item {
+    let id: Int
+}
+impl Item {
+    init(_ xs: [Int]) {
+        for n in xs {
+            self.id = n
+        }
+    }
+}
+"#,
+        "cannot assign to immutable `let` field `self.id` more than once",
+    );
+
+    // Positive control: loop-body-local `let` initialized once per iteration is valid!
+    assert_ok(
+        r#"
+func ok(_ xs: [Int], _ cond: Bool) {
+    for n in xs {
+        let y: Int
+        y = n
+        print(y)
+    }
+    while cond {
+        let z: Int
+        z = 1
+        print(z)
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn synthesized_conformance_on_bounded_generic_struct_and_enum_accepted() {
+    assert_ok(
+        r#"
+struct Pair<T: Equatable>: Equatable {
+    let first: T
+    let second: T
+}
+
+enum Either<L: Debug, R: Debug>: Debug {
+    case left(L)
+    case right(R)
+}
+
+func check(_ a: Pair<Int>, _ b: Pair<Int>, _ e: Either<Int, String>) -> Bool {
+    let _ = e.debugDescription()
+    return a == b
+}
+"#,
+    );
+
+    // Unbounded generic parameter must still be rejected for synthesis.
+    assert_reject(
+        r#"
+struct Unbounded<T>: Equatable {
+    let value: T
+}
+"#,
+        "does not conform to `Equatable`",
+    );
+}
+
+#[test]
+fn cross_module_private_class_writes_computed_props_bound_methods_and_opt_chain_rejected() {
+    let lib_src = r#"
+pub class Vault {
+    var hidden: Int
+    pub var open: Int
+    var secretProp: Int { self.hidden }
+}
+impl Vault {
+    pub func make() -> Vault { Vault(hidden: 1, open: 2) }
+    func onlySecret() -> Int { self.hidden }
+    func secret(x: Int) -> Int { self.hidden + x }
+    pub func publicOp() -> Int { self.hidden }
+}
+pub struct Token {
+    let raw: Int = 0
+}
+impl Token {
+    func secret(x: Int) -> Int { self.raw + x }
+}
+"#;
+
+    let check_client = |client_src: &str, expected_msg: &str| {
+        let out = check_package(
+            &PackageInput {
+                package_name: "app".to_string(),
+                root_module_name: "main".to_string(),
+                modules: vec![
+                    ModuleInput {
+                        name: "lib".to_string(),
+                        package_name: None,
+                        files: vec![("lib.finch".to_string(), lib_src.to_string())],
+                    },
+                    ModuleInput {
+                        name: "main".to_string(),
+                        package_name: None,
+                        files: vec![("main.finch".to_string(), client_src.to_string())],
+                    },
+                ],
+                external_modules: vec![],
+            },
+            SemaConfig::default(),
+        );
+        assert!(
+            !out.is_ok(),
+            "expected failure with `{expected_msg}`, but succeeded for:\n{client_src}"
+        );
+        assert!(
+            out.diagnostics
+                .diagnostics()
+                .iter()
+                .any(|d| d.code.map(|c| c.as_str()) == Some("E0339")
+                    && d.message.contains(expected_msg)),
+            "expected E0339 containing `{expected_msg}`, got: {:#?}",
+            out.diagnostics.diagnostics()
+        );
+    };
+
+    // 1. Writing private `var` field on imported `pub class`.
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault) { v.hidden = 9 }\n",
+        "field `hidden` of class `Vault` is private",
+    );
+
+    // 2. Reading private computed property on imported `pub class`.
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault) -> Int { v.secretProp }\n",
+        "property `secretProp` of class `Vault` is private",
+    );
+
+    // 3. Taking bound private inherent method `v.onlySecret` on imported `pub class`.
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault) { let f = v.onlySecret; let _ = f() }\n",
+        "method `onlySecret()` on `Vault` is private",
+    );
+
+    // 4. Taking bound private method selector `t.secret(x:)` on imported `pub struct`.
+    check_client(
+        "import lib\nfunc bad(_ t: lib.Token) { let f = t.secret(x:); let _ = f(1) }\n",
+        "method `secret(x:)` on `Token` is private",
+    );
+
+    // 5. Optional-chaining private field `v?.hidden` on imported `pub class`.
+    check_client(
+        "import lib\nfunc bad(_ v: lib.Vault?) -> Int? { v?.hidden }\n",
+        "field `hidden` of class `Vault` is private",
+    );
+}

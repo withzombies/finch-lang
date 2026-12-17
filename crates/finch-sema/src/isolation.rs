@@ -824,7 +824,18 @@ fn check_fn_isolation(ctx: &SemaContext, func: &HirFunction, bag: &mut Diagnosti
         where_env,
         bag,
     };
-    checker.check_block(body, &mut state);
+    let tail_roots = checker.check_block(body, &mut state);
+    if func.ret_sending
+        && let Some(tail) = &body.tail_expr
+        && checker.is_non_send(&tail.ty)
+    {
+        checker.transfer_roots(
+            &tail_roots,
+            tail.span,
+            "returning `sending` value",
+            &mut state,
+        );
+    }
 }
 
 struct RegionChecker<'a> {
@@ -847,15 +858,14 @@ impl<'a> RegionChecker<'a> {
             .unwrap_or_else(|| format!("{loc}"))
     }
 
-    fn check_block(&mut self, blk: &HirBlock, state: &mut RegionState) {
+    fn check_block(&mut self, blk: &HirBlock, state: &mut RegionState) -> Vec<LocalId> {
         for stmt in &blk.stmts {
             self.check_stmt(stmt, state);
         }
         if let Some(tail) = &blk.tail_expr {
-            let roots = self.check_expr(tail, state);
-            if self.func.ret_sending && self.is_non_send(&tail.ty) {
-                self.transfer_roots(&roots, tail.span, "returning `sending` value", state);
-            }
+            self.check_expr(tail, state)
+        } else {
+            vec![]
         }
     }
 
@@ -1185,11 +1195,20 @@ impl<'a> RegionChecker<'a> {
                 }
 
                 let mut all_arg_roots = Vec::new();
+                let mut non_sending_with_spans: Vec<(LocalId, Span)> = Vec::new();
                 if let Some(c) = callee {
-                    let _ = self.check_expr(c, state);
+                    let c_roots = self.check_expr(c, state);
+                    for &root in &c_roots {
+                        non_sending_with_spans.push((root, c.span));
+                    }
+                    all_arg_roots.extend(c_roots);
                 }
                 if let Some(r) = receiver {
-                    all_arg_roots.extend(self.check_expr(r, state));
+                    let r_roots = self.check_expr(r, state);
+                    for &root in &r_roots {
+                        non_sending_with_spans.push((root, r.span));
+                    }
+                    all_arg_roots.extend(r_roots);
                 }
 
                 // Determine which parameter indices are `sending`!
@@ -1248,7 +1267,31 @@ impl<'a> RegionChecker<'a> {
                             state,
                         );
                     } else {
+                        for &r in roots {
+                            non_sending_with_spans.push((r, args[i].span));
+                        }
                         all_arg_roots.extend(roots.iter().copied());
+                    }
+                }
+
+                // Also reject overlap between any `sending` argument and any non-`sending` argument
+                // or receiver in the same call (`book/isolation.md#a-conservative-checker`)!
+                if !sent_regions.is_empty() {
+                    let mut reported_overlap = HashSet::new();
+                    for (r, arg_span) in non_sending_with_spans {
+                        let rep = state.find(r);
+                        if sent_regions.contains(&rep) && reported_overlap.insert((rep, arg_span)) {
+                            self.bag.emit(
+                                Diagnostic::error(
+                                    "overlapping arguments cannot access an alias of a region being transferred via `sending` in the same call",
+                                )
+                                .with_code("E0411")
+                                .with_primary_label(
+                                    arg_span,
+                                    "aliases a `sending` argument in this call",
+                                ),
+                            );
+                        }
                     }
                 }
 
@@ -1306,8 +1349,12 @@ impl<'a> RegionChecker<'a> {
                 cap_roots
             }
             HirExprKind::Block(b) => {
-                self.check_block(b, state);
-                vec![]
+                let roots = self.check_block(b, state);
+                if self.is_non_send(&expr.ty) {
+                    roots
+                } else {
+                    vec![]
+                }
             }
             HirExprKind::If {
                 conditions,
@@ -1322,8 +1369,7 @@ impl<'a> RegionChecker<'a> {
                         let _ = self.check_expr(e, &mut else_state);
                     }
                 }
-                self.check_block(then_branch, &mut then_state);
-                let mut roots = Vec::new();
+                let mut roots = self.check_block(then_branch, &mut then_state);
                 if let Some(eb) = else_branch {
                     roots.extend(self.check_expr(eb, &mut else_state));
                 }

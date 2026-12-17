@@ -1807,6 +1807,16 @@ impl<'a> FnChecker<'a> {
                                 return (HirAssignTarget::Wildcard, Ty::Error);
                             }
                             if let Some(finfo) = c.fields.iter().find(|f| f.name == field.name) {
+                                if c.module_id != self.module_id && !finfo.vis.is_pub() {
+                                    self.bag.emit(
+                                        Diagnostic::error(format!(
+                                            "field `{}` of class `{}` is private",
+                                            finfo.name, c.name
+                                        ))
+                                        .with_code("E0339")
+                                        .with_primary_label(field.span, "private field"),
+                                    );
+                                }
                                 let is_init_self = self.func_kind == FuncKind::Init
                                     && matches!(receiver.kind, ExprKind::SelfVal);
                                 // Class `var` fields CAN be mutated through a `let` binding!
@@ -3236,6 +3246,16 @@ impl<'a> FnChecker<'a> {
                     };
                 }
                 if let Some(cp) = c.computed_props.iter().find(|cp| cp.name == field.name) {
+                    if c.module_id != self.module_id && !cp.vis.is_pub() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "property `{}` of class `{}` is private",
+                                cp.name, c.name
+                            ))
+                            .with_code("E0339")
+                            .with_primary_label(field.span, "private property"),
+                        );
+                    }
                     return HirExpr {
                         kind: HirExprKind::ComputedPropAccess {
                             receiver: Box::new(rec),
@@ -3259,6 +3279,17 @@ impl<'a> FnChecker<'a> {
                 if cands.len() == 1 {
                     let mdef = cands[0];
                     let sig = &self.ctx.funcs[&mdef];
+                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "method `{}` on `{}` is private",
+                                sig.callable_key,
+                                self.ctx.def_name(nom)
+                            ))
+                            .with_code("E0339")
+                            .with_primary_label(field.span, "private method"),
+                        );
+                    }
                     let fn_ty = Ty::Fn {
                         params: sig.params.iter().map(|p| p.ty.clone()).collect(),
                         ret: Box::new(sig.ret_ty.clone()),
@@ -3391,6 +3422,16 @@ impl<'a> FnChecker<'a> {
                         if let Some(s) = self.ctx.structs.get(def)
                             && let Some(f) = s.fields.iter().find(|f| f.name == field.name)
                         {
+                            if s.module_id != self.module_id && !f.vis.is_pub() {
+                                self.bag.emit(
+                                    Diagnostic::error(format!(
+                                        "field `{}` of struct `{}` is private",
+                                        f.name, s.name
+                                    ))
+                                    .with_code("E0339")
+                                    .with_primary_label(field.span, "private field"),
+                                );
+                            }
                             let mut subst = HashMap::new();
                             for (gp, a) in s.generics.iter().zip(args.iter()) {
                                 subst.insert(gp.id, a.clone());
@@ -3417,6 +3458,16 @@ impl<'a> FnChecker<'a> {
                         if let Some(c) = self.ctx.classes.get(def)
                             && let Some(f) = c.fields.iter().find(|f| f.name == field.name)
                         {
+                            if c.module_id != self.module_id && !f.vis.is_pub() {
+                                self.bag.emit(
+                                    Diagnostic::error(format!(
+                                        "field `{}` of class `{}` is private",
+                                        f.name, c.name
+                                    ))
+                                    .with_code("E0339")
+                                    .with_primary_label(field.span, "private field"),
+                                );
+                            }
                             let mut subst = HashMap::new();
                             for (gp, a) in c.generics.iter().zip(args.iter()) {
                                 subst.insert(gp.id, a.clone());
@@ -3791,6 +3842,17 @@ impl<'a> FnChecker<'a> {
                 if let Some(mdef) = resolve_selector_in_list(self.ctx, &matching_base, &label_opts)
                 {
                     let sig = &self.ctx.funcs[&mdef];
+                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "method `{}` on `{}` is private",
+                                sig.callable_key,
+                                self.ctx.def_name(nom)
+                            ))
+                            .with_code("E0339")
+                            .with_primary_label(span, "private method"),
+                        );
+                    }
                     let fn_ty = Ty::func(
                         sig.params.iter().map(|p| p.ty.clone()).collect(),
                         sig.ret_ty.clone(),
