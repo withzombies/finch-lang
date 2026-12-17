@@ -1,0 +1,344 @@
+//! Bounded Kani model-checking proofs covering every `unsafe` kernel, wire
+//! layout, buffer provenance invariant, and parameter bounds guard in
+//! `crates/finch-rt/src/batteries/**`:
+//! - `wire.rs`: `read_bytes_obj`, `read_str_obj`, `fill_u8_array_from_parts`,
+//!   `alloc_u8_array_raw_from_parts`, `alloc_u8_array_from_parts`, `wire_ok_raw`,
+//!   `wire_err_raw`, `validate_random_bytes_count`, `validate_hkdf_out_len`,
+//!   `validate_aead_inputs`, `validate_argon2_params`, `is_all_zero_32`,
+//!   `validate_compress_alg`, `validate_compress_level`, `validate_decompress_max_out`,
+//!   `exceeds_max_out`, `parse_regex_flags`, `validate_non_negative_limit`,
+//!   and big-endian regex wire payload encoders.
+
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+
+use crate::batteries::wire::{
+    MAX_DECOMPRESS_LIMIT, MAX_HKDF_SHA256_LEN, MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN,
+    alloc_u8_array_raw_from_parts, encode_regex_captures_matched_payload,
+    encode_regex_find_all_payload, encode_regex_split_payload, encode_regex_validate_payload,
+    exceeds_max_out, is_all_zero_32, parse_regex_flags, read_bytes_obj, read_str_obj,
+    validate_aead_inputs, validate_argon2_params, validate_compress_alg, validate_compress_level,
+    validate_decompress_max_out, validate_hkdf_out_len, validate_non_negative_limit,
+    validate_random_bytes_count, wire_err_raw, wire_ok_raw,
+};
+use crate::collections::array::{
+    ARRAY_ACYCLIC_DESC, alloc_array_buffer_raw, array_elem_ops_copy, array_free_storage_only,
+    rt_array_len,
+};
+use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+/// Proves `read_bytes_obj`, `read_str_obj`, `fill_u8_array_from_parts`, and
+/// `alloc_u8_array_raw_from_parts` handle null handles, live `Array<UInt8>` buffers,
+/// live `String` buffers, and non-`u8` `Array<i64>` buffers with strict provenance
+/// and exact byte preservation.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
+    let b0: u8 = kani::any();
+    let b1: u8 = kani::any();
+    let p0: u8 = kani::any();
+    let prefix = [p0];
+    let payload = [b0, b1];
+
+    // SAFETY: All handles are either null or live freshly allocated buffers freed once below.
+    unsafe {
+        // 1. Null handle safely yields empty slice / empty string.
+        let empty = EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
+        assert!(read_bytes_obj(empty).is_empty());
+        assert_eq!(read_str_obj(empty), Ok(""));
+
+        // 2. Empty prefix + empty payload allocates null empty array handle.
+        assert!(alloc_u8_array_raw_from_parts(&[], &[]).is_null());
+
+        // 3. Allocate RC=1 `[UInt8]` with prefix || payload and verify exact contents.
+        let arr_obj = alloc_u8_array_raw_from_parts(&prefix, &payload);
+        assert!(!arr_obj.is_null());
+        let bh = arr_obj.cast::<BufferHeader>();
+        assert_eq!(rt_array_len(bh), 3);
+        assert!((*bh).is_uniquely_owned());
+        let got = read_bytes_obj(arr_obj);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], p0);
+        assert_eq!(got[1], b0);
+        assert_eq!(got[2], b1);
+        array_free_storage_only(arr_obj);
+
+        // 4. Non-u8 array (`elem_size == 8`) must safely return empty slice, never OOB.
+        let i64_ops = array_elem_ops_copy::<i64>();
+        let i64_arr = alloc_array_buffer_raw(2, i64_ops, &ARRAY_ACYCLIC_DESC);
+        assert!(!i64_arr.is_null());
+        (*i64_arr).len = 1;
+        assert!(read_bytes_obj(i64_arr.cast::<ObjHeader>()).is_empty());
+        array_free_storage_only(i64_arr.cast::<ObjHeader>());
+
+        // 5. Finch `String` handle is read accurately by both `read_bytes_obj` and `read_str_obj`.
+        let s_hdr = alloc_string_buffer_raw("hi");
+        assert!(!s_hdr.is_null());
+        let s_obj = s_hdr.cast::<ObjHeader>();
+        assert_eq!(read_bytes_obj(s_obj), b"hi");
+        assert_eq!(read_str_obj(s_obj), Ok("hi"));
+        string_free_storage_only(s_obj);
+    }
+}
+
+/// Proves wire success (`[1u8, ..payload]`) and wire error (`[0u8, code, ..utf8_msg]`)
+/// response layout invariants across symbolic payloads and error codes.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_batteries_wire_ok_and_err_encoding() {
+    let x: u8 = kani::any();
+    let y: u8 = kani::any();
+    let err_code: u8 = kani::any();
+
+    // SAFETY: Buffers allocated via `wire_ok_raw` / `wire_err_raw` are freed once below.
+    unsafe {
+        // Empty ok response -> `[1u8]`.
+        let ok_empty = wire_ok_raw(&[]);
+        assert!(!ok_empty.is_null());
+        assert_eq!(read_bytes_obj(ok_empty), &[1u8]);
+        array_free_storage_only(ok_empty);
+
+        // Non-empty ok response -> `[1u8, x, y]`.
+        let ok_obj = wire_ok_raw(&[x, y]);
+        assert!(!ok_obj.is_null());
+        let ok_bytes = read_bytes_obj(ok_obj);
+        assert_eq!(ok_bytes.len(), 3);
+        assert_eq!(ok_bytes[0], 1u8);
+        assert_eq!(ok_bytes[1], x);
+        assert_eq!(ok_bytes[2], y);
+        array_free_storage_only(ok_obj);
+
+        // Error response -> `[0u8, err_code, .."err"]`.
+        let err_obj = wire_err_raw(err_code, "err");
+        assert!(!err_obj.is_null());
+        let err_bytes = read_bytes_obj(err_obj);
+        assert_eq!(err_bytes.len(), 5);
+        assert_eq!(err_bytes[0], 0u8);
+        assert_eq!(err_bytes[1], err_code);
+        assert_eq!(&err_bytes[2..], b"err");
+        array_free_storage_only(err_obj);
+    }
+}
+
+/// Proves all crypto/hash/HKDF/AEAD/X25519/Argon2 parameter validation kernels
+/// are total, overflow-free, and enforce exact security bounds across all `i64` inputs.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(36))]
+pub(super) fn proof_batteries_crypto_param_and_bounds_guards() {
+    let count: i64 = kani::any();
+    match validate_random_bytes_count(count) {
+        Ok(n) => {
+            assert!((0..=MAX_RANDOM_BYTES).contains(&count));
+            assert_eq!(n as i64, count);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=MAX_RANDOM_BYTES).contains(&count));
+        }
+    }
+
+    let hkdf_len: i64 = kani::any();
+    match validate_hkdf_out_len(hkdf_len) {
+        Ok(n) => {
+            assert!((1..=MAX_HKDF_SHA256_LEN).contains(&hkdf_len));
+            assert_eq!(n as i64, hkdf_len);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(1..=MAX_HKDF_SHA256_LEN).contains(&hkdf_len));
+        }
+    }
+
+    let alg: i64 = kani::any();
+    let key_len: usize = kani::any();
+    let nonce_len: usize = kani::any();
+    match validate_aead_inputs(alg, key_len, nonce_len) {
+        Ok(id) => {
+            assert!(id == 0 || id == 1);
+            assert_eq!(id as i64, alg);
+            assert_eq!(key_len, 32);
+            assert_eq!(nonce_len, 12);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!((alg != 0 && alg != 1) || key_len != 32 || nonce_len != 12);
+        }
+    }
+
+    let salt_len: usize = kani::any();
+    let m: i64 = kani::any();
+    let t: i64 = kani::any();
+    let p: i64 = kani::any();
+    match validate_argon2_params(salt_len, m, t, p) {
+        Ok((mu, tu, pu)) => {
+            assert!(salt_len >= MIN_ARGON2_SALT_LEN);
+            assert!(mu > 0 && tu > 0 && pu > 0);
+            assert_eq!(i64::from(mu), m);
+            assert_eq!(i64::from(tu), t);
+            assert_eq!(i64::from(pu), p);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(
+                salt_len < MIN_ARGON2_SALT_LEN
+                    || m <= 0
+                    || m > i64::from(u32::MAX)
+                    || t <= 0
+                    || t > i64::from(u32::MAX)
+                    || p <= 0
+                    || p > i64::from(u32::MAX)
+            );
+        }
+    }
+
+    // X25519 low-order all-zero detector.
+    let zeros = [0u8; 32];
+    assert!(is_all_zero_32(&zeros));
+    let mut non_zero = [0u8; 32];
+    let idx: usize = kani::any();
+    let val: u8 = kani::any();
+    let valid_idx = idx < 32;
+    kani::assume(valid_idx);
+    if valid_idx {
+        non_zero[idx] = val;
+        assert_eq!(is_all_zero_32(&non_zero), val == 0);
+    }
+}
+
+/// Proves compression algorithm, level (`0..=9`), and decompression `max_out`
+/// zip-bomb guard arithmetic (`take_limit == max_out + 1`, no overflow).
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_batteries_compress_param_and_limit_guards() {
+    let alg: i64 = kani::any();
+    match validate_compress_alg(alg) {
+        Ok(id) => {
+            assert!(id <= 2);
+            assert_eq!(i64::from(id), alg);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=2).contains(&alg));
+        }
+    }
+
+    let level: i64 = kani::any();
+    match validate_compress_level(level) {
+        Ok(l) => {
+            assert!(l <= 9);
+            assert_eq!(i64::from(l), level);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=9).contains(&level));
+        }
+    }
+
+    let max_out: i64 = kani::any();
+    match validate_decompress_max_out(max_out) {
+        Ok((limit, take_limit)) => {
+            assert!((0..=MAX_DECOMPRESS_LIMIT).contains(&max_out));
+            assert_eq!(limit, max_out as u64);
+            assert_eq!(take_limit, limit + 1);
+            assert!(take_limit > limit);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=MAX_DECOMPRESS_LIMIT).contains(&max_out));
+        }
+    }
+
+    let out_len: usize = kani::any();
+    let cap: u64 = kani::any();
+    assert_eq!(exceeds_max_out(out_len, cap), (out_len as u64) > cap);
+}
+
+/// Proves regex flag decoding, non-negative limit validation, and exact big-endian
+/// wire payload encoding for `validate`, `find_all`, `captures`, and `split`.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(20))]
+pub(super) fn proof_batteries_regex_flags_and_wire_payloads() {
+    let flags: i64 = kani::any();
+    match parse_regex_flags(flags) {
+        Ok(f) => {
+            assert!((0..=7).contains(&flags));
+            assert_eq!(i64::from(f.bits()), flags);
+            assert_eq!(f.case_insensitive, (flags & 1) != 0);
+            assert_eq!(f.multi_line, (flags & 2) != 0);
+            assert_eq!(f.dot_matches_newline, (flags & 4) != 0);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=7).contains(&flags));
+        }
+    }
+
+    let limit: i64 = kani::any();
+    match validate_non_negative_limit(limit) {
+        Ok(l) => {
+            assert!(limit >= 0);
+            assert_eq!(l as i64, limit);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(limit < 0);
+        }
+    }
+
+    // Validate wire encoding for `rt_batt_regex_validate`:
+    // `[group_count_u32_be, (0, 0u16_be), (1, 1u16_be, 'a')]`.
+    let val_payload = encode_regex_validate_payload([None, Some("a")]);
+    assert!(val_payload.is_ok());
+    if let Ok(buf) = val_payload {
+        assert_eq!(buf, &[0, 0, 0, 2, 0, 0, 0, 1, 0, 1, b'a']);
+    }
+
+    // Validate wire encoding for `rt_batt_regex_find_all`:
+    let s: usize = kani::any();
+    let e: usize = kani::any();
+    let find_payload = encode_regex_find_all_payload([(s, e)]);
+    assert!(find_payload.is_ok());
+    if let Ok(buf) = find_payload {
+        assert_eq!(buf.len(), 4 + 16);
+        assert_eq!(&buf[0..4], &1u32.to_be_bytes());
+        assert_eq!(&buf[4..12], &(s as u64).to_be_bytes());
+        assert_eq!(&buf[12..20], &(e as u64).to_be_bytes());
+    }
+
+    // Validate wire encoding for `rt_batt_regex_captures` (matched):
+    let cap_payload =
+        encode_regex_captures_matched_payload([(Some((1, 3)), None), (None, Some("k"))]);
+    assert!(cap_payload.is_ok());
+    if let Ok(buf) = cap_payload {
+        // 1 (matched) + 4 (count=2) + (1+8+8+2) + (1+8+8+2+1) = 44 bytes
+        assert_eq!(buf.len(), 1 + 4 + 19 + 20);
+        assert_eq!(buf[0], 1);
+        assert_eq!(&buf[1..5], &2u32.to_be_bytes());
+        assert_eq!(buf[5], 1); // group 0 present
+        assert_eq!(&buf[6..14], &1u64.to_be_bytes());
+        assert_eq!(&buf[14..22], &3u64.to_be_bytes());
+        assert_eq!(&buf[22..24], &0u16.to_be_bytes());
+        assert_eq!(buf[24], 0); // group 1 absent
+        assert_eq!(&buf[41..43], &1u16.to_be_bytes());
+        assert_eq!(buf[43], b'k');
+    }
+
+    // Validate wire encoding for `rt_batt_regex_split`:
+    let split_payload = encode_regex_split_payload(["ab", ""]);
+    assert!(split_payload.is_ok());
+    if let Ok(buf) = split_payload {
+        assert_eq!(buf, &[0, 0, 0, 2, 0, 0, 0, 2, b'a', b'b', 0, 0, 0, 0]);
+    }
+}
+
+/// Runs all battery Kani harnesses with default inputs for `--features kani-check`
+/// Clippy/Miri smoke coverage.
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn run_smoke_proofs() {
+    proof_batteries_wire_read_and_alloc_u8_array();
+    proof_batteries_wire_ok_and_err_encoding();
+    proof_batteries_crypto_param_and_bounds_guards();
+    proof_batteries_compress_param_and_limit_guards();
+    proof_batteries_regex_flags_and_wire_payloads();
+}

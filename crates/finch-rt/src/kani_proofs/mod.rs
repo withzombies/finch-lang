@@ -17,6 +17,7 @@ pub(crate) mod kani {
 }
 
 pub mod arc;
+pub mod batteries_crypto_regex;
 pub mod codec_and_core_io;
 pub mod collections;
 pub mod ffi_and_io;
@@ -33,6 +34,7 @@ pub mod scope_and_sync;
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_all_kani_smoke_proofs() {
     arc::run_smoke_proofs();
+    batteries_crypto_regex::run_smoke_proofs();
     collections::run_smoke_proofs();
     codec_and_core_io::run_smoke_proofs();
     ffi_and_io::run_smoke_proofs();
