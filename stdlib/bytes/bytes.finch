@@ -1,4 +1,1952 @@
-/// Standard library `bytes` module placeholder.
-pub func _placeholder() -> Bool {
+/// Pure-Finch binary data manipulation, big/little-endian `ByteWriter` and
+/// `ByteReader`, bit-exact IEEE-754 binary64 encoding/decoding, ULEB128 and
+/// ZigZag varints, Python `struct`-style `pack`/`unpack`/`calcSize`, composable
+/// `BinaryPackable` trait, and canonical `hexdump`.
+
+/// Errors returned by binary readers, writers, and `struct`-style pack/unpack operations.
+pub enum PackError: Equatable, Debug {
+    /// Attempted to read `needed` bytes when only `available` remained.
+    case unexpectedEof(Int, Int)
+    /// Format string contained an invalid or misplaced specifier at byte offset `pos`.
+    case invalidFormat(String, Int)
+    /// Provided value count did not match the format string (`expected`, `actual`).
+    case valueCountMismatch(Int, Int)
+    /// Value at `index` did not match the expected format specifier `spec`.
+    case typeMismatch(String, Int)
+    /// ULEB128 / ZigZag varint exceeded 64 bits or was malformed.
+    case invalidVarint
+    /// Attempted to seek or skip outside `0...data.count`.
+    case invalidSeek(Int)
+    /// Expected delimiter byte was not found before end of input.
+    case delimiterNotFound(UInt8)
+    /// C-string input contained an interior NUL (`0x00`) byte.
+    case interiorNull
+    /// Byte sequence could not be decoded as ASCII/UTF-8 text.
+    case invalidUtf8
+    /// Unpack input length did not match required format size (`expected`, `actual`).
+    case bufferSizeMismatch(Int, Int)
+}
+
+impl Display for PackError {
+    func description() -> String {
+        match self {
+            case let .unexpectedEof(needed, available) => "unexpected EOF: needed \(needed) bytes, only \(available) remaining"
+            case let .invalidFormat(msg, pos) => "invalid format at index \(pos): \(msg)"
+            case let .valueCountMismatch(expected, actual) => "expected \(expected) values, got \(actual)"
+            case let .typeMismatch(spec, idx) => "value at index \(idx) does not match specifier '\(spec)'"
+            case .invalidVarint => "varint overflow or malformed encoding"
+            case let .invalidSeek(pos) => "invalid seek position \(pos)"
+            case let .delimiterNotFound(b) => "delimiter byte \(Int(b)) not found"
+            case .interiorNull => "C-string contains interior NUL byte"
+            case .invalidUtf8 => "invalid UTF-8 bytes"
+            case let .bufferSizeMismatch(expected, actual) => "expected buffer of \(expected) bytes, got \(actual)"
+        }
+    }
+}
+
+/// Byte order used for multi-byte numeric serialization.
+pub enum Endian: Equatable, Debug {
+    /// Most-significant byte first (network byte order).
+    case big
+    /// Least-significant byte first.
+    case little
+}
+
+/// Composable binary serialization contract for structured types.
+pub trait BinaryPackable {
+    /// Appends the binary representation of `self` into `writer` using `endian` byte order.
+    func packInto(_ writer: ByteWriter, endian: Endian)
+    /// Decodes a value of `Self` from `reader` using `endian` byte order.
+    static func unpackFrom(_ reader: ByteReader, endian: Endian) -> Result<Self, PackError>
+}
+
+/// Serializes any `BinaryPackable` value into a fresh byte array.
+pub func packBinary<T: BinaryPackable>(_ value: T, endian: Endian) -> [UInt8] {
+    let writer = ByteWriter.empty()
+    value.packInto(writer, endian: endian)
+    return writer.toBytes()
+}
+
+/// Deserializes a value from raw bytes using a `ByteReader`-based decoder closure
+/// (for example `unpackBinaryWith(raw, endian: .big, using: { r, e in MyType.unpackFrom(r, endian: e) })`).
+pub func unpackBinaryWith<T>(
+    _ data: [UInt8],
+    endian: Endian,
+    using decoder: (ByteReader, Endian) -> Result<T, PackError>
+) -> Result<T, PackError> {
+    let reader = ByteReader.fromBytes(data)
+    return decoder(reader, endian)
+}
+
+// ---- Exact IEEE-754 binary64 bit conversion (pure Finch) ----
+
+func scalePow2(_ value: Float64, by exp: Int) -> Float64 {
+    var v = value
+    var e = exp
+    while e >= 512 {
+        v = v * 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096.0
+        e -= 512
+    }
+    while e <= -512 {
+        v = v / 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096.0
+        e += 512
+    }
+    if e >= 256 {
+        v = v * 115792089237316195423570985008687907853269984665640564039457584007913129639936.0
+        e -= 256
+    } else if e <= -256 {
+        v = v / 115792089237316195423570985008687907853269984665640564039457584007913129639936.0
+        e += 256
+    }
+    if e >= 128 {
+        v = v * 340282366920938463463374607431768211456.0
+        e -= 128
+    } else if e <= -128 {
+        v = v / 340282366920938463463374607431768211456.0
+        e += 128
+    }
+    if e >= 64 {
+        v = v * 18446744073709551616.0
+        e -= 64
+    } else if e <= -64 {
+        v = v / 18446744073709551616.0
+        e += 64
+    }
+    if e >= 32 {
+        v = v * 4294967296.0
+        e -= 32
+    } else if e <= -32 {
+        v = v / 4294967296.0
+        e += 32
+    }
+    if e >= 16 {
+        v = v * 65536.0
+        e -= 16
+    } else if e <= -16 {
+        v = v / 65536.0
+        e += 16
+    }
+    if e >= 8 {
+        v = v * 256.0
+        e -= 8
+    } else if e <= -8 {
+        v = v / 256.0
+        e += 8
+    }
+    if e >= 4 {
+        v = v * 16.0
+        e -= 4
+    } else if e <= -4 {
+        v = v / 16.0
+        e += 4
+    }
+    if e >= 2 {
+        v = v * 4.0
+        e -= 2
+    } else if e <= -2 {
+        v = v / 4.0
+        e += 2
+    }
+    if e == 1 {
+        v = v * 2.0
+    } else if e == -1 {
+        v = v * 0.5
+    }
+    return v
+}
+
+/// Converts an IEEE-754 `Float64` into its exact 64-bit binary64 representation.
+///
+/// Preserves sign bit (including `-0.0`), normal and subnormal significands,
+/// positive/negative infinity, and canonical quiet NaN (`0x7FF8_0000_0000_0000`).
+pub func float64ToBits(_ value: Float64) -> UInt64 {
+    // NaN check: NaN != NaN
+    if value != value {
+        return UInt64(0x7FF8000000000000)
+    }
+    // Zero check (+0.0 vs -0.0 distinguished via reciprocal sign)
+    if value == 0.0 {
+        if (1.0 / value) < 0.0 {
+            return UInt64(1) << UInt64(63)
+        }
+        return UInt64(0)
+    }
+    let isNeg = value < 0.0
+    let signBits: UInt64 = if isNeg { UInt64(1) << UInt64(63) } else { UInt64(0) }
+    var m = if isNeg { -value } else { value }
+
+    // Infinity check: only inf (among non-zero finite/inf values) satisfies m == m * 2.0
+    if m == (m * 2.0) {
+        return signBits | UInt64(0x7FF0000000000000)
+    }
+
+    // Normalize m into [1.0, 2.0) using exact power-of-2 binary scaling
+    var exp = 0
+    if m >= 2.0 {
+        let p512 = 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096.0
+        if m >= p512 {
+            m = m / p512
+            exp += 512
+        }
+        let p256 = 115792089237316195423570985008687907853269984665640564039457584007913129639936.0
+        if m >= p256 {
+            m = m / p256
+            exp += 256
+        }
+        let p128 = 340282366920938463463374607431768211456.0
+        if m >= p128 {
+            m = m / p128
+            exp += 128
+        }
+        let p64 = 18446744073709551616.0
+        if m >= p64 {
+            m = m / p64
+            exp += 64
+        }
+        let p32 = 4294967296.0
+        if m >= p32 {
+            m = m / p32
+            exp += 32
+        }
+        if m >= 65536.0 {
+            m = m / 65536.0
+            exp += 16
+        }
+        if m >= 256.0 {
+            m = m / 256.0
+            exp += 8
+        }
+        if m >= 16.0 {
+            m = m / 16.0
+            exp += 4
+        }
+        if m >= 4.0 {
+            m = m / 4.0
+            exp += 2
+        }
+        if m >= 2.0 {
+            m = m * 0.5
+            exp += 1
+        }
+    } else if m < 1.0 {
+        let p512 = 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096.0
+        while m < (1.0 / p512) {
+            m = m * p512
+            exp -= 512
+        }
+        let p256 = 115792089237316195423570985008687907853269984665640564039457584007913129639936.0
+        if m < (1.0 / p256) {
+            m = m * p256
+            exp -= 256
+        }
+        let p128 = 340282366920938463463374607431768211456.0
+        if m < (1.0 / p128) {
+            m = m * p128
+            exp -= 128
+        }
+        let p64 = 18446744073709551616.0
+        if m < (1.0 / p64) {
+            m = m * p64
+            exp -= 64
+        }
+        let p32 = 4294967296.0
+        if m < (1.0 / p32) {
+            m = m * p32
+            exp -= 32
+        }
+        if m < (1.0 / 65536.0) {
+            m = m * 65536.0
+            exp -= 16
+        }
+        if m < (1.0 / 256.0) {
+            m = m * 256.0
+            exp -= 8
+        }
+        if m < (1.0 / 16.0) {
+            m = m * 16.0
+            exp -= 4
+        }
+        if m < 0.25 {
+            m = m * 4.0
+            exp -= 2
+        }
+        if m < 1.0 {
+            m = m * 2.0
+            exp -= 1
+        }
+    }
+
+    // Subnormal numbers have unbiased exponent < -1022
+    if exp < -1022 {
+        let absVal = if isNeg { -value } else { value }
+        let scaled = scalePow2(absVal, by: 1074)
+        let mant = UInt64(Int(scaled)) & UInt64(0x000FFFFFFFFFFFFF)
+        return signBits | mant
+    }
+
+    let biasedExp = UInt64(exp + 1023)
+    let frac = (m - 1.0) * 4503599627370496.0
+    let mant = UInt64(Int(frac)) & UInt64(0x000FFFFFFFFFFFFF)
+    return signBits | (biasedExp << UInt64(52)) | mant
+}
+
+/// Reconstructs an IEEE-754 `Float64` from its exact 64-bit binary64 bit pattern.
+pub func float64FromBits(_ bits: UInt64) -> Float64 {
+    let isNeg = ((bits >> UInt64(63)) & UInt64(1)) != UInt64(0)
+    let expBits = Int((bits >> UInt64(52)) & UInt64(0x7FF))
+    let mantBits = bits & UInt64(0x000FFFFFFFFFFFFF)
+
+    if expBits == 0x7FF {
+        if mantBits == UInt64(0) {
+            let inf = 1.0 / 0.0
+            return if isNeg { -inf } else { inf }
+        }
+        return 0.0 / 0.0
+    }
+
+    if expBits == 0 {
+        if mantBits == UInt64(0) {
+            return if isNeg { -0.0 } else { 0.0 }
+        }
+        let sub = scalePow2(Float64(Int(mantBits)), by: -1074)
+        return if isNeg { -sub } else { sub }
+    }
+
+    let significand = 1.0 + (Float64(Int(mantBits)) / 4503599627370496.0)
+    let scaled = scalePow2(significand, by: expBits - 1023)
+    return if isNeg { -scaled } else { scaled }
+}
+
+// ---- Internal ASCII & Hex tables ----
+
+func hexLowerTable() -> [String] {
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+}
+
+func asciiCharsTable() -> [String] {
+    [
+        "\0", "\u{01}", "\u{02}", "\u{03}", "\u{04}", "\u{05}", "\u{06}", "\u{07}",
+        "\u{08}", "\t", "\n", "\u{0B}", "\u{0C}", "\r", "\u{0E}", "\u{0F}",
+        "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}",
+        "\u{18}", "\u{19}", "\u{1A}", "\u{1B}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{1F}",
+        " ", "!", "\"", "#", "$", "%", "&", "'",
+        "(", ")", "*", "+", ",", "-", ".", "/",
+        "0", "1", "2", "3", "4", "5", "6", "7",
+        "8", "9", ":", ";", "<", "=", ">", "?",
+        "@", "A", "B", "C", "D", "E", "F", "G",
+        "H", "I", "J", "K", "L", "M", "N", "O",
+        "P", "Q", "R", "S", "T", "U", "V", "W",
+        "X", "Y", "Z", "[", "\\", "]", "^", "_",
+        "`", "a", "b", "c", "d", "e", "f", "g",
+        "h", "i", "j", "k", "l", "m", "n", "o",
+        "p", "q", "r", "s", "t", "u", "v", "w",
+        "x", "y", "z", "{", "|", "}", "~", "\u{7F}",
+    ]
+}
+
+// ---- ByteWriter ----
+
+/// Mutable binary encoder writing integers, IEEE-754 floats, varints, C-strings,
+/// length-prefixed blobs, and alignment padding into a byte buffer.
+pub class ByteWriter {
+    var buffer: [UInt8]
+}
+
+impl ByteWriter {
+    /// Creates an empty `ByteWriter`.
+    pub static func empty() -> ByteWriter {
+        ByteWriter(buffer: [])
+    }
+
+    /// Creates a `ByteWriter` pre-populated with `initial` bytes.
+    pub static func fromBytes(_ initial: [UInt8]) -> ByteWriter {
+        ByteWriter(buffer: initial)
+    }
+
+    /// Returns the number of bytes written so far.
+    pub func count() -> Int {
+        self.buffer.count
+    }
+
+    /// Returns `true` if no bytes have been written.
+    pub func isEmpty() -> Bool {
+        self.buffer.isEmpty
+    }
+
+    /// Returns a snapshot copy of all written bytes.
+    pub func toBytes() -> [UInt8] {
+        self.buffer
+    }
+
+    /// Clears all written bytes.
+    pub func clear() {
+        self.buffer = []
+    }
+
+    /// Appends a single unsigned 8-bit integer.
+    pub func writeU8(_ value: UInt8) {
+        self.buffer = self.buffer.appending(value)
+    }
+
+    /// Appends a single signed 8-bit integer in two's complement.
+    pub func writeI8(_ value: Int8) {
+        self.buffer = self.buffer.appending(UInt8(value))
+    }
+
+    /// Appends a 16-bit unsigned integer in big-endian byte order.
+    pub func writeU16BE(_ value: UInt16) {
+        let u = UInt64(value)
+        self.buffer = self.buffer
+            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
+            .appending(UInt8(u & UInt64(0xFF)))
+    }
+
+    /// Appends a 16-bit unsigned integer in little-endian byte order.
+    pub func writeU16LE(_ value: UInt16) {
+        let u = UInt64(value)
+        self.buffer = self.buffer
+            .appending(UInt8(u & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
+    }
+
+    /// Appends a 16-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU16(_ value: UInt16, endian: Endian) {
+        match endian {
+            case .big => self.writeU16BE(value)
+            case .little => self.writeU16LE(value)
+        }
+    }
+
+    /// Appends a 16-bit signed integer in big-endian byte order.
+    pub func writeI16BE(_ value: Int16) {
+        self.writeU16BE(UInt16(value))
+    }
+
+    /// Appends a 16-bit signed integer in little-endian byte order.
+    pub func writeI16LE(_ value: Int16) {
+        self.writeU16LE(UInt16(value))
+    }
+
+    /// Appends a 16-bit signed integer in the specified `endian` byte order.
+    pub func writeI16(_ value: Int16, endian: Endian) {
+        self.writeU16(UInt16(value), endian: endian)
+    }
+
+    /// Appends a 32-bit unsigned integer in big-endian byte order.
+    pub func writeU32BE(_ value: UInt32) {
+        let u = UInt64(value)
+        self.buffer = self.buffer
+            .appending(UInt8((u >> UInt64(24)) & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(16)) & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
+            .appending(UInt8(u & UInt64(0xFF)))
+    }
+
+    /// Appends a 32-bit unsigned integer in little-endian byte order.
+    pub func writeU32LE(_ value: UInt32) {
+        let u = UInt64(value)
+        self.buffer = self.buffer
+            .appending(UInt8(u & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(16)) & UInt64(0xFF)))
+            .appending(UInt8((u >> UInt64(24)) & UInt64(0xFF)))
+    }
+
+    /// Appends a 32-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU32(_ value: UInt32, endian: Endian) {
+        match endian {
+            case .big => self.writeU32BE(value)
+            case .little => self.writeU32LE(value)
+        }
+    }
+
+    /// Appends a 32-bit signed integer in big-endian byte order.
+    pub func writeI32BE(_ value: Int32) {
+        self.writeU32BE(UInt32(value))
+    }
+
+    /// Appends a 32-bit signed integer in little-endian byte order.
+    pub func writeI32LE(_ value: Int32) {
+        self.writeU32LE(UInt32(value))
+    }
+
+    /// Appends a 32-bit signed integer in the specified `endian` byte order.
+    pub func writeI32(_ value: Int32, endian: Endian) {
+        self.writeU32(UInt32(value), endian: endian)
+    }
+
+    /// Appends a 64-bit unsigned integer in big-endian byte order.
+    pub func writeU64BE(_ value: UInt64) {
+        self.buffer = self.buffer
+            .appending(UInt8((value >> UInt64(56)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(48)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(40)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(32)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(24)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(16)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(8)) & UInt64(0xFF)))
+            .appending(UInt8(value & UInt64(0xFF)))
+    }
+
+    /// Appends a 64-bit unsigned integer in little-endian byte order.
+    pub func writeU64LE(_ value: UInt64) {
+        self.buffer = self.buffer
+            .appending(UInt8(value & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(8)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(16)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(24)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(32)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(40)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(48)) & UInt64(0xFF)))
+            .appending(UInt8((value >> UInt64(56)) & UInt64(0xFF)))
+    }
+
+    /// Appends a 64-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU64(_ value: UInt64, endian: Endian) {
+        match endian {
+            case .big => self.writeU64BE(value)
+            case .little => self.writeU64LE(value)
+        }
+    }
+
+    /// Appends a 64-bit signed integer in big-endian byte order.
+    pub func writeI64BE(_ value: Int64) {
+        self.writeU64BE(UInt64(value))
+    }
+
+    /// Appends a 64-bit signed integer in little-endian byte order.
+    pub func writeI64LE(_ value: Int64) {
+        self.writeU64LE(UInt64(value))
+    }
+
+    /// Appends a 64-bit signed integer in the specified `endian` byte order.
+    pub func writeI64(_ value: Int64, endian: Endian) {
+        self.writeU64(UInt64(value), endian: endian)
+    }
+
+    /// Appends an IEEE-754 binary64 float in big-endian byte order.
+    pub func writeF64BE(_ value: Float64) {
+        self.writeU64BE(float64ToBits(value))
+    }
+
+    /// Appends an IEEE-754 binary64 float in little-endian byte order.
+    pub func writeF64LE(_ value: Float64) {
+        self.writeU64LE(float64ToBits(value))
+    }
+
+    /// Appends an IEEE-754 binary64 float in the specified `endian` byte order.
+    pub func writeF64(_ value: Float64, endian: Endian) {
+        self.writeU64(float64ToBits(value), endian: endian)
+    }
+
+    /// Appends all bytes from `bytes`.
+    pub func writeBytes(_ bytes: [UInt8]) {
+        self.buffer = self.buffer.appending(contentsOf: bytes)
+    }
+
+    /// Appends a big-endian 32-bit length prefix followed by `bytes`.
+    pub func writeLengthPrefixedU32BE(_ bytes: [UInt8]) {
+        self.writeU32BE(UInt32(bytes.count))
+        self.writeBytes(bytes)
+    }
+
+    /// Appends UTF-8 bytes of `text` followed by a NUL (`0x00`) terminator.
+    /// Rejects strings containing an interior NUL byte.
+    pub func writeCString(_ text: String) -> Result<Void, PackError> {
+        let raw = text.utf8.toArray()
+        for b in raw {
+            if b == UInt8(0) {
+                return .err(.interiorNull)
+            }
+        }
+        self.writeBytes(raw)
+        self.writeU8(UInt8(0))
+        return .ok(())
+    }
+
+    /// Appends `value` encoded as an unsigned LEB128 varint (1 to 10 bytes).
+    pub func writeUleb128(_ value: UInt64) {
+        var remaining = value
+        while true {
+            var byte = remaining & UInt64(0x7F)
+            remaining = remaining >> UInt64(7)
+            if remaining != UInt64(0) {
+                byte = byte | UInt64(0x80)
+                self.writeU8(UInt8(byte))
+            } else {
+                self.writeU8(UInt8(byte))
+                break
+            }
+        }
+    }
+
+    /// Appends a signed 64-bit integer using ZigZag encoding followed by ULEB128.
+    pub func writeZigZagVarint(_ value: Int64) {
+        let raw = UInt64(value)
+        let shifted = raw << UInt64(1)
+        let signMask: UInt64 = if value < Int64(0) { UInt64(-1) } else { UInt64(0) }
+        self.writeUleb128(shifted ^ signMask)
+    }
+
+    /// Appends `fill` bytes until `self.count()` is a multiple of `alignment` (no-op if `alignment <= 1`).
+    pub func padTo(_ alignment: Int, with fill: UInt8 = 0) {
+        if alignment <= 1 {
+            return
+        }
+        let rem = self.buffer.count % alignment
+        if rem == 0 {
+            return
+        }
+        var needed = alignment - rem
+        while needed > 0 {
+            self.writeU8(fill)
+            needed -= 1
+        }
+    }
+}
+
+// ---- ByteReader ----
+
+/// Stateful cursor-based binary decoder reading typed integers, IEEE-754 floats,
+/// varints, delimited frames, and C-strings with bounds checking.
+pub class ByteReader {
+    let data: [UInt8]
+    var cursor: Int
+}
+
+impl ByteReader {
+    /// Creates a `ByteReader` positioned at offset `0` of `data`.
+    pub static func fromBytes(_ data: [UInt8]) -> ByteReader {
+        ByteReader(data: data, cursor: 0)
+    }
+
+    /// Returns the total byte length of the underlying buffer.
+    pub func count() -> Int {
+        self.data.count
+    }
+
+    /// Returns the current byte offset within the buffer.
+    pub func position() -> Int {
+        self.cursor
+    }
+
+    /// Returns the number of unread bytes remaining.
+    pub func remaining() -> Int {
+        self.data.count - self.cursor
+    }
+
+    /// Returns `true` when the cursor has reached the end of the buffer.
+    pub func isAtEnd() -> Bool {
+        self.cursor >= self.data.count
+    }
+
+    /// Moves the cursor to absolute byte offset `pos` (`0...count()`).
+    pub func seek(_ pos: Int) -> Result<Void, PackError> {
+        if pos < 0 || pos > self.data.count {
+            return .err(.invalidSeek(pos))
+        }
+        self.cursor = pos
+        return .ok(())
+    }
+
+    /// Advances the cursor forward by `count` bytes, returning `.unexpectedEof` if insufficient bytes remain.
+    pub func skip(_ count: Int) -> Result<Void, PackError> {
+        if count < 0 {
+            return .err(.invalidSeek(self.cursor + count))
+        }
+        if count > self.remaining() {
+            return .err(.unexpectedEof(count, self.remaining()))
+        }
+        self.cursor += count
+        return .ok(())
+    }
+
+    /// Reads an exact slice of `count` bytes.
+    pub func readExact(_ count: Int) -> Result<[UInt8], PackError> {
+        if count < 0 {
+            return .err(.invalidSeek(count))
+        }
+        if count > self.remaining() {
+            return .err(.unexpectedEof(count, self.remaining()))
+        }
+        let start = self.cursor
+        let end = start + count
+        self.cursor = end
+        return .ok(self.data.slice(start..<end))
+    }
+
+    /// Reads a single unsigned 8-bit integer.
+    pub func readU8() -> Result<UInt8, PackError> {
+        if self.remaining() < 1 {
+            return .err(.unexpectedEof(1, self.remaining()))
+        }
+        let b = self.data[self.cursor]
+        self.cursor += 1
+        return .ok(b)
+    }
+
+    /// Reads a single signed 8-bit integer in two's complement.
+    pub func readI8() -> Result<Int8, PackError> {
+        let u = self.readU8()?
+        return .ok(Int8(u))
+    }
+
+    /// Reads a 16-bit unsigned integer in big-endian byte order.
+    pub func readU16BE() -> Result<UInt16, PackError> {
+        if self.remaining() < 2 {
+            return .err(.unexpectedEof(2, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        self.cursor += 2
+        return .ok(UInt16((b0 << UInt64(8)) | b1))
+    }
+
+    /// Reads a 16-bit unsigned integer in little-endian byte order.
+    pub func readU16LE() -> Result<UInt16, PackError> {
+        if self.remaining() < 2 {
+            return .err(.unexpectedEof(2, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        self.cursor += 2
+        return .ok(UInt16(b0 | (b1 << UInt64(8))))
+    }
+
+    /// Reads a 16-bit unsigned integer in the specified `endian` byte order.
+    pub func readU16(endian: Endian) -> Result<UInt16, PackError> {
+        match endian {
+            case .big => self.readU16BE()
+            case .little => self.readU16LE()
+        }
+    }
+
+    /// Reads a 16-bit signed integer in big-endian byte order.
+    pub func readI16BE() -> Result<Int16, PackError> {
+        let u = self.readU16BE()?
+        return .ok(Int16(u))
+    }
+
+    /// Reads a 16-bit signed integer in little-endian byte order.
+    pub func readI16LE() -> Result<Int16, PackError> {
+        let u = self.readU16LE()?
+        return .ok(Int16(u))
+    }
+
+    /// Reads a 16-bit signed integer in the specified `endian` byte order.
+    pub func readI16(endian: Endian) -> Result<Int16, PackError> {
+        let u = self.readU16(endian: endian)?
+        return .ok(Int16(u))
+    }
+
+    /// Reads a 32-bit unsigned integer in big-endian byte order.
+    pub func readU32BE() -> Result<UInt32, PackError> {
+        if self.remaining() < 4 {
+            return .err(.unexpectedEof(4, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        let b2 = UInt64(self.data[self.cursor + 2])
+        let b3 = UInt64(self.data[self.cursor + 3])
+        self.cursor += 4
+        let v = (b0 << UInt64(24)) | (b1 << UInt64(16)) | (b2 << UInt64(8)) | b3
+        return .ok(UInt32(v))
+    }
+
+    /// Reads a 32-bit unsigned integer in little-endian byte order.
+    pub func readU32LE() -> Result<UInt32, PackError> {
+        if self.remaining() < 4 {
+            return .err(.unexpectedEof(4, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        let b2 = UInt64(self.data[self.cursor + 2])
+        let b3 = UInt64(self.data[self.cursor + 3])
+        self.cursor += 4
+        let v = b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
+        return .ok(UInt32(v))
+    }
+
+    /// Reads a 32-bit unsigned integer in the specified `endian` byte order.
+    pub func readU32(endian: Endian) -> Result<UInt32, PackError> {
+        match endian {
+            case .big => self.readU32BE()
+            case .little => self.readU32LE()
+        }
+    }
+
+    /// Reads a 32-bit signed integer in big-endian byte order.
+    pub func readI32BE() -> Result<Int32, PackError> {
+        let u = self.readU32BE()?
+        return .ok(Int32(u))
+    }
+
+    /// Reads a 32-bit signed integer in little-endian byte order.
+    pub func readI32LE() -> Result<Int32, PackError> {
+        let u = self.readU32LE()?
+        return .ok(Int32(u))
+    }
+
+    /// Reads a 32-bit signed integer in the specified `endian` byte order.
+    pub func readI32(endian: Endian) -> Result<Int32, PackError> {
+        let u = self.readU32(endian: endian)?
+        return .ok(Int32(u))
+    }
+
+    /// Reads a 64-bit unsigned integer in big-endian byte order.
+    pub func readU64BE() -> Result<UInt64, PackError> {
+        if self.remaining() < 8 {
+            return .err(.unexpectedEof(8, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        let b2 = UInt64(self.data[self.cursor + 2])
+        let b3 = UInt64(self.data[self.cursor + 3])
+        let b4 = UInt64(self.data[self.cursor + 4])
+        let b5 = UInt64(self.data[self.cursor + 5])
+        let b6 = UInt64(self.data[self.cursor + 6])
+        let b7 = UInt64(self.data[self.cursor + 7])
+        self.cursor += 8
+        let hi = (b0 << UInt64(56)) | (b1 << UInt64(48)) | (b2 << UInt64(40)) | (b3 << UInt64(32))
+        let lo = (b4 << UInt64(24)) | (b5 << UInt64(16)) | (b6 << UInt64(8)) | b7
+        return .ok(hi | lo)
+    }
+
+    /// Reads a 64-bit unsigned integer in little-endian byte order.
+    pub func readU64LE() -> Result<UInt64, PackError> {
+        if self.remaining() < 8 {
+            return .err(.unexpectedEof(8, self.remaining()))
+        }
+        let b0 = UInt64(self.data[self.cursor])
+        let b1 = UInt64(self.data[self.cursor + 1])
+        let b2 = UInt64(self.data[self.cursor + 2])
+        let b3 = UInt64(self.data[self.cursor + 3])
+        let b4 = UInt64(self.data[self.cursor + 4])
+        let b5 = UInt64(self.data[self.cursor + 5])
+        let b6 = UInt64(self.data[self.cursor + 6])
+        let b7 = UInt64(self.data[self.cursor + 7])
+        self.cursor += 8
+        let lo = b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
+        let hi = (b4 << UInt64(32)) | (b5 << UInt64(40)) | (b6 << UInt64(48)) | (b7 << UInt64(56))
+        return .ok(hi | lo)
+    }
+
+    /// Reads a 64-bit unsigned integer in the specified `endian` byte order.
+    pub func readU64(endian: Endian) -> Result<UInt64, PackError> {
+        match endian {
+            case .big => self.readU64BE()
+            case .little => self.readU64LE()
+        }
+    }
+
+    /// Reads a 64-bit signed integer in big-endian byte order.
+    pub func readI64BE() -> Result<Int64, PackError> {
+        let u = self.readU64BE()?
+        return .ok(Int64(u))
+    }
+
+    /// Reads a 64-bit signed integer in little-endian byte order.
+    pub func readI64LE() -> Result<Int64, PackError> {
+        let u = self.readU64LE()?
+        return .ok(Int64(u))
+    }
+
+    /// Reads a 64-bit signed integer in the specified `endian` byte order.
+    pub func readI64(endian: Endian) -> Result<Int64, PackError> {
+        let u = self.readU64(endian: endian)?
+        return .ok(Int64(u))
+    }
+
+    /// Reads an IEEE-754 binary64 float in big-endian byte order.
+    pub func readF64BE() -> Result<Float64, PackError> {
+        let bits = self.readU64BE()?
+        return .ok(float64FromBits(bits))
+    }
+
+    /// Reads an IEEE-754 binary64 float in little-endian byte order.
+    pub func readF64LE() -> Result<Float64, PackError> {
+        let bits = self.readU64LE()?
+        return .ok(float64FromBits(bits))
+    }
+
+    /// Reads an IEEE-754 binary64 float in the specified `endian` byte order.
+    pub func readF64(endian: Endian) -> Result<Float64, PackError> {
+        let bits = self.readU64(endian: endian)?
+        return .ok(float64FromBits(bits))
+    }
+
+    /// Reads a big-endian 32-bit length prefix followed by that many payload bytes.
+    pub func readLengthPrefixedU32BE() -> Result<[UInt8], PackError> {
+        let saved = self.cursor
+        let lenU32 = self.readU32BE()?
+        let len = Int(lenU32)
+        if len > self.remaining() {
+            self.cursor = saved
+            return .err(.unexpectedEof(len, self.data.count - (saved + 4)))
+        }
+        return self.readExact(len)
+    }
+
+    /// Reads bytes up to (and consuming) the first occurrence of `delimiter`, returning the bytes before it.
+    pub func readUntilByte(_ delimiter: UInt8) -> Result<[UInt8], PackError> {
+        var idx = self.cursor
+        while idx < self.data.count {
+            if self.data[idx] == delimiter {
+                let slice = self.data.slice(self.cursor..<idx)
+                self.cursor = idx + 1
+                return .ok(slice)
+            }
+            idx += 1
+        }
+        return .err(.delimiterNotFound(delimiter))
+    }
+
+    /// Reads a NUL-terminated byte sequence (consuming the trailing `0x00`).
+    pub func readCStringBytes() -> Result<[UInt8], PackError> {
+        self.readUntilByte(UInt8(0))
+    }
+
+    /// Reads a NUL-terminated ASCII C-string (consuming the trailing `0x00`).
+    pub func readCString() -> Result<String, PackError> {
+        let saved = self.cursor
+        let raw = self.readUntilByte(UInt8(0))?
+        let table = asciiCharsTable()
+        var parts: [String] = []
+        for b in raw {
+            let code = Int(b)
+            if code >= 128 {
+                self.cursor = saved
+                return .err(.invalidUtf8)
+            }
+            parts = parts.appending(table[code])
+        }
+        return .ok(parts.join(""))
+    }
+
+    /// Reads an unsigned LEB128 varint (1 to 10 bytes), rejecting overflow above 64 bits.
+    pub func readUleb128() -> Result<UInt64, PackError> {
+        var result = UInt64(0)
+        var shift = UInt64(0)
+        var step = 0
+        while step <= 9 {
+            let b = self.readU8()?
+            let low = UInt64(b) & UInt64(0x7F)
+            if step == 9 && low > UInt64(1) {
+                return .err(.invalidVarint)
+            }
+            result = result | (low << shift)
+            if (UInt64(b) & UInt64(0x80)) == UInt64(0) {
+                return .ok(result)
+            }
+            shift += UInt64(7)
+            step += 1
+        }
+        return .err(.invalidVarint)
+    }
+
+    /// Reads a ZigZag-encoded signed 64-bit varint.
+    pub func readZigZagVarint() -> Result<Int64, PackError> {
+        let u = self.readUleb128()?
+        let half = u >> UInt64(1)
+        let mask: UInt64 = if (u & UInt64(1)) != UInt64(0) { UInt64(-1) } else { UInt64(0) }
+        return .ok(Int64(half ^ mask))
+    }
+}
+
+// ---- Python `struct`-style packing & unpacking ----
+
+/// Dynamic value wrapper for Python `struct`-style `pack`/`unpack` calls.
+pub enum PackValue: Equatable, Debug {
+    /// Signed 8-bit integer (`b`).
+    case i8(Int8)
+    /// Unsigned 8-bit integer (`B`).
+    case u8(UInt8)
+    /// Boolean encoded as 1 byte (`?`).
+    case bool(Bool)
+    /// Signed 16-bit integer (`h`).
+    case i16(Int16)
+    /// Unsigned 16-bit integer (`H`).
+    case u16(UInt16)
+    /// Signed 32-bit integer (`i`).
+    case i32(Int32)
+    /// Unsigned 32-bit integer (`I`).
+    case u32(UInt32)
+    /// Signed 64-bit integer (`q`).
+    case i64(Int64)
+    /// Unsigned 64-bit integer (`Q`).
+    case u64(UInt64)
+    /// IEEE-754 binary64 floating-point number (`d`).
+    case f64(Float64)
+    /// Fixed-length byte array (`<N>s`).
+    case bytes([UInt8])
+}
+
+struct FormatToken {
+    let code: Int
+    let count: Int
+    let pos: Int
+}
+
+struct ParsedFormat {
+    let endian: Endian
+    let tokens: [FormatToken]
+}
+
+func parseStructFormat(_ fmt: String) -> Result<ParsedFormat, PackError> {
+    let raw = fmt.utf8.toArray()
+    var endian = Endian.little
+    var idx = 0
+
+    // Skip leading spaces
+    while idx < raw.count && Int(raw[idx]) == 32 {
+        idx += 1
+    }
+
+    // Optional byte-order prefix: '>' / '!' (BE), '<' / '=' / '@' (LE)
+    if idx < raw.count {
+        let c = Int(raw[idx])
+        if c == 62 || c == 33 {
+            endian = .big
+            idx += 1
+        } else if c == 60 || c == 61 || c == 64 {
+            endian = .little
+            idx += 1
+        }
+    }
+
+    var tokens: [FormatToken] = []
+    while idx < raw.count {
+        let c0 = Int(raw[idx])
+        if c0 == 32 || c0 == 9 || c0 == 10 || c0 == 13 {
+            idx += 1
+            continue
+        }
+
+        let tokenStart = idx
+        var repeatCount = 0
+        var hasCount = false
+        while idx < raw.count {
+            let d = Int(raw[idx])
+            if d >= 48 && d <= 57 {
+                hasCount = true
+                guard let nextMul = repeatCount.checkedMultiply(10) else {
+                    return .err(.invalidFormat("repeat count overflow", tokenStart))
+                }
+                guard let nextVal = nextMul.checkedAdd(d - 48) else {
+                    return .err(.invalidFormat("repeat count overflow", tokenStart))
+                }
+                repeatCount = nextVal
+                idx += 1
+            } else {
+                break
+            }
+        }
+
+        if idx >= raw.count {
+            return .err(.invalidFormat("dangling repeat count without specifier", tokenStart))
+        }
+
+        let spec = Int(raw[idx])
+        let count = if hasCount { repeatCount } else { 1 }
+        // Supported specifiers:
+        // b(98), B(66), ?(63), h(104), H(72), i(105), I(73), q(113), Q(81), d(100), x(120), s(115)
+        let valid = spec == 98 || spec == 66 || spec == 63 || spec == 104 ||
+            spec == 72 || spec == 105 || spec == 73 || spec == 113 ||
+            spec == 81 || spec == 100 || spec == 120 || spec == 115
+        if !valid {
+            return .err(.invalidFormat("unsupported format specifier", idx))
+        }
+        tokens = tokens.appending(FormatToken(code: spec, count: count, pos: idx))
+        idx += 1
+    }
+
+    return .ok(ParsedFormat(endian: endian, tokens: tokens))
+}
+
+func specifierWidth(_ code: Int) -> Int {
+    if code == 98 || code == 66 || code == 63 || code == 120 || code == 115 {
+        return 1
+    }
+    if code == 104 || code == 72 {
+        return 2
+    }
+    if code == 105 || code == 73 {
+        return 4
+    }
+    // q, Q, d
+    return 8
+}
+
+/// Computes the exact byte size described by a Python `struct`-style format string `fmt`.
+pub func calcSize(_ fmt: String) -> Result<Int, PackError> {
+    let parsed = parseStructFormat(fmt)?
+    var total = 0
+    for tok in parsed.tokens {
+        let w = specifierWidth(tok.code)
+        guard let part = w.checkedMultiply(tok.count) else {
+            return .err(.invalidFormat("size overflow", tok.pos))
+        }
+        guard let next = total.checkedAdd(part) else {
+            return .err(.invalidFormat("size overflow", tok.pos))
+        }
+        total = next
+    }
+    return .ok(total)
+}
+
+func expectedPackValueCount(_ parsed: ParsedFormat) -> Int {
+    var count = 0
+    for tok in parsed.tokens {
+        if tok.code == 120 {
+            // 'x' pad byte consumes no PackValue
+            continue
+        }
+        if tok.code == 115 {
+            // '<N>s' consumes one PackValue.bytes
+            count += 1
+        } else {
+            count += tok.count
+        }
+    }
+    return count
+}
+
+/// Packs `values` into bytes according to Python `struct`-style format string `fmt`.
+///
+/// Supports `>` / `!` (big-endian), `<` / `=` / `@` (little-endian), decimal repeat counts,
+/// `b`/`B`/`?`/`h`/`H`/`i`/`I`/`q`/`Q`/`d`, `x` zero padding, and `<N>s` fixed-length bytes.
+pub func pack(_ fmt: String, _ values: [PackValue]) -> Result<[UInt8], PackError> {
+    let parsed = parseStructFormat(fmt)?
+    let expected = expectedPackValueCount(parsed)
+    if values.count != expected {
+        return .err(.valueCountMismatch(expected, values.count))
+    }
+
+    let writer = ByteWriter.empty()
+    let endian = parsed.endian
+    var vIdx = 0
+
+    for tok in parsed.tokens {
+        if tok.code == 120 {
+            var p = 0
+            while p < tok.count {
+                writer.writeU8(UInt8(0))
+                p += 1
+            }
+            continue
+        }
+        if tok.code == 115 {
+            match values[vIdx] {
+                case let .bytes(bs) => {
+                    var i = 0
+                    while i < tok.count {
+                        if i < bs.count {
+                            writer.writeU8(bs[i])
+                        } else {
+                            writer.writeU8(UInt8(0))
+                        }
+                        i += 1
+                    }
+                }
+                case _ => { return .err(.typeMismatch("s", vIdx)) }
+            }
+            vIdx += 1
+            continue
+        }
+
+        var rep = 0
+        while rep < tok.count {
+            let val = values[vIdx]
+            if tok.code == 98 {
+                match val {
+                    case let .i8(v) => writer.writeI8(v)
+                    case _ => { return .err(.typeMismatch("b", vIdx)) }
+                }
+            } else if tok.code == 66 {
+                match val {
+                    case let .u8(v) => writer.writeU8(v)
+                    case _ => { return .err(.typeMismatch("B", vIdx)) }
+                }
+            } else if tok.code == 63 {
+                match val {
+                    case let .bool(v) => writer.writeU8(if v { UInt8(1) } else { UInt8(0) })
+                    case _ => { return .err(.typeMismatch("?", vIdx)) }
+                }
+            } else if tok.code == 104 {
+                match val {
+                    case let .i16(v) => writer.writeI16(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("h", vIdx)) }
+                }
+            } else if tok.code == 72 {
+                match val {
+                    case let .u16(v) => writer.writeU16(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("H", vIdx)) }
+                }
+            } else if tok.code == 105 {
+                match val {
+                    case let .i32(v) => writer.writeI32(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("i", vIdx)) }
+                }
+            } else if tok.code == 73 {
+                match val {
+                    case let .u32(v) => writer.writeU32(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("I", vIdx)) }
+                }
+            } else if tok.code == 113 {
+                match val {
+                    case let .i64(v) => writer.writeI64(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("q", vIdx)) }
+                }
+            } else if tok.code == 81 {
+                match val {
+                    case let .u64(v) => writer.writeU64(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("Q", vIdx)) }
+                }
+            } else if tok.code == 100 {
+                match val {
+                    case let .f64(v) => writer.writeF64(v, endian: endian)
+                    case _ => { return .err(.typeMismatch("d", vIdx)) }
+                }
+            }
+            vIdx += 1
+            rep += 1
+        }
+    }
+
+    return .ok(writer.toBytes())
+}
+
+/// Unpacks `data` into `[PackValue]` according to Python `struct`-style format string `fmt`.
+pub func unpack(_ fmt: String, _ data: [UInt8]) -> Result<[PackValue], PackError> {
+    let parsed = parseStructFormat(fmt)?
+    let expectedSize = calcSize(fmt)?
+    if data.count != expectedSize {
+        return .err(.bufferSizeMismatch(expectedSize, data.count))
+    }
+
+    let reader = ByteReader.fromBytes(data)
+    let endian = parsed.endian
+    var out: [PackValue] = []
+
+    for tok in parsed.tokens {
+        if tok.code == 120 {
+            reader.skip(tok.count)?
+            continue
+        }
+        if tok.code == 115 {
+            let raw = reader.readExact(tok.count)?
+            out = out.appending(.bytes(raw))
+            continue
+        }
+
+        var rep = 0
+        while rep < tok.count {
+            if tok.code == 98 {
+                let v = reader.readI8()?
+                out = out.appending(.i8(v))
+            } else if tok.code == 66 {
+                let v = reader.readU8()?
+                out = out.appending(.u8(v))
+            } else if tok.code == 63 {
+                let v = reader.readU8()?
+                out = out.appending(.bool(v != UInt8(0)))
+            } else if tok.code == 104 {
+                let v = reader.readI16(endian: endian)?
+                out = out.appending(.i16(v))
+            } else if tok.code == 72 {
+                let v = reader.readU16(endian: endian)?
+                out = out.appending(.u16(v))
+            } else if tok.code == 105 {
+                let v = reader.readI32(endian: endian)?
+                out = out.appending(.i32(v))
+            } else if tok.code == 73 {
+                let v = reader.readU32(endian: endian)?
+                out = out.appending(.u32(v))
+            } else if tok.code == 113 {
+                let v = reader.readI64(endian: endian)?
+                out = out.appending(.i64(v))
+            } else if tok.code == 81 {
+                let v = reader.readU64(endian: endian)?
+                out = out.appending(.u64(v))
+            } else if tok.code == 100 {
+                let v = reader.readF64(endian: endian)?
+                out = out.appending(.f64(v))
+            }
+            rep += 1
+        }
+    }
+
+    return .ok(out)
+}
+
+// ---- Canonical Hexdump ----
+
+func formatHexOffset(_ offset: Int, hex: [String]) -> String {
+    var parts: [String] = []
+    var shift = 28
+    while shift >= 0 {
+        parts = parts.appending(hex[(offset >> shift) & 0x0F])
+        shift -= 4
+    }
+    return parts.join("")
+}
+
+/// Formats `data` as a canonical `hexdump -C`-style 16-byte-per-line hex + ASCII dump.
+pub func hexdump(_ data: [UInt8]) -> String {
+    if data.isEmpty {
+        return ""
+    }
+    let hex = hexLowerTable()
+    let ascii = asciiCharsTable()
+    var lines: [String] = []
+    var offset = 0
+    while offset < data.count {
+        var line: [String] = [formatHexOffset(offset, hex: hex), "  "]
+        var asciiCol: [String] = []
+        var col = 0
+        while col < 16 {
+            if col == 8 {
+                line = line.appending(" ")
+            }
+            let idx = offset + col
+            if idx < data.count {
+                let b = Int(data[idx])
+                line = line.appending(hex[(b >> 4) & 0x0F])
+                line = line.appending(hex[b & 0x0F])
+                line = line.appending(" ")
+                if b >= 32 && b <= 126 {
+                    asciiCol = asciiCol.appending(ascii[b])
+                } else {
+                    asciiCol = asciiCol.appending(".")
+                }
+            } else {
+                line = line.appending("   ")
+            }
+            col += 1
+        }
+        line = line.appending(" |")
+        line = line.appending(asciiCol.join(""))
+        line = line.appending("|")
+        lines = lines.appending(line.join(""))
+        offset += 16
+    }
+    return lines.join("\n")
+}
+
+// ---- Private test fixtures ----
+
+struct FrameHeader: Equatable, Debug {
+    let magic: UInt16
+    let version: UInt8
+    let flags: UInt8
+    let payloadLen: UInt32
+}
+
+impl BinaryPackable for FrameHeader {
+    func packInto(_ writer: ByteWriter, endian: Endian) {
+        writer.writeU16(self.magic, endian: endian)
+        writer.writeU8(self.version)
+        writer.writeU8(self.flags)
+        writer.writeU32(self.payloadLen, endian: endian)
+    }
+
+    static func unpackFrom(_ reader: ByteReader, endian: Endian) -> Result<FrameHeader, PackError> {
+        let magic = reader.readU16(endian: endian)?
+        let version = reader.readU8()?
+        let flags = reader.readU8()?
+        let payloadLen = reader.readU32(endian: endian)?
+        return .ok(FrameHeader(magic: magic, version: version, flags: flags, payloadLen: payloadLen))
+    }
+}
+
+func sameBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
     return true
+}
+
+// ---- Tests ----
+
+@Test
+func byteWriterReaderU8AndI8SignedRoundtrip() {
+    let w = ByteWriter.empty()
+    w.writeU8(UInt8(0))
+    w.writeU8(UInt8(255))
+    w.writeI8(Int8(-128))
+    w.writeI8(Int8(-1))
+    w.writeI8(Int8(127))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw, [0x00, 0xFF, 0x80, 0xFF, 0x7F]))
+
+    let r = ByteReader.fromBytes(raw)
+    match r.readU8() {
+        case let .ok(v) => #expect(v == UInt8(0))
+        case .err(_) => #expect(false)
+    }
+    match r.readU8() {
+        case let .ok(v) => #expect(v == UInt8(255))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(-128))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(-1))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(127))
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteWriterReaderU16AndI16BigAndLittleEndian() {
+    let w = ByteWriter.empty()
+    w.writeU16BE(UInt16(0x1234))
+    w.writeU16LE(UInt16(0x1234))
+    w.writeI16BE(Int16(-2))
+    w.writeI16LE(Int16(-32768))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw, [0x12, 0x34, 0x34, 0x12, 0xFF, 0xFE, 0x00, 0x80]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU16BE().unwrapOr(UInt16(0)) == UInt16(0x1234))
+    #expect(r.readU16LE().unwrapOr(UInt16(0)) == UInt16(0x1234))
+    #expect(r.readI16BE().unwrapOr(Int16(0)) == Int16(-2))
+    #expect(r.readI16LE().unwrapOr(Int16(0)) == Int16(-32768))
+}
+
+@Test
+func byteWriterReaderU32AndI32BigAndLittleEndian() {
+    let w = ByteWriter.empty()
+    w.writeU32BE(UInt32(0xDEADBEEF))
+    w.writeU32LE(UInt32(0x01020304))
+    w.writeI32BE(Int32(-123456))
+    w.writeI32LE(Int32(-2147483648))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw.slice(0..<8), [0xDE, 0xAD, 0xBE, 0xEF, 0x04, 0x03, 0x02, 0x01]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU32BE().unwrapOr(UInt32(0)) == UInt32(0xDEADBEEF))
+    #expect(r.readU32LE().unwrapOr(UInt32(0)) == UInt32(0x01020304))
+    #expect(r.readI32BE().unwrapOr(Int32(0)) == Int32(-123456))
+    #expect(r.readI32LE().unwrapOr(Int32(0)) == Int32(-2147483648))
+}
+
+func u64FromHalves(_ hi: Int, _ lo: Int) -> UInt64 {
+    (UInt64(hi) << UInt64(32)) | UInt64(lo)
+}
+
+@Test
+func byteWriterReaderU64AndI64BigAndLittleEndian() {
+    let leVal = u64FromHalves(0xFEDCBA98, 0x76543210)
+    let w = ByteWriter.empty()
+    w.writeU64BE(UInt64(0x0123456789ABCDEF))
+    w.writeU64LE(leVal)
+    w.writeI64BE(Int64(-9876543210123))
+    w.writeI64LE(Int64(-1))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw.slice(0..<8), [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]))
+    #expect(sameBytes(raw.slice(8..<16), [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU64BE().unwrapOr(UInt64(0)) == UInt64(0x0123456789ABCDEF))
+    #expect(r.readU64LE().unwrapOr(UInt64(0)) == leVal)
+    #expect(r.readI64BE().unwrapOr(Int64(0)) == Int64(-9876543210123))
+    #expect(r.readI64LE().unwrapOr(Int64(0)) == Int64(-1))
+}
+
+@Test
+func ieee754Float64KnownExactBitVectors() {
+    // Canonical IEEE-754 binary64 bit patterns
+    #expect(float64ToBits(0.0) == UInt64(0x0000000000000000))
+    #expect(float64ToBits(-0.0) == u64FromHalves(0x80000000, 0x00000000))
+    #expect(float64ToBits(1.0) == UInt64(0x3FF0000000000000))
+    #expect(float64ToBits(-1.0) == u64FromHalves(0xBFF00000, 0x00000000))
+    #expect(float64ToBits(-2.0) == u64FromHalves(0xC0000000, 0x00000000))
+    #expect(float64ToBits(42.5) == UInt64(0x4045400000000000))
+    #expect(float64ToBits(3.141592653589793) == UInt64(0x400921FB54442D18))
+    #expect(float64ToBits(1.0 / 0.0) == UInt64(0x7FF0000000000000))
+    #expect(float64ToBits(-1.0 / 0.0) == u64FromHalves(0xFFF00000, 0x00000000))
+    #expect(float64ToBits(0.0 / 0.0) == UInt64(0x7FF8000000000000))
+}
+
+@Test
+func ieee754Float64RoundtripNormalsSubnormalsAndSpecials() {
+    let values: [Float64] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.1,
+        3.141592653589793,
+        -2.718281828459045,
+        1e-100,
+        -1e200,
+        1.7976931348623157e308,
+        2.2250738585072014e-308,
+    ]
+    for v in values {
+        let bits = float64ToBits(v)
+        let back = float64FromBits(bits)
+        #expect(float64ToBits(back) == bits)
+    }
+
+    // Smallest positive subnormal (bit pattern 0x0000_0000_0000_0001)
+    let minSubBits = UInt64(1)
+    let minSub = float64FromBits(minSubBits)
+    #expect(minSub > 0.0)
+    #expect(float64ToBits(minSub) == minSubBits)
+
+    // Largest subnormal (0x000F_FFFF_FFFF_FFFF)
+    let maxSubBits = UInt64(0x000FFFFFFFFFFFFF)
+    let maxSub = float64FromBits(maxSubBits)
+    #expect(float64ToBits(maxSub) == maxSubBits)
+
+    // +Inf, -Inf, NaN via ByteWriter/ByteReader BE & LE
+    let w = ByteWriter.empty()
+    w.writeF64BE(3.141592653589793)
+    w.writeF64LE(-42.25)
+    w.writeF64BE(1.0 / 0.0)
+    w.writeF64LE(0.0 / 0.0)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.readF64BE().unwrapOr(0.0) == 3.141592653589793)
+    #expect(r.readF64LE().unwrapOr(0.0) == -42.25)
+    let infBack = r.readF64BE().unwrapOr(0.0)
+    #expect(float64ToBits(infBack) == UInt64(0x7FF0000000000000))
+    let nanBack = r.readF64LE().unwrapOr(0.0)
+    #expect(nanBack != nanBack)
+}
+
+@Test
+func byteWriterReaderLengthPrefixedBytes() {
+    let w = ByteWriter.empty()
+    let payload = "Finch binary frame!".utf8.toArray()
+    w.writeLengthPrefixedU32BE(payload)
+    w.writeLengthPrefixedU32BE([])
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    match r.readLengthPrefixedU32BE() {
+        case let .ok(b) => #expect(sameBytes(b, payload))
+        case .err(_) => #expect(false)
+    }
+    match r.readLengthPrefixedU32BE() {
+        case let .ok(b) => #expect(b.isEmpty)
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteWriterReaderCStringAndInteriorNullRejection() {
+    let w = ByteWriter.empty()
+    match w.writeCString("hello") {
+        case .ok(_) => {}
+        case .err(_) => #expect(false)
+    }
+    match w.writeCString("") {
+        case .ok(_) => {}
+        case .err(_) => #expect(false)
+    }
+    // Reject interior NUL
+    let rejectsNul = match w.writeCString("a\0b") {
+        case .err(.interiorNull) => true
+        case _ => false
+    }
+    #expect(rejectsNul)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.readCString().unwrapOr("?") == "hello")
+    #expect(r.readCString().unwrapOr("?") == "")
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteReaderReadUntilByteAndMissingDelimiter() {
+    let r = ByteReader.fromBytes("line1\nline2\nrest".utf8.toArray())
+    match r.readUntilByte(UInt8(10)) {
+        case let .ok(b) => #expect(sameBytes(b, "line1".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    match r.readUntilByte(UInt8(10)) {
+        case let .ok(b) => #expect(sameBytes(b, "line2".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    let posBefore = r.position()
+    let missing = match r.readUntilByte(UInt8(10)) {
+        case .err(.delimiterNotFound(10)) => true
+        case _ => false
+    }
+    #expect(missing)
+    #expect(r.position() == posBefore)
+}
+
+@Test
+func uleb128EncodingAndDecodingEdgeCases() {
+    let samples: [UInt64] = [
+        UInt64(0),
+        UInt64(1),
+        UInt64(127),
+        UInt64(128),
+        UInt64(300),
+        UInt64(16384),
+        UInt64(624485),
+        UInt64(0xFFFFFFFF),
+        UInt64(-1),
+    ]
+    let w = ByteWriter.empty()
+    for s in samples {
+        w.writeUleb128(s)
+    }
+    // Check DWARF standard vector: 624485 -> [0xE5, 0x8E, 0x26]
+    let wCheck = ByteWriter.empty()
+    wCheck.writeUleb128(UInt64(624485))
+    #expect(sameBytes(wCheck.toBytes(), [0xE5, 0x8E, 0x26]))
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    for expected in samples {
+        match r.readUleb128() {
+            case let .ok(v) => #expect(v == expected)
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func uleb128RejectsOverflowVarint() {
+    // 10th byte with payload 0x02 overflows 64 bits
+    let bad = ByteReader.fromBytes([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02])
+    let isOverflow = match bad.readUleb128() {
+        case .err(.invalidVarint) => true
+        case _ => false
+    }
+    #expect(isOverflow)
+}
+
+@Test
+func zigZagVarintEncodingAndDecoding() {
+    // Verify canonical Protobuf ZigZag mapping: 0->0, -1->1, 1->2, -2->3, 2->4
+    let wSmall = ByteWriter.empty()
+    wSmall.writeZigZagVarint(Int64(0))
+    wSmall.writeZigZagVarint(Int64(-1))
+    wSmall.writeZigZagVarint(Int64(1))
+    wSmall.writeZigZagVarint(Int64(-2))
+    wSmall.writeZigZagVarint(Int64(2))
+    #expect(sameBytes(wSmall.toBytes(), [0x00, 0x01, 0x02, 0x03, 0x04]))
+
+    let values: [Int64] = [
+        Int64(0),
+        Int64(-1),
+        Int64(1),
+        Int64(-64),
+        Int64(64),
+        Int64(-2147483648),
+        Int64(2147483647),
+        Int64(-9223372036854775807) &- Int64(1),
+        Int64(9223372036854775807),
+    ]
+    let w = ByteWriter.empty()
+    for v in values {
+        w.writeZigZagVarint(v)
+    }
+    let r = ByteReader.fromBytes(w.toBytes())
+    for expected in values {
+        match r.readZigZagVarint() {
+            case let .ok(v) => #expect(v == expected)
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteWriterPadToAlignmentAndByteReaderSeekSkip() {
+    let w = ByteWriter.empty()
+    w.writeBytes([0xAA, 0xBB, 0xCC])
+    w.padTo(8, with: UInt8(0xFF))
+    #expect(w.count() == 8)
+    #expect(sameBytes(w.toBytes(), [0xAA, 0xBB, 0xCC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]))
+    // Already aligned: padTo is a no-op
+    w.padTo(8)
+    #expect(w.count() == 8)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.position() == 0 && r.remaining() == 8)
+    #expect(r.skip(3).isOk)
+    #expect(r.position() == 3 && r.remaining() == 5)
+    #expect(r.seek(1).isOk)
+    #expect(r.readU8().unwrapOr(UInt8(0)) == UInt8(0xBB))
+
+    let badSeek = match r.seek(99) {
+        case .err(.invalidSeek(99)) => true
+        case _ => false
+    }
+    #expect(badSeek)
+
+    let badSkip = match r.skip(10) {
+        case .err(.unexpectedEof(10, 6)) => true
+        case _ => false
+    }
+    #expect(badSkip)
+}
+
+@Test
+func byteReaderEofDiagnosticsPreserveCursor() {
+    let r = ByteReader.fromBytes([0x01, 0x02, 0x03])
+    let eof4 = match r.readU32BE() {
+        case .err(.unexpectedEof(4, 3)) => true
+        case _ => false
+    }
+    #expect(eof4)
+    #expect(r.position() == 0)
+
+    let eofExact = match r.readExact(5) {
+        case .err(.unexpectedEof(5, 3)) => true
+        case _ => false
+    }
+    #expect(eofExact)
+    #expect(r.position() == 0)
+}
+
+@Test
+func pythonStructCalcSizeBigLittleAndRepeatCounts() {
+    #expect(calcSize(">2BH4sQ").unwrapOr(-1) == 16)
+    #expect(calcSize("!bB?hHiIqQd2x3s").unwrapOr(-1) == 44)
+    #expect(calcSize("<4I").unwrapOr(-1) == 16)
+    #expect(calcSize("").unwrapOr(-1) == 0)
+
+    let badFmt = match calcSize(">2Z") {
+        case .err(.invalidFormat(_, 2)) => true
+        case _ => false
+    }
+    #expect(badFmt)
+
+    let dangling = match calcSize(">12") {
+        case .err(.invalidFormat(_, 1)) => true
+        case _ => false
+    }
+    #expect(dangling)
+}
+
+@Test
+func pythonStructPackUnpackBigEndianComposite() {
+    let fmt = ">2BH4sQ"
+    let vals: [PackValue] = [
+        .u8(UInt8(0x01)),
+        .u8(UInt8(0x02)),
+        .u16(UInt16(0x1234)),
+        .bytes("FNCH".utf8.toArray()),
+        .u64(UInt64(0x0102030405060708)),
+    ]
+    match pack(fmt, vals) {
+        case let .ok(encoded) => {
+            #expect(encoded.count == 16)
+            #expect(encoded[0] == UInt8(0x01) && encoded[1] == UInt8(0x02))
+            #expect(encoded[2] == UInt8(0x12) && encoded[3] == UInt8(0x34))
+            #expect(encoded[4] == UInt8(70) && encoded[7] == UInt8(72))
+            match unpack(fmt, encoded) {
+                case let .ok(back) => {
+                    #expect(back.count == 5)
+                    #expect(back[0].equals(vals[0]))
+                    #expect(back[1].equals(vals[1]))
+                    #expect(back[2].equals(vals[2]))
+                    #expect(back[3].equals(vals[3]))
+                    #expect(back[4].equals(vals[4]))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructPackUnpackAllFormatSpecifiersLittleEndian() {
+    let fmt = "<b B ? h H i I q Q d 2x 5s"
+    let vals: [PackValue] = [
+        .i8(Int8(-42)),
+        .u8(UInt8(200)),
+        .bool(true),
+        .i16(Int16(-1234)),
+        .u16(UInt16(60000)),
+        .i32(Int32(-999999)),
+        .u32(UInt32(3000000000)),
+        .i64(Int64(-123456789012345)),
+        .u64(UInt64(987654321098765)),
+        .f64(-123.75),
+        .bytes("hi".utf8.toArray()),
+    ]
+    match pack(fmt, vals) {
+        case let .ok(encoded) => {
+            #expect(encoded.count == calcSize(fmt).unwrapOr(-1))
+            match unpack(fmt, encoded) {
+                case let .ok(out) => {
+                    #expect(out.count == 11)
+                    #expect(out[0].equals(.i8(Int8(-42))))
+                    #expect(out[1].equals(.u8(UInt8(200))))
+                    #expect(out[2].equals(.bool(true)))
+                    #expect(out[3].equals(.i16(Int16(-1234))))
+                    #expect(out[4].equals(.u16(UInt16(60000))))
+                    #expect(out[5].equals(.i32(Int32(-999999))))
+                    #expect(out[6].equals(.u32(UInt32(3000000000))))
+                    #expect(out[7].equals(.i64(Int64(-123456789012345))))
+                    #expect(out[8].equals(.u64(UInt64(987654321098765))))
+                    #expect(out[9].equals(.f64(-123.75)))
+                    // "hi" padded to 5 bytes with trailing 0x00
+                    #expect(out[10].equals(.bytes([104, 105, 0, 0, 0])))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructFixedStringTruncatesWhenLonger() {
+    match pack("!3s", [.bytes("ABCDEF".utf8.toArray())]) {
+        case let .ok(b) => #expect(sameBytes(b, "ABC".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructErrorDiagnosticsCountTypeAndSizeMismatch() {
+    let wrongCount = match pack(">HH", [.u16(UInt16(1))]) {
+        case .err(.valueCountMismatch(2, 1)) => true
+        case _ => false
+    }
+    #expect(wrongCount)
+
+    let wrongType = match pack(">H", [.u32(UInt32(1))]) {
+        case .err(.typeMismatch("H", 0)) => true
+        case _ => false
+    }
+    #expect(wrongType)
+
+    let wrongBuf = match unpack(">I", [0x01, 0x02]) {
+        case .err(.bufferSizeMismatch(4, 2)) => true
+        case _ => false
+    }
+    #expect(wrongBuf)
+}
+
+@Test
+func binaryPackableTraitRoundtripBigAndLittleEndian() {
+    let hdr = FrameHeader(
+        magic: UInt16(0xCAFE),
+        version: UInt8(2),
+        flags: UInt8(0x05),
+        payloadLen: UInt32(1024),
+    )
+    let beBytes = packBinary(hdr, endian: .big)
+    #expect(sameBytes(beBytes, [0xCA, 0xFE, 0x02, 0x05, 0x00, 0x00, 0x04, 0x00]))
+    let directBe = FrameHeader.unpackFrom(ByteReader.fromBytes(beBytes), endian: .big)
+    match directBe {
+        case let .ok(decoded) => #expect(decoded.equals(hdr))
+        case .err(_) => #expect(false)
+    }
+
+    let leBytes = packBinary(hdr, endian: .little)
+    #expect(sameBytes(leBytes, [0xFE, 0xCA, 0x02, 0x05, 0x00, 0x04, 0x00, 0x00]))
+    let viaHelper = unpackBinaryWith(leBytes, endian: .little, using: { r, e in
+        FrameHeader.unpackFrom(r, endian: e)
+    })
+    match viaHelper {
+        case let .ok(decoded) => #expect(decoded.equals(hdr))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hexdumpCanonicalOutputSingleAndMultiLine() {
+    #expect(hexdump([]) == "")
+
+    let shortDump = hexdump("Hello!".utf8.toArray())
+    #expect(shortDump.hasPrefix("00000000  48 65 6c 6c 6f 21 "))
+    #expect(shortDump.hasSuffix("|Hello!|"))
+
+    // 20 bytes spans 2 lines (00000000 and 00000010), non-printable bytes rendered as '.'
+    var buf: [UInt8] = [0x00, 0x01, 0x20, 0x41, 0x42, 0x43, 0x7E, 0x7F]
+    buf = buf.appending(contentsOf: [0x80, 0xFF, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35])
+    buf = buf.appending(contentsOf: [0x46, 0x69, 0x6E, 0x0A])
+    let dump = hexdump(buf)
+    let dumpLines = dump.split(separator: "\n")
+    #expect(dumpLines.count == 2)
+    #expect(dumpLines[0] == "00000000  00 01 20 41 42 43 7e 7f  80 ff 30 31 32 33 34 35  |.. ABC~...012345|")
+    #expect(dumpLines[1] == "00000010  46 69 6e 0a                                       |Fin.|")
+}
+
+@Test
+func packErrorDisplayMessages() {
+    #expect(PackError.unexpectedEof(8, 2).description().contains("needed 8"))
+    #expect(PackError.invalidFormat("bad", 3).description().contains("index 3"))
+    #expect(PackError.valueCountMismatch(4, 2).description().contains("expected 4"))
+    #expect(PackError.typeMismatch("Q", 1).description().contains("'Q'"))
+    #expect(PackError.invalidVarint.description().contains("varint"))
+    #expect(PackError.invalidSeek(-1).description().contains("-1"))
+    #expect(PackError.delimiterNotFound(UInt8(0)).description().contains("0"))
+    #expect(PackError.interiorNull.description().contains("NUL"))
+    #expect(PackError.invalidUtf8.description().contains("UTF-8"))
+    #expect(PackError.bufferSizeMismatch(8, 4).description().contains("8"))
+}
+
+@Test
+func byteWriterClearAndFromBytes() {
+    let w = ByteWriter.fromBytes([0x01, 0x02])
+    #expect(!w.isEmpty() && w.count() == 2)
+    w.writeU8(UInt8(0x03))
+    #expect(sameBytes(w.toBytes(), [0x01, 0x02, 0x03]))
+    w.clear()
+    #expect(w.isEmpty() && w.count() == 0)
+}
+
+@Test
+func byteReaderLengthPrefixedTruncatedPayloadRestoresCursor() {
+    // Header declares 10 bytes, but only 2 bytes follow
+    let r = ByteReader.fromBytes([0x00, 0x00, 0x00, 0x0A, 0xAA, 0xBB])
+    let res = r.readLengthPrefixedU32BE()
+    let isEof = match res {
+        case .err(.unexpectedEof(10, 2)) => true
+        case _ => false
+    }
+    #expect(isEof)
+    #expect(r.position() == 0)
+}
+
+@Test
+func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
+    let raw = "café".utf8.toArray().appending(UInt8(0))
+    let r = ByteReader.fromBytes(raw)
+    match r.readCStringBytes() {
+        case let .ok(b) => #expect(sameBytes(b, "café".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+
+    // readCString rejects non-ASCII bytes with .invalidUtf8 and restores cursor
+    let r2 = ByteReader.fromBytes([0xFF, 0x00])
+    let isBadUtf8 = match r2.readCString() {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(isBadUtf8)
+    #expect(r2.position() == 0)
 }
