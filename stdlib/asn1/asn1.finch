@@ -10,7 +10,7 @@
 /// non-`0xFF` truthy booleans, and indefinite-length EOC), and zero-boilerplate
 /// synthesized `Encode` / `Decode` record serialization.
 
-import Json
+import json
 
 /// Unified codec error returned by `encodeRecordDer(_:)` and `decodeRecordDer(_:)`
 /// and wrapped by `Asn1Error.codec(_:)`.
@@ -622,7 +622,7 @@ func unicodeScalarToString(_ cp: Int) -> String? {
     }
     if cp <= 65535 {
         let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = Json.decode(jsonLit)
+        let decoded: Result<String, JsonError> = json.decode(jsonLit)
         return match decoded {
             case let .ok(s) => .some(s)
             case .err(_) => nil
@@ -632,7 +632,7 @@ func unicodeScalarToString(_ cp: Int) -> String? {
     let hi = 55296 + (adjusted >> 10)
     let lo = 56320 + (adjusted & 1023)
     let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = Json.decode(jsonLit)
+    let decoded: Result<String, JsonError> = json.decode(jsonLit)
     return match decoded {
         case let .ok(s) => .some(s)
         case .err(_) => nil

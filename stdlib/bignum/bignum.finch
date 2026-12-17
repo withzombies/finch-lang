@@ -2,7 +2,7 @@
 /// arbitrary-precision decimal (`BigDecimal`) arithmetic in pure Finch,
 /// unified under the `NumericRing` trait with JSON `Encode` / `Decode` support.
 
-import Json
+import json
 
 /// Errors returned by arbitrary-precision parsing and arithmetic operations.
 pub enum BigNumError: Equatable, Debug {
@@ -2322,20 +2322,20 @@ func bignumNumericRingPolymorphismAcrossAllThreeTypes() {
 @Test
 func bignumJsonEncodeDecodeRoundTripForBigIntBigDecimalAndStructs() {
     let huge = mustInt("-1234567890123456789012345678901234567890")
-    match Json.encode(huge) {
+    match json.encode(huge) {
         case let .ok(raw) => {
             #expect(raw == "\"-1234567890123456789012345678901234567890\"")
-            let back: Result<BigInt, JsonError> = Json.decode(raw)
+            let back: Result<BigInt, JsonError> = json.decode(raw)
             #expect(back == .ok(huge))
         }
         case .err(_) => #expect(false)
     }
 
     let amount = mustDec("98765432109876543210.123456789")
-    match Json.encode(amount) {
+    match json.encode(amount) {
         case let .ok(raw) => {
             #expect(raw == "\"98765432109876543210.123456789\"")
-            let back: Result<BigDecimal, JsonError> = Json.decode(raw)
+            let back: Result<BigDecimal, JsonError> = json.decode(raw)
             #expect(back == .ok(amount))
         }
         case .err(_) => #expect(false)
@@ -2343,18 +2343,18 @@ func bignumJsonEncodeDecodeRoundTripForBigIntBigDecimalAndStructs() {
 
     // Nested struct with synthesized Encode + Decode containing BigInt & BigDecimal
     let entry = LedgerEntry(account: "treasury", nonce: huge, balance: amount)
-    match Json.encode(entry) {
-        case let .ok(json) => {
-            let decoded: Result<LedgerEntry, JsonError> = Json.decode(json)
+    match json.encode(entry) {
+        case let .ok(encodedJson) => {
+            let decoded: Result<LedgerEntry, JsonError> = json.decode(encodedJson)
             #expect(decoded == .ok(entry))
         }
         case .err(_) => #expect(false)
     }
 
     // Reject invalid BigInt/BigDecimal strings during JSON decoding
-    let badInt: Result<BigInt, JsonError> = Json.decode("\"not-a-number\"")
+    let badInt: Result<BigInt, JsonError> = json.decode("\"not-a-number\"")
     #expect(badInt.isErr)
-    let badDec: Result<BigDecimal, JsonError> = Json.decode("\"12.34.56\"")
+    let badDec: Result<BigDecimal, JsonError> = json.decode("\"12.34.56\"")
     #expect(badDec.isErr)
 }
 

@@ -8,7 +8,7 @@
 /// booleans, ISO-8601 / RFC-3339 datetimes, strict duplicate-key & table/scalar
 /// conflict rejection, and compiler-synthesized `Encode` / `Decode` structs.
 
-import Json
+import json
 
 /// Unified codec error returned by `encode(_:)` and `decode(_:)` and wrapped by
 /// `TomlError.codec(_:)`.
@@ -358,7 +358,7 @@ func unicodeScalarToString(_ cp: Int) -> String? {
     }
     if cp <= 65535 {
         let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = Json.decode(jsonLit)
+        let decoded: Result<String, JsonError> = json.decode(jsonLit)
         return match decoded {
             case let .ok(s) => .some(s)
             case .err(_) => nil
@@ -368,7 +368,7 @@ func unicodeScalarToString(_ cp: Int) -> String? {
     let hi = 55296 + (adjusted >> 10)
     let lo = 56320 + (adjusted & 1023)
     let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = Json.decode(jsonLit)
+    let decoded: Result<String, JsonError> = json.decode(jsonLit)
     return match decoded {
         case let .ok(s) => .some(s)
         case .err(_) => nil
