@@ -87,7 +87,10 @@ show the same distinction using a separate check or nested optionals.
 
 The [encoder](encoding.md#the-standard-library-contract) starts with
 a value. The static `Decode.decode(from:)` method constructs one.
-The details of the format reader interface below remain experimental.
+Implemented on macOS arm64 for records, integers, strings, booleans, and
+optionals (`boolean()` carries a default body on `Decoder`, while
+`record(_:)`, `integer()`, `string()`, and `optional<T: Decode>()` are
+required).
 
 ```finch
 pub trait Decode {
@@ -100,6 +103,7 @@ pub trait Decoder {
     func record(_ name: String) -> Result<Record, DecodeError>
     func integer() -> Result<Int, DecodeError>
     func string() -> Result<String, DecodeError>
+    func boolean() -> Result<Bool, DecodeError> { ... }
     func optional<T: Decode>() -> Result<T?, DecodeError>
 }
 
@@ -116,12 +120,16 @@ pub trait RecordDecoder {
 }
 ```
 
-The standard implementations for `Int` and `String` call the matching
-primitive. `Optional<T>` calls `optional()`, which returns `.ok(nil)`
-for explicit null and otherwise decodes `T` and wraps success in
+The standard implementations for `Int`, `String`, and `Bool` call the
+matching primitive. `Optional<T>` calls `optional()`, which returns
+`.ok(nil)` for explicit null and otherwise decodes `T` and wraps success in
 `.some`. A format that cannot represent null never takes that branch.
 A JSON reader ignores the record name. [Tiny](encoding.md#one-value-two-formats)
 checks it against the name preceding the opening brace.
+
+**Reject** an `impl Decoder` that omits a required method such as
+`optional()` (compile-time diagnostic: missing required method
+`optional()`).
 
 For `String??`, JSON `null` gives `.none` and `"Ada"` gives
 `.some(.some("Ada"))`. Neither represents `.some(nil)`, so the
@@ -176,23 +184,64 @@ a concrete type or a named generic parameter.
 
 ## Who checks the rest of the record?
 
-Start with a task-local reader for one complete value. The format
-library owns the call to `T.decode` at the root and for each present
-field. Index each object by decoded key, rejecting duplicates before
-lookup. Track which keys the record reader visits. Before returning
-success, require one value to have been read and reject any unvisited
-key, even when a handwritten method returned `.ok` early. Reject
-trailing input at the root. Keep the first failure if a nested read
-failed.
+**Decision.** Implemented on macOS arm64. Both `Json.decode` (strict RFC
+8259) and `Tiny.decode` parse the complete input into an arena-backed
+document before invoking `T.decode(from:)`, enforcing four strictness
+guarantees uniformly for synthesized and handwritten decoders:
 
-For example, `{"name":"Rae","admin":1}` must fail at `admin`. A
-misspelled field cannot turn into a successful empty patch. The
-library attaches the field path as failures propagate. The proposed
-`Json.decode` entry point wraps common `DecodeError` failures in
-`JsonError` alongside JSON syntax errors.
+1. **Trailing-byte rejection**: any non-whitespace byte after the root
+   value fails parsing with `.invalidSyntax`.
+2. **Duplicate-key rejection after unescaping**: JSON object keys are
+   unescaped—including `\uXXXX` escapes and UTF-16 surrogate pairs—before
+   indexing, so escaped collisions fail before lookup with `.duplicateKey`.
+3. **Arena-backed visited-key tracking**: each opened `RecordDecoder`
+   records every key queried via `field(_:)` or `required(_:)` inside the
+   shared document arena.
+4. **Post-return unknown-key check and cleanup**: after `T.decode(from:)`
+   returns `.ok(value)`, the format driver inspects every opened record in
+   insertion order and rejects the first unvisited key with `.unknownKey`
+   (even when a handwritten method returned `.ok` early), then frees the
+   root handle and every child arena handle. If `T.decode(from:)` already
+   returned `.err`, that first failure is preserved and mapped to
+   `JsonError` or `DecodeError`.
 
-A reader can index byte ranges instead of copying each value, but
-out-of-order lookup still costs storage. Measure nested objects and
-wide records before designing a streaming interface. Test a retained
-record handle after return. Closing the reader must invalidate every
-alias and release the input safely.
+```finch
+import Json
+
+struct SettingsInput: Decode, Equatable {
+    let port: Int
+    let label: String?
+    let retries: Int = 3
+}
+
+let ok: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":8080,\"label\":null}")
+let missing: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":8080}")
+let unknown: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
+let dup: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
+let trailing: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":8080,\"label\":null} trailing")
+```
+
+Expect `ok` to be `.ok(SettingsInput(port: 8080, label: nil, retries: 3))`.
+**Reject** at runtime:
+- `missing` returns `.err(.missingKey("label"))` because `label` has no
+  declared default.
+- `unknown` returns `.err(.unknownKey("extra"))` after `decode(from:)`
+  returns because `"extra"` was never visited on the opened record.
+- `dup` returns `.err(.duplicateKey("port"))` because `"p\u006frt"`
+  unescapes to `"port"`.
+- `trailing` returns `.err(.invalidSyntax(...))` because non-whitespace
+  bytes follow the root JSON object.
+
+Similarly, `{"name":"Rae","admin":1}` fails at `"admin"` when decoded as
+`ProfilePatch`: a misspelled field cannot turn into a successful empty
+patch.
+
+Measuring nested objects and wide records before designing a zero-copy
+streaming interface remains an open performance experiment. Testing a
+retained record handle after return—invalidating every alias when the
+reader closes—remains part of the lifecycle hardening suite.

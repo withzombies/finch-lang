@@ -67,6 +67,49 @@ Evaluate supplied arguments once in source order. Default arguments
 are compile-time constants. The callee controls when and how often
 each block runs. The same [capture checks](closures.md) apply to each.
 
+### Statement separators and comments
+
+**Decision.** Implemented on macOS arm64. Finch uses Swift-style newline
+statement termination at top level and inside blocks. A newline ends the
+current statement unless one of three continuation rules applies:
+
+- Inside `(...)`, `[...]`, or string interpolation `\(...\)`, newlines act
+  as ordinary whitespace.
+- After a trailing continuation token—any binary or assignment operator,
+  `,`, `:`, `->`, `=>`, `.`, `?.`, an opening delimiter, or an intervening
+  `///` doc comment—the statement continues on the next line.
+- Before a leading continuation token—`.` or `?.` for chained member calls,
+  `where` for generic constraints, `->`, or a closing delimiter—the
+  statement continues across the newline.
+
+An optional `;` separates multiple statements on a single line. Comments
+use `//` to end of line, `///` for attached declaration documentation, and
+**nestable** `/* ... */` block comments.
+
+```finch
+/* Outer comment /* nested comment */ still commented */
+let total = 10 +
+    20 +
+    30
+
+let text = "  hello, finch  "
+    .trimmed()
+    .uppercased()
+
+let a = 1; let b = 2
+print(total + a + b)
+print(text)
+```
+
+Expect `63` then `HELLO, FINCH`. The trailing `+` continues the arithmetic
+expression, the leading `.` continues the fluent method chain, and `;`
+separates `a` and `b` on one line.
+
+**Reject** `let a = 1 let b = 2` on one line without `;`, because neither a
+newline nor a semicolon separates the two declarations. Also **reject** an
+unterminated nested block comment such as `/* outer /* inner */`; every
+opening `/*` must have a matching `*/`.
+
 ## Function values, tuples, and variadics
 
 Use [Swift's function conventions](https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/Functions.md)
@@ -85,7 +128,16 @@ let (minimum, maximum) = span
 var left = span.low
 var right = span.high
 (left, right) = (right, left)
+
+let nested = ((10, 20), 30)
+print(span.0)
+print(nested.0.1)
 ```
+
+Expect `2` and `20`. Tuple elements support positional `.0`, `.1`, …
+indexing—including chained accesses such as `nested.0.1`—in addition to
+field labels and destructuring. **Reject** `span.2` on a two-element tuple
+(index out of range) and `.0` on a non-tuple value.
 
 Select a method by its complete label sequence. For example,
 `let lookup = cache.lookup(for:)` binds a receiver and selects that
@@ -126,30 +178,122 @@ need a contextual type. Start with `map`, `filter`, and `compactMap`
 for transformations. Use a loop when the body needs `break`, `continue`,
 or early return. Defer a separate comprehension syntax.
 
+### Array operations and label splits
+
+**Decision.** Implemented on macOS arm64. Because [struct receivers are
+immutable](construction.md) and Finch rejects type-based overloading,
+`Array<T>` provides value-returning copy-on-write operations and uses
+distinct external labels whenever two operations share a base name:
+
+- Equality vs. predicate search: `contains(_:)` compares elements by value,
+  while `contains(where:)` takes a predicate closure.
+- Element vs. sequence append: `appending(_:)` appends one item, while
+  `appending(contentsOf:)` appends another array.
+- Default vs. custom sorting: `sorted()` uses element ordering, while
+  `sorted(by:)` takes a comparator `(T, T) -> Bool`.
+- First element vs. search: the `first` property returns the leading item
+  as `T?`, while `first(where:)` finds the first matching item.
+
+Additional value-returning and higher-order methods include `get(_:)`,
+`slice(_:)`, `inserting(_:at:)`, `removing(at:)`, `removingFirst()`,
+`removingLast()`, `replacing(at:with:)`, `reversed()`, `compactMap`,
+`flatMap`, `reduce`, `enumerated()`, `allSatisfy`, and `join(_:)`.
+
+```finch
+let base = [3, 1, 4]
+let extended = base.appending(1).appending(contentsOf: [5, 9])
+let edited = base
+    .inserting(2, at: 1)
+    .replacing(at: 0, with: 10)
+    .removing(at: 2)
+let desc = base.sorted(by: { a, b in a > b })
+let total = base.reduce(0) { acc, n in acc + n }
+
+print(base.contains(4))
+print(base.contains(where: { n in n > 3 }))
+print(base.first(where: { n in n > 2 }).unwrapOr(0))
+print(base.allSatisfy { n in n > 0 })
+print(extended.count)
+print(edited.reversed().count)
+print(desc.first.unwrapOr(0))
+print(total)
+```
+
+Expect `true`, `true`, `3`, `true`, `6`, `3`, `4`, and `8`. Every edit
+returns a fresh array value (reusing the backing buffer in place when
+uniquely referenced) and leaves `base` unchanged. **Reject**
+`base.contains { n in n > 3 }` because `contains(_:)` expects an `Int`,
+not a predicate closure; supply the `where:` label for predicate search.
+
 ### Dictionary writes and removal
 
 Subscript assignment takes a `V` and inserts or replaces one entry.
 Lookup returns `V?`. Only lookup adds the outer optional for presence.
+The prelude also defines `pub typealias Map<K, V> = Dictionary<K, V>`, so
+`Map<K, V>`, `Dictionary<K, V>`, and `[K: V]` name the same type.
 
 ```finch
-var scores: [String: Int?] = [:]
+var scores: Map<String, Int?> = [:]
 scores["Ada"] = .some(42)
 let saved = scores
 scores["Ada"] = nil
 let present = scores["Ada"]
 scores = scores.removing("Ada")
 let absent = scores["Ada"]
+
+let counts: Map<String, Int> = ["a": 1, "b": 2]
+let merged = counts
+    .inserting(3, forKey: "c")
+    .merging(["d": 4])
+let large = merged
+    .mapValues { v in v * 2 }
+    .filter { _, v in v >= 6 }
+print(large.keys().count)
+print(large.values().count)
 ```
 
-Expect `present` to be `.some(nil)` and `absent` to be `.none`.
-The saved dictionary still returns `.some(.some(42))`.
-Like [appending to an array](construction.md#boxing-and-storage-reuse),
-`removing(_:)` returns a replacement. Removing a missing key leaves
-the contents unchanged.
+Expect `present` to be `.some(nil)`, `absent` to be `.none`, and both
+counts at the end to print `2`. The saved dictionary still returns
+`.some(.some(42))`. Like [appending to an array](construction.md#boxing-and-storage-reuse),
+`inserting(_:forKey:)`, `removing(_:)`, `merging(_:)`, `mapValues`, and
+`filter` return replacements. Removing a missing key leaves the contents
+unchanged. `containsKey(_:)` tests presence and `get(_:default:)` supplies
+a fallback value without a separate `??`.
 
 **Reject** `counts["Ada"] = nil` for a writable `[String: Int]`.
 The entry requires an `Int`. To delete it, use
-`counts = counts.removing("Ada")`.
+`counts = counts.removing("Ada")`. Also **reject** `counts.get("a")`
+without the `default:` label; use subscript `counts["a"]` for `Int?`.
+
+### Sets
+
+**Decision.** Implemented on macOS arm64. `Set<T>` is a copy-on-write value
+type with non-mutating `SetAlgebra`-style operations. Construct an empty
+set with `Set<T>()` (or `Set()` when a contextual type fixes `T`) and
+populate one from an array with `Set.from(_:)`.
+
+```finch
+let a = Set.from([1, 2, 3])
+let b = Set.from([3, 4, 5])
+let edited = a.inserting(4).removing(1)
+let both = a.union(b)
+let shared = a.intersection(b)
+let onlyA = a.subtracting(b)
+let either = a.symmetricDifference(b)
+
+print(edited.contains(4))
+print(both.count)
+print(shared.isSubset(of: a))
+print(both.isSuperset(of: b))
+print(onlyA.isDisjoint(with: b))
+print(either.count)
+```
+
+Expect `true`, `5`, `true`, `true`, `true`, and `4`. Use `toArray()` to
+extract elements as `[T]` before sorting when a deterministic order is
+needed. **Reject** `let empty = Set()` without a contextual type because
+the compiler cannot infer the element type, and **reject** `Set.from(42)`
+because `Set.from(_:)` requires an array `[T]`.
 
 ## Unordered enumeration
 
@@ -304,30 +448,112 @@ accent. Offset 2 lands inside the accent's encoding. Use `prefix`
 for a display label and the checked byte range for a parser span.
 Keep operations that return arbitrary byte sequences on the byte view.
 
+### Index-free text operations
+
+**Decision.** Implemented on macOS arm64. Because direct integer indexing
+is forbidden on `String`, the standard library provides value-returning
+cluster and substring operations with explicit labels:
+
+- Cluster slicing: `prefix(_:)`, `suffix(_:)`, `dropFirst(_:)` (default `1`),
+  and `dropLast(_:)` (default `1`).
+- Substring search: `hasPrefix(_:)`, `hasSuffix(_:)`, `contains(_:)`, and
+  `byteOffset(of:)` returning the UTF-8 byte offset as `Int?`.
+- Transforms and splitting: `trimmed()`, `lowercased()`, `uppercased()`,
+  `replacing(_:with:)`, `split(separator:)`, `lines()`, and `repeating(_:)`.
+
+```finch
+let raw = "  Hello, Finch!  "
+let clean = raw.trimmed()
+print(clean.hasPrefix("Hello"))
+print(clean.hasSuffix("Finch!"))
+print(clean.contains("Finch"))
+print(clean.byteOffset(of: "Finch").unwrapOr(-1))
+print(clean.suffix(6))
+print(clean.dropFirst(7))
+print(clean.dropLast())
+print(clean.lowercased())
+print(clean.uppercased())
+print(clean.replacing("Finch", with: "World"))
+print("alpha,beta,gamma".split(separator: ",").join("-"))
+print("a\nb".lines().count)
+print("ab".repeating(3))
+```
+
+Expect `true`, `true`, `true`, `7`, `Finch!`, `Finch!`, `Hello, Finch`,
+`hello, finch!`, `HELLO, FINCH!`, `Hello, World!`, `alpha-beta-gamma`,
+`2`, and `ababab`. **Reject** `"alpha,beta".split(",")` because
+`split(separator:)` requires the `separator:` label, and **reject**
+`clean[0]` because strings cannot be indexed by integer position.
+
 ## Integer arithmetic
 
-Use a signed 64-bit `Int` on all supported platforms. Numeric conversions
-are explicit. Default arithmetic traps on overflow in every build mode.
-Adopt the [Swift wrapping operators](https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/AdvancedOperators.md)
-for deliberate modular arithmetic.
+**Decision.** Implemented on macOS arm64. Finch provides fixed-width signed
+and unsigned integers plus 64-bit IEEE-754 floating point:
 
-| Operation | Trap on overflow | Wrap | Return `nil` | Saturate |
+- Signed integers: `Int` (signed 64-bit, `i64`), `Int8`, `Int16`, `Int32`,
+  and `Int64`.
+- Unsigned integers: `UInt` (unsigned 64-bit, `u64`), `UInt8`, `UInt16`,
+  `UInt32`, and `UInt64`.
+- Floating-point: `Float64`.
+
+Integer literals accept decimal, hexadecimal (`0x`), binary (`0b`), and
+octal (`0o`) prefixes, with optional `_` digit separators such as
+`1_000_000`, `0xFF_00`, `0b1010_0101`, and `0o755`. Numeric conversions are
+strictly explicit: widening uses `Int(byte)` or `Float64(count)`, and
+checked narrowing uses `UInt8(exactly: value)` returning `UInt8?`.
+
+Default arithmetic traps on overflow in every build mode. Division `/` and
+remainder `%` also check their operands and trap on division by zero
+(`a / 0`, `a % 0`) and signed minimum overflow (`MIN / -1`, `MIN % -1`) in
+both constant folding and native execution. Adopt the
+[Swift wrapping operators](https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/AdvancedOperators.md)
+for deliberate modular arithmetic, compound assignments (`+=`, `-=`, `*=`,
+`/=`, `%=`) for updates, and integer bitwise/shift operators (`&`, `|`,
+`^`, `~`, `<<`, `>>`).
+
+| Operation | Trap on overflow / error | Wrap | Return `nil` | Saturate |
 | --- | --- | --- | --- | --- |
 | Add | `a + b` | `a &+ b` | `a.checkedAdd(b)` | `a.saturatingAdd(b)` |
 | Subtract | `a - b` | `a &- b` | `a.checkedSubtract(b)` | `a.saturatingSubtract(b)` |
 | Multiply | `a * b` | `a &* b` | `a.checkedMultiply(b)` | `a.saturatingMultiply(b)` |
+| Divide | `a / b` | — | `a.checkedDivide(b)` | — |
 
 ```finch
+let limit: Int64 = 1_000_000
+let mask: UInt32 = 0xFF_00
+let bits: UInt8 = 0b1010_0101
+let mode: UInt16 = 0o755
 let max: UInt8 = 255
 let next = max &+ 1
 let previous = next &- 1
 let product = max &* 2
+
+var score = Int(bits)
+score -= 5
+score *= 2
+score /= 4
+score %= 50
+let shifted = (Int(mask) >> 8) & 0xFF
+let flipped = ~0
+let exact: UInt8? = UInt8(exactly: 300)
+let ratio: Float64 = Float64(limit) / 4.0
 ```
 
-The three results are 0, 255, and 254. The corresponding ordinary
-operations would trap. Keep the low bits at the operand width for
-wrapping operations. Apply the same rules in constant folding and native
-execution. Wrapping does not disable bounds checks or change ARC counts.
+Expect `next == 0`, `previous == 255`, `product == 254`, `score == 30`,
+`shifted == 255`, `flipped == -1`, `exact == nil`, and `ratio == 250000.0`.
+The corresponding ordinary `+`, `-`, and `*` operations on `max` would
+trap. Keep the low bits at the operand width for wrapping operations. Apply
+the same rules in constant folding and native execution. Wrapping does not
+disable bounds checks or change ARC counts. Convenience math methods
+`abs()`, `min(_:)`, `max(_:)`, and `clamped(to:)` operate on the same
+integer width without implicit widening.
+
+**Reject** mixed-type arithmetic such as `let bad = bits + score` (`UInt8`
+and `Int`), because Finch performs no implicit numeric conversions; convert
+explicitly with `Int(bits) + score`. Also **reject** `~ratio` (bitwise
+operators require integer operands), malformed base literals such as
+`0b102` or `0x`, and constant-expression division by zero such as
+`let x = 1 / 0`.
 
 ### Recovering from overflow
 
