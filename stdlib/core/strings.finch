@@ -1,0 +1,543 @@
+/// Pure-Finch UTF-8 text utilities, radix integer parsing & formatting,
+/// grapheme-cluster helpers, and comprehensive `String` `@Test` suite
+/// (`book/everyday.md#utf-8-only`).
+
+/// Errors returned when parsing an integer from UTF-8 text.
+pub enum ParseIntError: Equatable, Debug {
+    /// Input text was empty or contained only a sign without digits.
+    case empty
+    /// Input contained a character that is not valid for the chosen radix.
+    case invalidDigit(String)
+    /// Provided radix was outside the supported range `2...36`.
+    case invalidRadix(Int)
+    /// Parsed magnitude exceeded the representable `Int` range.
+    case overflow
+}
+
+func digitValue(_ byte: UInt8) -> Int? {
+    let code = Int(byte)
+    if code >= 48 && code <= 57 {
+        return .some(code - 48)
+    }
+    if code >= 97 && code <= 122 {
+        return .some(code - 97 + 10)
+    }
+    if code >= 65 && code <= 90 {
+        return .some(code - 65 + 10)
+    }
+    return nil
+}
+
+/// Parses a signed base-10 integer from `text`, rejecting whitespace and invalid digits.
+pub func parseInt(_ text: String) -> Result<Int, ParseIntError> {
+    parseInt(text, radix: 10)
+}
+
+/// Parses a signed integer from `text` using `radix` in `2...36`.
+pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError> {
+    if radix < 2 || radix > 36 {
+        return .err(.invalidRadix(radix))
+    }
+    let bytes = text.utf8.toArray()
+    if bytes.isEmpty {
+        return .err(.empty)
+    }
+
+    var idx = 0
+    var negative = false
+    let firstCode = Int(bytes[0])
+    if firstCode == 45 {
+        negative = true
+        idx = 1
+    } else if firstCode == 43 {
+        idx = 1
+    }
+
+    if idx >= bytes.count {
+        return .err(.empty)
+    }
+
+    var acc = 0
+    while idx < bytes.count {
+        let b = bytes[idx]
+        guard let d = digitValue(b) else {
+            let bad = text.slice(utf8: idx..<(idx + 1)) ?? "?"
+            return .err(.invalidDigit(bad))
+        }
+        if d >= radix {
+            let bad = text.slice(utf8: idx..<(idx + 1)) ?? "?"
+            return .err(.invalidDigit(bad))
+        }
+        guard let shifted = acc.checkedMultiply(radix) else {
+            return .err(.overflow)
+        }
+        if negative {
+            guard let next = shifted.checkedSubtract(d) else {
+                return .err(.overflow)
+            }
+            acc = next
+        } else {
+            guard let next = shifted.checkedAdd(d) else {
+                return .err(.overflow)
+            }
+            acc = next
+        }
+        idx += 1
+    }
+    return .ok(acc)
+}
+
+/// Formats `value` as a lowercase string in the given `radix` (`2...36`).
+pub func formatInt(_ value: Int, radix: Int) -> String {
+    precondition(radix >= 2 && radix <= 36)
+    if value == 0 {
+        return "0"
+    }
+    let alphabet = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+        "k", "l", "m", "n", "o", "p", "q", "r", "s", "t",
+        "u", "v", "w", "x", "y", "z",
+    ]
+    let negative = value < 0
+    var current = value
+    var revDigits: [String] = []
+    while current != 0 {
+        var rem = current % radix
+        if rem < 0 {
+            rem = -rem
+        }
+        revDigits = revDigits.appending(alphabet[rem])
+        current = current / radix
+    }
+    let body = revDigits.reversed().join("")
+    if negative {
+        return "-" + body
+    }
+    return body
+}
+
+/// Pads `text` on the left with `pad` until its grapheme cluster count is at least `width`.
+pub func padLeft(_ text: String, toLength width: Int, with pad: String) -> String {
+    if text.count >= width || pad.isEmpty {
+        return text
+    }
+    var prefix = ""
+    var remaining = width - text.count
+    while remaining > 0 {
+        if pad.count <= remaining {
+            prefix = prefix + pad
+            remaining -= pad.count
+        } else {
+            prefix = prefix + pad.prefix(remaining)
+            remaining = 0
+        }
+    }
+    return prefix + text
+}
+
+/// Pads `text` on the right with `pad` until its grapheme cluster count is at least `width`.
+pub func padRight(_ text: String, toLength width: Int, with pad: String) -> String {
+    if text.count >= width || pad.isEmpty {
+        return text
+    }
+    var suffix = ""
+    var remaining = width - text.count
+    while remaining > 0 {
+        if pad.count <= remaining {
+            suffix = suffix + pad
+            remaining -= pad.count
+        } else {
+            suffix = suffix + pad.prefix(remaining)
+            remaining = 0
+        }
+    }
+    return text + suffix
+}
+
+/// Removes a leading `prefix` from `text` if present; otherwise returns `text` unchanged.
+pub func trimPrefix(_ text: String, prefix: String) -> String {
+    if prefix.isEmpty || !text.hasPrefix(prefix) {
+        return text
+    }
+    return text.slice(utf8: prefix.utf8.count..<text.utf8.count) ?? text
+}
+
+/// Removes a trailing `suffix` from `text` if present; otherwise returns `text` unchanged.
+pub func trimSuffix(_ text: String, suffix: String) -> String {
+    if suffix.isEmpty || !text.hasSuffix(suffix) {
+        return text
+    }
+    let end = text.utf8.count - suffix.utf8.count
+    return text.slice(utf8: 0..<end) ?? text
+}
+
+/// Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `nil`.
+pub func splitOnce(_ text: String, separator: String) -> (String, String)? {
+    if separator.isEmpty {
+        return nil
+    }
+    guard let pos = text.byteOffset(of: separator) else {
+        return nil
+    }
+    let afterStart = pos + separator.utf8.count
+    guard let left = text.slice(utf8: 0..<pos) else {
+        return nil
+    }
+    guard let right = text.slice(utf8: afterStart..<text.utf8.count) else {
+        return nil
+    }
+    return .some((left, right))
+}
+
+/// Splits `text` into lines, normalizing `\r\n` endings and returning `[]` for empty input.
+pub func lines(_ text: String) -> [String] {
+    if text.isEmpty {
+        return []
+    }
+    var out: [String] = []
+    for raw in text.lines() {
+        out = out.appending(trimSuffix(raw, suffix: "\r"))
+    }
+    return out
+}
+
+/// Splits `text` on ASCII whitespace (` `, `\t`, `\n`, `\r`), omitting empty segments.
+pub func words(_ text: String) -> [String] {
+    let bytes = text.utf8.toArray()
+    var out: [String] = []
+    var start = -1
+    var idx = 0
+    while idx < bytes.count {
+        let code = Int(bytes[idx])
+        let isSpace = code == 32 || code == 9 || code == 10 || code == 13
+        if isSpace {
+            if start >= 0 {
+                if let word = text.slice(utf8: start..<idx) {
+                    out = out.appending(word)
+                }
+                start = -1
+            }
+        } else if start < 0 {
+            start = idx
+        }
+        idx += 1
+    }
+    if start >= 0 {
+        if let word = text.slice(utf8: start..<bytes.count) {
+            out = out.appending(word)
+        }
+    }
+    return out
+}
+
+/// Repeats `text` `count` times, returning `""` when `count <= 0`.
+pub func repeatString(_ text: String, count: Int) -> String {
+    if count <= 0 || text.isEmpty {
+        return ""
+    }
+    return text.repeating(count)
+}
+
+/// Returns the longest common extended-grapheme-cluster prefix of `lhs` and `rhs`.
+pub func commonPrefix(_ lhs: String, _ rhs: String) -> String {
+    var leftClusters: [String] = []
+    for c in lhs {
+        leftClusters = leftClusters.appending(c)
+    }
+    var rightClusters: [String] = []
+    for c in rhs {
+        rightClusters = rightClusters.appending(c)
+    }
+    var shared: [String] = []
+    var idx = 0
+    while idx < leftClusters.count && idx < rightClusters.count {
+        if leftClusters[idx] != rightClusters[idx] {
+            break
+        }
+        shared = shared.appending(leftClusters[idx])
+        idx += 1
+    }
+    return shared.join("")
+}
+
+/// Returns `true` when every UTF-8 byte in `text` is 7-bit ASCII (`0...127`).
+pub func isAscii(_ text: String) -> Bool {
+    for b in text.utf8.toArray() {
+        if Int(b) >= 128 {
+            return false
+        }
+    }
+    return true
+}
+
+/// Returns `true` when `text` is non-empty and consists solely of ASCII decimal digits `'0'...'9'`.
+pub func isAsciiDigits(_ text: String) -> Bool {
+    let bytes = text.utf8.toArray()
+    if bytes.isEmpty {
+        return false
+    }
+    for b in bytes {
+        let code = Int(b)
+        if code < 48 || code > 57 {
+            return false
+        }
+    }
+    return true
+}
+
+/// Counts non-overlapping occurrences of `needle` inside `text` (returns `0` if `needle` is empty).
+pub func countOccurrences(_ text: String, of needle: String) -> Int {
+    if needle.isEmpty {
+        return 0
+    }
+    var rest = text
+    var hits = 0
+    while let offset = rest.byteOffset(of: needle) {
+        hits += 1
+        let nextStart = offset + needle.utf8.count
+        guard let tail = rest.slice(utf8: nextStart..<rest.utf8.count) else {
+            break
+        }
+        rest = tail
+    }
+    return hits
+}
+
+/// Returns a new string whose extended grapheme clusters are in reverse order.
+pub func reverseClusters(_ text: String) -> String {
+    var clusters: [String] = []
+    for c in text {
+        clusters = clusters.appending(c)
+    }
+    return clusters.reversed().join("")
+}
+
+// ---- Tests ----
+
+@Test
+func stringsParseIntDecimalAndSigns() {
+    #expect(parseInt("0") == .ok(0))
+    #expect(parseInt("42") == .ok(42))
+    #expect(parseInt("+12345") == .ok(12345))
+    #expect(parseInt("-98765") == .ok(-98765))
+    #expect(parseInt("9223372036854775807") == .ok(9223372036854775807))
+    #expect(parseInt("-9223372036854775808") == .ok(-9223372036854775807 - 1))
+}
+
+@Test
+func stringsParseIntRadixAndCaseInsensitive() {
+    #expect(parseInt("101010", radix: 2) == .ok(42))
+    #expect(parseInt("77", radix: 8) == .ok(63))
+    #expect(parseInt("ff", radix: 16) == .ok(255))
+    #expect(parseInt("-FF", radix: 16) == .ok(-255))
+    #expect(parseInt("z", radix: 36) == .ok(35))
+    #expect(parseInt("10", radix: 36) == .ok(36))
+}
+
+@Test
+func stringsParseIntErrors() {
+    #expect(parseInt("") == .err(.empty))
+    #expect(parseInt("-") == .err(.empty))
+    #expect(parseInt("+") == .err(.empty))
+    #expect(parseInt("12", radix: 1) == .err(.invalidRadix(1)))
+    #expect(parseInt("12", radix: 37) == .err(.invalidRadix(37)))
+    #expect(parseInt("12x3") == .err(.invalidDigit("x")))
+    #expect(parseInt("2", radix: 2) == .err(.invalidDigit("2")))
+    #expect(parseInt("9223372036854775808") == .err(.overflow))
+    #expect(parseInt("-9223372036854775809") == .err(.overflow))
+}
+
+@Test
+func stringsFormatIntRadicesAndRoundTrip() {
+    #expect(formatInt(0, radix: 10) == "0")
+    #expect(formatInt(42, radix: 2) == "101010")
+    #expect(formatInt(63, radix: 8) == "77")
+    #expect(formatInt(255, radix: 16) == "ff")
+    #expect(formatInt(-255, radix: 16) == "-ff")
+    #expect(formatInt(1295, radix: 36) == "zz")
+
+    let formatted = formatInt(-48879, radix: 16)
+    #expect(formatted == "-beef")
+    #expect(parseInt(formatted, radix: 16) == .ok(-48879))
+}
+
+@Test
+func stringsPadLeftAndPadRight() {
+    #expect(padLeft("42", toLength: 5, with: "0") == "00042")
+    #expect(padLeft("hello", toLength: 3, with: "0") == "hello")
+    #expect(padLeft("a", toLength: 4, with: "xy") == "xyxa")
+    #expect(padLeft("a", toLength: 4, with: "") == "a")
+
+    #expect(padRight("ok", toLength: 5, with: ".") == "ok...")
+    #expect(padRight("hello", toLength: 2, with: ".") == "hello")
+    #expect(padRight("a", toLength: 4, with: "xy") == "axyx")
+}
+
+@Test
+func stringsTrimPrefixAndTrimSuffix() {
+    #expect(trimPrefix("https://finch.dev", prefix: "https://") == "finch.dev")
+    #expect(trimPrefix("finch.dev", prefix: "https://") == "finch.dev")
+    #expect(trimPrefix("abc", prefix: "") == "abc")
+
+    #expect(trimSuffix("main.finch", suffix: ".finch") == "main")
+    #expect(trimSuffix("main.rs", suffix: ".finch") == "main.rs")
+    #expect(trimSuffix("abc", suffix: "") == "abc")
+}
+
+@Test
+func stringsSplitOnce() {
+    let pair = splitOnce("key=value=extra", separator: "=")
+    #expect(pair.isSome)
+    if let p = pair {
+        #expect(p.0 == "key")
+        #expect(p.1 == "value=extra")
+    }
+    #expect(splitOnce("no-delim", separator: "=").isNone)
+    #expect(splitOnce("abc", separator: "").isNone)
+}
+
+@Test
+func stringsLinesAndWords() {
+    #expect(lines("").isEmpty)
+    let ls = lines("alpha\r\nbeta\ngamma")
+    #expect(ls.count == 3)
+    #expect(ls[0] == "alpha" && ls[1] == "beta" && ls[2] == "gamma")
+
+    let ws = words("  one\ttwo\n\rthree   four ")
+    #expect(ws.count == 4)
+    #expect(ws.join(",") == "one,two,three,four")
+    #expect(words("   \t\n  ").isEmpty)
+}
+
+@Test
+func stringsRepeatAndCommonPrefix() {
+    #expect(repeatString("ab", count: 3) == "ababab")
+    #expect(repeatString("ab", count: 0) == "")
+    #expect(repeatString("ab", count: -2) == "")
+    #expect(repeatString("", count: 5) == "")
+
+    #expect(commonPrefix("prefix_one", "prefix_two") == "prefix_")
+    #expect(commonPrefix("abc", "xyz") == "")
+    #expect(commonPrefix("caf\u{E9}1", "caf\u{E9}2") == "caf\u{E9}")
+}
+
+@Test
+func stringsAsciiPredicates() {
+    #expect(isAscii(""))
+    #expect(isAscii("Hello, 123!"))
+    #expect(!isAscii("caf\u{E9}"))
+    #expect(!isAscii("👩🏽‍💻"))
+
+    #expect(isAsciiDigits("0123456789"))
+    #expect(!isAsciiDigits(""))
+    #expect(!isAsciiDigits("-123"))
+    #expect(!isAsciiDigits("12a3"))
+}
+
+@Test
+func stringsCountOccurrences() {
+    #expect(countOccurrences("banana", of: "na") == 2)
+    #expect(countOccurrences("aaaa", of: "aa") == 2)
+    #expect(countOccurrences("hello", of: "z") == 0)
+    #expect(countOccurrences("hello", of: "") == 0)
+}
+
+@Test
+func stringsReverseClustersPreservesEmojiAndCombiningMarks() {
+    #expect(reverseClusters("") == "")
+    #expect(reverseClusters("finch") == "hcnif")
+    let sample = "e\u{301}👩🏽‍💻!"
+    #expect(reverseClusters(sample) == "!👩🏽‍💻e\u{301}")
+}
+
+@Test
+func stringsUtf8ExactBytesVsNfcNormalization() {
+    let composed = "\u{E9}"
+    let decomposed = "e\u{301}"
+    #expect(composed != decomposed)
+
+    let exactTable = [composed: "stored"]
+    #expect((exactTable[decomposed] ?? "missing") == "missing")
+
+    #expect(composed.normalized(.nfc) == decomposed.normalized(.nfc))
+    #expect(composed.normalized(.nfd) == decomposed.normalized(.nfd))
+    #expect(!composed.normalized(.nfkc).isEmpty)
+    #expect(!composed.normalized(.nfkd).isEmpty)
+}
+
+@Test
+func stringsGraphemeScalarAndUtf8Views() {
+    let text = "e\u{301}👩🏽‍💻"
+    #expect(text.count == 2)
+    #expect(text.scalars.count == 6)
+    #expect(!text.scalars.isEmpty)
+    #expect(text.utf8.count == 18)
+    #expect(!text.utf8.isEmpty)
+    #expect(text.utf8.toArray().count == 18)
+    #expect(text.scalars.toArray().count == 6)
+    #expect(text.prefix(1) == "e\u{301}")
+    #expect(text.suffix(1) == "👩🏽‍💻")
+}
+
+@Test
+func stringsCheckedUtf8SlicingValidAndMidCodepoint() {
+    let word = "e\u{301}"
+    #expect((word.slice(utf8: 0..<1) ?? "bad") == "e")
+    #expect((word.slice(utf8: 1..<3) ?? "bad") == "\u{301}")
+    // Byte 2 splits the 2-byte UTF-8 sequence for U+0301 -> rejected with nil
+    #expect(word.slice(utf8: 0..<2).isNone)
+    #expect(word.slice(utf8: 0..<99).isNone)
+}
+
+@Test
+func stringsSplitReplaceTrimmedAndCaseTransforms() {
+    let raw = "  Hello, Finch!  "
+    let trimmed = raw.trimmed()
+    #expect(trimmed == "Hello, Finch!")
+    #expect(trimmed.hasPrefix("Hello"))
+    #expect(trimmed.hasSuffix("Finch!"))
+    #expect(trimmed.contains("Finch"))
+    #expect(trimmed.byteOffset(of: "Finch").unwrapOr(-1) == 7)
+
+    #expect(trimmed.lowercased() == "hello, finch!")
+    #expect(trimmed.uppercased() == "HELLO, FINCH!")
+    #expect(trimmed.replacing("Finch", with: "World") == "Hello, World!")
+
+    let parts = "alpha,beta,gamma".split(separator: ",")
+    #expect(parts.count == 3)
+    #expect(parts.join("-") == "alpha-beta-gamma")
+}
+
+@Test
+func stringsDropPrefixSuffixAndRawMultilineLiterals() {
+    let s = "Hello, Finch!"
+    #expect(s.dropFirst() == "ello, Finch!")
+    #expect(s.dropFirst(7) == "Finch!")
+    #expect(s.dropLast() == "Hello, Finch")
+    #expect(s.dropLast(7) == "Hello,")
+
+    let multi = """
+        first
+        second
+        """
+    #expect(multi.lines().count == 2)
+
+    let raw = #"\d+\.finch"#
+    let lang = "Finch"
+    let interp = #"Lang: "\#(lang)""#
+    #expect(raw.contains(".finch"))
+    #expect(interp.contains("Finch"))
+}
+
+@Test
+func stringsLexicographicalOrderingAndSortedArray() {
+    #expect("apple" < "banana")
+    #expect("banana" > "apple")
+    #expect("finch" <= "finch")
+    #expect("finch" >= "finch")
+
+    let unsorted = ["pear", "apple", "orange", "banana"]
+    let sorted = unsorted.sorted()
+    #expect(sorted.join(",") == "apple,banana,orange,pear")
+}

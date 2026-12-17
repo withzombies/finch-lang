@@ -1,0 +1,557 @@
+/// Pure-Finch value-semantic generic containers: amortized O(1) FIFO `Queue<T>`,
+/// LIFO `Stack<T>`, frequency `Counter<T: Hashable>`, and `MultiMap<K: Hashable, V>`,
+/// plus `Iterable` / `Cursor` support and `@Test` suite.
+
+/// An immutable, value-semantic FIFO queue backed by two arrays (amortized O(1) enqueue/dequeue).
+///
+/// Elements in `front` are stored in reverse dequeue order (next item at the end of `front`);
+/// newly enqueued elements are appended to `back`.
+pub struct Queue<T> {
+    let front: [T]
+    let back: [T]
+}
+
+impl<T> Queue<T> {
+    /// Returns `true` when the queue contains no elements.
+    pub func isEmpty() -> Bool {
+        self.front.isEmpty && self.back.isEmpty
+    }
+
+    /// Returns the total number of queued elements.
+    pub func count() -> Int {
+        self.front.count + self.back.count
+    }
+}
+
+/// Returns an empty `Queue<T>`.
+pub func emptyQueue<T>() -> Queue<T> {
+    let empty: [T] = []
+    return Queue(front: empty, back: empty)
+}
+
+/// Creates a `Queue<T>` containing `items` in FIFO order (first array item dequeues first).
+pub func queueFrom<T>(_ items: [T]) -> Queue<T> {
+    let empty: [T] = []
+    return Queue(front: items.reversed(), back: empty)
+}
+
+/// Returns the next element to be dequeued without modifying `queue`, or `nil` if empty.
+pub func queuePeek<T>(_ queue: Queue<T>) -> T? {
+    if !queue.front.isEmpty {
+        return queue.front.last
+    }
+    return queue.back.first
+}
+
+/// Returns a new queue with `item` appended to the back.
+pub func queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T> {
+    Queue(front: queue.front, back: queue.back.appending(item))
+}
+
+/// Removes and returns the front element alongside the updated queue, or `(queue, nil)` if empty.
+pub func queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?) {
+    if !queue.front.isEmpty {
+        let item = queue.front.last
+        let nextFront = queue.front.removingLast()
+        return (Queue(front: nextFront, back: queue.back), item)
+    }
+    if queue.back.isEmpty {
+        return (queue, nil)
+    }
+    let shifted = queue.back.reversed()
+    let item = shifted.last
+    let nextFront = shifted.removingLast()
+    let empty: [T] = []
+    return (Queue(front: nextFront, back: empty), item)
+}
+
+/// Materializes all elements of `queue` into an array in FIFO dequeue order.
+pub func queueToArray<T>(_ queue: Queue<T>) -> [T] {
+    queue.front.reversed().appending(contentsOf: queue.back)
+}
+
+/// Task-local pull cursor traversing a `Queue<T>` snapshot in FIFO order.
+pub class QueueCursor<T> {
+    let items: [T]
+    var index: Int
+}
+
+impl<T> Cursor for QueueCursor<T> {
+    func next() -> T? {
+        if self.index >= self.items.count {
+            return nil
+        }
+        let value = self.items[self.index]
+        self.index += 1
+        return .some(value)
+    }
+}
+
+impl<T> Iterable for Queue<T> {
+    func cursor(in scope: Scope) -> QueueCursor<T> {
+        let _ = scope
+        let snapshot = self.front.reversed().appending(contentsOf: self.back)
+        return QueueCursor(items: snapshot, index: 0)
+    }
+}
+
+/// An immutable, value-semantic LIFO stack backed by a copy-on-write array.
+pub struct Stack<T> {
+    let items: [T]
+}
+
+impl<T> Stack<T> {
+    /// Returns `true` when the stack contains no elements.
+    pub func isEmpty() -> Bool {
+        self.items.isEmpty
+    }
+
+    /// Returns the number of elements on the stack.
+    pub func count() -> Int {
+        self.items.count
+    }
+}
+
+/// Returns an empty `Stack<T>`.
+pub func emptyStack<T>() -> Stack<T> {
+    let empty: [T] = []
+    return Stack(items: empty)
+}
+
+/// Builds a `Stack<T>` from `items` where the last array element sits at the top.
+pub func stackFrom<T>(_ items: [T]) -> Stack<T> {
+    Stack(items: items)
+}
+
+/// Returns a new stack with `item` pushed onto the top.
+pub func stackPush<T>(_ stack: Stack<T>, _ item: T) -> Stack<T> {
+    Stack(items: stack.items.appending(item))
+}
+
+/// Pops the top element, returning `(remainingStack, poppedItem)` or `(stack, nil)` if empty.
+pub func stackPop<T>(_ stack: Stack<T>) -> (Stack<T>, T?) {
+    if stack.items.isEmpty {
+        return (stack, nil)
+    }
+    let top = stack.items.last
+    return (Stack(items: stack.items.removingLast()), top)
+}
+
+/// Returns the top element of `stack` without removing it, or `nil` if empty.
+pub func stackPeek<T>(_ stack: Stack<T>) -> T? {
+    stack.items.last
+}
+
+/// Returns all elements of `stack` from top (most recently pushed) to bottom.
+pub func stackToArray<T>(_ stack: Stack<T>) -> [T] {
+    stack.items.reversed()
+}
+
+/// Task-local pull cursor traversing a `Stack<T>` snapshot from top to bottom.
+pub class StackCursor<T> {
+    let items: [T]
+    var index: Int
+}
+
+impl<T> Cursor for StackCursor<T> {
+    func next() -> T? {
+        if self.index >= self.items.count {
+            return nil
+        }
+        let value = self.items[self.index]
+        self.index += 1
+        return .some(value)
+    }
+}
+
+impl<T> Iterable for Stack<T> {
+    func cursor(in scope: Scope) -> StackCursor<T> {
+        let _ = scope
+        return StackCursor(items: self.items.reversed(), index: 0)
+    }
+}
+
+/// An immutable multiset / frequency bag mapping hashable items to positive integer counts.
+pub struct Counter<T: Hashable> {
+    let counts: Map<T, Int>
+}
+
+impl<T: Hashable> Counter<T> {
+    /// Returns `true` when the counter holds no tracked items.
+    pub func isEmpty() -> Bool {
+        self.counts.isEmpty
+    }
+
+    /// Returns the number of distinct keys with positive counts.
+    pub func uniqueCount() -> Int {
+        self.counts.count
+    }
+
+    /// Returns the sum of all item counts in the bag.
+    pub func total() -> Int {
+        var sum = 0
+        for value in self.counts.values() {
+            sum += value
+        }
+        return sum
+    }
+}
+
+/// Returns an empty `Counter<T>`.
+pub func emptyCounter<T: Hashable>() -> Counter<T> {
+    let empty: Map<T, Int> = [:]
+    return Counter(counts: empty)
+}
+
+/// Builds a `Counter<T>` from an array of items, counting each occurrence.
+pub func counterFrom<T: Hashable>(_ items: [T]) -> Counter<T> {
+    var table: Map<T, Int> = [:]
+    for item in items {
+        let prev = table.get(item, default: 0)
+        table = table.inserting(prev + 1, forKey: item)
+    }
+    return Counter(counts: table)
+}
+
+/// Increments the count of `item` by `delta` (removing the key if the new count is `<= 0`).
+pub func counterIncrement<T: Hashable>(_ counter: Counter<T>, _ item: T, by delta: Int) -> Counter<T> {
+    let next = counter.counts.get(item, default: 0) + delta
+    if next <= 0 {
+        return Counter(counts: counter.counts.removing(item))
+    }
+    return Counter(counts: counter.counts.inserting(next, forKey: item))
+}
+
+/// Returns the recorded count for `item`, or `0` if absent.
+pub func counterCount<T: Hashable>(_ counter: Counter<T>, for item: T) -> Int {
+    counter.counts.get(item, default: 0)
+}
+
+/// Returns all distinct items currently present in `counter` (in unordered map order).
+pub func counterKeys<T: Hashable>(_ counter: Counter<T>) -> [T] {
+    counter.counts.keys()
+}
+
+/// Merges two counters by summing counts for matching items.
+pub func counterMerging<T: Hashable>(_ lhs: Counter<T>, _ rhs: Counter<T>) -> Counter<T> {
+    var merged = lhs.counts
+    for key in rhs.counts.keys() {
+        let delta = rhs.counts.get(key, default: 0)
+        let prev = merged.get(key, default: 0)
+        let next = prev + delta
+        if next > 0 {
+            merged = merged.inserting(next, forKey: key)
+        }
+    }
+    return Counter(counts: merged)
+}
+
+/// Returns a new counter with `item` completely removed.
+pub func counterRemoving<T: Hashable>(_ counter: Counter<T>, _ item: T) -> Counter<T> {
+    Counter(counts: counter.counts.removing(item))
+}
+
+/// An immutable map associating each hashable key with an ordered list of values.
+pub struct MultiMap<K: Hashable, V> {
+    let entries: Map<K, [V]>
+}
+
+impl<K: Hashable, V> MultiMap<K, V> {
+    /// Returns `true` when the multimap contains no keys.
+    pub func isEmpty() -> Bool {
+        self.entries.isEmpty
+    }
+
+    /// Returns the number of distinct keys stored in the multimap.
+    pub func keyCount() -> Int {
+        self.entries.count
+    }
+
+    /// Returns the total number of values stored across all keys.
+    pub func totalCount() -> Int {
+        var total = 0
+        for bucket in self.entries.values() {
+            total += bucket.count
+        }
+        return total
+    }
+}
+
+/// Returns an empty `MultiMap<K, V>`.
+pub func emptyMultiMap<K: Hashable, V>() -> MultiMap<K, V> {
+    let empty: Map<K, [V]> = [:]
+    return MultiMap(entries: empty)
+}
+
+/// Returns a new multimap with `value` appended to the bucket for `key`.
+pub func multiMapInserting<K: Hashable, V>(
+    _ map: MultiMap<K, V>,
+    _ value: V,
+    forKey key: K
+) -> MultiMap<K, V> {
+    let bucket = map.entries.get(key, default: [])
+    return MultiMap(entries: map.entries.inserting(bucket.appending(value), forKey: key))
+}
+
+/// Returns all values stored under `key` in insertion order, or `[]` if absent.
+pub func multiMapValues<K: Hashable, V>(_ map: MultiMap<K, V>, forKey key: K) -> [V] {
+    map.entries.get(key, default: [])
+}
+
+/// Returns `true` when `map` contains at least one value under `key`.
+pub func multiMapContainsKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> Bool {
+    map.entries.containsKey(key)
+}
+
+/// Returns a new multimap with `key` and all its associated values removed.
+pub func multiMapRemovingKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> MultiMap<K, V> {
+    MultiMap(entries: map.entries.removing(key))
+}
+
+// ---- Tests ----
+
+@Test
+func queueEmptyAndPeekBehavior() {
+    let q: Queue<Int> = emptyQueue()
+    #expect(q.isEmpty())
+    #expect(q.count() == 0)
+    #expect(queuePeek(q).isNone)
+    let res = queueDequeue(q)
+    #expect(res.0.isEmpty())
+    #expect(res.1.isNone)
+}
+
+@Test
+func queueFifoOrderingAndTwoStackTransfer() {
+    var q: Queue<Int> = emptyQueue()
+    q = queueEnqueue(q, 10)
+    q = queueEnqueue(q, 20)
+    q = queueEnqueue(q, 30)
+    #expect(q.count() == 3)
+    #expect(queuePeek(q).unwrapOr(0) == 10)
+
+    let r1 = queueDequeue(q)
+    #expect(r1.1.unwrapOr(0) == 10)
+    // Enqueue after first shift to exercise both `front` and `back` simultaneously
+    let q2 = queueEnqueue(r1.0, 40)
+    #expect(queuePeek(q2).unwrapOr(0) == 20)
+    #expect(queueToArray(q2).count == 3)
+    #expect(queueToArray(q2)[0] == 20 && queueToArray(q2)[2] == 40)
+
+    let r2 = queueDequeue(q2)
+    let r3 = queueDequeue(r2.0)
+    let r4 = queueDequeue(r3.0)
+    #expect(r2.1.unwrapOr(0) == 20)
+    #expect(r3.1.unwrapOr(0) == 30)
+    #expect(r4.1.unwrapOr(0) == 40)
+    #expect(r4.0.isEmpty())
+}
+
+@Test
+func queueFromAndValueSemanticsSnapshot() {
+    let original = queueFrom(["first", "second", "third"])
+    let extended = queueEnqueue(original, "fourth")
+    let popped = queueDequeue(original)
+
+    #expect(original.count() == 3)
+    #expect(extended.count() == 4)
+    #expect(popped.0.count() == 2)
+    #expect(popped.1.unwrapOr("") == "first")
+    #expect(queuePeek(original).unwrapOr("") == "first")
+}
+
+@Test
+func queueIterableForLoopAndScopedCursor() {
+    let q = queueEnqueue(queueFrom([1, 2, 3]), 4)
+    var seen: [Int] = []
+    for item in q {
+        seen = seen.appending(item)
+    }
+    #expect(seen.count == 4)
+    #expect(seen[0] == 1 && seen[1] == 2 && seen[2] == 3 && seen[3] == 4)
+
+    let strQ = queueEnqueue(queueFrom(["a", "b"]), "c")
+    var words: [String] = []
+    for w in strQ {
+        words = words.appending(w)
+    }
+    #expect(words.join("-") == "a-b-c")
+}
+
+@Test
+func queueStressInterleavedEnqueueDequeue() {
+    var q: Queue<Int> = emptyQueue()
+    var i = 0
+    while i < 40 {
+        q = queueEnqueue(q, i)
+        i += 1
+    }
+    var expected = 0
+    while expected < 20 {
+        let step = queueDequeue(q)
+        #expect(step.1.unwrapOr(-1) == expected)
+        q = step.0
+        expected += 1
+    }
+    while i < 60 {
+        q = queueEnqueue(q, i)
+        i += 1
+    }
+    while !q.isEmpty() {
+        let step = queueDequeue(q)
+        #expect(step.1.unwrapOr(-1) == expected)
+        q = step.0
+        expected += 1
+    }
+    #expect(expected == 60)
+}
+
+@Test
+func stackEmptyAndLifoOperations() {
+    let s: Stack<String> = emptyStack()
+    #expect(s.isEmpty() && s.count() == 0)
+    #expect(stackPeek(s).isNone)
+    #expect(stackPop(s).1.isNone)
+
+    let s1 = stackPush(s, "a")
+    let s2 = stackPush(s1, "b")
+    let s3 = stackPush(s2, "c")
+    #expect(s3.count() == 3)
+    #expect(stackPeek(s3).unwrapOr("") == "c")
+    #expect(stackToArray(s3).join(",") == "c,b,a")
+
+    let p1 = stackPop(s3)
+    let p2 = stackPop(p1.0)
+    let p3 = stackPop(p2.0)
+    #expect(p1.1.unwrapOr("") == "c")
+    #expect(p2.1.unwrapOr("") == "b")
+    #expect(p3.1.unwrapOr("") == "a")
+    #expect(p3.0.isEmpty())
+}
+
+@Test
+func stackValueSemanticsAndFrom() {
+    let base = stackFrom([10, 20, 30])
+    let pushed = stackPush(base, 40)
+    let popped = stackPop(base)
+
+    #expect(base.count() == 3)
+    #expect(stackPeek(base).unwrapOr(0) == 30)
+    #expect(pushed.count() == 4 && stackPeek(pushed).unwrapOr(0) == 40)
+    #expect(popped.0.count() == 2 && popped.1.unwrapOr(0) == 30)
+}
+
+@Test
+func stackIterableForLoopTopToBottom() {
+    let s = stackFrom([1, 2, 3, 4])
+    var order: [Int] = []
+    for item in s {
+        order = order.appending(item)
+    }
+    #expect(order.count == 4)
+    #expect(order[0] == 4 && order[1] == 3 && order[2] == 2 && order[3] == 1)
+}
+
+@Test
+func counterEmptyAndIncrementDecrement() {
+    let c: Counter<String> = emptyCounter()
+    #expect(c.isEmpty() && c.total() == 0 && c.uniqueCount() == 0)
+    #expect(counterCount(c, for: "apple") == 0)
+
+    let c1 = counterIncrement(c, "apple", by: 3)
+    let c2 = counterIncrement(c1, "banana", by: 2)
+    #expect(c2.total() == 5)
+    #expect(c2.uniqueCount() == 2)
+    #expect(counterCount(c2, for: "apple") == 3)
+
+    // Decrementing to zero removes the entry cleanly
+    let c3 = counterIncrement(c2, "banana", by: -2)
+    #expect(c3.uniqueCount() == 1)
+    #expect(counterCount(c3, for: "banana") == 0)
+    #expect(c3.total() == 3)
+}
+
+@Test
+func counterFromAndKeys() {
+    let bag = counterFrom(["x", "y", "x", "z", "x", "y"])
+    #expect(bag.uniqueCount() == 3)
+    #expect(bag.total() == 6)
+    #expect(counterCount(bag, for: "x") == 3)
+    #expect(counterCount(bag, for: "y") == 2)
+    #expect(counterCount(bag, for: "z") == 1)
+    #expect(counterKeys(bag).sorted().join(",") == "x,y,z")
+}
+
+@Test
+func counterMergingAndRemoving() {
+    let left = counterFrom(["a", "b", "a"])
+    let right = counterFrom(["b", "c", "c"])
+    let combined = counterMerging(left, right)
+
+    #expect(counterCount(combined, for: "a") == 2)
+    #expect(counterCount(combined, for: "b") == 2)
+    #expect(counterCount(combined, for: "c") == 2)
+    #expect(combined.total() == 6)
+
+    let pruned = counterRemoving(combined, "b")
+    #expect(counterCount(pruned, for: "b") == 0)
+    #expect(pruned.total() == 4)
+    #expect(combined.total() == 6)
+}
+
+@Test
+func counterValueSemanticsIsolation() {
+    let base = counterFrom([1, 2, 2])
+    let copy = base
+    let updated = counterIncrement(base, 1, by: 5)
+    #expect(counterCount(copy, for: 1) == 1)
+    #expect(counterCount(updated, for: 1) == 6)
+}
+
+@Test
+func multiMapEmptyInsertAndLookup() {
+    let mm: MultiMap<String, Int> = emptyMultiMap()
+    #expect(mm.isEmpty() && mm.keyCount() == 0 && mm.totalCount() == 0)
+    #expect(!multiMapContainsKey(mm, "k"))
+    #expect(multiMapValues(mm, forKey: "k").isEmpty)
+
+    let mm1 = multiMapInserting(mm, 10, forKey: "a")
+    let mm2 = multiMapInserting(mm1, 20, forKey: "a")
+    let mm3 = multiMapInserting(mm2, 99, forKey: "b")
+
+    #expect(mm3.keyCount() == 2)
+    #expect(mm3.totalCount() == 3)
+    #expect(multiMapContainsKey(mm3, "a"))
+    let aVals = multiMapValues(mm3, forKey: "a")
+    #expect(aVals.count == 2 && aVals[0] == 10 && aVals[1] == 20)
+}
+
+@Test
+func multiMapRemovingKeyAndValueSemantics() {
+    let mm0: MultiMap<String, String> = emptyMultiMap()
+    let mm1 = multiMapInserting(mm0, "x", forKey: "tag")
+    let mm2 = multiMapInserting(mm1, "y", forKey: "tag")
+    let mm3 = multiMapInserting(mm2, "z", forKey: "other")
+
+    let removed = multiMapRemovingKey(mm3, "tag")
+    #expect(!multiMapContainsKey(removed, "tag"))
+    #expect(removed.keyCount() == 1 && removed.totalCount() == 1)
+    // Original snapshot untouched
+    #expect(multiMapContainsKey(mm3, "tag"))
+    #expect(mm3.totalCount() == 3)
+}
+
+@Test
+func multiMapIntKeysWithMultipleBuckets() {
+    var mm: MultiMap<Int, String> = emptyMultiMap()
+    mm = multiMapInserting(mm, "one", forKey: 1)
+    mm = multiMapInserting(mm, "uno", forKey: 1)
+    mm = multiMapInserting(mm, "two", forKey: 2)
+    mm = multiMapInserting(mm, "dos", forKey: 2)
+    mm = multiMapInserting(mm, "deux", forKey: 2)
+
+    #expect(mm.keyCount() == 2)
+    #expect(mm.totalCount() == 5)
+    #expect(multiMapValues(mm, forKey: 1).join(",") == "one,uno")
+    #expect(multiMapValues(mm, forKey: 2).join(",") == "two,dos,deux")
+}

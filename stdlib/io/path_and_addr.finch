@@ -1,0 +1,420 @@
+/// Pure-Finch network address (`HostPort`, `AddrParseError`) and POSIX path
+/// manipulation utilities (`joinPath`, `fileName`, `fileStem`, `fileExtension`,
+/// `parentDir`, `isAbsolutePath`, `normalizePath`) with `@Test` suite.
+
+import Json
+import Tiny
+
+/// Errors returned by `HostPort.parse(_:)`.
+pub enum AddrParseError: Equatable, Debug {
+    /// Input did not contain a `host:port` colon separator.
+    case missingSeparator
+    /// The host portion before `:` was empty.
+    case emptyHost
+    /// The port portion after `:` was empty.
+    case emptyPort
+    /// The port portion contained non-digit characters.
+    case invalidPort(String)
+    /// The parsed port number fell outside `1...65535`.
+    case portOutOfRange(Int)
+}
+
+func parsePortDigits(_ text: String) -> Result<Int, AddrParseError> {
+    let bytes = text.utf8.toArray()
+    if bytes.isEmpty {
+        return .err(.emptyPort)
+    }
+    var acc = 0
+    for b in bytes {
+        let code = Int(b)
+        if code < 48 || code > 57 {
+            return .err(.invalidPort(text))
+        }
+        let digit = code - 48
+        guard let shifted = acc.checkedMultiply(10) else {
+            return .err(.portOutOfRange(65536))
+        }
+        guard let next = shifted.checkedAdd(digit) else {
+            return .err(.portOutOfRange(65536))
+        }
+        acc = next
+    }
+    if acc < 1 || acc > 65535 {
+        return .err(.portOutOfRange(acc))
+    }
+    return .ok(acc)
+}
+
+/// A validated network endpoint consisting of a non-empty host and TCP/UDP port in `1...65535`.
+pub struct HostPort: Equatable, Hashable, Debug, Encode, Decode {
+    /// Hostname, IPv4 literal, or unbracketed IPv6 literal.
+    pub let host: String
+    /// Port number in `1...65535`.
+    pub let port: Int
+}
+
+impl Display for HostPort {
+    func description() -> String {
+        self.format()
+    }
+}
+
+impl HostPort {
+    /// Parses a `host:port` (or bracketed IPv6 `[host]:port`) endpoint string.
+    pub static func parse(_ text: String) -> Result<HostPort, AddrParseError> {
+        let bytes = text.utf8.toArray()
+        if bytes.isEmpty {
+            return .err(.missingSeparator)
+        }
+        // Bracketed IPv6 syntax: `[::1]:8080`
+        if Int(bytes[0]) == 91 {
+            guard let closeIdx = text.byteOffset(of: "]") else {
+                return .err(.missingSeparator)
+            }
+            if closeIdx + 1 >= bytes.count || Int(bytes[closeIdx + 1]) != 58 {
+                return .err(.missingSeparator)
+            }
+            let hostPart = text.slice(utf8: 1..<closeIdx) ?? ""
+            if hostPart.isEmpty {
+                return .err(.emptyHost)
+            }
+            let portPart = text.slice(utf8: (closeIdx + 2)..<bytes.count) ?? ""
+            let port = parsePortDigits(portPart)?
+            return .ok(HostPort(host: hostPart, port: port))
+        }
+
+        // Scan from the end for the final ':' separator
+        var colonIdx = -1
+        var idx = bytes.count - 1
+        while idx >= 0 {
+            if Int(bytes[idx]) == 58 {
+                colonIdx = idx
+                break
+            }
+            idx -= 1
+        }
+        if colonIdx < 0 {
+            return .err(.missingSeparator)
+        }
+        let hostPart = text.slice(utf8: 0..<colonIdx) ?? ""
+        if hostPart.isEmpty {
+            return .err(.emptyHost)
+        }
+        let portPart = text.slice(utf8: (colonIdx + 1)..<bytes.count) ?? ""
+        let port = parsePortDigits(portPart)?
+        return .ok(HostPort(host: hostPart, port: port))
+    }
+
+    /// Formats this endpoint as `"host:port"`, bracketing IPv6 addresses that contain `":"`.
+    pub func format() -> String {
+        if self.host.contains(":") {
+            return "[\(self.host)]:\(self.port)"
+        }
+        return "\(self.host):\(self.port)"
+    }
+}
+
+func stripTrailingSlashes(_ path: String) -> String {
+    var end = path.utf8.count
+    let bytes = path.utf8.toArray()
+    while end > 1 && Int(bytes[end - 1]) == 47 {
+        end -= 1
+    }
+    return path.slice(utf8: 0..<end) ?? path
+}
+
+/// Returns `true` when `path` begins with the POSIX root slash `"/"`.
+pub func isAbsolutePath(_ path: String) -> Bool {
+    path.hasPrefix("/")
+}
+
+/// Joins `base` and `component` with a single `"/"`, replacing `base` if `component` is absolute.
+pub func joinPath(_ base: String, _ component: String) -> String {
+    if component.isEmpty {
+        return base
+    }
+    if base.isEmpty || isAbsolutePath(component) {
+        return component
+    }
+    if base.hasSuffix("/") {
+        return base + component
+    }
+    return base + "/" + component
+}
+
+/// Returns the final path component of `path`, or `nil` for empty or root-only paths.
+pub func fileName(_ path: String) -> String? {
+    if path.isEmpty {
+        return nil
+    }
+    let clean = stripTrailingSlashes(path)
+    if clean == "/" || clean.isEmpty {
+        return nil
+    }
+    let bytes = clean.utf8.toArray()
+    var lastSlash = -1
+    var idx = bytes.count - 1
+    while idx >= 0 {
+        if Int(bytes[idx]) == 47 {
+            lastSlash = idx
+            break
+        }
+        idx -= 1
+    }
+    let start = lastSlash + 1
+    if start >= bytes.count {
+        return nil
+    }
+    return clean.slice(utf8: start..<bytes.count)
+}
+
+/// Returns the filename without its final extension (preserving dotfiles like `".gitignore"`).
+pub func fileStem(_ path: String) -> String? {
+    guard let name = fileName(path) else { return nil }
+    let bytes = name.utf8.toArray()
+    var lastDot = -1
+    var idx = bytes.count - 1
+    while idx > 0 {
+        if Int(bytes[idx]) == 46 {
+            lastDot = idx
+            break
+        }
+        idx -= 1
+    }
+    if lastDot <= 0 {
+        return .some(name)
+    }
+    return name.slice(utf8: 0..<lastDot)
+}
+
+/// Returns the extension after the final `"."` of the filename, or `nil` if absent or dotfile-only.
+pub func fileExtension(_ path: String) -> String? {
+    guard let name = fileName(path) else { return nil }
+    let bytes = name.utf8.toArray()
+    var lastDot = -1
+    var idx = bytes.count - 1
+    while idx > 0 {
+        if Int(bytes[idx]) == 46 {
+            lastDot = idx
+            break
+        }
+        idx -= 1
+    }
+    if lastDot <= 0 || lastDot + 1 >= bytes.count {
+        return nil
+    }
+    return name.slice(utf8: (lastDot + 1)..<bytes.count)
+}
+
+/// Returns the parent directory of `path`, or `nil` if `path` has no parent component.
+pub func parentDir(_ path: String) -> String? {
+    if path.isEmpty {
+        return nil
+    }
+    let clean = stripTrailingSlashes(path)
+    if clean == "/" || clean.isEmpty {
+        return nil
+    }
+    let bytes = clean.utf8.toArray()
+    var lastSlash = -1
+    var idx = bytes.count - 1
+    while idx >= 0 {
+        if Int(bytes[idx]) == 47 {
+            lastSlash = idx
+            break
+        }
+        idx -= 1
+    }
+    if lastSlash < 0 {
+        return nil
+    }
+    if lastSlash == 0 {
+        return .some("/")
+    }
+    return clean.slice(utf8: 0..<lastSlash)
+}
+
+/// Lexically normalizes a POSIX path by collapsing slashes, removing `.`, and resolving `..`.
+pub func normalizePath(_ path: String) -> String {
+    if path.isEmpty {
+        return "."
+    }
+    let absolute = isAbsolutePath(path)
+    let rawParts = path.split(separator: "/")
+    var stack: [String] = []
+    for part in rawParts {
+        if part.isEmpty || part == "." {
+            continue
+        }
+        if part == ".." {
+            if !stack.isEmpty && stack.last.unwrapOr("") != ".." {
+                stack = stack.removingLast()
+            } else if !absolute {
+                stack = stack.appending("..")
+            }
+        } else {
+            stack = stack.appending(part)
+        }
+    }
+    let body = stack.join("/")
+    if absolute {
+        if body.isEmpty {
+            return "/"
+        }
+        return "/" + body
+    }
+    if body.isEmpty {
+        return "."
+    }
+    return body
+}
+
+// ---- Tests ----
+
+@Test
+func hostPortParseValidIpv4HostnameAndIpv6() {
+    let ipv4 = HostPort.parse("127.0.0.1:8080")
+    #expect(ipv4 == .ok(HostPort(host: "127.0.0.1", port: 8080)))
+    #expect(ipv4.map { hp in hp.format() }.unwrapOr("") == "127.0.0.1:8080")
+
+    let named = HostPort.parse("api.finch.dev:443")
+    #expect(named == .ok(HostPort(host: "api.finch.dev", port: 443)))
+
+    let ipv6 = HostPort.parse("[::1]:9000")
+    #expect(ipv6 == .ok(HostPort(host: "::1", port: 9000)))
+    #expect(ipv6.map { hp in hp.format() }.unwrapOr("") == "[::1]:9000")
+}
+
+@Test
+func hostPortParseBoundaryPorts() {
+    #expect(HostPort.parse("localhost:1") == .ok(HostPort(host: "localhost", port: 1)))
+    #expect(HostPort.parse("localhost:65535") == .ok(HostPort(host: "localhost", port: 65535)))
+}
+
+@Test
+func hostPortParseRejectsMalformedInputs() {
+    #expect(HostPort.parse("") == .err(.missingSeparator))
+    #expect(HostPort.parse("localhost") == .err(.missingSeparator))
+    #expect(HostPort.parse(":8080") == .err(.emptyHost))
+    #expect(HostPort.parse("[]:8080") == .err(.emptyHost))
+    #expect(HostPort.parse("localhost:") == .err(.emptyPort))
+    #expect(HostPort.parse("localhost:http") == .err(.invalidPort("http")))
+    #expect(HostPort.parse("localhost:0") == .err(.portOutOfRange(0)))
+    #expect(HostPort.parse("localhost:65536") == .err(.portOutOfRange(65536)))
+}
+
+@Test
+func hostPortHashableDisplayAndCodecs() {
+    let a = HostPort(host: "127.0.0.1", port: 8080)
+    let b = HostPort(host: "127.0.0.1", port: 8080)
+    let c = HostPort(host: "127.0.0.1", port: 9090)
+
+    #expect(a == b)
+    #expect(a != c)
+    #expect(a.description() == "127.0.0.1:8080")
+    #expect(!a.debugDescription().isEmpty)
+    #expect(Set.from([a.format(), b.format(), c.format()]).count == 2)
+
+    match Json.encode(a) {
+        case let .ok(raw) => {
+            let back: Result<HostPort, JsonError> = Json.decode(raw)
+            #expect(back == .ok(a))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match Tiny.encode(a) {
+        case let .ok(raw) => {
+            let back: Result<HostPort, DecodeError> = Tiny.decode(raw)
+            #expect(back == .ok(a))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pathJoinAndAbsolutePredicates() {
+    #expect(isAbsolutePath("/usr/local/bin"))
+    #expect(isAbsolutePath("/"))
+    #expect(!isAbsolutePath("stdlib/io"))
+    #expect(!isAbsolutePath(""))
+
+    #expect(joinPath("/usr/local", "bin") == "/usr/local/bin")
+    #expect(joinPath("/usr/local/", "bin") == "/usr/local/bin")
+    #expect(joinPath("", "src/main.finch") == "src/main.finch")
+    #expect(joinPath("src", "") == "src")
+    #expect(joinPath("/usr/local", "/etc/hosts") == "/etc/hosts")
+}
+
+@Test
+func pathFileNameExtraction() {
+    #expect(fileName("/a/b/main.finch").unwrapOr("") == "main.finch")
+    #expect(fileName("/a/b/dir/").unwrapOr("") == "dir")
+    #expect(fileName("readme.md").unwrapOr("") == "readme.md")
+    #expect(fileName("/").isNone)
+    #expect(fileName("").isNone)
+}
+
+@Test
+func pathFileStemAndExtensionNormalFiles() {
+    #expect(fileStem("/src/app.finch").unwrapOr("") == "app")
+    #expect(fileExtension("/src/app.finch").unwrapOr("") == "finch")
+
+    #expect(fileStem("archive.tar.gz").unwrapOr("") == "archive.tar")
+    #expect(fileExtension("archive.tar.gz").unwrapOr("") == "gz")
+
+    #expect(fileStem("Makefile").unwrapOr("") == "Makefile")
+    #expect(fileExtension("Makefile").isNone)
+}
+
+@Test
+func pathFileStemAndExtensionDotfilesAndTrailingDot() {
+    #expect(fileStem("/home/user/.gitignore").unwrapOr("") == ".gitignore")
+    #expect(fileExtension("/home/user/.gitignore").isNone)
+
+    #expect(fileStem("/home/user/.config.toml").unwrapOr("") == ".config")
+    #expect(fileExtension("/home/user/.config.toml").unwrapOr("") == "toml")
+
+    #expect(fileExtension("trailing.").isNone)
+    #expect(fileStem("/").isNone)
+    #expect(fileExtension("/").isNone)
+}
+
+@Test
+func pathParentDirAllCases() {
+    #expect(parentDir("/a/b/c.finch").unwrapOr("") == "/a/b")
+    #expect(parentDir("/a/b/").unwrapOr("") == "/a")
+    #expect(parentDir("/solo").unwrapOr("") == "/")
+    #expect(parentDir("dir/file.txt").unwrapOr("") == "dir")
+    #expect(parentDir("/").isNone)
+    #expect(parentDir("bare.txt").isNone)
+    #expect(parentDir("").isNone)
+}
+
+@Test
+func pathNormalizeAbsolutePaths() {
+    #expect(normalizePath("/") == "/")
+    #expect(normalizePath("///") == "/")
+    #expect(normalizePath("/a/./b/../c//d/") == "/a/c/d")
+    #expect(normalizePath("/../../a/b") == "/a/b")
+    #expect(normalizePath("/a/b/../..") == "/")
+}
+
+@Test
+func pathNormalizeRelativePaths() {
+    #expect(normalizePath("") == ".")
+    #expect(normalizePath(".") == ".")
+    #expect(normalizePath("./a/b/..") == "a")
+    #expect(normalizePath("a/b/../../..") == "..")
+    #expect(normalizePath("../a/../b/./c") == "../b/c")
+}
+
+@Test
+func pathJoinAndNormalizeComposed() {
+    let joined = joinPath("/var/lib/finch/", "../cache/./build.o")
+    let norm = normalizePath(joined)
+    #expect(norm == "/var/lib/cache/build.o")
+    #expect(parentDir(norm).unwrapOr("") == "/var/lib/cache")
+    #expect(fileStem(norm).unwrapOr("") == "build")
+    #expect(fileExtension(norm).unwrapOr("") == "o")
+}

@@ -1,133 +1,334 @@
-/// Scoped concurrency, cancellation boundaries, timeouts, races, and cooperative
-/// scheduling helpers & `@Test` verification suite (`book/tasks.md`, `book/parallel.md`).
+/// General-purpose scoped concurrency utilities (`RetryPolicy`, `retry`,
+/// `parMapFallible`, `parFilter`) and `@Test` suite for `par let`, `withScope`,
+/// `Cancellation`, `withTimeout`, `parRace`, `sleep`, and `yieldNow`
+/// (`book/tasks.md`, `book/parallel.md`).
 
 import tasks
 
-pub enum FetchError: Equatable, Debug {
+/// Configuration controlling retry count and fixed backoff delay between failed attempts.
+pub struct RetryPolicy: Equatable, Debug, Encode, Decode {
+    /// Maximum total attempts to execute (values `<= 1` execute once with no retries).
+    pub let maxAttempts: Int
+    /// Milliseconds to wait between consecutive attempts (`<= 0` retries immediately).
+    pub let delayMs: Int
+}
+
+impl RetryPolicy {
+    /// Creates a policy that retries immediately without sleeping between attempts.
+    pub static func immediate(attempts: Int) -> RetryPolicy {
+        RetryPolicy(maxAttempts: attempts, delayMs: 0)
+    }
+
+    /// Creates a policy with a fixed millisecond delay between failed attempts.
+    pub static func fixed(attempts: Int, delayMs: Int) -> RetryPolicy {
+        RetryPolicy(maxAttempts: attempts, delayMs: delayMs)
+    }
+
+    /// Returns `true` when `maxAttempts >= 1` and `delayMs >= 0`.
+    pub func isValid() -> Bool {
+        self.maxAttempts >= 1 && self.delayMs >= 0
+    }
+}
+
+/// Runs `operation` up to `attempts` times, sleeping `delayMs` between failures,
+/// returning the first `.ok` value or the final `.err` error.
+pub func retry<T, E>(
+    attempts: Int,
+    delayMs: Int,
+    operation: () -> Result<T, E>
+) -> Result<T, E> {
+    let limit = if attempts < 1 { 1 } else { attempts }
+    var attempt = 1
+    while attempt < limit {
+        match operation() {
+            case let .ok(value) => { return .ok(value) }
+            case .err(_) => {
+                if delayMs > 0 {
+                    tasks.sleep(milliseconds: delayMs)
+                }
+            }
+        }
+        attempt += 1
+    }
+    return operation()
+}
+
+/// Executes `operation` according to `policy`, returning the first `.ok` or final `.err`.
+pub func retryWithPolicy<T, E>(
+    _ policy: RetryPolicy,
+    operation: () -> Result<T, E>
+) -> Result<T, E> {
+    retry(attempts: policy.maxAttempts, delayMs: policy.delayMs, operation: operation)
+}
+
+/// Maps `items` concurrently with bounded parallelism `limit`, returning the first error if any fails.
+pub func parMapFallible<T: Send, U: Send, E: Send>(
+    _ items: [T],
+    limit: Int,
+    transform: (T) -> Result<U, E>
+) -> Result<[U], E> {
+    let outcomes = items.parMap(limit: limit, transform)
+    var values: [U] = []
+    for outcome in outcomes {
+        let v = outcome?
+        values = values.appending(v)
+    }
+    return .ok(values)
+}
+
+/// Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matching elements.
+pub func parFilter<T: Send>(
+    _ items: [T],
+    limit: Int,
+    predicate: (T) -> Bool
+) -> [T] {
+    let flags = items.parMap(limit: limit, predicate)
+    var kept: [T] = []
+    var idx = 0
+    while idx < items.count && idx < flags.count {
+        if flags[idx] {
+            kept = kept.appending(items[idx])
+        }
+        idx += 1
+    }
+    return kept
+}
+
+// ---- Private test fixtures ----
+
+enum TaskStepError: Equatable, Debug {
     case cancelled
-    case offline
-    case timedOut
+    case transient(Int)
+    case rejected(String)
 }
 
-pub struct TaskProfile: Equatable, Debug {
-    pub let id: Int
-    pub let name: String
-}
-
-pub func fetchTaskProfile(_ id: Int) -> Result<TaskProfile, FetchError> {
-    if id <= 0 {
-        return .err(.offline)
+func slowStep(_ value: Int, delayMs: Int) -> Result<Int, TaskStepError> {
+    if delayMs > 0 {
+        tasks.sleep(milliseconds: delayMs)
     }
-    return .ok(TaskProfile(id: id, name: "user-\(id)"))
-}
-
-pub func fetchWithDeadline(_ id: Int, timeoutMs: Int) -> Result<TaskProfile, TimeoutError<FetchError>> {
-    tasks.withTimeout(milliseconds: timeoutMs) {
-        fetchTaskProfile(id)
+    if value < 0 {
+        return .err(.rejected("neg"))
     }
+    return .ok(value * 10)
 }
 
-pub func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<TaskProfile, CancellationError<FetchError>> {
-    tasks.withCancellation(stop) {
-        fetchTaskProfile(id)
+func runParLetPropagating(_ a: Int, _ b: Int) -> Result<Int, TaskStepError> {
+    par let left = slowStep(a, delayMs: 8)?
+    par let right = slowStep(b, delayMs: 0)?
+    return .ok(left + right)
+}
+
+func runParLetData(_ a: Int, _ b: Int) -> (Result<Int, TaskStepError>, Result<Int, TaskStepError>) {
+    par let left = slowStep(a, delayMs: 2)
+    par let right = slowStep(b, delayMs: 2)
+    return (left, right)
+}
+
+// ---- Tests ----
+
+@Test
+func tasksParLetPropagationSuccessAndFailure() {
+    match runParLetPropagating(2, 3) {
+        case let .ok(total) => #expect(total == 50)
+        case .err(_) => #expect(false)
     }
-}
 
-pub func infallibleCancelledCheck(_ stop: Cancellation) -> Result<Int, CancellationError<Never>> {
-    tasks.withCancellation(stop) {
-        .ok(42)
+    match runParLetPropagating(5, -1) {
+        case .ok(_) => #expect(false)
+        case let .err(.rejected(reason)) => #expect(reason == "neg")
+        case .err(_) => #expect(false)
     }
-}
-
-pub func infallibleTimedCheck() -> Result<Int, TimeoutError<Never>> {
-    tasks.withTimeout(milliseconds: 50) {
-        .ok(42)
-    }
-}
-
-pub func loadPair(_ leftId: Int, _ rightId: Int) -> Result<(TaskProfile, TaskProfile), FetchError> {
-    par let left = fetchTaskProfile(leftId)?
-    par let right = fetchTaskProfile(rightId)?
-    return .ok((left, right))
 }
 
 @Test
-func tasksCancellationErrorAndGroupedHandles() {
+func tasksParLetWithoutQuestionMarkKeepsResultsAsData() {
+    let outcomes = runParLetData(4, -2)
+    #expect(outcomes.0.isOk)
+    #expect(outcomes.0.unwrapOr(0) == 40)
+    #expect(outcomes.1.isErr)
+}
+
+@Test
+func tasksWithScopeDrainsAllDynamicChildren() {
+    let completed = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            let delta = i + 1
+            scope.spawn {
+                tasks.yieldNow()
+                _ = completed.add(delta)
+            }
+            i += 1
+        }
+    }
+    // 1 + 2 + ... + 16 == 136, guaranteed drained before withScope returns
+    #expect(completed.read() == 136)
+}
+
+@Test
+func tasksCancellationGroupedAliasesAndIdempotence() {
     let stop = tasks.Cancellation()
     let alias = stop
     #expect(!stop.isCancelled())
+    #expect(!alias.isCancelled())
 
-    let reply = fetchWithStop(42, stop: stop)
-    let ok = match reply {
-        case let .ok(profile) => profile.id == 42
-        case .err(.cancelled) => false
-        case let .err(.operation(_)) => false
+    alias.cancel()
+    #expect(stop.isCancelled())
+    #expect(alias.isCancelled())
+
+    // Repeated cancel calls remain safe and idempotent
+    stop.cancel()
+    #expect(stop.isCancelled())
+}
+
+@Test
+func tasksCancellationErrorDistinguishesBoundaryVsDomain() {
+    let stop = tasks.Cancellation()
+    let okRun: Result<Int, CancellationError<TaskStepError>> = tasks.withCancellation(stop) {
+        .ok(42)
     }
-    #expect(ok)
+    #expect(okRun.unwrapOr(0) == 42)
 
-    // Domain `.cancelled` stays distinct inside `.operation(.cancelled)`
-    let domainCancel: Result<TaskProfile, CancellationError<FetchError>> =
-        .err(.operation(.cancelled))
-    let isDomain = match domainCancel {
+    let domainCancelled: Result<Int, CancellationError<TaskStepError>> = tasks.withCancellation(stop) {
+        .err(.cancelled)
+    }
+    let matchedDomain = match domainCancelled {
         case .ok(_) => false
         case .err(.cancelled) => false
         case .err(.operation(.cancelled)) => true
         case .err(.operation(_)) => false
     }
-    #expect(isDomain)
+    #expect(matchedDomain)
 
-    // Infallible cancellation wrapper with `Never`
-    let neverCancel = infallibleCancelledCheck(stop)
-    #expect(neverCancel.unwrapOr(0) == 42)
-
-    // Grouped cancellation across aliases
-    alias.cancel()
-    stop.cancel()
-    #expect(stop.isCancelled())
-    #expect(alias.isCancelled())
+    let boundaryCancelled: Result<Int, CancellationError<TaskStepError>> = .err(.cancelled)
+    let matchedBoundary = match boundaryCancelled {
+        case .ok(_) => false
+        case .err(.cancelled) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedBoundary)
 }
 
 @Test
-func tasksTimeoutErrorAndRace() {
-    let reply = fetchWithDeadline(7, timeoutMs: 250)
-    let matched = match reply {
-        case let .ok(profile) => profile.id == 7
-        case .err(.expired) => false
-        case let .err(.operation(_)) => false
+func tasksCancellationErrorWithNever() {
+    let stop = tasks.Cancellation()
+    let res: Result<Int, CancellationError<Never>> = tasks.withCancellation(stop) {
+        .ok(99)
     }
-    #expect(matched)
+    #expect(res.unwrapOr(0) == 99)
+}
 
-    let expired: Result<TaskProfile, TimeoutError<FetchError>> = .err(.expired)
-    let isExpired = match expired {
+@Test
+func tasksWithTimeoutSuccessOperationErrorAndExpired() {
+    let fast: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+        .ok(7)
+    }
+    #expect(fast.unwrapOr(0) == 7)
+
+    let opFailed: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+        .err(.rejected("bad"))
+    }
+    let matchedOp = match opFailed {
+        case .ok(_) => false
+        case .err(.expired) => false
+        case let .err(.operation(.rejected(m))) => m == "bad"
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedOp)
+
+    let expired: Result<Int, TimeoutError<TaskStepError>> = .err(.expired)
+    let matchedExpired = match expired {
         case .ok(_) => false
         case .err(.expired) => true
         case .err(.operation(_)) => false
     }
-    #expect(isExpired)
-
-    let neverTimed = infallibleTimedCheck()
-    #expect(neverTimed.unwrapOr(0) == 42)
-
-    let winner = tasks.parRace({ 10 }, { 20 })
-    #expect(winner == 10 || winner == 20)
-
-    tasks.sleep(milliseconds: 1)
-    tasks.yieldNow()
+    #expect(matchedExpired)
 }
 
 @Test
-func tasksParLetAndWithScope() {
-    let pair = loadPair(1, 2)
-    #expect(pair.isOk)
-
-    let hits = Atomic(0)
-    withScope { scope in
-        scope.spawn {
-            _ = hits.add(1)
-        }
-        scope.spawn {
-            _ = hits.add(2)
-        }
+func tasksWithTimeoutInfallibleNever() {
+    let res: Result<Int, TimeoutError<Never>> = tasks.withTimeout(milliseconds: 100) {
+        .ok(123)
     }
-    #expect(hits.read() == 3)
+    #expect(res.unwrapOr(0) == 123)
+}
+
+@Test
+func tasksParRaceSleepAndYieldNow() {
+    let winner = tasks.parRace(
+        {
+            tasks.yieldNow()
+            return 10
+        },
+        {
+            tasks.sleep(milliseconds: 1)
+            return 20
+        }
+    )
+    #expect(winner == 10 || winner == 20)
+}
+
+@Test
+func tasksRetrySucceedsAfterTransientFailures() {
+    let calls = Atomic(0)
+    let outcome: Result<Int, TaskStepError> = retry(attempts: 4, delayMs: 1, operation: {
+        let n = calls.add(1)
+        if n < 3 {
+            return .err(.transient(n))
+        }
+        return .ok(n * 100)
+    })
+    #expect(outcome.unwrapOr(0) == 300)
+    #expect(calls.read() == 3)
+}
+
+@Test
+func tasksRetryPolicyExhaustedReturnsLastError() {
+    let policy = RetryPolicy.fixed(attempts: 3, delayMs: 0)
+    #expect(policy.isValid())
+    #expect(RetryPolicy.immediate(attempts: 2).delayMs == 0)
+    #expect(!RetryPolicy(maxAttempts: 0, delayMs: 10).isValid())
+
+    let attempts = Atomic(0)
+    let outcome: Result<Int, TaskStepError> = retryWithPolicy(policy, operation: {
+        let n = attempts.add(1)
+        return .err(.transient(n))
+    })
+    #expect(attempts.read() == 3)
+    let isThird = match outcome {
+        case .ok(_) => false
+        case let .err(.transient(n)) => n == 3
+        case .err(_) => false
+    }
+    #expect(isThird)
+}
+
+@Test
+func tasksParMapFallibleAndParFilter() {
+    let okRes = parMapFallible([1, 2, 3, 4], limit: 2, transform: { n in
+        let r: Result<Int, TaskStepError> = .ok(n * n)
+        return r
+    })
+    match okRes {
+        case let .ok(vals) => {
+            #expect(vals.count == 4)
+            let sum = vals.reduce(0) { acc, v in acc + v }
+            #expect(sum == 30)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let errRes: Result<[Int], TaskStepError> = parMapFallible([1, -5, 3], limit: 2, transform: { n in
+        if n < 0 {
+            return .err(TaskStepError.rejected("neg"))
+        }
+        return .ok(n)
+    })
+    #expect(errRes.isErr)
+
+    let evens = parFilter([1, 2, 3, 4, 5, 6], limit: 3, predicate: { n in n % 2 == 0 })
+    #expect(evens.count == 3)
+    let evenSum = evens.reduce(0) { acc, v in acc + v }
+    #expect(evenSum == 12)
 }

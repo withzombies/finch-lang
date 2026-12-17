@@ -1,116 +1,268 @@
-/// Lazy stream combinators (`streams.merge`, `streams.chain`, `streams.zip`),
-/// explicit buffering (`buffer(capacity:)`, `latest()`), and bounded concurrent
-/// stages (`parMap(limit:_:)`, `parEach(limit:_:)`) (`book/flows.md`, `book/merge.md`).
+/// General-purpose lazy stream reducers (`takeStream`, `dropStream`, `foldStream`,
+/// `countStream`, `anyStream`, `allStream`, `collectFallibleStream`) and `@Test`
+/// suite covering `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`,
+/// `.latest()`, `.parMap(limit:)`, and `.parEach(limit:)` (`book/flows.md`, `book/merge.md`).
 
 import streams
 
-pub enum FeedError: Equatable, Debug {
-    case disconnected
-}
-
-pub enum CombinedEvent: Equatable, Debug {
-    case number(Int)
-    case label(String)
-}
-
-pub func sumChained(_ left: [Int], _ right: [Int]) -> Int {
-    var total = 0
-    for item in streams.chain(left, right) {
-        total += item
+/// Collects at most the first `count` elements from `source` and exits early (draining producers).
+pub func takeStream<T>(_ source: Stream<T>, count: Int) -> [T] {
+    if count <= 0 {
+        return []
     }
-    return total
-}
-
-pub func mergeTwoIntFeeds(_ left: [Int], _ right: [Int]) -> [Int] {
-    let merged = streams.merge(left, right)
-    var out: [Int] = []
-    for item in merged {
+    var out: [T] = []
+    for item in source {
         out = out.appending(item)
+        if out.count >= count {
+            break
+        }
     }
     return out
 }
 
-pub func mergeManyFeeds(_ feeds: [[Int]]) -> [Int] {
-    streams.merge(feeds).toArray()
+/// Discards the first `count` elements of `source` and collects all remaining items.
+pub func dropStream<T>(_ source: Stream<T>, count: Int) -> [T] {
+    var remaining = if count < 0 { 0 } else { count }
+    var out: [T] = []
+    for item in source {
+        if remaining > 0 {
+            remaining -= 1
+        } else {
+            out = out.appending(item)
+        }
+    }
+    return out
 }
 
-pub func processFallibleMerge(
-    _ primary: [Result<Int, FeedError>],
-    _ replica: [Result<Int, FeedError>]
-) -> Result<Int, FeedError> {
-    var total = 0
-    for item in streams.merge(primary, replica) {
-        let value = item?
-        total += value
+/// Folds every item of `source` into an accumulator starting from `initial`.
+pub func foldStream<T, Acc>(
+    _ source: Stream<T>,
+    initial: Acc,
+    combine: (Acc, T) -> Acc
+) -> Acc {
+    var acc = initial
+    for item in source {
+        acc = combine(acc, item)
     }
-    return .ok(total)
+    return acc
+}
+
+/// Counts the total number of items produced by `source`.
+pub func countStream<T>(_ source: Stream<T>) -> Int {
+    var total = 0
+    for _ in source {
+        total += 1
+    }
+    return total
+}
+
+/// Returns `true` as soon as any item of `source` satisfies `predicate`, breaking early on match.
+pub func anyStream<T>(_ source: Stream<T>, where predicate: (T) -> Bool) -> Bool {
+    for item in source {
+        if predicate(item) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns `true` when every item of `source` satisfies `predicate`, breaking early on failure.
+pub func allStream<T>(_ source: Stream<T>, where predicate: (T) -> Bool) -> Bool {
+    for item in source {
+        if !predicate(item) {
+            return false
+        }
+    }
+    return true
+}
+
+/// Collects a stream of fallible items into `Result<[T], E>`, stopping immediately on the first `.err`.
+pub func collectFallibleStream<T, E>(_ source: Stream<Result<T, E>>) -> Result<[T], E> {
+    var out: [T] = []
+    for item in source {
+        let value = item?
+        out = out.appending(value)
+    }
+    return .ok(out)
+}
+
+// ---- Private test fixtures ----
+
+enum StreamItemError: Equatable, Debug {
+    case dropped(Int)
+}
+
+enum StreamUnifiedEvent: Equatable, Debug {
+    case metric(Int)
+    case tag(String)
+}
+
+// ---- Tests ----
+
+@Test
+func streamsChainNormalAndEmptySides() {
+    let chained = streams.chain([1, 2, 3], [4, 5]).toArray()
+    #expect(chained.count == 5)
+    #expect(chained[0] == 1 && chained[4] == 5)
+
+    let emptyInts: [Int] = []
+    #expect(streams.chain(emptyInts, [7, 8]).toArray().count == 2)
+    #expect(streams.chain([7, 8], emptyInts).toArray().count == 2)
+    #expect(streams.chain(emptyInts, emptyInts).toArray().isEmpty)
 }
 
 @Test
-func streamChainZipAndMerge() {
-    let left = [1, 2, 3]
-    let right = [10, 20]
-    #expect(sumChained(left, right) == 36)
-
+func streamsZipEqualUnequalAndEmpty() {
     let names = ["Ada", "Lin"]
     let scores = [10, 20, 30]
-    var paired = 0
+    var pairs: [(String, Int)] = []
     for (name, score) in streams.zip(names, scores) {
-        if !name.isEmpty && score > 0 {
-            paired += 1
-        }
+        pairs = pairs.appending((name, score))
     }
-    #expect(paired == 2)
+    #expect(pairs.count == 2)
+    #expect(pairs[0].0 == "Ada" && pairs[0].1 == 10)
+    #expect(pairs[1].0 == "Lin" && pairs[1].1 == 20)
 
-    let mergedTwo = mergeTwoIntFeeds(left, right)
-    #expect(mergedTwo.count == 5)
-
-    let mergedCollection = mergeManyFeeds([[1, 2], [3, 4], [5]])
-    #expect(mergedCollection.count == 5)
-
-    // Heterogeneous events wrapped into a common enum before merging
-    let a = left.buffer(capacity: 2).map { n in CombinedEvent.number(n) }
-    let b = names.buffer(capacity: 2).map { s in CombinedEvent.label(s) }
-    var eventCount = 0
-    for event in streams.merge(a, b) {
-        match event {
-            case .number(_) => { eventCount += 1 }
-            case .label(_) => { eventCount += 1 }
-        }
+    let emptyStrs: [String] = []
+    var zeroCount = 0
+    for _ in streams.zip(emptyStrs, scores) {
+        zeroCount += 1
     }
-    #expect(eventCount == 5)
+    #expect(zeroCount == 0)
 }
 
 @Test
-func streamBufferingLatestAndParPipeline() {
-    let inputs = [1, 2, 3, 4]
-    var bufferedSum = 0
-    for item in inputs.buffer(capacity: 2) {
-        bufferedSum += item
-    }
-    #expect(bufferedSum == 10)
+func streamsMergeTwoWayAndCollection() {
+    let mergedTwo = streams.merge([1, 2, 3], [10, 20]).toArray()
+    #expect(mergedTwo.count == 5)
+    let sumTwo = mergedTwo.reduce(0) { acc, n in acc + n }
+    #expect(sumTwo == 36)
 
-    var latestCount = 0
-    for _ in inputs.latest() {
-        latestCount += 1
-    }
-    #expect(latestCount >= 1)
+    let mergedMany = streams.merge([[1, 2], [3, 4], [5, 6]]).toArray()
+    #expect(mergedMany.count == 6)
+    let sumMany = mergedMany.reduce(0) { acc, n in acc + n }
+    #expect(sumMany == 21)
+}
 
-    let events = streams.merge([1, 2], [3, 4])
-    let doubled = events
+@Test
+func streamsMergeHeterogeneousEnumFeeds() {
+    let numbers = [1, 2, 3].buffer(capacity: 2).map { n in StreamUnifiedEvent.metric(n) }
+    let labels = ["a", "b"].buffer(capacity: 2).map { s in StreamUnifiedEvent.tag(s) }
+    var metricSum = 0
+    var tagCount = 0
+    for event in streams.merge(numbers, labels) {
+        match event {
+            case let .metric(n) => { metricSum += n }
+            case .tag(_) => { tagCount += 1 }
+        }
+    }
+    #expect(metricSum == 6)
+    #expect(tagCount == 2)
+}
+
+@Test
+func streamsMergeEarlyBreakDrainsProducersCleanly() {
+    let left = [1, 2, 3, 4, 5].buffer(capacity: 2)
+    let right = [10, 20, 30, 40, 50].buffer(capacity: 2)
+    let taken = takeStream(streams.merge(left, right), count: 3)
+    #expect(taken.count == 3)
+}
+
+@Test
+func streamsBufferCapacityPreservesAllElements() {
+    let items = [1, 2, 3, 4, 5, 6]
+    let cap1 = items.buffer(capacity: 1).toArray()
+    let cap4 = items.buffer(capacity: 4).toArray()
+    #expect(cap1.count == 6 && cap1[0] == 1 && cap1[5] == 6)
+    #expect(cap4.count == 6 && cap4[0] == 1 && cap4[5] == 6)
+}
+
+@Test
+func streamsLatestDeliversSnapshots() {
+    let items = [10, 20, 30, 40, 50]
+    var seen = 0
+    var lastVal = 0
+    for item in items.latest() {
+        seen += 1
+        lastVal = item
+    }
+    #expect(seen >= 1)
+    #expect(lastVal == 50)
+}
+
+@Test
+func streamsParMapAndParEachPipeline() {
+    let pipeline = streams.merge([1, 2, 3], [4, 5, 6])
         .filter { n in n > 0 }
-        .parMap(limit: 4) { n in n * 2 }
+        .parMap(limit: 3) { n in n * 10 }
         .buffer(capacity: 4)
-    let results = doubled.toArray()
-    #expect(results.count == 4)
+    let results = pipeline.toArray()
+    #expect(results.count == 6)
+    #expect(results.reduce(0) { acc, n in acc + n } == 210)
 
-    let done = Atomic(0)
-    streams.chain([1, 2], [3]).parEach(limit: 2) { n in
-        _ = done.add(n)
+    let total = Atomic(0)
+    streams.chain([2, 4], [6, 8]).parEach(limit: 2) { n in
+        _ = total.add(n)
     }
-    #expect(done.read() == 6)
+    #expect(total.read() == 20)
+}
 
-    let okFeed: [Result<Int, FeedError>] = [.ok(1), .ok(2)]
-    let otherFeed: [Result<Int, FeedError>] = [.ok(3)]
-    #expect(processFallibleMerge(okFeed, otherFeed).unwrapOr(0) == 6)
+@Test
+func streamsTakeStreamAndDropStream() {
+    let taken = takeStream(streams.chain([10, 20, 30], [40, 50]), count: 3)
+    #expect(taken.count == 3)
+    #expect(taken[0] == 10 && taken[1] == 20 && taken[2] == 30)
+    #expect(takeStream(streams.chain([1], [2]), count: 0).isEmpty)
+
+    let dropped = dropStream(streams.chain([10, 20], [30, 40, 50]), count: 2)
+    #expect(dropped.count == 3)
+    #expect(dropped[0] == 30 && dropped[2] == 50)
+    #expect(dropStream(streams.chain([1], [2]), count: 10).isEmpty)
+}
+
+@Test
+func streamsFoldStreamAndCountStream() {
+    let s = streams.chain([1, 2, 3], [4, 5])
+    let sum = foldStream(s, initial: 0, combine: { acc, n in acc + n })
+    #expect(sum == 15)
+
+    let joined = foldStream(streams.chain(["a", "b"], ["c"]), initial: "", combine: { acc, w in acc + w })
+    #expect(joined == "abc")
+
+    #expect(countStream(streams.chain([1, 2], [3, 4, 5])) == 5)
+    let emptyInts: [Int] = []
+    #expect(countStream(streams.chain(emptyInts, emptyInts)) == 0)
+}
+
+@Test
+func streamsAnyStreamAndAllStreamShortCircuit() {
+    #expect(anyStream(streams.chain([1, 3, 5], [6, 7]), where: { n in n % 2 == 0 }))
+    #expect(!anyStream(streams.chain([1, 3], [5, 7]), where: { n in n % 2 == 0 }))
+
+    #expect(allStream(streams.chain([2, 4], [6, 8]), where: { n in n % 2 == 0 }))
+    #expect(!allStream(streams.chain([2, 3], [6, 8]), where: { n in n % 2 == 0 }))
+
+    let emptyInts: [Int] = []
+    #expect(!anyStream(streams.chain(emptyInts, emptyInts), where: { _ in true }))
+    #expect(allStream(streams.chain(emptyInts, emptyInts), where: { _ in false }))
+}
+
+@Test
+func streamsCollectFallibleStreamOkAndErr() {
+    let okA: [Result<Int, StreamItemError>] = [.ok(1), .ok(2)]
+    let okB: [Result<Int, StreamItemError>] = [.ok(3), .ok(4)]
+    match collectFallibleStream(streams.merge(okA, okB)) {
+        case let .ok(vals) => {
+            #expect(vals.count == 4)
+            #expect(vals.reduce(0) { acc, v in acc + v } == 10)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let failing: [Result<Int, StreamItemError>] = [.ok(1), .err(.dropped(9)), .ok(2)]
+    let matchedErr = match collectFallibleStream(streams.chain(failing, okB)) {
+        case .ok(_) => false
+        case let .err(.dropped(code)) => code == 9
+    }
+    #expect(matchedErr)
 }
