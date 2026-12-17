@@ -446,6 +446,31 @@ pub enum WellKnown {
     FileWriteBytesMethod = 334,
     StringFromUtf8Method = 335,
     StringFromUtf8LossyMethod = 336,
+
+    // ---- TBB-inspired concurrency, pipeline, worklist & Result ergonomics (340..=375) ----
+    ResultOkMethod = 340,
+    ResultErrMethod = 341,
+    ArrayStreamMethod = 342,
+    SetStreamMethod = 343,
+    RangeStreamMethod = 344,
+    ClosedRangeStreamMethod = 345,
+    StreamStreamMethod = 346,
+    Pool = 347,
+    PoolCtor = 348,
+    PoolLimitMethod = 349,
+    TasksWithPoolLimit = 350,
+    TasksWithPoolHandle = 351,
+    Feeder = 352,
+    FeederPushMethod = 353,
+    FeederPushAllMethod = 354,
+    FeederCloseMethod = 355,
+    StreamsWorklist = 356,
+    StreamsWorklistDedup = 357,
+    StreamParMapOrderedMethod = 358,
+    ArrayParMapOrderedMethod = 359,
+    ArrayParReduceMethod = 360,
+    StreamParReduceMethod = 361,
+    StreamBatchedMethod = 362,
 }
 
 impl WellKnown {
@@ -711,6 +736,29 @@ impl WellKnown {
             334 => Some(Self::FileWriteBytesMethod),
             335 => Some(Self::StringFromUtf8Method),
             336 => Some(Self::StringFromUtf8LossyMethod),
+            340 => Some(Self::ResultOkMethod),
+            341 => Some(Self::ResultErrMethod),
+            342 => Some(Self::ArrayStreamMethod),
+            343 => Some(Self::SetStreamMethod),
+            344 => Some(Self::RangeStreamMethod),
+            345 => Some(Self::ClosedRangeStreamMethod),
+            346 => Some(Self::StreamStreamMethod),
+            347 => Some(Self::Pool),
+            348 => Some(Self::PoolCtor),
+            349 => Some(Self::PoolLimitMethod),
+            350 => Some(Self::TasksWithPoolLimit),
+            351 => Some(Self::TasksWithPoolHandle),
+            352 => Some(Self::Feeder),
+            353 => Some(Self::FeederPushMethod),
+            354 => Some(Self::FeederPushAllMethod),
+            355 => Some(Self::FeederCloseMethod),
+            356 => Some(Self::StreamsWorklist),
+            357 => Some(Self::StreamsWorklistDedup),
+            358 => Some(Self::StreamParMapOrderedMethod),
+            359 => Some(Self::ArrayParMapOrderedMethod),
+            360 => Some(Self::ArrayParReduceMethod),
+            361 => Some(Self::StreamParReduceMethod),
+            362 => Some(Self::StreamBatchedMethod),
             _ => None,
         }
     }
@@ -760,6 +808,13 @@ impl WellKnown {
                 | Self::Float64IsInfiniteMethod
                 | Self::Float64IsFiniteMethod
                 | Self::Float64IsSignNegativeMethod
+                | Self::ArrayStreamMethod
+                | Self::SetStreamMethod
+                | Self::RangeStreamMethod
+                | Self::ClosedRangeStreamMethod
+                | Self::StreamStreamMethod
+                | Self::PoolLimitMethod
+                | Self::FeederCloseMethod
         )
     }
 
@@ -806,6 +861,7 @@ impl WellKnown {
                 | Self::SocketConnectMethod
                 | Self::ListenerBindMethod
                 | Self::ListenerAcceptMethod
+                | Self::StreamBatchedMethod
         )
     }
 
@@ -828,6 +884,14 @@ impl WellKnown {
                 | Self::StreamParEachMethod
                 | Self::ArrayBufferMethod
                 | Self::ArrayLatestMethod
+                | Self::TasksWithPoolLimit
+                | Self::TasksWithPoolHandle
+                | Self::StreamsWorklist
+                | Self::StreamsWorklistDedup
+                | Self::StreamParMapOrderedMethod
+                | Self::ArrayParMapOrderedMethod
+                | Self::ArrayParReduceMethod
+                | Self::StreamParReduceMethod
         )
     }
 }

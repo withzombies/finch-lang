@@ -1464,6 +1464,37 @@ impl SemaContext {
             vec![0],
             false,
         );
+        // tasks.Pool is an opaque Send handle bounding ambient concurrency.
+        self.seed_opaque(
+            WellKnown::Pool,
+            ModuleId::STD_TASKS,
+            "Pool",
+            0,
+            true,
+            vec![],
+            false,
+        );
+        self.register_def(
+            WellKnown::PoolCtor.def_id(),
+            ModuleId::STD_TASKS,
+            PackageId::STD,
+            "Pool",
+            Vis::Pub,
+            DefKind::FreeFunc,
+            Span::DUMMY,
+        );
+        self.exit_summaries
+            .insert(WellKnown::PoolCtor.def_id(), ExitEffectSummary::default());
+        // streams.Feeder<T> is an opaque worklist feeder handle, Send when T: Send.
+        self.seed_opaque(
+            WellKnown::Feeder,
+            ModuleId::STD_STREAMS,
+            "Feeder",
+            1,
+            true,
+            vec![0],
+            false,
+        );
         // File & Reader are task-local resource classes (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)!
         self.seed_opaque(
             WellKnown::File,
@@ -2864,6 +2895,85 @@ impl SemaContext {
             },
         );
 
+        // tasks.withPool<R>(limit: Int, _ body: () -> R) -> R
+        // Runs `body` synchronously on the calling task (local task, NOT cross-task).
+        let wpl_r = self.alloc_type_param();
+        let wpl_r_ty = Ty::Param {
+            id: wpl_r,
+            name: "R".to_string(),
+        };
+        let with_pool_exit = ExitEffectSummary {
+            can_spawn: true,
+            reasons: vec![ExitViolationReason {
+                kind: ExitViolationKind::SpawnsChild,
+                detail: "`tasks.withPool` configures a concurrent worker pool scope".to_string(),
+                call_chain: vec!["tasks.withPool".to_string()],
+            }],
+            ..ExitEffectSummary::default()
+        };
+        self.seed_std_fn(
+            ModuleId::STD_TASKS,
+            WellKnown::TasksWithPoolLimit,
+            "withPool",
+            vec![HirGenericParam {
+                id: wpl_r,
+                name: "R".to_string(),
+                bounds: vec![],
+            }],
+            vec![
+                (Some("limit"), "limit", Ty::int(), false),
+                (None, "body", Ty::func(vec![], wpl_r_ty.clone()), false),
+            ],
+            wpl_r_ty,
+            vec![
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: false,
+                    crosses_task: false,
+                    max_invocations: MaxInvocations::ZeroOrOne,
+                    ..ParamSummary::default()
+                },
+            ],
+            with_pool_exit.clone(),
+        );
+
+        // tasks.withPool<R>(_ pool: Pool, _ body: () -> R) -> R
+        let wph_r = self.alloc_type_param();
+        let wph_r_ty = Ty::Param {
+            id: wph_r,
+            name: "R".to_string(),
+        };
+        self.seed_std_fn(
+            ModuleId::STD_TASKS,
+            WellKnown::TasksWithPoolHandle,
+            "withPool",
+            vec![HirGenericParam {
+                id: wph_r,
+                name: "R".to_string(),
+                bounds: vec![],
+            }],
+            vec![
+                (
+                    None,
+                    "pool",
+                    Ty::well_known_opaque(WellKnown::Pool, vec![]),
+                    false,
+                ),
+                (None, "body", Ty::func(vec![], wph_r_ty.clone()), false),
+            ],
+            wph_r_ty,
+            vec![
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: false,
+                    crosses_task: false,
+                    max_invocations: MaxInvocations::ZeroOrOne,
+                    ..ParamSummary::default()
+                },
+            ],
+            with_pool_exit,
+        );
+
         // sync.withLocks (2..=10 mutexes, `guide/src/actors-locks-and-cleanup.md#deadlock-free-multi-locking-with-syncwithlocks`)
         let lock_wks = [
             (2usize, WellKnown::SyncWithLocks2),
@@ -3157,6 +3267,172 @@ impl SemaContext {
                 ty: sm_item,
                 trait_def: WellKnown::Send.def_id(),
             }];
+        }
+
+        // streams.worklist<T: Send, U: Send>(seeds: [T], limit: Int = 0, maxInFlight: Int = 0, _ worker: (T, Feeder<T>) -> U) -> Stream<U>
+        let zero_int = ConstValue::Int {
+            kind: IntKind::Int,
+            value: 0,
+        };
+        let wl_exit = ExitEffectSummary {
+            can_spawn: true,
+            reasons: vec![ExitViolationReason {
+                kind: ExitViolationKind::SpawnsChild,
+                detail: "`streams.worklist` spawns concurrent worker tasks".to_string(),
+                call_chain: vec!["streams.worklist".to_string()],
+            }],
+            ..ExitEffectSummary::default()
+        };
+        let wl_t = self.alloc_type_param();
+        let wl_u = self.alloc_type_param();
+        let wl_t_ty = Ty::Param {
+            id: wl_t,
+            name: "T".to_string(),
+        };
+        let wl_u_ty = Ty::Param {
+            id: wl_u,
+            name: "U".to_string(),
+        };
+        let wl_feeder_ty = Ty::well_known_opaque(WellKnown::Feeder, vec![wl_t_ty.clone()]);
+        self.seed_std_fn(
+            ModuleId::STD_STREAMS,
+            WellKnown::StreamsWorklist,
+            "worklist",
+            vec![
+                HirGenericParam {
+                    id: wl_t,
+                    name: "T".to_string(),
+                    bounds: vec![WellKnown::Send.def_id()],
+                },
+                HirGenericParam {
+                    id: wl_u,
+                    name: "U".to_string(),
+                    bounds: vec![WellKnown::Send.def_id()],
+                },
+            ],
+            vec![
+                (Some("seeds"), "seeds", Ty::array(wl_t_ty.clone()), false),
+                (Some("limit"), "limit", Ty::int(), false),
+                (Some("maxInFlight"), "maxInFlight", Ty::int(), false),
+                (
+                    None,
+                    "worker",
+                    Ty::func(vec![wl_t_ty, wl_feeder_ty], wl_u_ty.clone()),
+                    false,
+                ),
+            ],
+            Ty::well_known_opaque(WellKnown::Stream, vec![wl_u_ty]),
+            vec![
+                ParamSummary::default(),
+                ParamSummary::default(),
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: true,
+                    crosses_task: true,
+                    max_invocations: MaxInvocations::Many,
+                    trace: vec![
+                        "`streams.worklist` runs worker concurrently across worker tasks"
+                            .to_string(),
+                    ],
+                    ..ParamSummary::default()
+                },
+            ],
+            wl_exit.clone(),
+        );
+        if let Some(sig) = self.funcs.get_mut(&WellKnown::StreamsWorklist.def_id()) {
+            sig.params[1].default_const = Some(zero_int.clone());
+            sig.params[2].default_const = Some(zero_int.clone());
+        }
+
+        // streams.worklist<T: Send, K: Hashable & Send, U: Send>(seeds: [T], dedupBy: (T) -> K, limit: Int = 0, maxInFlight: Int = 0, _ worker: (T, Feeder<T>) -> U) -> Stream<U>
+        let wld_t = self.alloc_type_param();
+        let wld_k = self.alloc_type_param();
+        let wld_u = self.alloc_type_param();
+        let wld_t_ty = Ty::Param {
+            id: wld_t,
+            name: "T".to_string(),
+        };
+        let wld_k_ty = Ty::Param {
+            id: wld_k,
+            name: "K".to_string(),
+        };
+        let wld_u_ty = Ty::Param {
+            id: wld_u,
+            name: "U".to_string(),
+        };
+        let wld_feeder_ty = Ty::well_known_opaque(WellKnown::Feeder, vec![wld_t_ty.clone()]);
+        self.seed_std_fn(
+            ModuleId::STD_STREAMS,
+            WellKnown::StreamsWorklistDedup,
+            "worklist",
+            vec![
+                HirGenericParam {
+                    id: wld_t,
+                    name: "T".to_string(),
+                    bounds: vec![WellKnown::Send.def_id()],
+                },
+                HirGenericParam {
+                    id: wld_k,
+                    name: "K".to_string(),
+                    bounds: vec![WellKnown::Hashable.def_id(), WellKnown::Send.def_id()],
+                },
+                HirGenericParam {
+                    id: wld_u,
+                    name: "U".to_string(),
+                    bounds: vec![WellKnown::Send.def_id()],
+                },
+            ],
+            vec![
+                (Some("seeds"), "seeds", Ty::array(wld_t_ty.clone()), false),
+                (
+                    Some("dedupBy"),
+                    "dedupBy",
+                    Ty::func(vec![wld_t_ty.clone()], wld_k_ty),
+                    false,
+                ),
+                (Some("limit"), "limit", Ty::int(), false),
+                (Some("maxInFlight"), "maxInFlight", Ty::int(), false),
+                (
+                    None,
+                    "worker",
+                    Ty::func(vec![wld_t_ty, wld_feeder_ty], wld_u_ty.clone()),
+                    false,
+                ),
+            ],
+            Ty::well_known_opaque(WellKnown::Stream, vec![wld_u_ty]),
+            vec![
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: true,
+                    crosses_task: true,
+                    max_invocations: MaxInvocations::Many,
+                    trace: vec![
+                        "`streams.worklist` runs dedupBy concurrently across worker tasks"
+                            .to_string(),
+                    ],
+                    ..ParamSummary::default()
+                },
+                ParamSummary::default(),
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: true,
+                    crosses_task: true,
+                    max_invocations: MaxInvocations::Many,
+                    trace: vec![
+                        "`streams.worklist` runs worker concurrently across worker tasks"
+                            .to_string(),
+                    ],
+                    ..ParamSummary::default()
+                },
+            ],
+            wl_exit,
+        );
+        if let Some(sig) = self
+            .funcs
+            .get_mut(&WellKnown::StreamsWorklistDedup.def_id())
+        {
+            sig.params[2].default_const = Some(zero_int.clone());
+            sig.params[3].default_const = Some(zero_int);
         }
 
         // streams.chain<A: Iterable, B: Iterable>(_ a: A, _ b: B) -> Stream<A.Iter.Item>
@@ -3909,7 +4185,100 @@ impl SemaContext {
             ExitEffectSummary::default(),
         );
 
-        // Stream<T>: buffer(capacity:), latest(), map(_:), filter(_:), parMap(limit:_:), parEach(limit:_:), toArray()
+        // tasks.Pool: limit() -> Int
+        let audited_safe_exit = ExitEffectSummary {
+            audited_safe: true,
+            ..ExitEffectSummary::default()
+        };
+        self.seed_owner_method(
+            WellKnown::Pool,
+            WellKnown::PoolLimitMethod,
+            "limit",
+            false,
+            vec![],
+            vec![],
+            Ty::int(),
+            vec![],
+            audited_safe_exit.clone(),
+        );
+
+        // streams.Feeder<T>: push(_:) -> Bool, pushAll(_:) -> Void, close() -> Void
+        let fd_t_tp = self.opaques[&WellKnown::Feeder.def_id()].generics[0].id;
+        let fd_t = Ty::Param {
+            id: fd_t_tp,
+            name: "T".to_string(),
+        };
+        self.seed_owner_method(
+            WellKnown::Feeder,
+            WellKnown::FeederPushMethod,
+            "push",
+            false,
+            vec![],
+            vec![(None, "item", fd_t.clone(), false, None)],
+            Ty::Bool,
+            vec![ParamSummary::default()],
+            ExitEffectSummary::default(),
+        );
+        self.seed_owner_method(
+            WellKnown::Feeder,
+            WellKnown::FeederPushAllMethod,
+            "pushAll",
+            false,
+            vec![],
+            vec![(None, "items", Ty::array(fd_t), false, None)],
+            Ty::Void,
+            vec![ParamSummary::default()],
+            ExitEffectSummary::default(),
+        );
+        self.seed_owner_method(
+            WellKnown::Feeder,
+            WellKnown::FeederCloseMethod,
+            "close",
+            false,
+            vec![],
+            vec![],
+            Ty::Void,
+            vec![],
+            audited_safe_exit.clone(),
+        );
+
+        // Range<T>.stream() -> Stream<T> and ClosedRange<T>.stream() -> Stream<T> (pure lazy wrappers)
+        let range_t_tp = self.opaques[&WellKnown::Range.def_id()].generics[0].id;
+        let range_t = Ty::Param {
+            id: range_t_tp,
+            name: "T".to_string(),
+        };
+        self.seed_owner_method(
+            WellKnown::Range,
+            WellKnown::RangeStreamMethod,
+            "stream",
+            false,
+            vec![],
+            vec![],
+            Ty::well_known_opaque(WellKnown::Stream, vec![range_t]),
+            vec![],
+            audited_safe_exit.clone(),
+        );
+        let crange_t_tp = self.opaques[&WellKnown::ClosedRange.def_id()].generics[0].id;
+        let crange_t = Ty::Param {
+            id: crange_t_tp,
+            name: "T".to_string(),
+        };
+        self.seed_owner_method(
+            WellKnown::ClosedRange,
+            WellKnown::ClosedRangeStreamMethod,
+            "stream",
+            false,
+            vec![],
+            vec![],
+            Ty::well_known_opaque(WellKnown::Stream, vec![crange_t]),
+            vec![],
+            audited_safe_exit.clone(),
+        );
+
+        // Stream<T>: buffer(capacity:), latest(), map(_:), filter(_:), parMap(limit:maxInFlight:_:),
+        // parMapOrdered(limit:maxInFlight:_:), parReduce(limit:identity:fold:merge:), parEach(limit:_:),
+        // batched(size:flushAfterMs:), stream(), toArray()
         let str_t_tp = self.opaques[&WellKnown::Stream.def_id()].generics[0].id;
         let str_t = Ty::Param {
             id: str_t_tp,
@@ -4026,6 +4395,16 @@ impl SemaContext {
                     }),
                 ),
                 (
+                    Some("maxInFlight"),
+                    "maxInFlight",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
                     None,
                     "transform",
                     Ty::func(vec![str_t.clone()], spm_u_ty.clone()),
@@ -4035,6 +4414,7 @@ impl SemaContext {
             ],
             Ty::well_known_opaque(WellKnown::Stream, vec![spm_u_ty]),
             vec![
+                ParamSummary::default(),
                 ParamSummary::default(),
                 ParamSummary {
                     escapes: true,
@@ -4048,6 +4428,197 @@ impl SemaContext {
                 },
             ],
             stream_spawn.clone(),
+        );
+        let spmo_u = self.alloc_type_param();
+        let spmo_u_ty = Ty::Param {
+            id: spmo_u,
+            name: "U".to_string(),
+        };
+        self.seed_owner_method(
+            WellKnown::Stream,
+            WellKnown::StreamParMapOrderedMethod,
+            "parMapOrdered",
+            false,
+            vec![HirGenericParam {
+                id: spmo_u,
+                name: "U".to_string(),
+                bounds: vec![WellKnown::Send.def_id()],
+            }],
+            vec![
+                (
+                    Some("limit"),
+                    "limit",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
+                    Some("maxInFlight"),
+                    "maxInFlight",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
+                    None,
+                    "transform",
+                    Ty::func(vec![str_t.clone()], spmo_u_ty.clone()),
+                    false,
+                    None,
+                ),
+            ],
+            Ty::well_known_opaque(WellKnown::Stream, vec![spmo_u_ty]),
+            vec![
+                ParamSummary::default(),
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: true,
+                    crosses_task: true,
+                    max_invocations: MaxInvocations::Many,
+                    trace: vec![
+                        "`Stream.parMapOrdered` runs transform concurrently across worker tasks"
+                            .to_string(),
+                    ],
+                    ..ParamSummary::default()
+                },
+            ],
+            stream_spawn.clone(),
+        );
+        if let Some(sig) = self
+            .funcs
+            .get_mut(&WellKnown::StreamParMapOrderedMethod.def_id())
+        {
+            sig.where_predicates = vec![HirWherePredicate::Bound {
+                ty: str_t.clone(),
+                trait_def: WellKnown::Send.def_id(),
+            }];
+        }
+        let spr_acc = self.alloc_type_param();
+        let spr_acc_ty = Ty::Param {
+            id: spr_acc,
+            name: "Acc".to_string(),
+        };
+        let spr_cb = ParamSummary {
+            escapes: true,
+            crosses_task: true,
+            max_invocations: MaxInvocations::Many,
+            trace: vec![
+                "`Stream.parReduce` runs reduction closure concurrently across worker tasks"
+                    .to_string(),
+            ],
+            ..ParamSummary::default()
+        };
+        self.seed_owner_method(
+            WellKnown::Stream,
+            WellKnown::StreamParReduceMethod,
+            "parReduce",
+            false,
+            vec![HirGenericParam {
+                id: spr_acc,
+                name: "Acc".to_string(),
+                bounds: vec![WellKnown::Send.def_id()],
+            }],
+            vec![
+                (
+                    Some("limit"),
+                    "limit",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
+                    Some("identity"),
+                    "identity",
+                    Ty::func(vec![], spr_acc_ty.clone()),
+                    false,
+                    None,
+                ),
+                (
+                    Some("fold"),
+                    "fold",
+                    Ty::func(vec![spr_acc_ty.clone(), str_t.clone()], spr_acc_ty.clone()),
+                    false,
+                    None,
+                ),
+                (
+                    Some("merge"),
+                    "merge",
+                    Ty::func(
+                        vec![spr_acc_ty.clone(), spr_acc_ty.clone()],
+                        spr_acc_ty.clone(),
+                    ),
+                    false,
+                    None,
+                ),
+            ],
+            spr_acc_ty,
+            vec![
+                ParamSummary::default(),
+                spr_cb.clone(),
+                spr_cb.clone(),
+                spr_cb,
+            ],
+            stream_spawn.clone(),
+        );
+        if let Some(sig) = self
+            .funcs
+            .get_mut(&WellKnown::StreamParReduceMethod.def_id())
+        {
+            sig.where_predicates = vec![HirWherePredicate::Bound {
+                ty: str_t.clone(),
+                trait_def: WellKnown::Send.def_id(),
+            }];
+        }
+        self.seed_owner_method(
+            WellKnown::Stream,
+            WellKnown::StreamBatchedMethod,
+            "batched",
+            false,
+            vec![],
+            vec![
+                (Some("size"), "size", Ty::int(), false, None),
+                (
+                    Some("flushAfterMs"),
+                    "flushAfterMs",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+            ],
+            Ty::well_known_opaque(WellKnown::Stream, vec![Ty::array(str_t.clone())]),
+            vec![ParamSummary::default(), ParamSummary::default()],
+            ExitEffectSummary {
+                can_park: true,
+                reasons: vec![ExitViolationReason {
+                    kind: ExitViolationKind::Parks,
+                    detail: "`Stream.batched` may wait for a flush timeout".to_string(),
+                    call_chain: vec!["Stream.batched".to_string()],
+                }],
+                ..ExitEffectSummary::default()
+            },
+        );
+        self.seed_owner_method(
+            WellKnown::Stream,
+            WellKnown::StreamStreamMethod,
+            "stream",
+            false,
+            vec![],
+            vec![],
+            Ty::well_known_opaque(WellKnown::Stream, vec![str_t.clone()]),
+            vec![],
+            audited_safe_exit.clone(),
         );
         self.seed_owner_method(
             WellKnown::Stream,
@@ -4584,6 +5155,161 @@ impl SemaContext {
                 ..ExitEffectSummary::default()
             },
         );
+        let pmo_u = self.alloc_type_param();
+        let pmo_u_ty = Ty::Param {
+            id: pmo_u,
+            name: "U".to_string(),
+        };
+        self.seed_builtin_method(
+            "Array",
+            WellKnown::ArrayParMapOrderedMethod,
+            "parMapOrdered",
+            vec![HirGenericParam {
+                id: pmo_u,
+                name: "U".to_string(),
+                bounds: vec![WellKnown::Send.def_id()],
+            }],
+            vec![
+                (
+                    Some("limit"),
+                    "limit",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
+                    None,
+                    "transform",
+                    Ty::func(vec![arr_elem.clone()], pmo_u_ty.clone()),
+                    false,
+                    None,
+                ),
+            ],
+            Ty::array(pmo_u_ty),
+            vec![
+                ParamSummary::default(),
+                ParamSummary {
+                    escapes: false,
+                    crosses_task: true,
+                    max_invocations: MaxInvocations::Many,
+                    trace: vec![
+                        "`Array.parMapOrdered` runs transform concurrently across worker tasks"
+                            .to_string(),
+                    ],
+                    ..ParamSummary::default()
+                },
+            ],
+            ExitEffectSummary {
+                can_spawn: true,
+                reasons: vec![ExitViolationReason {
+                    kind: ExitViolationKind::SpawnsChild,
+                    detail: "`Array.parMapOrdered` spawns parallel worker tasks".to_string(),
+                    call_chain: vec!["Array.parMapOrdered".to_string()],
+                }],
+                ..ExitEffectSummary::default()
+            },
+        );
+        if let Some(sig) = self
+            .funcs
+            .get_mut(&WellKnown::ArrayParMapOrderedMethod.def_id())
+        {
+            sig.where_predicates = vec![HirWherePredicate::Bound {
+                ty: arr_elem.clone(),
+                trait_def: WellKnown::Send.def_id(),
+            }];
+        }
+        let apr_acc = self.alloc_type_param();
+        let apr_acc_ty = Ty::Param {
+            id: apr_acc,
+            name: "Acc".to_string(),
+        };
+        let apr_cb = ParamSummary {
+            escapes: false,
+            crosses_task: true,
+            max_invocations: MaxInvocations::Many,
+            trace: vec![
+                "`Array.parReduce` runs reduction closure concurrently across worker tasks"
+                    .to_string(),
+            ],
+            ..ParamSummary::default()
+        };
+        self.seed_builtin_method(
+            "Array",
+            WellKnown::ArrayParReduceMethod,
+            "parReduce",
+            vec![HirGenericParam {
+                id: apr_acc,
+                name: "Acc".to_string(),
+                bounds: vec![WellKnown::Send.def_id()],
+            }],
+            vec![
+                (
+                    Some("limit"),
+                    "limit",
+                    Ty::int(),
+                    false,
+                    Some(ConstValue::Int {
+                        kind: IntKind::Int,
+                        value: 0,
+                    }),
+                ),
+                (
+                    Some("identity"),
+                    "identity",
+                    Ty::func(vec![], apr_acc_ty.clone()),
+                    false,
+                    None,
+                ),
+                (
+                    Some("fold"),
+                    "fold",
+                    Ty::func(
+                        vec![apr_acc_ty.clone(), arr_elem.clone()],
+                        apr_acc_ty.clone(),
+                    ),
+                    false,
+                    None,
+                ),
+                (
+                    Some("merge"),
+                    "merge",
+                    Ty::func(
+                        vec![apr_acc_ty.clone(), apr_acc_ty.clone()],
+                        apr_acc_ty.clone(),
+                    ),
+                    false,
+                    None,
+                ),
+            ],
+            apr_acc_ty,
+            vec![
+                ParamSummary::default(),
+                apr_cb.clone(),
+                apr_cb.clone(),
+                apr_cb,
+            ],
+            ExitEffectSummary {
+                can_spawn: true,
+                reasons: vec![ExitViolationReason {
+                    kind: ExitViolationKind::SpawnsChild,
+                    detail: "`Array.parReduce` spawns parallel worker tasks".to_string(),
+                    call_chain: vec!["Array.parReduce".to_string()],
+                }],
+                ..ExitEffectSummary::default()
+            },
+        );
+        if let Some(sig) = self
+            .funcs
+            .get_mut(&WellKnown::ArrayParReduceMethod.def_id())
+        {
+            sig.where_predicates = vec![HirWherePredicate::Bound {
+                ty: arr_elem.clone(),
+                trait_def: WellKnown::Send.def_id(),
+            }];
+        }
         self.seed_builtin_method(
             "Array",
             WellKnown::ArrayParEachMethod,
@@ -4986,9 +5712,19 @@ impl SemaContext {
             "latest",
             vec![],
             vec![],
-            Ty::well_known_opaque(WellKnown::Stream, vec![arr_elem]),
+            Ty::well_known_opaque(WellKnown::Stream, vec![arr_elem.clone()]),
             vec![],
             arr_stream_spawn,
+        );
+        self.seed_builtin_method(
+            "Array",
+            WellKnown::ArrayStreamMethod,
+            "stream",
+            vec![],
+            vec![],
+            Ty::well_known_opaque(WellKnown::Stream, vec![arr_elem]),
+            vec![],
+            audited_safe_exit.clone(),
         );
 
         // ---- Built-in Optional<T> methods ----
@@ -5159,7 +5895,7 @@ impl SemaContext {
                 false,
                 None,
             )],
-            Ty::result(rat_u_ty, re),
+            Ty::result(rat_u_ty, re.clone()),
             vec![ParamSummary {
                 escapes: false,
                 crosses_task: false,
@@ -5174,8 +5910,28 @@ impl SemaContext {
             "unwrapOr",
             vec![],
             vec![(None, "fallback", rt.clone(), false, None)],
-            rt,
+            rt.clone(),
             vec![ParamSummary::default()],
+            ExitEffectSummary::default(),
+        );
+        self.seed_builtin_method(
+            "Result",
+            WellKnown::ResultOkMethod,
+            "ok",
+            vec![],
+            vec![],
+            Ty::optional(rt),
+            vec![],
+            ExitEffectSummary::default(),
+        );
+        self.seed_builtin_method(
+            "Result",
+            WellKnown::ResultErrMethod,
+            "err",
+            vec![],
+            vec![],
+            Ty::optional(re),
+            vec![],
             ExitEffectSummary::default(),
         );
 
@@ -5622,9 +6378,19 @@ impl SemaContext {
             "toArray",
             vec![],
             vec![],
-            Ty::array(se),
+            Ty::array(se.clone()),
             vec![],
             ExitEffectSummary::default(),
+        );
+        self.seed_builtin_method(
+            "Set",
+            WellKnown::SetStreamMethod,
+            "stream",
+            vec![],
+            vec![],
+            Ty::well_known_opaque(WellKnown::Stream, vec![se]),
+            vec![],
+            audited_safe_exit,
         );
 
         // ---- Built-in integer checked/saturating/math methods ----
@@ -6271,11 +7037,15 @@ pub fn resolve_type_path_def(
             }
             Ok(None) => {}
         }
-        bag.emit(
-            Diagnostic::error(format!("cannot find type `{name}` in this scope"))
-                .with_code("E0213")
-                .with_primary_label(path.span, "not found in scope"),
-        );
+        let mut diag = Diagnostic::error(format!("cannot find type `{name}` in this scope"))
+            .with_code("E0213")
+            .with_primary_label(path.span, "not found in scope");
+        if matches!(name.as_str(), "Pool" | "Feeder")
+            && let Some((mod_name, qual)) = crate::resolve::stdlib_import_suggestion(name)
+        {
+            diag = diag.with_help(format!("add `import {mod_name}` and use `{qual}.{name}`"));
+        }
+        bag.emit(diag);
         return None;
     }
 

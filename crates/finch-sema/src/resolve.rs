@@ -22,9 +22,13 @@ pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static st
         | "countStream"
         | "anyStream"
         | "allStream"
-        | "collectFallibleStream" => Some(("streams", "streams")),
+        | "collectFallibleStream"
+        | "worklist"
+        | "Feeder" => Some(("streams", "streams")),
         "withTimeout" | "withCancellation" | "parRace" | "sleep" | "yieldNow"
-        | "retryWithPolicy" | "parMapFallible" | "parFilter" => Some(("tasks", "tasks")),
+        | "retryWithPolicy" | "parMapFallible" | "parFilter" | "withPool" | "Pool" => {
+            Some(("tasks", "tasks"))
+        }
         "withLocks"
         | "makeBoundedQueue"
         | "boundedQueueTryPush"
