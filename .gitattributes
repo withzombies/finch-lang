@@ -1,0 +1,4 @@
+# Highlight Finch source files on GitHub via Linguist's Swift grammar
+# until Finch's TextMate grammar is upstreamed to github-linguist/linguist.
+*.finch linguist-detectable=true
+*.finch linguist-language=Swift
