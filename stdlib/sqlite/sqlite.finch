@@ -409,6 +409,23 @@ impl sql.SqlExecutor for SqlitePool {
     }
 }
 
+// ---- Ergonomic Top-Level Helpers ----
+
+/// Opens (or creates) a SQLite3 database file at `path`.
+pub func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {
+    SqliteDb.open(path)
+}
+
+/// Opens a fresh private in-memory SQLite3 database.
+pub func inMemory() -> Result<SqliteDb, sql.SqlError> {
+    SqliteDb.openInMemory()
+}
+
+/// Opens a concurrent SQLite3 connection pool targeting `path` with up to `maxConnections` handles.
+pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
+    SqlitePool.open(path: path, maxConnections: maxConnections)
+}
+
 // ---- Tests ----
 
 struct SqliteUser: Equatable, Debug {
@@ -900,6 +917,36 @@ func sqlitePoolPortableRepositoryAndRollback() {
             #expect(aborted.isErr)
             let still = sql.queryOne(pool, "SELECT val FROM counters WHERE k = 'jobs'", decodeRow: { r in r.int("val") })
             #expect(still == .ok(10))
+            pool.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteTopLevelConvenienceOpenHelpers() {
+    match inMemory() {
+        case let .ok(db) => {
+            let one = sql.queryOne(db, "SELECT 7 AS n", decodeRow: { r in r.int("n") })
+            #expect(one == .ok(7))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let path = "/tmp/finch_sqlite_ergonomic_test_1.db"
+    match open(path) {
+        case let .ok(db) => {
+            #expect(db.execBatch("DROP TABLE IF EXISTS t; CREATE TABLE t (v INT); INSERT INTO t VALUES (99);").isOk)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match openPool(path, maxConnections: 2) {
+        case let .ok(pool) => {
+            let got = sql.queryOne(pool, "SELECT v FROM t", decodeRow: { r in r.int("v") })
+            #expect(got == .ok(99))
             pool.close()
         }
         case .err(_) => #expect(false)

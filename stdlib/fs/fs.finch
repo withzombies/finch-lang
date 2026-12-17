@@ -1312,6 +1312,11 @@ pub func atomicWrite(_ path: String, _ text: String) -> Result<Void, FsError> {
     OsFs().atomicWriteString(path, text)
 }
 
+/// Atomically writes UTF-8 `text` to `path` via temp file + fsync + rename (alias for `atomicWrite`).
+pub func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
+    OsFs().atomicWriteString(path, text)
+}
+
 /// Atomically writes raw `data` bytes to `path` via temp file + fsync + rename.
 pub func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
     OsFs().atomicWriteBytes(path, data)
@@ -1372,6 +1377,16 @@ pub func removeDirAll(_ path: String) -> Result<Void, FsError> {
     OsFs().removeDirAll(path)
 }
 
+/// Removes a file, symlink, or directory tree at `path` on the OS filesystem.
+pub func removeAll(_ path: String) -> Result<Void, FsError> {
+    let os = OsFs.default()
+    let meta = os.symlinkMetadata(path)?
+    if meta.isDir() {
+        return os.removeDirAll(path)
+    }
+    return os.removeFile(path)
+}
+
 /// Atomically renames `from` to `to` on the OS filesystem.
 pub func rename(from: String, to: String) -> Result<Void, FsError> {
     OsFs().rename(from: from, to: to)
@@ -1410,6 +1425,11 @@ pub func tempDir() -> Result<String, FsError> {
 /// Lists direct children of directory `path`, sorted lexicographically by `name`.
 pub func readDir(_ path: String) -> Result<[DirEntry], FsError> {
     OsFs().readDir(path)
+}
+
+/// Lists direct children of directory `path`, sorted lexicographically by `name` (alias for `readDir`).
+pub func listDir(_ path: String) -> Result<[DirEntry], FsError> {
+    OsFs.default().readDir(path)
 }
 
 // ---- Recursive Directory Walk & Glob Matching ----
@@ -2210,4 +2230,28 @@ func fsDecodeUtf8MultiByteAndRejectionCases() {
     #expect(decodeUtf8([UInt8(192), UInt8(128)]).isErr)
     #expect(decodeUtf8([UInt8(237), UInt8(160), UInt8(128)]).isErr)
     #expect(decodeUtf8([UInt8(228), UInt8(184)]).isErr)
+}
+
+@Test
+func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
+    let root = "/tmp/finch_fs_ergonomic_test_1"
+    let _ = removeAll(root)
+    #expect(createDirAll("\(root)/sub").isOk)
+    let filePath = "\(root)/sub/hello.txt"
+    #expect(atomicWriteString(filePath, "hi finch").isOk)
+    #expect(readString(filePath) == .ok("hi finch"))
+
+    match listDir("\(root)/sub") {
+        case let .ok(entries) => {
+            #expect(entries.count == 1)
+            #expect(entries[0].name == "hello.txt")
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // removeAll works on both a single file and a directory tree
+    #expect(removeAll(filePath).isOk)
+    #expect(!exists(filePath))
+    #expect(removeAll(root).isOk)
+    #expect(!exists(root))
 }

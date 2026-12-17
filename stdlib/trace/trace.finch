@@ -857,6 +857,32 @@ pub struct Tracer<E: SpanExporter, S: Sampler> {
     let activeSpans: Atomic<Int>
 }
 
+/// Tracer recording every span into an `InMemoryExporter`.
+pub typealias MemoryTracer = Tracer<InMemoryExporter, AlwaysOnSampler>
+
+/// Tracer recording every span as OpenTelemetry JSON lines via `JsonLinesExporter`.
+pub typealias JsonLinesTracer = Tracer<JsonLinesExporter, AlwaysOnSampler>
+
+/// Zero-overhead tracer that drops all spans without exporting.
+pub typealias NoopTracer = Tracer<NoopExporter, AlwaysOffSampler>
+
+/// Creates a `MemoryTracer` and its backing `InMemoryExporter`.
+pub func inMemoryTracer(serviceName: String) -> (MemoryTracer, InMemoryExporter) {
+    let exporter = InMemoryExporter.create()
+    return (makeTracer(serviceName: serviceName, exporter: exporter), exporter)
+}
+
+/// Creates a `JsonLinesTracer` and its backing `JsonLinesExporter`.
+pub func jsonLinesTracer(serviceName: String) -> (JsonLinesTracer, JsonLinesExporter) {
+    let exporter = JsonLinesExporter.create()
+    return (makeTracer(serviceName: serviceName, exporter: exporter), exporter)
+}
+
+/// Creates a `NoopTracer` using `NoopExporter` and `AlwaysOffSampler`.
+pub func noopTracer(serviceName: String) -> NoopTracer {
+    makeTracer(serviceName: serviceName, exporter: NoopExporter.create(), sampler: AlwaysOffSampler.create())
+}
+
 /// Creates a `Tracer` with an explicit exporter and sampler.
 pub func makeTracer<E: SpanExporter, S: Sampler>(
     serviceName: String,
@@ -1655,4 +1681,26 @@ func traceInstantAndCompletedSpanDurationConversion() {
         return
     }
     #expect(s.durationMillis() >= 0)
+}
+
+@Test
+func traceErgonomicTypealiasesAndFactories() {
+    let memPair = inMemoryTracer(serviceName: "web")
+    let memTracer: MemoryTracer = memPair.0
+    let memExp = memPair.1
+    #expect(memTracer.serviceName == "web")
+    let ans = memTracer.withSpan(name: "op") { _ in 42 }
+    #expect(ans == 42)
+    #expect(memExp.count() == 1)
+
+    let jlPair = jsonLinesTracer(serviceName: "api")
+    let jlTracer: JsonLinesTracer = jlPair.0
+    let jlExp = jlPair.1
+    jlTracer.withSpan(name: "req") { _ in }
+    #expect(jlExp.count() == 1)
+    #expect(jlExp.lines()[0].contains("\"name\":\"req\""))
+
+    let noop: NoopTracer = noopTracer(serviceName: "quiet")
+    let sampled = noop.withSpan(name: "skip") { span in span.context.sampled }
+    #expect(!sampled)
 }
