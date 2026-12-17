@@ -192,6 +192,10 @@ impl < DB: sql.SqlExecutor > ManifestStore<DB> {
         return .ok(())
     }
 
+    pub func insertBatch(_ entries: [ArchivedEntry]) -> Result<Void, sql.SqlError> {
+        self.insertAll(entries)
+    }
+
     pub func summary() -> Result<ManifestSummary, sql.SqlError> {
         let query = [
             "SELECT ",

@@ -144,7 +144,7 @@ func canonicalizeUrl(_ u: http.Url) -> String {
 }
 
 func parseCanonicalUrl(_ raw: String) -> String? {
-    if let parsed = resultOk(http.Url.parse(raw)) {
+    if let parsed = http.Url.parse(raw).ok() {
         return .some(canonicalizeUrl(parsed))
     }
     return nil
@@ -191,7 +191,7 @@ struct CssUrlToken {
 
 func resolveSameOrigin(_ raw: String, base: http.Url) -> String? {
     guard let resolved = resolveUrl(raw, base: base) else { return nil }
-    guard let parsed = resultOk(http.Url.parse(resolved)) else { return nil }
+    guard let parsed = http.Url.parse(resolved).ok() else { return nil }
     if !isSameOrigin(base, parsed) {
         return nil
     }
@@ -305,7 +305,7 @@ func extractHtmlTagLink(_ tag: String, base: http.Url, rx: CrawlRegexes) -> Extr
 /// Uses `regex` to extract `<a>`, `<iframe>`, `<link>`, `<script>`, and `<img>` URL references
 /// from `html`, resolving each against `base` and keeping only same-origin URLs.
 pub func extractLinks(_ html: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = resultOk(CrawlRegexes.compile()) else {
+    guard let rx = CrawlRegexes.compile().ok() else {
         let empty: [ExtractedLink] = []
         return empty
     }
@@ -371,7 +371,7 @@ func rewriteCssMatch(
 
 /// Extracts same-origin `url(...)` asset references (fonts, images, icons) from CSS text.
 pub func extractCssUrls(_ css: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = resultOk(CrawlRegexes.compile()) else { return [] }
+    guard let rx = CrawlRegexes.compile().ok() else { return [] }
     return extractCssUrls(css, base: base, rx: rx)
 }
 
@@ -388,7 +388,7 @@ pub func rewriteCssUrls(
     currentLocalPath: String,
     urlToLocal: [String: String]
 ) -> String {
-    guard let rx = resultOk(CrawlRegexes.compile()) else { return css }
+    guard let rx = CrawlRegexes.compile().ok() else { return css }
     return rewriteCssUrls(css, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal, rx: rx)
 }
 
@@ -424,7 +424,7 @@ pub func rewriteCssUrls(
 
 /// Extracts `href="...html"` chapter links embedded inside mdBook `toc*.js` scripts.
 pub func extractTocJsLinks(_ js: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = resultOk(CrawlRegexes.compile()) else { return [] }
+    guard let rx = CrawlRegexes.compile().ok() else { return [] }
     return extractTocJsLinks(js, base: base, rx: rx)
 }
 
@@ -435,7 +435,7 @@ pub func extractTocJsLinks(_ js: String, base: http.Url, rx: CrawlRegexes) -> [E
 
 /// Extracts `window.path_to_searchindex_js = "..."` asset references from mdBook HTML pages.
 pub func extractSearchIndexLinks(_ html: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = resultOk(CrawlRegexes.compile()) else { return [] }
+    guard let rx = CrawlRegexes.compile().ok() else { return [] }
     return extractSearchIndexLinks(html, base: base, rx: rx)
 }
 
@@ -556,7 +556,7 @@ pub func rewriteHtmlLinks(
     currentLocalPath: String,
     urlToLocal: [String: String]
 ) -> String {
-    guard let rx = resultOk(CrawlRegexes.compile()) else {
+    guard let rx = CrawlRegexes.compile().ok() else {
         return html
     }
     return rewriteHtmlLinks(html, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal, rx: rx)

@@ -72,7 +72,7 @@ func testCliParsingErrors() {
 
 @Test
 func testUrlResolutionAndLocalPaths() {
-    guard let base = resultOk(http.Url.parse("https://example.com/domains/reserved")) else {
+    guard let base = http.Url.parse("https://example.com/domains/reserved").ok() else {
         assert(false)
         return
     }
@@ -85,12 +85,12 @@ func testUrlResolutionAndLocalPaths() {
 
     assert(localPathForUrl(base, webRoot: "/", isHtml: true) == "domains/reserved/index.html")
     assert(localPathForUrl(base, webRoot: "/domains/", isHtml: true) == "reserved/index.html")
-    guard let rootUrl = resultOk(http.Url.parse("https://example.com/")) else {
+    guard let rootUrl = http.Url.parse("https://example.com/").ok() else {
         assert(false)
         return
     }
     assert(localPathForUrl(rootUrl, webRoot: "/", isHtml: true) == "index.html")
-    guard let cssUrl = resultOk(http.Url.parse("https://example.com/static/css/site.css")) else {
+    guard let cssUrl = http.Url.parse("https://example.com/static/css/site.css").ok() else {
         assert(false)
         return
     }
@@ -103,7 +103,7 @@ func testUrlResolutionAndLocalPaths() {
 
 @Test
 func testExtractAndRewriteHtmlLinks() {
-    guard let base = resultOk(http.Url.parse("https://site.test/docs/guide")) else {
+    guard let base = http.Url.parse("https://site.test/docs/guide").ok() else {
         assert(false)
         return
     }
@@ -245,7 +245,7 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
     mockHttp.onGet("https://example.test/too-deep", respond: http.Response.ok("should not fetch"))
 
     let memFs = fs.MemFs.empty()
-    guard let db = resultOk(sqlite.inMemory()) else {
+    guard let db = sqlite.inMemory().ok() else {
         assert(false)
         return
     }
@@ -279,7 +279,7 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
         }
     }
 
-    guard let savedIndex = resultOk(memFs.readString("/snap/index.html")) else {
+    guard let savedIndex = memFs.readString("/snap/index.html").ok() else {
         assert(false)
         return
     }
@@ -287,19 +287,19 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
     assert(savedIndex.contains("href=\"about/index.html\""))
     assert(savedIndex.contains("https://external.invalid/"))
 
-    guard let savedAbout = resultOk(memFs.readString("/snap/about/index.html")) else {
+    guard let savedAbout = memFs.readString("/snap/about/index.html").ok() else {
         assert(false)
         return
     }
     assert(savedAbout.contains("href=\"../index.html\""))
 
-    guard let gzBytes = resultOk(memFs.readBytes("/snap/css/site.css.gz")) else {
+    guard let gzBytes = memFs.readBytes("/snap/css/site.css.gz").ok() else {
         assert(false)
         return
     }
     assert(compress.gunzipString(gzBytes) == .ok(cssBody))
 
-    guard let manifestRaw = resultOk(memFs.readString("/snap/manifest.json")) else {
+    guard let manifestRaw = memFs.readString("/snap/manifest.json").ok() else {
         assert(false)
         return
     }
@@ -321,19 +321,19 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
 
 @Test
 func testRenderSpanWaterfallSpeedup() {
-    guard let tid = resultOk(trace.TraceId.fromU64Pair(high: 1, low: 9)) else {
+    guard let tid = trace.TraceId.fromU64Pair(high: 1, low: 9).ok() else {
         assert(false)
         return
     }
-    guard let rId = resultOk(trace.SpanId.fromU64(1)) else {
+    guard let rId = trace.SpanId.fromU64(1).ok() else {
         assert(false)
         return
     }
-    guard let aId = resultOk(trace.SpanId.fromU64(2)) else {
+    guard let aId = trace.SpanId.fromU64(2).ok() else {
         assert(false)
         return
     }
-    guard let bId = resultOk(trace.SpanId.fromU64(3)) else {
+    guard let bId = trace.SpanId.fromU64(3).ok() else {
         assert(false)
         return
     }
@@ -380,12 +380,12 @@ func testRenderSpanWaterfallSpeedup() {
 
 @Test
 func testWebRootPrefixAndBoundaryScoping() {
-    guard let uSlash = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/")) else { assert(false); return }
-    guard let uNoSlash = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang")) else { assert(false); return }
-    guard let uFile = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html")) else { assert(false); return }
-    guard let uIana = resultOk(http.Url.parse("https://www.iana.org/domains/reserved")) else { assert(false); return }
-    guard let uRoot1 = resultOk(http.Url.parse("https://example.com")) else { assert(false); return }
-    guard let uRoot2 = resultOk(http.Url.parse("https://example.com/")) else { assert(false); return }
+    guard let uSlash = http.Url.parse("https://withzombies.github.io/finch-lang/").ok() else { assert(false); return }
+    guard let uNoSlash = http.Url.parse("https://withzombies.github.io/finch-lang").ok() else { assert(false); return }
+    guard let uFile = http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html").ok() else { assert(false); return }
+    guard let uIana = http.Url.parse("https://www.iana.org/domains/reserved").ok() else { assert(false); return }
+    guard let uRoot1 = http.Url.parse("https://example.com").ok() else { assert(false); return }
+    guard let uRoot2 = http.Url.parse("https://example.com/").ok() else { assert(false); return }
 
     assert(webRootPrefix(uSlash) == "/finch-lang/")
     assert(webRootPrefix(uNoSlash) == "/finch-lang/")
@@ -394,11 +394,11 @@ func testWebRootPrefixAndBoundaryScoping() {
     assert(webRootPrefix(uRoot1) == "/")
     assert(webRootPrefix(uRoot2) == "/")
 
-    guard let inChild = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/basics.html")) else { assert(false); return }
-    guard let inNested = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html")) else { assert(false); return }
-    guard let outSibling = resultOk(http.Url.parse("https://withzombies.github.io/other-project/page.html")) else { assert(false); return }
-    guard let outPrefix = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang-extra/page.html")) else { assert(false); return }
-    guard let outIana = resultOk(http.Url.parse("https://www.iana.org/about")) else { assert(false); return }
+    guard let inChild = http.Url.parse("https://withzombies.github.io/finch-lang/basics.html").ok() else { assert(false); return }
+    guard let inNested = http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html").ok() else { assert(false); return }
+    guard let outSibling = http.Url.parse("https://withzombies.github.io/other-project/page.html").ok() else { assert(false); return }
+    guard let outPrefix = http.Url.parse("https://withzombies.github.io/finch-lang-extra/page.html").ok() else { assert(false); return }
+    guard let outIana = http.Url.parse("https://www.iana.org/about").ok() else { assert(false); return }
 
     assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uSlash))
     assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uNoSlash))
@@ -418,7 +418,7 @@ func testWebRootPrefixAndBoundaryScoping() {
 
 @Test
 func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
-    guard let base = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/")) else { assert(false); return }
+    guard let base = http.Url.parse("https://withzombies.github.io/finch-lang/").ok() else { assert(false); return }
     let html = [
         "<html><head>",
         "<link rel=\"canonical\" href=\"https://withzombies.github.io/finch-lang/\">",
@@ -454,7 +454,7 @@ func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
     assert(searchLinks[0].resolved == "https://withzombies.github.io/finch-lang/searchindex-abc.js")
     assert(searchLinks[0].isAsset)
 
-    guard let cssBase = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/fonts/fonts.css")) else { assert(false); return }
+    guard let cssBase = http.Url.parse("https://withzombies.github.io/finch-lang/fonts/fonts.css").ok() else { assert(false); return }
     let css = "@font-face { src: url('../fonts/open-sans.woff2') format('woff2'); background: url(\"data:image/svg+xml,abc\"); }"
     let cssLinks = extractCssUrls(css, base: cssBase)
     assert(cssLinks.count == 1)
@@ -468,7 +468,7 @@ func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
     assert(rewrittenCss.contains("url('open-sans.woff2')"))
     assert(rewrittenCss.contains("data:image/svg+xml,abc"))
 
-    guard let tocBase = resultOk(http.Url.parse("https://withzombies.github.io/finch-lang/toc-123.js")) else { assert(false); return }
+    guard let tocBase = http.Url.parse("https://withzombies.github.io/finch-lang/toc-123.js").ok() else { assert(false); return }
     let tocJs = "this.innerHTML = '<ol><li><a href=\"intro.html\">Intro</a></li><li><a href=\"stdlib/io.html\">IO</a></li></ol>';"
     let tocLinks = extractTocJsLinks(tocJs, base: tocBase)
     assert(tocLinks.count == 2)
@@ -529,7 +529,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
     mockHttp.onGet("https://site.test/book/index.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "dup".utf8.toArray()))
 
     let memFs = fs.MemFs.empty()
-    guard let db = resultOk(sqlite.inMemory()) else { assert(false); return }
+    guard let db = sqlite.inMemory().ok() else { assert(false); return }
     let cfg = ArchiveConfig(
         seedUrl: "https://site.test/book/",
         outDir: "/out",
@@ -565,14 +565,14 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
     checkMsg(memFs.readString("/out/fonts/a.woff2") == .ok("WOFF2"), "missing a.woff2")
     checkMsg(memFs.readString("/out/searchindex-1.js") == .ok("var s={};"), "missing searchindex")
 
-    guard let savedRoot = resultOk(memFs.readString("/out/index.html")) else { checkMsg(false, "read root"); return }
+    guard let savedRoot = memFs.readString("/out/index.html").ok() else { checkMsg(false, "read root"); return }
     checkMsg(savedRoot.contains("href=\"_root/shared/base.css\""), "root base.css: \(savedRoot)")
     checkMsg(savedRoot.contains("src=\"toc.html\""), "root toc.html")
     checkMsg(savedRoot.contains("href=\"index.html\""), "root index.html")
     checkMsg(savedRoot.contains("https://github.com/org/repo"), "root gh")
     checkMsg(savedRoot.contains("rel=\"canonical\" href=\"https://site.test/book/\""), "root canonical")
 
-    guard let savedToc = resultOk(memFs.readString("/out/toc.html")) else { checkMsg(false, "read toc"); return }
+    guard let savedToc = memFs.readString("/out/toc.html").ok() else { checkMsg(false, "read toc"); return }
     checkMsg(savedToc.contains("href=\"index.html\""), "toc root: \(savedToc)")
 
     for req in mockHttp.recordedRequests() {
@@ -581,4 +581,90 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
         checkMsg(!req.url.contains("ch3.html"), "fetched ch3")
         checkMsg(req.url != "https://site.test/book/index.html", "fetched dup index.html")
     }
+}
+
+@Test
+func testBoundedPoolWorklistPipelineMultiPage() {
+    let mockHttp = http.MockHttpTransport.create()
+    let htmlHdr = http.Headers.empty().set("Content-Type", "text/html; charset=utf-8")
+    let cssHdr = http.Headers.empty().set("Content-Type", "text/css")
+    let jsHdr = http.Headers.empty().set("Content-Type", "application/javascript")
+
+    let rootHtml = [
+        "<html><head>",
+        "<link rel=\"stylesheet\" href=\"/assets/theme.css\">",
+        "<script src=\"/assets/app.js\"></script>",
+        "</head><body>",
+        "<a href=\"/p1.html\">P1</a>",
+        "<a href=\"/p2.html\">P2</a>",
+        "<a href=\"/p3.html\">P3</a>",
+        "<a href=\"/p4.html\">P4</a>",
+        "<a href=\"/p5.html\">P5</a>",
+        "<a href=\"/p6.html\">P6</a>",
+        "<a href=\"/p1.html\">P1 dup</a>",
+        "</body></html>",
+    ].join("")
+    let pageBack = "<html><body><a href=\"/\">Home</a><a href=\"/p1.html\">P1</a><a href=\"/assets/theme.css\">CSS</a></body></html>"
+    let cssBody = "h1 { font-weight: bold; }"
+    let jsBody = "console.log('ok');"
+
+    mockHttp.onGet("https://pool.test/", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: rootHtml.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p1.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p2.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p3.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p4.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: pageBack.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p5.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray()))
+    mockHttp.onGet("https://pool.test/p6.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "over budget".utf8.toArray()))
+    mockHttp.onGet("https://pool.test/assets/theme.css", respond: http.Response(status: 200, version: .http2, headers: cssHdr, body: cssBody.utf8.toArray()))
+    mockHttp.onGet("https://pool.test/assets/app.js", respond: http.Response(status: 200, version: .http1_1, headers: jsHdr, body: jsBody.utf8.toArray()))
+
+    let memFs = fs.MemFs.empty()
+    guard let db = sqlite.inMemory().ok() else { assert(false); return }
+    let cfg = ArchiveConfig(
+        seedUrl: "https://pool.test/",
+        outDir: "/pool-snap",
+        maxPages: 5,
+        maxDepth: 2,
+        concurrency: 2,
+        gzip: true,
+        showHelp: false
+    )
+    let (logger, _) = log.memoryLogger(target: "pool-test")
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "pool-test")
+    let client = http.clientWithTransport(mockHttp)
+    let store = ManifestStore(db: db)
+
+    match runArchiver(client: client, filesystem: memFs, store: store, options: ArchiveRunOptions(config: cfg, manifestDbPath: ":memory:"), logger: logger, tracer: tracer) {
+        case let .ok(report) => {
+            checkMsg(report.pagesSaved == 5, "pagesSaved=\(report.pagesSaved)")
+            checkMsg(report.assetsSaved == 2, "assetsSaved=\(report.assetsSaved)")
+            checkMsg(report.entries.count == 7, "entries=\(report.entries.count)")
+            checkMsg(report.summary.okCount == 7, "okCount=\(report.summary.okCount)")
+            checkMsg(report.peakConcurrency >= 1 && report.peakConcurrency <= 2, "peakConcurrency=\(report.peakConcurrency)")
+        }
+        case let .err(msg) => {
+            print("POOL ERR: \(msg)")
+            assert(false)
+        }
+    }
+
+    guard let savedRoot = memFs.readString("/pool-snap/index.html").ok() else { checkMsg(false, "read root"); return }
+    checkMsg(savedRoot.contains("href=\"assets/theme.css\""), "root css")
+    checkMsg(savedRoot.contains("src=\"assets/app.js\""), "root js")
+    checkMsg(savedRoot.contains("href=\"p1.html\""), "root p1")
+    checkMsg(savedRoot.contains("href=\"p4.html\""), "root p4")
+    checkMsg(savedRoot.contains("href=\"/p5.html\""), "p5 left unrewritten")
+
+    guard let savedP1 = memFs.readString("/pool-snap/p1.html").ok() else { checkMsg(false, "read p1"); return }
+    checkMsg(savedP1.contains("href=\"index.html\""), "p1 home")
+
+    guard let gzCss = memFs.readBytes("/pool-snap/assets/theme.css.gz").ok() else { checkMsg(false, "read css.gz"); return }
+    checkMsg(compress.gunzipString(gzCss) == .ok(cssBody), "gunzip css")
+    guard let gzJs = memFs.readBytes("/pool-snap/assets/app.js.gz").ok() else { checkMsg(false, "read js.gz"); return }
+    checkMsg(compress.gunzipString(gzJs) == .ok(jsBody), "gunzip js")
+
+    guard let rows = store.all().ok() else { checkMsg(false, "store.all"); return }
+    checkMsg(rows.count == 7, "sql rows=\(rows.count)")
+    checkMsg(mockHttp.requestCount() == 7, "req count=\(mockHttp.requestCount())")
+    checkMsg(exporter.count() == 8, "spans=\(exporter.count())")
 }

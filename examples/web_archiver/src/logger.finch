@@ -2,14 +2,6 @@ import datetime
 import log
 import trace
 
-/// Converts a `Result<T, E>` into `T?`, discarding any error value.
-pub func resultOk<T, E>(_ res: Result<T, E>) -> T? {
-    match res {
-        case let .ok(v) => .some(v)
-        case .err(_) => nil
-    }
-}
-
 /// Returns the current wall-clock Unix timestamp in whole milliseconds.
 pub func nowEpochMillis() -> Int {
     datetime.Instant.now().toEpochMillis().unwrapOr(0)
