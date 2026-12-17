@@ -51,7 +51,7 @@ cargo test --workspace
 
 With ordinary `let` bindings, two independent lookups wait in sequence:
 
-```finch
+```swift
 func quote(for trip: Trip) -> Result<Int, CostError> {
     let air = flight(trip)?
     let room = hotel(trip)?
@@ -61,7 +61,7 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 Add `par` in two places to overlap them on green threads — the function signature and every call site stay unchanged:
 
-```finch
+```swift
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?
