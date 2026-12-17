@@ -326,6 +326,78 @@ fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
     verify_function(&m, &esc_fn).expect("escaping cursor remains valid");
 }
 
+#[test]
+fn cursor_sroa_skips_already_elaborated_multi_alias_array_cursor_without_leaking_snapshot() {
+    let mut m = MirModule::new("sroa_multi_alias_elaborated");
+    let arr_int = MirType::array(MirType::i64());
+    let array_cursor_cid = m.add_class(
+        "ArrayCursor<Int>",
+        vec![
+            FieldDef::immutable("snapshot", arr_int.clone()),
+            FieldDef::mutable("index", MirType::i64()),
+            FieldDef::immutable("len", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::ArrayCursor {
+            elem_ty: MirType::i64(),
+        },
+        Span::DUMMY,
+    );
+
+    // Already-elaborated MIR with two cursor aliases (`c2 = Move(c1)` + explicit `RcDec(c2)`).
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "elaborated_multi_alias_cursor",
+        vec![(Some("arr".into()), arr_int, Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    let c1 = b.new_local(
+        MirType::Class(array_cursor_cid),
+        false,
+        Some("c1".into()),
+        Span::DUMMY,
+    );
+    let c2 = b.new_local(
+        MirType::Class(array_cursor_cid),
+        false,
+        Some("c2".into()),
+        Span::DUMMY,
+    );
+    b.assign(
+        c1,
+        Rvalue::AllocClass {
+            class_id: array_cursor_cid,
+            fields: vec![
+                Operand::move_local(LocalId::new(1)),
+                Operand::const_i64(0),
+                Operand::const_i64(4),
+            ],
+        },
+        Span::DUMMY,
+    );
+    b.assign(c2, Rvalue::Use(Operand::move_local(c1)), Span::DUMMY);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::Copy(Place::local(c2).class_field(2))),
+        Span::DUMMY,
+    );
+    b.rc_dec(c2, false, Span::DUMMY);
+    b.ret(Span::DUMMY);
+
+    let mut func = b.finish();
+    verify_function(&m, &func).expect("pre-SROA elaborated MIR is valid");
+    let stats = run_cursor_sroa(&m, &mut func);
+    assert_eq!(
+        stats.cursors_replaced, 0,
+        "already-elaborated multi-alias cursor must not be scalarized and leak snapshot"
+    );
+    verify_function(&m, &func).expect("post-SROA MIR must still verify with zero leaks");
+}
+
 // ---------------------------------------------------------------------------
 // Pass 2: ARC Elaboration (last-use Move, DropFlags, Strict Replacement Order)
 // ---------------------------------------------------------------------------

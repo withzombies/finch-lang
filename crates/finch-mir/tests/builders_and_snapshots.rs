@@ -246,6 +246,97 @@ fn for_loop_lowering_has_traversal_scope_backedge_poll_and_verifies() {
 }
 
 #[test]
+fn for_loop_fallible_outer_err_drains_traversal_scope_and_verifies() {
+    let mut m = MirModule::new("loop_err_test");
+    let opt_int = m.add_enum(
+        "Optional<Int>",
+        vec![
+            EnumVariantDef::new(0, "none", vec![]),
+            EnumVariantDef::new(1, "some", vec![MirType::i64()]),
+        ],
+        true,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    let cursor_opaque = m.add_opaque("IntCursor", false, false, false, false, false);
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "sum_fallible_stream",
+        vec![(Some("src".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+
+    let total = b.new_local(MirType::i64(), true, Some("total".into()), Span::DUMMY);
+    b.assign(total, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
+
+    let bb_outer_err = b.new_block();
+    b.func_mut().blocks[bb_outer_err.index()].terminator = Some(finch_mir::Terminator::new(
+        finch_mir::TerminatorKind::PropagateError { error: None },
+        Span::DUMMY,
+    ));
+
+    let _loop_res = b.lower_for_loop(
+        ForLoopSpec {
+            source: Operand::copy_local(LocalId::new(1)),
+            cursor_factory: MirCallee::runtime("rt_test_cursor"),
+            next_callee: MirCallee::runtime("rt_test_next"),
+            cursor_ty: MirType::OpaqueHandle(cursor_opaque),
+            optional_item_ty: MirType::Enum(opt_int),
+            some_tag: 1,
+            item_ty: MirType::i64(),
+            outer_err: Some(bb_outer_err),
+            outer_cancel: None,
+            span: Span::DUMMY,
+        },
+        |b, item_local, targets| {
+            // Propagate `?` from inside loop body via `targets.err_block` (must drain traversal scope!).
+            let cond = b.new_temp(MirType::Bool, Some("is_bad".into()), Span::DUMMY);
+            b.assign(
+                cond,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Lt,
+                    lhs: Operand::copy_local(item_local),
+                    rhs: Operand::const_i64(0),
+                },
+                Span::DUMMY,
+            );
+            let bb_ok_body = b.new_block();
+            b.switch_int(
+                Operand::move_local(cond),
+                vec![(1, targets.err_block)],
+                bb_ok_body,
+                Span::DUMMY,
+            );
+            b.switch_to_block(bb_ok_body);
+            b.assign(
+                total,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Add,
+                    lhs: Operand::copy_local(total),
+                    rhs: Operand::move_local(item_local),
+                },
+                Span::DUMMY,
+            );
+            b.goto(targets.continue_block, Span::DUMMY);
+        },
+    );
+
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(total)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let func = b.finish();
+    verify_function(&m, &func)
+        .expect("fallible for loop with outer_err must drain traversal scope on all error edges");
+}
+
+#[test]
 fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
     let mut m = MirModule::new("par_test");
     let res_int = m.add_enum(

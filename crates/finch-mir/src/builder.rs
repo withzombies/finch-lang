@@ -532,8 +532,19 @@ impl MirBuilder {
         let bb_body = self.new_block();
         let bb_continue = self.new_block();
         let bb_normal_exit = self.new_block();
+        let bb_err_exit = self.new_block();
         let bb_cancel_exit = self.new_block();
         let bb_after = self.new_block();
+
+        let outer_err_target = spec.outer_err.unwrap_or_else(|| {
+            let b = self.new_block();
+            self.func.blocks[b.index()].terminator = Some(Terminator::new(
+                TerminatorKind::PropagateError { error: None },
+                span,
+            ));
+            b
+        });
+        let call_err_edge = spec.outer_err.map(|_| bb_err_exit);
 
         let outer_cancel = spec.outer_cancel.unwrap_or_else(|| {
             let b = self.new_block();
@@ -561,7 +572,7 @@ impl MirBuilder {
             vec![spec.source, Operand::copy_local(scope_local)],
             Some(Place::local(cursor_local)),
             bb_header,
-            spec.outer_err,
+            call_err_edge,
             Some(bb_cancel_exit),
             false,
             span,
@@ -574,7 +585,7 @@ impl MirBuilder {
             vec![Operand::copy_local(cursor_local)],
             Some(Place::local(next_opt_local)),
             bb_switch,
-            spec.outer_err,
+            call_err_edge,
             Some(bb_cancel_exit),
             false,
             span,
@@ -608,6 +619,7 @@ impl MirBuilder {
             ForLoopTargets {
                 continue_block: bb_continue,
                 break_block: bb_normal_exit,
+                err_block: bb_err_exit,
                 cancel_block: bb_cancel_exit,
             },
         );
@@ -625,7 +637,12 @@ impl MirBuilder {
         let _ = self.emit_scope_exit_drain(scope_local, span);
         self.goto(bb_after, span);
 
-        // Step 7: Cancel exit — drain traversal scope, propagate cancel.
+        // Step 7: Error exit — drain traversal scope before forwarding to `outer_err`.
+        self.switch_to_block(bb_err_exit);
+        let _ = self.emit_scope_exit_drain(scope_local, span);
+        self.goto(outer_err_target, span);
+
+        // Step 8: Cancel exit — drain traversal scope, propagate cancel.
         self.switch_to_block(bb_cancel_exit);
         let _ = self.emit_scope_exit_drain(scope_local, span);
         self.goto(outer_cancel, span);
@@ -983,6 +1000,8 @@ pub struct ForLoopTargets {
     pub continue_block: BlockId,
     /// Normal exit block (`break` target, drains scope without exhausting cursor).
     pub break_block: BlockId,
+    /// Error exit block (`?` target, drains traversal scope before forwarding to `outer_err`).
+    pub err_block: BlockId,
     /// Cancellation exit block (drains scope then propagates cancel).
     pub cancel_block: BlockId,
 }

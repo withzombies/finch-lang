@@ -202,7 +202,12 @@ fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<Lo
                     }
                 }
                 StatementKind::RcInc(p) | StatementKind::RcDec { place: p, .. } => {
-                    // Cursor-level RcInc/RcDec will be eliminated; field-level will be rewritten.
+                    // Cursor-level RcInc/RcDec can only be lowered safely when there is a
+                    // single alias (otherwise dropping one alias in already-elaborated MIR
+                    // could drop or leak owned fields like `Array<T>` snapshots).
+                    if p.is_local() && aliases.contains(&p.local) && aliases.len() > 1 {
+                        return true;
+                    }
                     if aliases.contains(&p.local) && !p.is_local() && !place_is_valid_field_proj(p)
                     {
                         return true;
