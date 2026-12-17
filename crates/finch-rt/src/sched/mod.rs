@@ -6,10 +6,13 @@ pub mod blocking_pool;
 pub mod cli_flags;
 pub mod context_aarch64;
 pub mod park;
+pub mod poller_io_uring;
 pub mod poller_kqueue;
 pub mod stack;
 pub mod sysmon;
 pub mod task;
+#[cfg(target_os = "linux")]
+pub mod uring_fs;
 pub mod worker;
 
 pub use blocking_pool::{BlockingError, BlockingJobHandle, BlockingPool};
@@ -21,6 +24,14 @@ pub use context_aarch64::{CpuContext, NativeThunkFn, TaskEntryFn};
 pub use park::{
     ParkCommit, ParkState, ParkStateMachine, WaitOutcome, WakeDecision, WakeReason, WakeReasons,
 };
+/// Active OS reactor type (`KqueuePoller` on macOS, `IoUringPoller` on Linux).
+#[cfg(target_os = "macos")]
+pub type OsPoller = poller_kqueue::KqueuePoller;
+/// Active OS reactor type (`KqueuePoller` on macOS, `IoUringPoller` on Linux).
+#[cfg(target_os = "linux")]
+pub type OsPoller = poller_io_uring::IoUringPoller;
+#[cfg(target_os = "linux")]
+pub use poller_io_uring::IoUringPoller;
 pub use poller_kqueue::{
     EnqueueCallback, FakePoller, KqueuePoller, PollDirection, PollError, PollToken, TimerToken,
 };

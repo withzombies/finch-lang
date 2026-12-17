@@ -1,4 +1,5 @@
-//! macOS arm64 (`aarch64-apple-darwin`) cooperative context switch & native stack trampoline.
+//! AArch64 cooperative context switch & native stack trampoline for macOS arm64
+//! (`aarch64-apple-darwin`, Mach-O) and Linux arm64 (`aarch64-unknown-linux-gnu`, ELF).
 //!
 //! Saves and restores the full AArch64 AAPCS64 callee-saved register set across
 //! cooperative call-boundary switches (`guide/src/green-threads.md`):
@@ -218,11 +219,92 @@ core::arch::global_asm!(
     "ret",
 );
 
-// SAFETY: Assembly symbols `_finch_context_switch`, `_finch_task_trampoline`, and
-// `_finch_call_on_stack` are defined immediately above in `global_asm!` with matching
-// macOS AArch64 C ABI signatures.
+#[cfg(all(target_os = "linux", target_arch = "aarch64", not(miri), not(kani)))]
+core::arch::global_asm!(
+    ".text",
+    ".globl finch_context_switch",
+    ".type finch_context_switch, %function",
+    ".p2align 2",
+    "finch_context_switch:",
+    // x0 = from (*mut CpuContext), x1 = to (*const CpuContext)
+    "mov x2, sp",
+    "str x2, [x0, #0]",
+    "stp x19, x20, [x0, #8]",
+    "stp x21, x22, [x0, #24]",
+    "stp x23, x24, [x0, #40]",
+    "stp x25, x26, [x0, #56]",
+    "stp x27, x28, [x0, #72]",
+    "stp x29, x30, [x0, #88]",
+    "stp d8,  d9,  [x0, #104]",
+    "stp d10, d11, [x0, #120]",
+    "stp d12, d13, [x0, #136]",
+    "stp d14, d15, [x0, #152]",
+    // Restore target context
+    "ldr x2, [x1, #0]",
+    "mov sp, x2",
+    "ldp x19, x20, [x1, #8]",
+    "ldp x21, x22, [x1, #24]",
+    "ldp x23, x24, [x1, #40]",
+    "ldp x25, x26, [x1, #56]",
+    "ldp x27, x28, [x1, #72]",
+    "ldp x29, x30, [x1, #88]",
+    "ldp d8,  d9,  [x1, #104]",
+    "ldp d10, d11, [x1, #120]",
+    "ldp d12, d13, [x1, #136]",
+    "ldp d14, d15, [x1, #152]",
+    "ret",
+    ".size finch_context_switch, . - finch_context_switch",
+    "",
+    ".globl finch_task_trampoline",
+    ".type finch_task_trampoline, %function",
+    ".p2align 2",
+    "finch_task_trampoline:",
+    // Entered via `ret` from `finch_context_switch`:
+    //   sp  = 16-byte aligned top of guarded task stack
+    //   x19 = TaskEntryFn (`extern "C" fn(*mut c_void) -> !`)
+    //   x20 = arg (`*mut c_void`)
+    //   x29 = 0 (root frame sentinel)
+    "mov x0, x20",
+    "blr x19",
+    // Safety trap: TaskEntryFn is diverging (`-> !`) and must never return.
+    "brk #1",
+    ".size finch_task_trampoline, . - finch_task_trampoline",
+    "",
+    ".globl finch_call_on_stack",
+    ".type finch_call_on_stack, %function",
+    ".p2align 2",
+    "finch_call_on_stack:",
+    // x0 = native_stack_top (*mut u8), x1 = thunk (NativeThunkFn), x2 = arg (*mut c_void)
+    // Preserve fp, lr, and callee-saved x19 on the caller's Finch stack.
+    "stp x29, x30, [sp, #-32]!",
+    "str x19, [sp, #16]",
+    "mov x29, sp",
+    // Save caller's Finch sp in x19, then switch to 16-byte aligned native stack.
+    "mov x19, sp",
+    "and x0, x0, #-16",
+    "mov sp, x0",
+    // Invoke thunk(arg); return value arrives in w0/x0.
+    "mov x0, x2",
+    "blr x1",
+    // Restore caller's Finch sp and saved registers.
+    "mov sp, x19",
+    "ldr x19, [sp, #16]",
+    "ldp x29, x30, [sp], #32",
+    "ret",
+    ".size finch_call_on_stack, . - finch_call_on_stack",
+    ".section .note.GNU-stack,\"\",%progbits",
+);
+
+// SAFETY: Assembly symbols `finch_context_switch`, `finch_task_trampoline`, and
+// `finch_call_on_stack` (prefixed with `_` on macOS Mach-O, unprefixed on Linux ELF)
+// are defined immediately above in `global_asm!` with matching AArch64 C ABI signatures.
 // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
-#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri), not(kani)))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_arch = "aarch64",
+    not(miri),
+    not(kani)
+))]
 unsafe extern "C" {
     /// Saves the current AArch64 callee-saved registers into `from` and restores `to`.
     ///
@@ -315,7 +397,12 @@ pub unsafe fn call_on_native_stack(
     unsafe { finch_call_on_stack(sp, thunk, arg) }
 }
 
-#[cfg(all(test, target_os = "macos", target_arch = "aarch64", not(miri)))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_arch = "aarch64",
+    not(miri)
+))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use core::cell::UnsafeCell;
@@ -479,9 +566,10 @@ mod tests {
                 "fmov d15, x26",
                 "mov x0, {from}",
                 "mov x1, {to}",
-                "bl _finch_context_switch",
+                "bl {ctx_switch}",
                 from = in(reg) from,
                 to = in(reg) to,
+                ctx_switch = sym finch_context_switch,
                 options(noreturn),
             );
         }
@@ -554,7 +642,7 @@ mod tests {
                 "ldp d12, d13, [x3, #32]",
                 "ldp d14, d15, [x3, #48]",
                 // Switch to child (which clobbers x19..=x28 and d8..=d15) and switch back.
-                "bl _finch_context_switch",
+                "bl {ctx_switch}",
                 // Reload output buffer pointers and store observed x19..=x28 & d8..=d15.
                 "ldp x4,  x5,  [sp, #144]",
                 "stp x19, x20, [x4, #0]",
@@ -582,6 +670,7 @@ mod tests {
                 in("x3") canaries_fp.as_ptr(),
                 in("x4") observed_gp.as_mut_ptr(),
                 in("x5") observed_fp.as_mut_ptr(),
+                ctx_switch = sym finch_context_switch,
                 clobber_abi("C"),
             );
         }

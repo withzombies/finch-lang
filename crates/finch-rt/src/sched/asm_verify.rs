@@ -3,7 +3,7 @@
 //! `_finch_task_trampoline`, and `_finch_call_on_stack`).
 //!
 //! This module is 100% panic-free safe Rust (outside the live code-memory test
-//! extraction under `#[cfg(all(test, target_os = "macos", target_arch = "aarch64", not(miri)))]`)
+//! extraction under `#[cfg(all(test, any(target_os = "macos", target_os = "linux"), target_arch = "aarch64", not(miri)))]`)
 //! so both Kani (CBMC) and Miri can symbolically and dynamically verify the exact
 //! machine-code semantics of the assembled AArch64 stubs.
 
@@ -1069,7 +1069,11 @@ mod tests {
         assert_eq!(decoded, Some(!15u64));
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        target_arch = "aarch64",
+        not(miri)
+    ))]
     #[test]
     fn live_assembled_aarch64_opcodes_match_canonical_sequences_1_to_1() {
         use crate::sched::context_aarch64::{

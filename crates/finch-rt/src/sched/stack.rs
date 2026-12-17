@@ -144,9 +144,9 @@ impl GuardedStack {
         );
 
         let min_guard = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            GUARD_PAGE_BYTES_MACOS_ARM64
+            page_size.max(GUARD_PAGE_BYTES_MACOS_ARM64)
         } else {
-            GUARD_PAGE_BYTES_LINUX
+            page_size.max(GUARD_PAGE_BYTES_LINUX)
         };
         let (guard_size, usable_size, total_size) =
             compute_guarded_stack_layout(requested_usable_bytes, page_size, min_guard).ok_or_else(
@@ -271,6 +271,12 @@ mod tests {
         assert!(stack.usable_size() >= DEFAULT_TASK_STACK_BYTES);
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             assert_eq!(stack.guard_size(), GUARD_PAGE_BYTES_MACOS_ARM64);
+            assert_eq!(stack.usable_size(), DEFAULT_RUNTIME_TASK_STACK_BYTES);
+        }
+        if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            let expected_guard = host_page_size().max(GUARD_PAGE_BYTES_LINUX);
+            assert_eq!(stack.guard_size(), expected_guard);
+            assert_eq!(stack.guard_size() % host_page_size(), 0);
             assert_eq!(stack.usable_size(), DEFAULT_RUNTIME_TASK_STACK_BYTES);
         }
         let sp = stack.initial_sp();
