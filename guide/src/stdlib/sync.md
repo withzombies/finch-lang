@@ -4,7 +4,7 @@
 import sync
 ```
 
-Finch provides four core synchronization primitives—`Atomic<Int>`, `Mutex<T>`, `Semaphore`, and `Service<State>`—plus deadlock-free multi-lock acquisition via `sync.withLocks`.
+The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
 > **Guide:** See [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for patterns and examples.
 
@@ -189,9 +189,9 @@ func runServiceExample() -> Result<Int, ServiceError> {
 
 ---
 
-## Pure-Finch Synchronization Primitives (`stdlib/sync/sync.finch`)
+## One-Time Init, Rate Limiting, Bounded Queues & Actor Cells
 
-`stdlib/sync/sync.finch` builds reusable concurrency utilities on top of `Atomic`, `Mutex`, `Semaphore`, and `Service`:
+Alongside the low-level primitives above, `import sync` also provides reusable concurrency utilities:
 
 - **`OnceFlag`**: Thread-safe (`Send`) one-shot latch backed by `Atomic<Int>`:
   - `OnceFlag.create() -> OnceFlag`, `isSet() -> Bool`, `tryClaim() -> Bool`, `callOnce(_ action: () -> Void) -> Bool`.

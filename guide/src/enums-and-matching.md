@@ -171,6 +171,6 @@ You can also transform the inner value of an optional without unwrapping it manu
 let length: Int? = optionalName.map { name in name.count }
 ```
 
-For the complete `Optional<T>` API and algebraic helpers (`Either`, `NonEmpty`, `Validated`), see [Optional, Result & Algebraic Helpers](stdlib/option-and-result.md).
+For the complete `Optional<T>` API and algebraic helpers (`Pair`, `Either`, and batch combinators via `import collections`), see [Optional, Result & Algebraic Helpers](stdlib/option-and-result.md).
 
 Next, learn how Finch handles recoverable failures with typed errors in [Typed Errors with `Result` and `?`](error-handling.md).

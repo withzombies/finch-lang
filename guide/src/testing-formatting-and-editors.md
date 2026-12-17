@@ -58,7 +58,7 @@ finch test --lib
 finch test --test metrics_api
 
 # Run tests for a single standalone .finch file via finchc
-finchc test stdlib/tasks/tasks.finch
+finchc test tests/metrics_api.finch
 ```
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
@@ -153,4 +153,4 @@ You can also connect Neovim's built-in LSP client (`vim.lsp.start`) or `vim-lsp`
 
 ---
 
-Congratulations — you have finished the tutorial chapters of **The Finch Programming Language**! From here, explore the runnable examples in `examples/` and continue to Part VI: [Standard Library Overview](stdlib/intro.md) for the complete day-to-day API reference across the prelude, core types, `time`, `tasks`, `sync`, `streams`, `io`, `Json`, and `Tiny`.
+Congratulations — you have finished the tutorial chapters of **The Finch Programming Language**! From here, explore the runnable examples in `examples/` and continue to Part VI: [Standard Library Overview](stdlib/intro.md) for the complete day-to-day API reference across the prelude, core types, `time`, `math`, `strings`, `collections`, `tasks`, `sync`, `streams`, `io`, `Json`, `Tiny`, and `codec`.

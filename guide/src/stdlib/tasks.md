@@ -174,9 +174,9 @@ Yields the current green thread back to the scheduler run queue so other ready g
 
 ---
 
-## Pure-Finch Task Utilities (`stdlib/tasks/tasks.finch`)
+## Retries & Fallible Parallel Combinators
 
-`stdlib/tasks/tasks.finch` adds reusable retry and parallel collection helpers built on top of `tasks`:
+The `tasks` module also includes bounded retry policies and fallible parallel collection helpers:
 
 ### `RetryPolicy`
 

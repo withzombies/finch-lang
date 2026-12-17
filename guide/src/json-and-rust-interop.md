@@ -158,7 +158,7 @@ impl ProfilePatch {
 
 ## Importing Rust crates via `finch.toml`
 
-Most Finch application dependencies should be pure Finch packages, but when you want to reuse a native Rust crate (for cryptography, compression, parsers, or system libraries), declare a `[rust.<module>]` section in `finch.toml`. Finch automatically generates a typed C ABI wrapper, compiles the Rust crate into a static archive, and links it into your standalone executable.
+Most Finch application dependencies can be written directly in Finch, but when you want to reuse a native Rust crate (for cryptography, compression, parsers, or system libraries), declare a `[rust.<module>]` section in `finch.toml`. Finch automatically generates a typed C ABI wrapper, compiles the Rust crate into a static archive, and links it into your standalone executable.
 
 ### Selected exports (`exports = [...]`)
 
@@ -230,6 +230,6 @@ exports = "*"
 
 If any public item in the Rust crate cannot cross the C ABI boundary (for example, an unspecialized generic Rust function), Finch reports the exact unsupported item at check time so you can switch to a selective `exports = [...]` list or add a small wrapper function in Rust.
 
-For complete `Json`, `Tiny`, `Field<T>`, `Encode`, `Decode`, and streaming codec helper signatures, see [Codecs (`Json` & `Tiny`)](stdlib/codecs.md).
+For complete `Json`, `Tiny`, `codec`, `Field<T>`, `Encode`, `Decode`, and round-trip/patch helper signatures, see [Codecs (`Json` & `Tiny`)](stdlib/codecs.md).
 
 You are ready for the final chapter covering tests, formatting, the language server, and editor setup: [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).

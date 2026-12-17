@@ -209,6 +209,6 @@ Key synthesis rules:
   - `Debug` (`debugDescription() -> String`)
   - `Default` (`static func defaultValue() -> Self`)
 
-See [Prelude & Core Traits](stdlib/prelude.md) for the complete signatures of every built-in trait and pure-Finch trait utility.
+See [Prelude & Core Traits](stdlib/prelude.md) for the complete signatures of every standard library trait and trait utility.
 
 Next, learn how to organize larger Finch programs across directories, packages, and multi-crate workspaces in [Modules, Packages, and Workspaces](modules-and-workspaces.md).

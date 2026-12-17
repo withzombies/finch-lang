@@ -12,7 +12,7 @@ Finch models iteration and streaming uniformly around **pull-based `Iterable` / 
 
 ## The Pull Model (`Iterable.cursor(in:)`)
 
-Every built-in collection (`[T]`, `[K: V]`, `Set<T>`, `String`, `Range<T>`, `ClosedRange<T>`, `Utf8View`, `ScalarView`) and every `Stream<T>` conforms to [`Iterable`](prelude.md#iterable-and-cursor):
+Every standard collection (`[T]`, `[K: V]`, `Set<T>`, `String`, `Range<T>`, `ClosedRange<T>`, `Utf8View`, `ScalarView`) and every `Stream<T>` conforms to [`Iterable`](prelude.md#iterable-and-cursor):
 
 - **`for item in source`** creates an implicit traversal `Scope`, calls `source.cursor(in: scope)`, pulls items with `cursor.next()`, and **cancels and drains** all producer tasks on normal exit, `break`, `return`, `?`, or cancellation.
 - **Manual traversal** uses `withScope { scope in let c = source.cursor(in: scope) ... }` so the compiler guarantees the cursor and its producers never outlive `scope`.
@@ -127,9 +127,9 @@ func firstMatch(_ a: [Int], _ b: [Int]) -> Int? {
 
 ---
 
-## Pure-Finch Stream Reducers (`stdlib/streams/streams.finch`)
+## Stream Slicing, Folding & Reducers
 
-`stdlib/streams/streams.finch` provides eager and bounded stream consumers built directly over `Stream<T>`:
+The `streams` module also provides eager and bounded stream consumers over `Stream<T>`:
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |

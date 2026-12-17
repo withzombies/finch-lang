@@ -65,6 +65,6 @@ This book is organized into six parts that build from your first project to real
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `sending` transfers, `scoped` cleanup, actors (`Service`), value-owning `Mutex`es, `sync.withLocks`, and streams.
 - **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, formatting, and editor setup.
-- **Part VI: [Standard Library Reference](stdlib/intro.md)** documents every built-in type, trait, prelude function, compiler-provided module (`tasks`, `sync`, `streams`, `io`, `Json`, `Tiny`), and pure-Finch `stdlib/` module with full signatures, `Send` / `onExit` contracts, and examples.
+- **Part VI: [Standard Library Reference](stdlib/intro.md)** documents every prelude function, core type, trait, and standard library module (`tasks`, `sync`, `streams`, `io`, `time`, `math`, `strings`, `collections`, `Json`, `Tiny`, `codec`) with full signatures, `Send` / `onExit` contracts, and examples.
 
 Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md), or jump straight to the [Standard Library Overview](stdlib/intro.md) if you are looking up an API.

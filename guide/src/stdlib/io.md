@@ -125,9 +125,9 @@ func echoServer() -> Result<String, IOError> {
 
 ---
 
-## Scoped Resource Wrappers (`stdlib/io/io.finch`)
+## Scoped Resource Helpers
 
-`stdlib/io/io.finch` provides reusable `scoped`-backed resource helpers so callers never forget `.close()`:
+The `io` module provides reusable `scoped`-backed resource helpers so callers never forget `.close()`:
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
@@ -138,9 +138,9 @@ func echoServer() -> Result<String, IOError> {
 
 ---
 
-## Addresses & POSIX Paths (`stdlib/io/path_and_addr.finch`)
+## Network Addresses & POSIX Paths
 
-`stdlib/io/path_and_addr.finch` provides pure-Finch host/port validation and POSIX path manipulation.
+The `io` module also includes host/port validation and POSIX path manipulation.
 
 ### `AddrParseError` and `HostPort`
 

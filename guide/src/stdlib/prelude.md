@@ -133,7 +133,7 @@ pub trait Equatable {
 
 Defines value equality (`==` and `!=`).
 
-- **Built-in conformances**: `Void`, `Never`, `Bool`, all integer types (`Int`, `Int8`..`Int64`, `UInt`, `UInt8`..`UInt64`), `Float64`, `String` (exact UTF-8 byte equality), plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, `Result<T, E>`, and tuples when their component types conform to `Equatable`.
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types (`Int`, `Int8`..`Int64`, `UInt`, `UInt8`..`UInt64`), `Float64`, `String` (exact UTF-8 byte equality), plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, `Result<T, E>`, and tuples when their component types conform to `Equatable`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Equatable`).
 - **Existentials**: Not object-safe for `any Equatable` because `equals(_:)` mentions `Self`; use a generic parameter `<T: Equatable>`.
 
@@ -148,7 +148,7 @@ pub trait Hashable: Equatable {
 Feeds a value's salient components into a `Hasher` so the value can serve as a `Dictionary` key or `Set` element.
 
 - **Supertrait**: `Equatable`. Equal values must feed the same sequence of values into `hasher`.
-- **Built-in conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, and `Set<T>` when their elements conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, and `Set<T>` when their elements conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
 - **Synthesis**: Supported on `struct` and `enum` (`: Hashable`; requires `Equatable`).
 
 #### `Hasher`
@@ -191,7 +191,7 @@ pub trait Comparable: Equatable {
 Defines a total ordering (`<`, `<=`, `>`, `>=`) and powers `Array.sorted()`.
 
 - **Supertrait**: `Equatable`.
-- **Built-in conformances**: All integer types, `Float64`, and `String` (lexicographic UTF-8 byte order).
+- **Standard conformances**: All integer types, `Float64`, and `String` (lexicographic UTF-8 byte order).
 - **Existentials**: Not object-safe (`Self` in signature); use `<T: Comparable>`.
 
 ```finch
@@ -229,7 +229,7 @@ pub trait Display {
 
 Formats a value for user-facing output (`print(_:)` and string interpolation `"\(value)"`).
 
-- **Built-in conformances**: `Bool`, all integer types, `Float64`, and `String`.
+- **Standard conformances**: `Bool`, all integer types, `Float64`, and `String`.
 - **Existentials**: Object-safe (`any Display` and `any Display & Send` are valid).
 
 ### `Debug`
@@ -242,7 +242,7 @@ pub trait Debug {
 
 Formats a value for diagnostics, logs, and test failure output.
 
-- **Built-in conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Debug`).
 - **Existentials**: Object-safe (`any Debug`).
 
@@ -256,7 +256,7 @@ pub trait Default {
 
 Provides a canonical empty or zero value via a static trait method.
 
-- **Built-in conformances**:
+- **Standard conformances**:
 
 | Type | `defaultValue()` |
 | :--- | :--- |
@@ -289,7 +289,7 @@ Powers `for x in source` loops and [`streams`](streams.md) pipelines.
 
 - **Class requirement for `Cursor`**: Only a `class` may implement `Cursor`. Cursors are mutable and **task-local** (never `Send`).
 - **Scoped traversal**: `for item in source` supplies the traversal `Scope` implicitly and drains any producer tasks started in that scope on normal exit, `break`, `return`, `?`, or cancellation. Manual traversal passes an explicit `Scope` from `withScope`.
-- **Built-in `Iterable` types**:
+- **Standard `Iterable` types**:
 
 | Type | Yielded `Item` | Order |
 | :--- | :--- | :--- |
@@ -331,9 +331,13 @@ Marker trait indicating that a value can safely cross task boundaries without in
 
 ---
 
-## Pure-Finch Trait Utilities (`stdlib/core/traits.finch`)
+## Comparison, Hashing & Trait Utilities (`import collections`)
 
-In addition to the prelude traits, `stdlib/core/traits.finch` provides generic trait-based helpers:
+```finch
+import collections
+```
+
+In addition to the prelude traits, the `collections` module provides generic trait-based helpers for defaults, formatting, equality, ordering, hashing, and iteration:
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |

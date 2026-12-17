@@ -145,7 +145,7 @@ finchc build examples/travel_quote.finch -o /tmp/travel_quote
 finchc check examples/travel_quote.finch
 
 # Run @Test functions in a single file
-finchc test stdlib/tasks/tasks.finch
+finchc test my_test.finch
 ```
 
 With the toolchain running, you are ready to dive into the language itself in [Variables, Types, and Control Flow](basics.md).

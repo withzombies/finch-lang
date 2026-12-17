@@ -3,6 +3,7 @@
 ```finch
 import Json
 import Tiny
+import codec
 ```
 
 Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`Json`, `Tiny`, or user-defined formats). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
@@ -46,7 +47,7 @@ pub trait Decode {
 }
 ```
 
-- **Built-in conformances**: `Bool`, all integer types, `Float64`, `String`, `Optional<T>` (when `T` conforms), `[T]` (when `T` conforms), and `[String: V]` (when `V` conforms).
+- **Standard conformances**: `Bool`, all integer types, `Float64`, `String`, `Optional<T>` (when `T` conforms), `[T]` (when `T` conforms), and `[String: V]` (when `V` conforms).
 - **Generic decoding**: Because `decode(from:)` is a `static` trait method, invoke it via a named generic parameter (`T.decode(from: decoder)?`), never through `any Decode`.
 
 ### `Encoder`
@@ -231,9 +232,13 @@ impl Decode for ValidPort {
 
 ---
 
-## Pure-Finch Codec Helpers (`stdlib/codec/codecs.finch`)
+## Round-Trip & Patch Helpers (`import codec`)
 
-`stdlib/codec/codecs.finch` provides round-trip helpers, patch application, error predicates, and pure-Finch reference `Encoder`/`Decoder` implementations:
+```finch
+import codec
+```
+
+The `codec` module provides round-trip helpers, patch application, error predicates, and reference `Encoder`/`Decoder` writers:
 
 ```finch
 pub enum TinyRoundTripError {
@@ -257,5 +262,5 @@ pub enum CodecValue {
 | `applyField` | `pub func applyField<T>(_ current: T, _ patch: Field<T>) -> T` | Returns `current` for `.missing` and `next` for `.present(next)`. |
 | `isMissingKeyError` | `pub func isMissingKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.missingKey(_)`. |
 | `isUnknownKeyError` | `pub func isUnknownKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.unknownKey(_)`. |
-| `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the pure-Finch `Encoder` implementation for `Tiny`. |
-| `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the pure-Finch `Encoder` implementation for JSON. |
+| `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference `Encoder` for `Tiny`. |
+| `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference `Encoder` for JSON. |

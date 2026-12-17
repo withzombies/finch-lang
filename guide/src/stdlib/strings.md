@@ -68,7 +68,7 @@ assert(composed.normalized(.nfc) == decomposed.normalized(.nfc))
 
 ---
 
-## Built-in `String` Methods
+## `String` Methods
 
 All `String` methods leave the receiver unchanged and return a new `String` (or query result).
 
@@ -117,9 +117,13 @@ assert(text.slice(utf8: 7..<8) == nil)
 
 ---
 
-## Pure-Finch String & Parsing Module (`stdlib/core/strings.finch`)
+## Integer Parsing, Formatting & Text Utilities (`import strings`)
 
-`stdlib/core/strings.finch` extends built-in `String` operations with checked integer parsing/formatting, padding, prefix/suffix stripping, and text utilities.
+```finch
+import strings
+```
+
+The `strings` module extends `String` with checked integer parsing/formatting, padding, prefix/suffix stripping, and text utilities.
 
 ### `ParseIntError`
 
@@ -156,6 +160,8 @@ pub enum ParseIntError: Equatable, Debug {
 | `reverseClusters` | `pub func reverseClusters(_ text: String) -> String` | Reverses `text` by extended grapheme cluster without splitting multi-scalar emojis. |
 
 ```finch
+import strings
+
 let n = parseInt("ff", radix: 16)?       // 255
 let padded = padLeft("42", toLength: 5, with: "0")  // "00042"
 let stripped = trimPrefix("https://finch.dev", prefix: "https://")

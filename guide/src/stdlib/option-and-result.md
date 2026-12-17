@@ -125,9 +125,13 @@ func extractInfallible<T>(_ result: Result<T, Never>) -> T {
 
 ---
 
-## Pure-Finch Algebraic Types & Combinators (`stdlib/core/option_result.finch`)
+## Algebraic Types & Batch Combinators (`import collections`)
 
-`stdlib/core/option_result.finch` adds reusable generic product/sum types and batch combinators for `Optional` and `Result`.
+```finch
+import collections
+```
+
+The `collections` module adds reusable generic product/sum types and batch combinators for `Optional` and `Result`.
 
 ### `Pair<A, B>`
 
@@ -177,6 +181,8 @@ Two-branch disjoint sum type (`Send` when `L: Send` and `R: Send`).
 | `partitionResults` | `pub func partitionResults<T, E>(_ results: [Result<T, E>]) -> ([T], [E])` | Splits an array of results into `(oks, errs)` preserving input order. |
 
 ```finch
+import collections
+
 let batch: [Result<Int, String>] = [.ok(1), .err("bad"), .ok(3), .err("eof")]
 let split = partitionResults(batch)
 assert(split.0 == [1, 3])

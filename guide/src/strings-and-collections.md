@@ -192,6 +192,6 @@ Finch follows a clear ordering contract across collections:
 - **`Array` preserves index order.** Iteration visits elements from `0` to `count - 1`.
 - **`Dictionary` / `Map` and `Set` iteration is unordered.** Never rely on hash iteration order for deterministic output, tests, or wire formats. Whenever you need a deterministic order, convert and sort explicitly — for example, `set.toArray().sorted()` or `dict.keys().sorted()`.
 
-For complete method tables, pure-Finch parsing helpers, and additional containers (`Deque`, `RingBuffer`, `MinHeap`, `PriorityQueue`, `Counter`, `MultiMap`, `LruCache`), see [UTF-8 Strings & Text](stdlib/strings.md) and [Collections & Containers](stdlib/collections.md).
+For complete method tables, integer parsing and text utilities (`import strings`), and additional algorithms and containers (`Queue`, `Stack`, `Counter`, `MultiMap` via `import collections`), see [UTF-8 Strings & Text](stdlib/strings.md) and [Collections & Containers](stdlib/collections.md).
 
 Next, learn how to write reusable abstractions over types in [Traits, Generics, and Existentials](traits-and-generics.md).

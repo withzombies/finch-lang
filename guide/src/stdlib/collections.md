@@ -1,6 +1,6 @@
 # Collections & Containers
 
-Finch's built-in collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); mutating methods return a replacement value and mutate the underlying buffer in place whenever the reference count is unique (and unpinned).
+Finch's core collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); mutating methods return a replacement value and mutate the underlying buffer in place whenever the reference count is unique (and unpinned).
 
 > **Guide:** See [UTF-8 Strings and Copy-on-Write Collections](../strings-and-collections.md) for an introduction to collection literals, value semantics, and explicit ordering.
 
@@ -170,9 +170,13 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 
 ---
 
-## Pure-Finch Algorithms & Containers (`stdlib/core/collections.finch` & `stdlib/core/queues_and_bags.finch`)
+## Sequence Algorithms & Additional Containers (`import collections`)
 
-### Collection Algorithms (`stdlib/core/collections.finch`)
+```finch
+import collections
+```
+
+### Collection Algorithms
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
@@ -187,7 +191,7 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 | `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`. |
 | `frequencies` | `pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int>` | Counts occurrences of each unique element in `items`. |
 
-### Pure-Finch Value Containers (`stdlib/core/queues_and_bags.finch`)
+### Additional Value Containers
 
 All four containers are immutable value `struct`s (`Send` when their type parameters are `Send`):
 

@@ -1,51 +1,43 @@
 # Standard Library Overview
 
-Welcome to Part VI of **The Finch Programming Language**: the API reference for the **Finch Standard Library**. This reference documents every built-in type, trait, prelude function, compiler-provided module, and pure-Finch library module included with Finch. If you are new to the language, start with [Welcome to Finch](../intro.md) in Part I.
+Welcome to Part VI of **The Finch Programming Language**: the API reference for the **Finch Standard Library**. This reference documents every prelude function, core type, trait, and standard module included with Finch. If you are new to the language, start with [Welcome to Finch](../intro.md) in Part I.
 
 ## How the Standard Library Is Organized
 
-Finch divides its standard library into three layers so everyday code stays terse while concurrency, I/O, and serialization boundaries remain explicit:
+Finch organizes its standard library into two parts so everyday code stays concise while concurrency, I/O, math, text utilities, collections, and serialization boundaries remain explicit:
 
-| Layer | Availability | Modules / Contents |
+| Part | Availability | Modules / Contents |
 | :--- | :--- | :--- |
-| **Prelude** | Always in scope (no `import` needed) | Five functions (`print`, `assert`, `precondition`, `scoped`, `withScope`), core traits (`Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Iterable`, `Cursor`, `Drop`, `Send`, `Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`), primitives, `String`, `Array`, `Dictionary`/`Map`, `Set`, `Optional`, `Result`, `Never`, `Field`, `Ordering`, `NormalizationForm`, `Range`/`ClosedRange`, and runtime handle/error types. |
-| **Built-in Standard Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`Json`](codecs.md#json-module), and [`Tiny`](codecs.md#tiny-module). |
-| **Pure-Finch `stdlib/` Modules** | Pure Finch source modules under `stdlib/` | Higher-level value types, algorithms, containers, time utilities, path/address parsing, and concurrency/stream/codec helpers written directly in safe Finch. |
+| **Prelude** | Always in scope (no `import` needed) | Five functions (`print`, `assert`, `precondition`, `scoped`, `withScope`), core traits (`Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Iterable`, `Cursor`, `Drop`, `Send`, `Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`), primitives, `String`, `Array`, `Dictionary`/`Map`, `Set`, `Optional`, `Result`, `Never`, `Field`, `Ordering`, `NormalizationForm`, `Range`/`ClosedRange`, and core handle/error types. |
+| **Standard Library Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`time`](time.md), [`math`](primitives-and-math.md#checked-math--numeric-utilities-import-math), [`strings`](strings.md#integer-parsing-formatting--text-utilities-import-strings), [`collections`](collections.md#sequence-algorithms--additional-containers-import-collections), [`Json`](codecs.md#json-module), [`Tiny`](codecs.md#tiny-module), and [`codec`](codecs.md#round-trip--patch-helpers-import-codec). |
 
-### Built-in Modules at a Glance
+### Standard Library Modules at a Glance
 
 ```finch
 import tasks
 import sync
 import streams
 import io
+import time
+import math
+import strings
+import collections
 import Json
 import Tiny
+import codec
 ```
 
-- **[`tasks`](tasks.md)** — Structured green-thread concurrency: `Scope`, `par let`, `withScope`, `Cancellation`, `withTimeout`, `withCancellation`, `parRace`, `sleep`, and `yieldNow`.
-- **[`sync`](sync.md)** — Cross-task coordination: `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2–10 locks), `Semaphore`, and `Service<State>`.
-- **[`streams`](streams.md)** — Pull-based lazy iteration and concurrent fan-in/fan-out: `Stream<T>`, `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`, `.latest()`, `.parMap(limit:)`, and `.parEach(limit:)`.
-- **[`io`](io.md)** — Non-blocking `kqueue`-backed networking (`Listener`, `Socket`) and task-local files (`File`, `Reader`), all reporting failures via `Result<T, IOError>`.
-- **[`Json`](codecs.md#json-module) & [`Tiny`](codecs.md#tiny-module)** — Strict record codecs built on `Encode` / `Decode` synthesis and the `Encoder` / `Decoder` / `RecordDecoder` traits.
-
-### Pure-Finch `stdlib/` Modules
-
-The `stdlib/` package (`stdlib/finch.toml`) organizes reusable pure-Finch libraries across 13 modules:
-
-| Module | Reference Chapter |
-| :--- | :--- |
-| `stdlib/core/traits.finch` | [Prelude & Core Traits](prelude.md#pure-finch-trait-utilities-stdlibcoretraitsfinch) |
-| `stdlib/core/math.finch` | [Primitives & Math](primitives-and-math.md#pure-finch-math-module-stdlibcoremathfinch) |
-| `stdlib/core/option_result.finch` | [Optional, Result & Algebraic Helpers](option-and-result.md#pure-finch-algebraic-types--combinators-stdlibcoreoption_resultfinch) |
-| `stdlib/core/strings.finch` | [UTF-8 Strings & Text](strings.md#pure-finch-string--parsing-module-stdlibcorestringsfinch) |
-| `stdlib/core/collections.finch`, `stdlib/core/queues_and_bags.finch` | [Collections & Containers](collections.md#pure-finch-algorithms--containers-stdlibcorecollectionsfinch--stdlibcorequeues_and_bagsfinch) |
-| `stdlib/time/duration.finch` | [Time & Duration](time.md) |
-| `stdlib/tasks/tasks.finch` | [Structured Concurrency (`tasks`)](tasks.md#pure-finch-task-utilities-stdlibtaskstasksfinch) |
-| `stdlib/sync/sync.finch` | [Synchronization & Services (`sync`)](sync.md#pure-finch-synchronization-primitives-stdlibsyncsyncfinch) |
-| `stdlib/streams/streams.finch` | [Streams & Pull Iteration (`streams`)](streams.md#pure-finch-stream-reducers-stdlibstreamsstreamsfinch) |
-| `stdlib/io/io.finch`, `stdlib/io/path_and_addr.finch` | [Non-Blocking I/O & Paths (`io`)](io.md#scoped-resource-wrappers-stdlibioiofinch) |
-| `stdlib/codec/codecs.finch` | [Codecs (`Json` & `Tiny`)](codecs.md#pure-finch-codec-helpers-stdlibcodeccodecsfinch) |
+| Module | Key APIs | Reference Chapter |
+| :--- | :--- | :--- |
+| `import tasks` | `Scope`, `par let`, `withScope`, `Cancellation`, `CancellationError`, `withTimeout`, `TimeoutError`, `withCancellation`, `parRace`, `sleep`, `yieldNow`, `RetryPolicy`, `retry`, `retryWithPolicy`, `parMapFallible`, `parFilter` | [Structured Concurrency (`tasks`)](tasks.md) |
+| `import sync` | `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2–10 locks), `Semaphore`, `Service<State>`, `StartupError`, `ServiceError`, `OnceFlag`, `TokenBucket`, `BoundedQueue`, `ActorCell` | [Synchronization & Services (`sync`)](sync.md) |
+| `import streams` | `Stream<T>`, `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`, `.latest()`, `.parMap(limit:)`, `.parEach(limit:)`, `takeStream`, `dropStream`, `foldStream`, `countStream`, `anyStream`, `allStream`, `collectFallibleStream` | [Streams & Pull Iteration (`streams`)](streams.md) |
+| `import io` | Non-blocking `Listener`, `Socket`, task-local `File`, `Reader`, `IOError`, `withFile`, `withListener`, `withConnection`, `sendAndReceiveLine`, `HostPort`, `AddrParseError`, and POSIX path helpers | [Non-Blocking I/O & Paths (`io`)](io.md) |
+| `import time` | `Duration` (immutable non-negative elapsed time, timeout, and backoff value type) | [Time & Duration](time.md) |
+| `import math` | `MathError`, `abs`, `signum`, `min`, `max`, `clamp`, `checkedClamp`, `gcd`, `lcm`, `checkedPow`, `divEuclid`, `remEuclid`, `isEven`, `isOdd`, `isPowerOfTwo`, `nextPowerOfTwo`, `midpoint`, `sumInts`, `productInts`, and floating-point helpers | [Primitives & Math](primitives-and-math.md#checked-math--numeric-utilities-import-math) |
+| `import strings` | `ParseIntError`, `parseInt`, `formatInt`, `padLeft`, `padRight`, `trimPrefix`, `trimSuffix`, `splitOnce`, `lines`, `words`, `repeatString`, `commonPrefix`, `isAscii`, `isAsciiDigits`, `countOccurrences`, `reverseClusters` | [UTF-8 Strings & Text](strings.md#integer-parsing-formatting--text-utilities-import-strings) |
+| `import collections` | `Pair`, `Either`, `Queue`, `Stack`, `Counter`, `MultiMap`, `chunked`, `windowed`, `partitioned`, `deduped`, `zipArrays`, `binarySearch`, `groupBy`, `invertMap`, `frequencies`, `zipOptions`, `zipResults`, `collectResults`, `partitionResults`, `flattenOption`, `minByKey`, `maxByKey`, `isSorted`, `hashCombine` | [Collections & Containers](collections.md#sequence-algorithms--additional-containers-import-collections), [Optional, Result & Algebraic Helpers](option-and-result.md#algebraic-types--batch-combinators-import-collections), [Prelude & Core Traits](prelude.md#comparison-hashing--trait-utilities-import-collections) |
+| `import Json`, `import Tiny`, `import codec` | Strict record codecs (`Json.encode`/`decode`, `Tiny.encode`/`decode`), `roundTripJson`, `roundTripTiny`, `TinyRoundTripError`, `applyField`, `isMissingKeyError`, `isUnknownKeyError`, `CodecValue` | [Codecs (`Json` & `Tiny`)](codecs.md) |
 
 ## Value vs. Reference Semantics
 
@@ -95,7 +87,7 @@ func additionWorks() {
   ```
 - **Single-file compiler test runner**:
   ```sh
-  finchc test stdlib/core/math.finch
+  finchc test my_test.finch
   ```
 - **Formatting checks**:
   ```sh

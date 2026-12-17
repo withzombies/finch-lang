@@ -1,6 +1,6 @@
 # Primitives & Math
 
-Finch's primitive types are stack-allocated value types that conform to `Send`. Arithmetic is checked by default, numeric conversions are always explicit, and `stdlib/core/math.finch` supplies pure-Finch integer and floating-point math helpers.
+Finch's primitive types are stack-allocated value types that conform to `Send`. Arithmetic is checked by default, numeric conversions are always explicit, and `import math` supplies checked integer and floating-point math utilities.
 
 > **Guide:** See [Variables, Types, and Control Flow](../basics.md) for an introduction to Finch primitives, literals, and operators.
 
@@ -50,9 +50,9 @@ let byte: UInt8 = 250
 let wrapped: UInt8 = byte &+ 10  // 4
 ```
 
-### Built-in Integer Methods
+### Integer Methods
 
-Every integer type (`Int`, `Int8`..`Int64`, `UInt`, `UInt8`..`UInt64`) exposes built-in checked, saturating, and ordering methods. All of them are **audited exit-safe** (valid inside `onExit` and `Drop.drop()`):
+Every integer type (`Int`, `Int8`..`Int64`, `UInt`, `UInt8`..`UInt64`) exposes checked, saturating, and ordering methods. All of them are **audited exit-safe** (valid inside `onExit` and `Drop.drop()`):
 
 | Method | Signature | Behavior |
 | :--- | :--- | :--- |
@@ -116,9 +116,13 @@ assert(sum == 15)
 
 ---
 
-## Pure-Finch Math Module (`stdlib/core/math.finch`)
+## Checked Math & Numeric Utilities (`import math`)
 
-`stdlib/core/math.finch` provides pure-Finch integer, Euclidean, power-of-two, aggregation, and floating-point helpers.
+```finch
+import math
+```
+
+The `math` module provides checked integer, Euclidean, power-of-two, aggregation, and floating-point helpers.
 
 ### `MathError`
 
@@ -167,6 +171,8 @@ pub enum MathError: Equatable, Debug {
 | `approxEqual` | `pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool` | Returns `true` when `absFloat(lhs - rhs) <= epsilon`. |
 
 ```finch
+import math
+
 let q = divEuclid(-7, by: 4)?    // -2
 let r = remEuclid(-7, by: 4)?    // 1  (because -2 * 4 + 1 == -7)
 let cap = nextPowerOfTwo(100)    // 128

@@ -176,6 +176,6 @@ Common `Socket` methods:
 | `socket.read(maxBytes: Int)` | Reads up to `maxBytes` bytes |
 | `socket.close()` | Idempotent, non-blocking close (safe inside `onExit:`) |
 
-For the full `io` API—including `IOError`, `Path`, `SocketAddr`, `LineReader`, and scoped resource wrappers—see [Non-Blocking I/O & Paths (`io`)](stdlib/io.md).
+For the full `io` API—including `IOError`, `File`, `Reader`, `HostPort`, POSIX path helpers, and scoped resource helpers (`withFile`, `withListener`, `withConnection`)—see [Non-Blocking I/O & Paths (`io`)](stdlib/io.md).
 
 Next, learn how to encode and decode strict JSON payloads and import Rust crates seamlessly in [JSON Codecs and Importing Rust Crates](json-and-rust-interop.md).
