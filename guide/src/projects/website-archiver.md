@@ -132,29 +132,29 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     ))
 }
 
-func main() {
-    let parsed = parseCliArgs([
-        "https://example.com",
-        "--out", "/tmp/snap",
-        "--max-pages", "10",
-        "--concurrency", "6",
-        "--gzip",
-    ])
-    match parsed {
-        case let .ok(cfg) => {
-            assert(cfg.seedUrl == "https://example.com")
-            assert(cfg.maxPages == 10)
-            assert(cfg.concurrency == 6)
-            assert(cfg.gzip)
-        }
-        case .err(_) => assert(false)
-    }
-    assert(parseCliArgs(["--unknown"]) == .err(.unknownFlag("--unknown")))
-    assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidNumber("--max-pages", "-1")))
-}
+# func main() {
+#     let parsed = parseCliArgs([
+#         "https://example.com",
+#         "--out", "/tmp/snap",
+#         "--max-pages", "10",
+#         "--concurrency", "6",
+#         "--gzip",
+#     ])
+#     match parsed {
+#         case let .ok(cfg) => {
+#             assert(cfg.seedUrl == "https://example.com")
+#             assert(cfg.maxPages == 10)
+#             assert(cfg.concurrency == 6)
+#             assert(cfg.gzip)
+#         }
+#         case .err(_) => assert(false)
+#     }
+#     assert(parseCliArgs(["--unknown"]) == .err(.unknownFlag("--unknown")))
+#     assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidNumber("--max-pages", "-1")))
+# }
 ```
 
-When `--out` is omitted, `main.finch` calls `fs.OsFs.default().tempDir()` combined with `process.currentPid()` and the current epoch millisecond so running `finch run` with no arguments never pollutes your working directory.
+When `--out` is omitted, `main.finch` calls `fs.tempDir()` combined with `process.currentPid()` and the current epoch millisecond so running `finch run` with no arguments never pollutes your working directory.
 
 ---
 
@@ -163,44 +163,47 @@ When `--out` is omitted, `main.finch` calls `fs.OsFs.default().tempDir()` combin
 The key to making a networked CLI both fast in production and 100% deterministic in tests is parameterizing over Finch's three standard-library I/O traits:
 
 - **`T: http.HttpTransport & Send`** — satisfied by `NativeHttpTransport`, `DefaultHeadersTransport`, `RetryingTransport`, and `MockHttpTransport`.
-- **`FS: fs.FileSystem`** — satisfied by `OsFs` and `MemFs`.
+- **`FS: fs.FileSystem & Send`** — satisfied by `OsFs` and `MemFs`.
 - **`DB: sql.SqlExecutor`** — satisfied by `SqliteDb`, `SqlitePool`, and `MockSqlDb`.
 
-In `main.finch`, we wrap `NativeHttpTransport` in two zero-boilerplate middleware layers (a `User-Agent` header plus bounded retries for transient `429`/`5xx`/transport failures):
+In `main.finch`, constructing the production client, tracer, logger, and database is a single line each using the standard library's convenience factories (`http.resilientClient` attaches the `User-Agent` header plus bounded retries for transient `429`/`5xx`/transport failures behind the `http.ResilientClient` typealias):
 
 ```finch
 import http
 
-func buildLiveClient() -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<http.NativeHttpTransport>>> {
-    let base = http.NativeHttpTransport()
-    let headers = http.Headers.empty().set("User-Agent", "finch-web-archiver/0.1")
-    let withHeaders = http.DefaultHeadersTransport(inner: base, defaults: headers)
-    let retrying = http.RetryingTransport(inner: withHeaders, maxAttempts: 3, delayMs: 150)
+func buildLiveClient() -> http.ResilientClient {
+    return http.resilientClient(userAgent: "finch-web-archiver/0.1")
+}
+# func main() { let _ = buildLiveClient() }
+```
+
+When you need the exact same middleware stack over *any* `HttpTransport` (for example, wrapping a `MockHttpTransport` in tests with `delayMs: 0` or a custom proxy transport), wrap it in `http.DefaultHeadersTransport` (with `http.Headers.userAgent(...)`) and `http.RetryingTransport` inside one reusable helper:
+
+```finch
+import http
+
+func withArchiverMiddleware<T: http.HttpTransport>(
+    _ transport: T,
+    delayMs: Int
+) -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<T>>> {
+    let withUa = http.DefaultHeadersTransport(inner: transport, defaults: http.Headers.userAgent("finch-web-archiver/0.1"))
+    let retrying = http.RetryingTransport(inner: withUa, maxAttempts: 3, delayMs: delayMs)
     return http.clientWithTransport(retrying)
 }
 
-func fetchWithRetry<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -> Result<Int, http.HttpError> {
+func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -> Result<Int, http.HttpError> {
     let resp = client.get(url)?
     return .ok(resp.status)
 }
-
-func main() {
-    // Offline check using the exact same middleware stack over MockHttpTransport:
-    let mock = http.MockHttpTransport.create()
-    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
-    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("recovered")))
-
-    let headers = http.Headers.empty().set("User-Agent", "finch-web-archiver/0.1")
-    let stack = http.RetryingTransport(
-        inner: http.DefaultHeadersTransport(inner: mock, defaults: headers),
-        maxAttempts: 3,
-        delayMs: 0
-    )
-    let client = http.clientWithTransport(stack)
-    assert(fetchWithRetry(client, url: "https://example.test/") == .ok(200))
-    assert(mock.requestCount() == 2)
-    assert(mock.recordedRequests()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))
-}
+# func main() {
+#     let mock = http.MockHttpTransport.create()
+#     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
+#     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("recovered")))
+#     let client = withArchiverMiddleware(mock, delayMs: 0)
+#     assert(fetchStatus(client, url: "https://example.test/") == .ok(200))
+#     assert(mock.requestCount() == 2)
+#     assert(mock.recordedRequests()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))
+# }
 ```
 
 > **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver` keeps the `ManifestStore<DB>` strictly on the parent green thread. Only the `Send` HTTP client, logger, tracer, and `Service<FrontierState>` actor handle cross into spawned worker tasks.
@@ -219,7 +222,6 @@ By default, `web_archiver` archives an **entire site under the seed URL's web ro
 4. **Extract and rewrite references with `regex.Regex`**: `<a>` and `<iframe>` (e.g. mdBook's `toc.html`) as HTML pages; `<link>` (skipping `canonical`, `alternate`, `preconnect`, `dns-prefetch`, and `edit`), `<script>`, and `<img>` as assets; CSS `url(...)` fonts/images (ignoring `data:` URIs); mdBook `toc*.js` chapter links; and `window.path_to_searchindex_js` search indexes.
 
 ```finch
-import http
 import regex
 
 func relativePath(from fromFile: String, to toFile: String) -> String {
@@ -227,49 +229,39 @@ func relativePath(from fromFile: String, to toFile: String) -> String {
     let toParts = toFile.split(separator: "/")
     var fromDirs: [String] = []
     if fromParts.count > 1 {
-        var i = 0
-        while i < fromParts.count - 1 {
-            if !fromParts[i].isEmpty { fromDirs = fromDirs.appending(fromParts[i]) }
-            i += 1
+        for part in fromParts.slice(0..<(fromParts.count - 1)) {
+            if !part.isEmpty { fromDirs = fromDirs.appending(part) }
         }
     }
     var toClean: [String] = []
-    var k = 0
-    while k < toParts.count {
-        if !toParts[k].isEmpty { toClean = toClean.appending(toParts[k]) }
-        k += 1
+    for part in toParts {
+        if !part.isEmpty { toClean = toClean.appending(part) }
     }
     var common = 0
     while common < fromDirs.count && common < toClean.count - 1 {
         if fromDirs[common] == toClean[common] { common += 1 } else { break }
     }
     var out: [String] = []
-    var up = fromDirs.count - common
-    while up > 0 {
+    for _ in 0..<(fromDirs.count - common) {
         out = out.appending("..")
-        up -= 1
     }
-    var j = common
-    while j < toClean.count {
-        out = out.appending(toClean[j])
-        j += 1
+    if common < toClean.count {
+        for part in toClean.slice(common..<toClean.count) {
+            out = out.appending(part)
+        }
     }
     return out.join("/")
 }
 
-func main() {
-    assert(relativePath(from: "domains/reserved/index.html", to: "static/css/site.css") == "../../static/css/site.css")
-    assert(relativePath(from: "index.html", to: "about/index.html") == "about/index.html")
-
-    match regex.Regex.compile("(?i)<(a|link|script|img)\\s+[^>]*>") {
-        case let .ok(re) => {
-            let html = "<link href=\"/a.css\"><a href=\"/about\">About</a>"
-            let found = re.findAll(html, maxMatches: 0)
-            assert(found.count == 2)
-        }
-        case .err(_) => assert(false)
-    }
+func countHtmlTags(_ html: String) -> Result<Int, regex.RegexError> {
+    let re = regex.Regex.compile("(?i)<(a|iframe|link|script|img)\\s+[^>]*>")?
+    return .ok(re.findAll(html, maxMatches: 0).count)
 }
+# func main() {
+#     assert(relativePath(from: "reserved/index.html", to: "_root/static/css/site.css") == "../_root/static/css/site.css")
+#     assert(relativePath(from: "index.html", to: "stdlib/intro.html") == "stdlib/intro.html")
+#     assert(countHtmlTags("<link href=\"/a.css\"><iframe src=\"toc.html\"></iframe><a href=\"/about\">About</a>") == .ok(3))
+# }
 ```
 
 ---
@@ -286,15 +278,22 @@ import sync
 class FrontierState {
     var visited: [String: Bool]
     var wave: [String]
+    var pagesScheduled: Int
     let maxPages: Int
 }
 
 impl FrontierState {
-    func enqueue(_ url: String) -> Bool {
-        if self.visited.count >= self.maxPages || self.visited.containsKey(url) {
+    func enqueue(_ url: String, isAsset: Bool) -> Bool {
+        if self.visited.containsKey(url) {
+            return false
+        }
+        if !isAsset && self.maxPages > 0 && self.pagesScheduled >= self.maxPages {
             return false
         }
         self.visited[url] = true
+        if !isAsset {
+            self.pagesScheduled += 1
+        }
         self.wave = self.wave.appending(url)
         return true
     }
@@ -307,46 +306,49 @@ impl FrontierState {
     }
 }
 
-func makeFrontier() -> Result<FrontierState, Never> {
+func makeFrontier(maxPages: Int) -> Result<FrontierState, Never> {
     let v: [String: Bool] = [:]
     let w: [String] = []
-    return .ok(FrontierState(visited: v, wave: w, maxPages: 3))
+    return .ok(FrontierState(visited: v, wave: w, pagesScheduled: 0, maxPages: maxPages))
 }
-
-func main() {
-    let processed = Mutex(0)
-    let sem = sync.Semaphore(2)
-    let _: Void = withScope { scope in
-        let actor = sync.Service<FrontierState>()
-        match scope.serve(actor, makeFrontier) {
-            case .err(_) => assert(false)
-            case .ok(_) => {
-                // Concurrent workers propose duplicate URLs; the actor deduplicates atomically.
-                let _: Void = withScope { workers in
-                    let urls = ["https://a.test/", "https://a.test/1", "https://a.test/1", "https://a.test/2", "https://a.test/3"]
-                    var i = 0
-                    while i < urls.count {
-                        let u = urls[i]
-                        workers.spawn {
-                            let _ = sem.withPermit {
-                                let _ = actor.call { st in st.enqueue(u) }
-                                let _ = processed.update { n in n + 1 }
-                                return ()
-                            }
-                        }
-                        i += 1
-                    }
-                    return ()
-                }
-                let empty: [String] = []
-                let batch = (actor.call { st in st.drain() }).unwrapOr(empty)
-                assert(batch.count == 3)
-            }
-        }
-        return ()
-    }
-    assert(processed.read() == 5)
-}
+# func main() {
+#     let inFlight = sync.Atomic(0)
+#     let _: Void = withScope { scope in
+#         let actor = sync.Service<FrontierState>()
+#         match scope.serve(actor, { makeFrontier(maxPages: 2) }) {
+#             case .err(_) => assert(false)
+#             case .ok(_) => {
+#                 let _: Void = withScope { workers in
+#                     let urls = [
+#                         ("https://a.test/", false),
+#                         ("https://a.test/1", false),
+#                         ("https://a.test/1", false),
+#                         ("https://a.test/2", false),
+#                         ("https://a.test/app.css", true),
+#                     ]
+#                     for item in urls {
+#                         let _ = inFlight.add(1)
+#                         workers.spawn {
+#                             let _: Void = scoped {
+#                                 let _ = actor.call { st in st.enqueue(item.0, isAsset: item.1) }
+#                                 return ()
+#                             } onExit: {
+#                                 let _ = inFlight.add(-1)
+#                             }
+#                         }
+#                     }
+#                     return ()
+#                 }
+#                 let empty: [String] = []
+#                 let batch = (actor.call { st in st.drain() }).unwrapOr(empty)
+#                 // 2 unique HTML pages (capped by maxPages) + 1 CSS asset (always allowed)
+#                 assert(batch.count == 3)
+#                 assert(inFlight.read() == 0)
+#             }
+#         }
+#         return ()
+#     }
+# }
 ```
 
 When `scope` exits, Finch automatically drains every spawned worker and cleanly shuts down the `FrontierState` actor — no detached tasks, no manual `WaitGroup`, and no dangling goroutines.
@@ -355,10 +357,10 @@ When `scope` exits, Finch automatically drains every spawned worker and cleanly 
 
 ## 6. Structured Logging & Distributed Tracing (`log` & `trace`)
 
-`src/logger.finch` implements `ArchiverLogFormatter: log.LogFormatter` to emit colored ANSI/Unicode severity badges (`● INFO `, `◆ DEBUG`, `▲ WARN `, `✖ ERROR`), RFC 3339 UTC timestamps, and `key=value` attributes. It then composes two sinks with `log.FanoutSink`:
+`src/logger.finch` implements `ArchiverLogFormatter: log.LogFormatter` to emit colored ANSI/Unicode severity badges (`● INFO `, `◆ DEBUG`, `▲ WARN `, `✖ ERROR`), RFC 3339 UTC timestamps, and `key=value` attributes. `main.finch` wires both logging and tracing in two one-liners:
 
-1. `log.ConsoleSink(formatter: ArchiverLogFormatter.color())` for crisp terminal output.
-2. `log.makeRedactingSink(memorySink)` so an in-memory audit buffer captures every structured event while automatically scrubbing sensitive keys (`authorization`, `api_key`, `token`, `password`, `secret`, `cookie`).
+1. `log.auditedLogger(formatter:target:minLevel:)` tees every record to a formatted `ConsoleSink` and a `RedactingSink<MemorySink>` that automatically scrubs sensitive keys (`authorization`, `api_key`, `token`, `password`, `secret`, `cookie`).
+2. `trace.inMemoryTracer(serviceName:)` returns `(trace.MemoryTracer, trace.InMemoryExporter)` ready to link child spans with W3C `traceparent` headers.
 
 ```finch
 import log
@@ -388,30 +390,29 @@ impl log.LogFormatter for BadgeFormatter {
     }
 }
 
-func main() {
-    let audit = log.MemorySink.create()
-    let redacted = log.makeRedactingSink(audit)
-    let logger = log.makeLogger(sink: redacted, target: "archiver")
-
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "web-archiver", exporter: exporter)
+func recordSampleCrawl() -> (String, Int) {
+    let formatter = BadgeFormatter(tag: "web_archiver")
+    let (logger, audit) = log.auditedLogger(formatter: formatter, target: "archiver", minLevel: .info)
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
 
     let _: Void = tracer.withSpan(name: "archive.crawl") { root in
-        let tp = root.context.toTraceparent()
-        assert(tp.hasPrefix("00-"))
         logger.info("fetched /", attrs: [
             log.Attr.int("status", 200),
+            log.Attr.str("traceparent", root.context.toTraceparent()),
             log.Attr.str("authorization", "Bearer top-secret"),
         ])
         return ()
     }
-
-    let line = audit.formatAll(using: log.TextFormatter.compact())[0]
-    assert(line.contains("status=200"))
-    assert(line.contains("[REDACTED]"))
-    assert(!line.contains("top-secret"))
-    assert(exporter.count() == 1)
+    return (audit.formatAll(using: formatter)[0], exporter.count())
 }
+# func main() {
+#     let (line, spans) = recordSampleCrawl()
+#     assert(line.contains("[● INFO ] [web_archiver] fetched /"))
+#     assert(line.contains("status=200"))
+#     assert(line.contains("[REDACTED]"))
+#     assert(!line.contains("top-secret"))
+#     assert(spans == 1)
+# }
 ```
 
 Each concurrent HTTP request creates a child span linked to `root.context`, attaches the W3C `traceparent` header to the outgoing `http.Request`, and records real wall-clock `start_ms` / `duration_ms` attributes from `datetime.Instant.now().toEpochMillis()`. At the end of the run, `renderSpanWaterfall` renders the timeline and computes `speedup = sum(child) / wall`.
@@ -420,67 +421,103 @@ Each concurrent HTTP request creates a child span linked to `root.context`, atta
 
 ## 7. Atomic Writes, Gzip, SHA-256 & SQLite/JSON Manifests
 
-After all frontier waves finish (so the complete `url → localPath` lookup map is known), `Archiver.persist`:
+After all concurrent fetches complete (so the complete `url → localPath` lookup map is known), `runArchiver` delegates to `persistArchive`, which pre-creates unique parent directories once and fans out per-file rewriting, compression, and disk writes **in parallel** across green threads inside `withScope`:
 
-1. Rewrites HTML links to relative local paths.
-2. Creates parent directories with `filesystem.createDirAll`.
-3. Saves each file atomically with `filesystem.atomicWriteBytes` (temp file + fsync + rename on `OsFs`).
-4. When `--gzip` is set, writes a sibling `.gz` file via `compress.gzip`.
-5. Computes `hash.sha256Hex` digests and tracks unique vs duplicate payloads.
-6. Inserts every row into `ManifestStore<DB>` (`manifest.sqlite`) and writes a machine-readable `manifest.json` using `json.encode` on each flat `ArchivedEntry`.
+1. Rewrites HTML links and CSS `url(...)` references to relative local paths using the crawl's pre-compiled `CrawlRegexes` bundle.
+2. Saves each file atomically with `filesystem.atomicWriteBytes` (temp file + fsync + rename on `OsFs`).
+3. When `--gzip` is set, writes a sibling `.gz` file via `compress.gzip` on the same worker green thread.
+4. Collects `hash.sha256Hex` digests and tracks unique vs duplicate payloads on the parent green thread.
+5. Inserts every row into `ManifestStore<DB>` (opened via `sqlite.open(dbPath)`) and writes a machine-readable `manifest.json` using `json.encode` on each flat `ArchivedEntry`.
 
 ```finch
 import compress
 import fs
 import hash
 import sql
-import sqlite
+# import sqlite
 
-func main() {
-    let mem = fs.MemFs.empty()
-    let body = "body { color: #111; }".utf8.toArray()
+func persistEntry<FS: fs.FileSystem, DB: sql.SqlExecutor>(
+    filesystem: FS,
+    db: DB,
+    dir: String,
+    localPath: String,
+    body: [UInt8]
+) -> Result<String, String> {
     let digest = hash.sha256Hex(body)
-    assert(digest.count == 64)
+    let fullPath = "\(dir)/\(localPath)"
+    filesystem.createDirAll(dir).mapError { e in "mkdir failed: \(e)" }?
+    filesystem.atomicWriteBytes(fullPath, body).mapError { e in "write failed: \(e)" }?
+    let gz = compress.gzip(body).mapError { e in "gzip failed: \(e)" }?
+    filesystem.atomicWriteBytes("\(fullPath).gz", gz).mapError { e in "gzip write failed: \(e)" }?
 
-    assert(mem.createDirAll("/snap/css") == .ok(()))
-    assert(mem.atomicWriteBytes("/snap/css/site.css", body) == .ok(()))
-
-    match compress.gzip(body) {
-        case let .ok(gz) => {
-            assert(mem.atomicWriteBytes("/snap/css/site.css.gz", gz) == .ok(()))
-            assert(compress.gunzipString(gz) == .ok("body { color: #111; }"))
-        }
-        case .err(_) => assert(false)
-    }
-
-    match sqlite.SqliteDb.openInMemory() {
-        case let .ok(db) => {
-            let ddl = "CREATE TABLE entries (local_path TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL)"
-            match sql.exec(db, ddl) {
-                case .ok(_) => {}
-                case .err(_) => assert(false)
-            }
-            match sql.exec(db, "INSERT INTO entries (local_path, bytes, sha256) VALUES ($1, $2, $3)", params: [
-                .text("css/site.css"),
-                .int(body.count),
-                .text(digest),
-            ]) {
-                case .ok(_) => {}
-                case .err(_) => assert(false)
-            }
-            match sql.queryOne(db, "SELECT COUNT(*) AS n FROM entries", decodeRow: { r in r.int("n") }) {
-                case let .ok(n) => assert(n == 1)
-                case .err(_) => assert(false)
-            }
-        }
-        case .err(_) => assert(false)
-    }
+    let _ = sql.exec(
+        db,
+        "INSERT INTO entries (local_path, bytes, sha256) VALUES ($1, $2, $3)",
+        params: [.text(localPath), .int(body.count), .text(digest)]
+    ).mapError { e in "sql insert failed: \(e)" }?
+    return .ok(digest)
 }
+# func main() {
+#     let mem = fs.MemFs.empty()
+#     match sqlite.inMemory() {
+#         case let .ok(db) => {
+#             let ddl = "CREATE TABLE entries (local_path TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL)"
+#             match sql.exec(db, ddl) {
+#                 case .ok(_) => {}
+#                 case .err(_) => assert(false)
+#             }
+#             let body = "body { color: #111; }".utf8.toArray()
+#             match persistEntry(filesystem: mem, db: db, dir: "/snap", localPath: "site.css", body: body) {
+#                 case let .ok(digest) => assert(digest.count == 64)
+#                 case .err(_) => assert(false)
+#             }
+#             match mem.readBytes("/snap/site.css.gz") {
+#                 case let .ok(gz) => assert(compress.gunzipString(gz) == .ok("body { color: #111; }"))
+#                 case .err(_) => assert(false)
+#             }
+#             assert(sql.queryOne(db, "SELECT COUNT(*) AS n FROM entries", decodeRow: { r in r.int("n") }) == .ok(1))
+#         }
+#         case .err(_) => assert(false)
+#     }
+# }
 ```
 
 ---
 
-## 8. Running Tests Offline & Live Against the Internet
+## 8. Testing Offline with Mocks & Running Live
+
+### Testing offline with `MockHttpTransport`, `MemFs` & `sqlite.inMemory()`
+
+Because every I/O boundary is a trait, `src/archiver_test.finch` drives the full HTTP retry, filesystem persistence, and SQLite indexing pipeline completely offline with zero network calls or temp files:
+
+```finch
+import fs
+import http
+import sql
+import sqlite
+
+func verifyOfflineStack() -> Result<Int, String> {
+    let mock = http.MockHttpTransport.create()
+    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
+    mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("<h1>Finch</h1>")))
+
+    let withUa = http.DefaultHeadersTransport(inner: mock, defaults: http.Headers.userAgent("finch-web-archiver/0.1"))
+    let client = http.clientWithTransport(http.RetryingTransport(inner: withUa, maxAttempts: 3, delayMs: 0))
+    let resp = client.get("https://example.test/").mapError { e in "\(e)" }?
+
+    let mem = fs.MemFs.empty()
+    mem.createDirAll("/snap").mapError { e in "\(e)" }?
+    mem.atomicWriteBytes("/snap/index.html", resp.body).mapError { e in "\(e)" }?
+
+    let db = sqlite.inMemory().mapError { e in "\(e)" }?
+    let _ = sql.exec(db, "CREATE TABLE pages (url TEXT NOT NULL, status INTEGER NOT NULL)").mapError { e in "\(e)" }?
+    let _ = sql.exec(db, "INSERT INTO pages VALUES ($1, $2)", params: [.text("https://example.test/"), .int(resp.status)]).mapError { e in "\(e)" }?
+    return sql.queryOne(db, "SELECT COUNT(*) AS n FROM pages", decodeRow: { r in r.int("n") }).mapError { e in "\(e)" }
+}
+# func main() {
+#     assert(verifyOfflineStack() == .ok(1))
+# }
+```
 
 ### Run the deterministic `@Test` suite
 

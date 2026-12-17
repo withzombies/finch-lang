@@ -12,10 +12,7 @@ pub func resultOk<T, E>(_ res: Result<T, E>) -> T? {
 
 /// Returns the current wall-clock Unix timestamp in whole milliseconds.
 pub func nowEpochMillis() -> Int {
-    match datetime.Instant.now().toEpochMillis() {
-        case let .ok(ms) => ms
-        case .err(_) => 0
-    }
+    datetime.Instant.now().toEpochMillis().unwrapOr(0)
 }
 
 /// Formats `numerator / denominator` to two decimal places (e.g. `"2.45"`).
@@ -166,22 +163,45 @@ impl log.LogFormatter for ArchiverLogFormatter {
     }
 }
 
-/// Composed sink teeing every record to the formatted console and a redacted `MemorySink`.
-pub typealias ArchiverSink = log.FanoutSink<log.ConsoleSink<ArchiverLogFormatter>, log.RedactingSink<log.MemorySink>>
+/// Prints the archived resource table, manifest summary, and concurrency span waterfall.
+pub func printArchiveReport(
+    _ report: ArchiveReport,
+    config: ArchiveConfig,
+    auditCount: Int,
+    spans: [trace.CompletedSpan]
+) {
+    print("")
+    print("Archived Resources")
+    print("--------------------------------------------------------------------------------")
+    for entry in report.entries {
+        let tag = if entry.ok { "OK " } else { "ERR" }
+        let gzTag = if entry.gzipped { " [gz]" } else { "" }
+        let pathLabel = if entry.localPath.isEmpty { "(not saved)" } else { entry.localPath }
+        let cols = [
+            tag, " ", padLeft("\(entry.status)", width: 3), " ",
+            padRight(entry.httpVersion, width: 8), " d\(entry.depth) ",
+            padLeft(formatBytes(entry.bytes), width: 9), " ",
+            padLeft("\(entry.latencyMs)ms", width: 6), "  ",
+            padRight(pathLabel, width: 34), gzTag,
+        ]
+        print(cols.join(""))
+    }
 
-/// Creates a console + redacted-memory `Logger` and returns the backing `MemorySink`.
-pub func makeArchiverLogger(
-    target: String,
-    useColor: Bool,
-    minLevel: log.Level
-) -> (log.Logger<ArchiverSink>, log.MemorySink) {
-    let formatter = ArchiverLogFormatter(useColor: useColor, showTimestamp: true, fixedTimestamp: nil)
-    let console = log.ConsoleSink(formatter: formatter)
-    let memory = log.MemorySink.create()
-    let redacted = log.makeRedactingSink(memory)
-    let fanout = log.FanoutSink(first: console, second: redacted)
-    let logger = log.makeLogger(sink: fanout, target: target, minLevel: minLevel)
-    return (logger, memory)
+    let s = report.summary
+    let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
+    print("")
+    print("Archive Summary (SQLite + JSON Manifest)")
+    print("--------------------------------------------------------------------------------")
+    print("  output_dir:     \(report.outDir)")
+    print("  manifest_db:    \(report.manifestDbPath)")
+    print("  manifest_json:  \(report.manifestJsonPath)")
+    print("  entries:        total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
+    print("  payload:        total=\(formatBytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
+    print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
+    print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
+    print("  audit_logs:     \(auditCount) records captured (redacted fanout)")
+    print("")
+    print(renderSpanWaterfall(spans, width: 42, useUnicode: true))
 }
 
 func spanIntAttr(_ span: trace.CompletedSpan, _ key: String) -> Int? {
@@ -221,17 +241,7 @@ func sortSpanRows(_ rows: [SpanRow]) -> [SpanRow] {
         var inserted = false
         var next: [SpanRow] = []
         for existing in out {
-            let rowBefore = if !inserted {
-                if row.startUnit < existing.startUnit {
-                    true
-                } else if row.startUnit == existing.startUnit && !row.isChild && existing.isChild {
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            let rowBefore = !inserted && (row.startUnit < existing.startUnit || (row.startUnit == existing.startUnit && !row.isChild && existing.isChild))
             if rowBefore {
                 next = next.appending(row)
                 inserted = true
@@ -274,9 +284,7 @@ pub func renderSpanWaterfall(
     var childSum = 0
     var rootDuration = 0
 
-    var idx = 0
-    while idx < spans.count {
-        let s = spans[idx]
+    for s in spans {
         let start = if hasWallMs {
             spanIntAttr(s, "start_ms") ?? s.startMicros
         } else {
@@ -315,7 +323,6 @@ pub func renderSpanWaterfall(
             spanHex: s.context.spanId.toHex(),
             traceHex: s.context.traceId.toHex()
         ))
-        idx += 1
     }
 
     let sorted = sortSpanRows(rawRows)

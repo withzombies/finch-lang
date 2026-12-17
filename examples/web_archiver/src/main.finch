@@ -5,25 +5,12 @@ import process
 import sqlite
 import trace
 
-func buildLiveClient() -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<http.NativeHttpTransport>>> {
-    let base = http.NativeHttpTransport()
-    let headers = http.Headers.empty().set("User-Agent", "finch-web-archiver/0.1")
-    let withHeaders = http.DefaultHeadersTransport(inner: base, defaults: headers)
-    let retrying = http.RetryingTransport(inner: withHeaders, maxAttempts: 3, delayMs: 150)
-    return http.clientWithTransport(retrying)
-}
-
-func resolveOutputDir(_ requested: String, osFs: fs.OsFs) -> String {
+func resolveOutputDir(_ requested: String) -> String {
     if !requested.isEmpty {
         return requested
     }
-    let tmpBase = match osFs.tempDir() {
-        case let .ok(d) => d
-        case .err(_) => "/tmp"
-    }
-    let pid = process.currentPid()
-    let ts = nowEpochMillis()
-    return joinPath(tmpBase, "finch-web-archive-\(pid)-\(ts)")
+    let tmpBase = fs.tempDir().unwrapOr("/tmp")
+    return joinPath(tmpBase, "finch-web-archive-\(process.currentPid())-\(nowEpochMillis())")
 }
 
 func runCli() -> Result<Void, String> {
@@ -33,93 +20,42 @@ func runCli() -> Result<Void, String> {
         return .ok(())
     }
 
-    let osFs = fs.OsFs.default()
-    let outDir = resolveOutputDir(parsed.outDir, osFs: osFs)
-    let config = ArchiveConfig(
-        seedUrl: parsed.seedUrl,
-        outDir: outDir,
-        maxPages: parsed.maxPages,
-        maxDepth: parsed.maxDepth,
-        concurrency: parsed.concurrency,
-        gzip: parsed.gzip,
-        showHelp: false
-    )
+    let outDir = resolveOutputDir(parsed.outDir)
+    let config = parsed.copy(outDir: outDir, showHelp: false)
 
     print("================================================================================")
     print("  FINCH WEB ARCHIVER — Concurrent HTTPS/HTTP2 Site Snapshot & Trace Waterfall   ")
     print("================================================================================")
     print("")
 
-    osFs.createDirAll(outDir).mapError { e in "failed to create output directory '\(outDir)': \(e)" }?
-
+    fs.createDirAll(outDir).mapError { e in "failed to create output directory '\(outDir)': \(e)" }?
     let dbPath = joinPath(outDir, "manifest.sqlite")
-    let db = sqlite.SqliteDb.open(dbPath).mapError { e in "failed to open manifest database '\(dbPath)': \(e)" }?
+    let db = sqlite.open(dbPath).mapError { e in "failed to open manifest database '\(dbPath)': \(e)" }?
 
-    let (logger, memorySink) = makeArchiverLogger(target: "web_archiver", useColor: true, minLevel: .info)
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "web-archiver", exporter: exporter)
-    let client = buildLiveClient()
-    let store = ManifestStore(db: db)
+    let client = http.resilientClient(userAgent: "finch-web-archiver/0.1")
+    let (logger, auditSink) = log.auditedLogger(
+        formatter: ArchiverLogFormatter.color(),
+        target: "web_archiver",
+        minLevel: .info
+    )
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
+
     let report = runArchiver(
         client: client,
-        filesystem: osFs,
-        store: store,
+        filesystem: fs.OsFs.default(),
+        store: ManifestStore(db: db),
         config: config,
         logger: logger,
         tracer: tracer,
         manifestDbPath: dbPath
     )?
-
-    print("")
-    print("Archived Resources")
-    print("--------------------------------------------------------------------------------")
-    for entry in report.entries {
-        let tag = if entry.ok { "OK " } else { "ERR" }
-        let gzTag = if entry.gzipped { " [gz]" } else { "" }
-        let pathLabel = if entry.localPath.isEmpty { "(not saved)" } else { entry.localPath }
-        let lineParts = [
-            tag,
-            " ",
-            padLeft("\(entry.status)", width: 3),
-            " ",
-            padRight(entry.httpVersion, width: 8),
-            " ",
-            "d\(entry.depth)",
-            " ",
-            padLeft(formatBytes(entry.bytes), width: 9),
-            " ",
-            padLeft("\(entry.latencyMs)ms", width: 6),
-            "  ",
-            padRight(pathLabel, width: 34),
-            gzTag,
-        ]
-        print(lineParts.join(""))
-    }
-
-    let s = report.summary
-    print("")
-    print("Archive Summary (SQLite + JSON Manifest)")
-    print("--------------------------------------------------------------------------------")
-    print("  output_dir:     \(report.outDir)")
-    print("  manifest_db:    \(report.manifestDbPath)")
-    print("  manifest_json:  \(report.manifestJsonPath)")
-    print("  entries:        total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
-    print("  payload:        total=\(formatBytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
-    print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
-    let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
-    print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
-    print("  audit_logs:     \(memorySink.count()) records captured (redacted fanout)")
-
-    print("")
-    print(renderSpanWaterfall(exporter.spans(), width: 42, useUnicode: true))
+    printArchiveReport(report, config: config, auditCount: auditSink.count(), spans: exporter.spans())
     return .ok(())
 }
 
 func main() {
     match runCli() {
         case .ok(_) => {}
-        case let .err(msg) => {
-            print("error: \(msg)")
-        }
+        case let .err(msg) => print("error: \(msg)")
     }
 }

@@ -245,16 +245,14 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
     mockHttp.onGet("https://example.test/too-deep", respond: http.Response.ok("should not fetch"))
 
     let memFs = fs.MemFs.empty()
-    guard let db = resultOk(sqlite.SqliteDb.openInMemory()) else {
+    guard let db = resultOk(sqlite.inMemory()) else {
         assert(false)
         return
     }
     let client = http.clientWithTransport(mockHttp)
     let store = ManifestStore(db: db)
-    let memLog = log.MemorySink.create()
-    let logger = log.makeLogger(sink: memLog, target: "test")
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "test-archiver", exporter: exporter)
+    let (logger, _) = log.memoryLogger(target: "test")
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "test-archiver")
 
     let cfg = ArchiveConfig(
         seedUrl: "https://example.test/",
@@ -531,7 +529,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
     mockHttp.onGet("https://site.test/book/index.html", respond: http.Response(status: 200, version: .http2, headers: htmlHdr, body: "dup".utf8.toArray()))
 
     let memFs = fs.MemFs.empty()
-    guard let db = resultOk(sqlite.SqliteDb.openInMemory()) else { assert(false); return }
+    guard let db = resultOk(sqlite.inMemory()) else { assert(false); return }
     let cfg = ArchiveConfig(
         seedUrl: "https://site.test/book/",
         outDir: "/out",
@@ -541,17 +539,11 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
         gzip: false,
         showHelp: false
     )
-    let memLog = log.MemorySink.create()
-    let exporter = trace.InMemoryExporter.create()
-    match runArchiver(
-        client: http.clientWithTransport(mockHttp),
-        filesystem: memFs,
-        store: ManifestStore(db: db),
-        config: cfg,
-        logger: log.makeLogger(sink: memLog, target: "test"),
-        tracer: trace.makeTracer(serviceName: "test", exporter: exporter),
-        manifestDbPath: ":memory:"
-    ) {
+    let (logger, _) = log.memoryLogger(target: "test")
+    let (tracer, _) = trace.inMemoryTracer(serviceName: "test")
+    let client = http.clientWithTransport(mockHttp)
+    let store = ManifestStore(db: db)
+    match runArchiver(client: client, filesystem: memFs, store: store, config: cfg, logger: logger, tracer: tracer, manifestDbPath: ":memory:") {
         case let .ok(report) => {
             checkMsg(report.pagesSaved == 4, "pagesSaved=\(report.pagesSaved)")
             checkMsg(report.assetsSaved == 6, "assetsSaved=\(report.assetsSaved)")

@@ -135,12 +135,7 @@ pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     }
 
     if !showHelp {
-        match http.Url.parse(seedUrl) {
-            case .ok(_) => {}
-            case .err(_) => {
-                return .err(.invalidUrl(seedUrl))
-            }
-        }
+        let _ = http.Url.parse(seedUrl).mapError { _ in CliError.invalidUrl(seedUrl) }?
     }
 
     return .ok(ArchiveConfig(
@@ -161,11 +156,5 @@ pub func parseProcessArgs() -> Result<ArchiveConfig, CliError> {
         let empty: [String] = []
         return parseCliArgs(empty)
     }
-    var userArgs: [String] = []
-    var i = 1
-    while i < raw.count {
-        userArgs = userArgs.appending(raw[i])
-        i += 1
-    }
-    return parseCliArgs(userArgs)
+    return parseCliArgs(raw.slice(1..<raw.count))
 }

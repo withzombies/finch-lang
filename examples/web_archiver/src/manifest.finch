@@ -21,11 +21,9 @@ pub struct ArchivedEntry: Equatable, Debug, Encode, Decode {
 /// with synthesized `json.encode` and joining them into the `entries` array.
 pub func encodeManifestJson(_ manifest: ArchiveManifest) -> Result<String, JsonError> {
     var encodedEntries: [String] = []
-    var i = 0
-    while i < manifest.entries.count {
-        let itemJson = json.encode(manifest.entries[i])?
+    for entry in manifest.entries {
+        let itemJson = json.encode(entry)?
         encodedEntries = encodedEntries.appending(itemJson)
-        i += 1
     }
     let parts = [
         "{",

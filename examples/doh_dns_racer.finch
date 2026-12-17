@@ -31,9 +31,25 @@ pub struct DnsAnswer: Equatable, Debug, Encode, Decode {
     pub let data: String
 }
 
+struct ParsedDoh {
+    let status: Int
+    let answers: [DnsAnswer]
+}
+
+struct ResolverEndpoint {
+    let provider: String
+    let url: String
+    let acceptJson: Bool
+}
+
+pub struct RaceSuiteReport: Equatable, Debug {
+    pub let results: [RaceResult]
+    pub let stats: CacheStats
+}
+
 /// Decodes a Cloudflare or Google DoH JSON payload by checking `"Status"` and strictly
 /// decoding each `"Answer"` object into the flat `DnsAnswer: Decode` struct.
-func parseDohJson(_ body: String) -> Result<(Int, [DnsAnswer]), String> {
+func parseDohJson(_ body: String) -> Result<ParsedDoh, String> {
     let statusRe = regex.Regex.compile("\"Status\"\\s*:\\s*([0-9]+)").mapError { e in "\(e)" }?
     var status = 0
     if let caps = statusRe.captures(body) {
@@ -51,22 +67,17 @@ func parseDohJson(_ body: String) -> Result<(Int, [DnsAnswer]), String> {
             if let rb = afterLb.byteOffset(of: "]") {
                 let arraySlice = afterLb.slice(utf8: 0..<rb) ?? ""
                 let objRe = regex.Regex.compile("\\{[^}]+\\}").mapError { e in "\(e)" }?
-                let matches = objRe.findAll(arraySlice, maxMatches: 0)
-                var i = 0
-                while i < matches.count {
-                    let item: Result<DnsAnswer, JsonError> = json.decode(matches[i].text)
+                for m in objRe.findAll(arraySlice, maxMatches: 0) {
+                    let item: Result<DnsAnswer, JsonError> = json.decode(m.text)
                     match item {
-                        case let .ok(ans) => {
-                            answers = answers.appending(ans)
-                        }
+                        case let .ok(ans) => { answers = answers.appending(ans) }
                         case .err(_) => {}
                     }
-                    i += 1
                 }
             }
         }
     }
-    return .ok((status, answers))
+    return .ok(ParsedDoh(status: status, answers: answers))
 }
 
 pub struct ResolverReply: Equatable, Debug {
@@ -163,10 +174,7 @@ impl DnsCacheActor {
 }
 
 func nowEpochMillis() -> Int {
-    match datetime.Instant.now().toEpochMillis() {
-        case let .ok(ms) => ms
-        case .err(_) => 0
-    }
+    datetime.Instant.now().toEpochMillis().unwrapOr(0)
 }
 
 func formatVersion(_ v: http.HttpVersion) -> String {
@@ -192,24 +200,37 @@ func padLeft(_ text: String, width: Int) -> String {
     return " ".repeating(width - text.count) + text
 }
 
+func failedReply(
+    _ endpoint: ResolverEndpoint,
+    hostname: String,
+    status: Int,
+    protocol proto: String,
+    latencyMs: Int,
+    error: String
+) -> ResolverReply {
+    let emptyIps: [String] = []
+    return ResolverReply(
+        provider: endpoint.provider, hostname: hostname, ok: false, status: status,
+        protocol: proto, latencyMs: latencyMs, ips: emptyIps, ttl: 0, error: .some(error)
+    )
+}
+
 func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
     client: http.Client<T>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
     parent: trace.SpanContext,
-    provider: String,
-    hostname: String,
-    url: String,
-    acceptJson: Bool
+    endpoint: ResolverEndpoint,
+    hostname: String
 ) -> ResolverReply {
-    return tracer.withSpan(name: "doh.\(provider).\(hostname)", parent: .some(parent)) { span in
+    return tracer.withSpan(name: "doh.\(endpoint.provider).\(hostname)", parent: .some(parent)) { span in
         let startMs = nowEpochMillis()
-        var req = http.Request.get(url)
+        var req = http.Request.get(endpoint.url)
             .withHeader("traceparent", span.context.toTraceparent())
             .withTimeoutMs(8000)
-        if acceptJson {
+        if endpoint.acceptJson {
             req = req.withHeader("Accept", "application/dns-json")
         }
-        span.addAttr(trace.TraceAttr.str("dns.provider", provider))
+        span.addAttr(trace.TraceAttr.str("dns.provider", endpoint.provider))
         span.addAttr(trace.TraceAttr.str("dns.question", hostname))
 
         let res = client.send(req)
@@ -218,85 +239,41 @@ func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
         span.addAttr(trace.TraceAttr.int("start_ms", startMs))
         span.addAttr(trace.TraceAttr.int("duration_ms", elapsed))
 
-        let emptyIps: [String] = []
         match res {
             case let .ok(resp) => {
                 let proto = formatVersion(resp.version)
                 if !resp.isSuccess() {
                     span.setStatus(.error("HTTP \(resp.status)"))
-                    return ResolverReply(
-                        provider: provider,
-                        hostname: hostname,
-                        ok: false,
-                        status: resp.status,
-                        protocol: proto,
-                        latencyMs: elapsed,
-                        ips: emptyIps,
-                        ttl: 0,
-                        error: .some("HTTP \(resp.status)")
-                    )
+                    return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "HTTP \(resp.status)")
                 }
-                let body = resp.text().unwrapOr("")
-                match parseDohJson(body) {
+                match parseDohJson(resp.text().unwrapOr("")) {
                     case let .ok(parsed) => {
-                        let rcode = parsed.0
-                        let answers = parsed.1
                         var ips: [String] = []
                         var ttl = 0
-                        var i = 0
-                        while i < answers.count {
-                            let ans = answers[i]
+                        for ans in parsed.answers {
                             if ans.type == 1 {
                                 ips = ips.appending(ans.data)
-                                if ttl == 0 {
-                                    ttl = ans.TTL
-                                }
+                                if ttl == 0 { ttl = ans.TTL }
                             }
-                            i += 1
                         }
                         span.setStatus(.ok)
                         span.addAttr(trace.TraceAttr.int("dns.answer_count", ips.count))
                         return ResolverReply(
-                            provider: provider,
-                            hostname: hostname,
-                            ok: rcode == 0 && !ips.isEmpty,
-                            status: resp.status,
-                            protocol: proto,
-                            latencyMs: elapsed,
-                            ips: ips,
-                            ttl: ttl,
-                            error: if rcode == 0 { nil } else { .some("rcode=\(rcode)") }
+                            provider: endpoint.provider, hostname: hostname,
+                            ok: parsed.status == 0 && !ips.isEmpty, status: resp.status,
+                            protocol: proto, latencyMs: elapsed, ips: ips, ttl: ttl,
+                            error: if parsed.status == 0 { nil } else { .some("rcode=\(parsed.status)") }
                         )
                     }
                     case let .err(err) => {
                         span.setStatus(.error("decode failed"))
-                        return ResolverReply(
-                            provider: provider,
-                            hostname: hostname,
-                            ok: false,
-                            status: resp.status,
-                            protocol: proto,
-                            latencyMs: elapsed,
-                            ips: emptyIps,
-                            ttl: 0,
-                            error: .some("decode: \(err)")
-                        )
+                        return failedReply(endpoint, hostname: hostname, status: resp.status, protocol: proto, latencyMs: elapsed, error: "decode: \(err)")
                     }
                 }
             }
             case let .err(err) => {
                 span.setStatus(.error("\(err)"))
-                return ResolverReply(
-                    provider: provider,
-                    hostname: hostname,
-                    ok: false,
-                    status: 0,
-                    protocol: "ERROR",
-                    latencyMs: elapsed,
-                    ips: emptyIps,
-                    ttl: 0,
-                    error: .some("\(err)")
-                )
+                return failedReply(endpoint, hostname: hostname, status: 0, protocol: "ERROR", latencyMs: elapsed, error: "\(err)")
             }
         }
     }
@@ -334,29 +311,21 @@ func raceHostname<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExp
         }
 
         span.addAttr(trace.TraceAttr.bool("dns.cache_hit", false))
-        let cfUrl = "https://cloudflare-dns.com/dns-query?name=\(hostname)&type=A"
-        let gUrl = "https://dns.google/resolve?name=\(hostname)&type=A"
+        let cfEndpoint = ResolverEndpoint(
+            provider: "cloudflare",
+            url: "https://cloudflare-dns.com/dns-query?name=\(hostname)&type=A",
+            acceptJson: true
+        )
+        let gEndpoint = ResolverEndpoint(
+            provider: "google",
+            url: "https://dns.google/resolve?name=\(hostname)&type=A",
+            acceptJson: false
+        )
         let ctx = span.context
 
         // Race Cloudflare and Google DoH concurrently on sibling green threads.
-        par let cf = queryResolver(
-            client: client,
-            tracer: tracer,
-            parent: ctx,
-            provider: "cloudflare",
-            hostname: hostname,
-            url: cfUrl,
-            acceptJson: true
-        )
-        par let google = queryResolver(
-            client: client,
-            tracer: tracer,
-            parent: ctx,
-            provider: "google",
-            hostname: hostname,
-            url: gUrl,
-            acceptJson: false
-        )
+        par let cf = queryResolver(client: client, tracer: tracer, parent: ctx, endpoint: cfEndpoint, hostname: hostname)
+        par let google = queryResolver(client: client, tracer: tracer, parent: ctx, endpoint: gEndpoint, hostname: hostname)
 
         var chosen = cf
         if cf.ok && google.ok {
@@ -425,7 +394,7 @@ pub func runAllRaces<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Span
     hostnames: [String],
     logger: log.Logger<S>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>
-) -> Result<([RaceResult], CacheStats), String> {
+) -> Result<RaceSuiteReport, String> {
     var results: [RaceResult] = []
     var stats = CacheStats(entries: 0, hits: 0, misses: 0)
     var errMsg: String? = nil
@@ -434,22 +403,14 @@ pub func runAllRaces<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Span
         let rootCtx = root.context
         let _: Void = withScope { scope in
             match DnsCacheActor.start(in: scope) {
-                case let .err(e) => {
-                    errMsg = .some("failed to start cache actor: \(e)")
-                }
+                case let .err(e) => { errMsg = .some("failed to start cache actor: \(e)") }
                 case let .ok(cache) => {
-                    var i = 0
-                    while i < hostnames.count {
+                    for host in hostnames {
                         let res = raceHostname(
-                            client: client,
-                            cache: cache,
-                            logger: logger,
-                            tracer: tracer,
-                            parent: rootCtx,
-                            hostname: hostnames[i]
+                            client: client, cache: cache, logger: logger,
+                            tracer: tracer, parent: rootCtx, hostname: host
                         )
                         results = results.appending(res)
-                        i += 1
                     }
                     stats = cache.stats()
                 }
@@ -462,7 +423,7 @@ pub func runAllRaces<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Span
     if let msg = errMsg {
         return .err(msg)
     }
-    return .ok((results, stats))
+    return .ok(RaceSuiteReport(results: results, stats: stats))
 }
 
 func main() {
@@ -471,28 +432,19 @@ func main() {
     print("==========================================================================")
     print("")
 
-    let logger = log.makeLogger(sink: log.textConsoleSink(), target: "doh_racer", minLevel: .info)
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "doh-racer", exporter: exporter)
-    let base = http.NativeHttpTransport()
-    let headers = http.Headers.empty().set("User-Agent", "finch-doh-racer/0.1")
-    let client = http.clientWithTransport(http.DefaultHeadersTransport(inner: base, defaults: headers))
+    let logger = log.consoleLogger(target: "doh_racer", minLevel: .info)
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "doh-racer")
+    let client = http.clientWithTransport(
+        http.DefaultHeadersTransport(
+            inner: http.NativeHttpTransport(userAgent: "finch-doh-racer/0.1"),
+            defaults: http.Headers.userAgent("finch-doh-racer/0.1")
+        )
+    )
 
-    let hosts = [
-        "example.com",
-        "rust-lang.org",
-        "github.com",
-        "cloudflare.com",
-        "example.com",
-    ]
-
+    let hosts = ["example.com", "rust-lang.org", "github.com", "cloudflare.com", "example.com"]
     match runAllRaces(client: client, hostnames: hosts, logger: logger, tracer: tracer) {
-        case let .err(msg) => {
-            print("error: \(msg)")
-        }
-        case let .ok(pair) => {
-            let results = pair.0
-            let stats = pair.1
+        case let .err(msg) => print("error: \(msg)")
+        case let .ok(report) => {
             var cfWins = 0
             var gWins = 0
             var cacheHits = 0
@@ -503,9 +455,7 @@ func main() {
             print(padRight("HOSTNAME", width: 18) + padRight("WINNER", width: 12) + padLeft("CF", width: 7) + padLeft("GOOG", width: 7) + "  IP ADDRESSES")
             print("--------------------------------------------------------------------------")
 
-            var i = 0
-            while i < results.count {
-                let r = results[i]
+            for r in report.results {
                 let winnerLabel = if r.fromCache { "cache" } else { r.winner }
                 if r.fromCache {
                     cacheHits += 1
@@ -518,11 +468,10 @@ func main() {
                 let gStr = if r.fromCache { "-" } else { "\(r.googleMs)ms" }
                 let ipStr = if r.ips.isEmpty { r.error ?? "(none)" } else { r.ips.join(", ") }
                 print(padRight(r.hostname, width: 18) + padRight(winnerLabel, width: 12) + padLeft(cfStr, width: 7) + padLeft(gStr, width: 7) + "  " + ipStr)
-                i += 1
             }
 
             print("--------------------------------------------------------------------------")
-            print("Wins: cloudflare=\(cfWins)  google=\(gWins)  cache_hits=\(cacheHits)  cached_entries=\(stats.entries)  misses=\(stats.misses)  spans=\(exporter.count())")
+            print("Wins: cloudflare=\(cfWins)  google=\(gWins)  cache_hits=\(cacheHits)  cached_entries=\(report.stats.entries)  misses=\(report.stats.misses)  spans=\(exporter.count())")
         }
     }
 }
@@ -541,26 +490,22 @@ func testDohRaceOfflineAndActorCache() {
     mock.onGet("https://dns.google/resolve?name=rust-lang.org&type=A", respond: http.Response.ok(gRust))
 
     let client = http.clientWithTransport(mock)
-    let sink = log.MemorySink.create()
-    let logger = log.makeLogger(sink: sink, target: "test")
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "test-doh", exporter: exporter)
+    let (logger, sink) = log.memoryLogger(target: "test")
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "test-doh")
 
     let hosts = ["example.com", "rust-lang.org", "example.com"]
     match runAllRaces(client: client, hostnames: hosts, logger: logger, tracer: tracer) {
-        case let .ok(pair) => {
-            let results = pair.0
-            let stats = pair.1
-            assert(results.count == 3)
-            assert(!results[0].fromCache)
-            assert(results[0].ips.contains("93.184.216.34"))
-            assert(!results[1].fromCache)
-            assert(!results[1].ips.isEmpty)
-            assert(results[2].fromCache)
-            assert(results[2].ips.contains("93.184.216.34"))
-            assert(stats.entries == 2)
-            assert(stats.hits == 1)
-            assert(stats.misses == 2)
+        case let .ok(report) => {
+            assert(report.results.count == 3)
+            assert(!report.results[0].fromCache)
+            assert(report.results[0].ips.contains("93.184.216.34"))
+            assert(!report.results[1].fromCache)
+            assert(!report.results[1].ips.isEmpty)
+            assert(report.results[2].fromCache)
+            assert(report.results[2].ips.contains("93.184.216.34"))
+            assert(report.stats.entries == 2)
+            assert(report.stats.hits == 1)
+            assert(report.stats.misses == 2)
         }
         case .err(_) => assert(false)
     }
@@ -579,14 +524,12 @@ func testDohRaceFallbackWhenOneResolverFails() {
     mock.onGet("https://dns.google/resolve?name=github.com&type=A", respond: http.Response.ok(gGithub))
 
     let client = http.clientWithTransport(mock)
-    let sink = log.MemorySink.create()
-    let logger = log.makeLogger(sink: sink, target: "test")
-    let exporter = trace.InMemoryExporter.create()
-    let tracer = trace.makeTracer(serviceName: "test-doh", exporter: exporter)
+    let (logger, _) = log.memoryLogger(target: "test")
+    let (tracer, _) = trace.inMemoryTracer(serviceName: "test-doh")
 
     match runAllRaces(client: client, hostnames: ["github.com"], logger: logger, tracer: tracer) {
-        case let .ok(pair) => {
-            let r = pair.0[0]
+        case let .ok(report) => {
+            let r = report.results[0]
             assert(r.winner == "google")
             assert(r.ips.contains("140.82.114.4"))
         }
