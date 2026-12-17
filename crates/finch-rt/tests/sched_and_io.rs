@@ -913,6 +913,114 @@ fn sysmon_releasable_race_conserves_permits_and_respects_spare_worker_limit() {
 }
 
 #[test]
+fn shutdown_during_handed_off_foreign_call_does_not_underflow_permits() {
+    let _guard = test_serial_lock();
+
+    // Regression test for permit pool underflow when `Runtime::shutdown()` begins while a
+    // worker is `HandedOff` in foreign code and returns after shutdown sets `shutdown = true`.
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 1,
+        foreign_handoff_threshold: Duration::from_millis(4),
+        sysmon_tick: Duration::from_millis(1),
+        ..RuntimeConfig::default()
+    })
+    .expect("boot shutdown-handoff runtime");
+
+    let gate = Arc::new(ForeignGate::new());
+    let gate_task = Arc::clone(&gate);
+    let _h = rt
+        .spawn(move || {
+            let ptr = Arc::as_ptr(&gate_task) as *mut c_void;
+            // SAFETY: `gate_task` is heap-owned via `Arc` and stays live until after return.
+            let out = unsafe { call_direct(blocking_foreign_fixture, ptr) };
+            assert_eq!(out.status, 42);
+        })
+        .expect("spawn foreign task");
+
+    gate.wait_until_entered();
+
+    // Wait until `sysmon` has transitioned Worker 0 to `HandedOff`.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let dump = rt.dump();
+        if dump.permits.handoff_count >= 1
+            && dump
+                .workers
+                .iter()
+                .any(|w| matches!(w.state, WorkerState::HandedOff { .. }))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(rt.permit_stats().handoff_count >= 1);
+
+    // Start shutdown on another OS thread BEFORE releasing the foreign call so `exit_worker_foreign`
+    // observes `shutdown == true` and `acquire_fair` returns `false` (0 permits held).
+    let shutdown_thread = std::thread::spawn(move || rt.shutdown_with_stats());
+    std::thread::sleep(Duration::from_millis(15));
+    gate.release_foreign();
+
+    let final_stats = shutdown_thread
+        .join()
+        .expect("shutdown must not panic on permit underflow");
+    assert_eq!(final_stats.total_permits, 1);
+    assert_eq!(final_stats.available_permits, 1);
+    assert_eq!(final_stats.in_use_permits, 0);
+}
+
+#[test]
+fn concurrent_socket_close_vs_read_and_fd_reuse_stress() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot socket race stress runtime");
+
+    // Repeatedly race green-thread `read_byte` (arming kqueue) against concurrent `close()`
+    // while immediately allocating fresh sockets that recycle the same OS FD numbers.
+    for _ in 0..32 {
+        let (sock, peer) = Socket::pair().expect("socketpair");
+        let reader_sock = sock.clone();
+        let closer_sock = sock.clone();
+
+        let h_read = rt
+            .spawn(move || {
+                let res = reader_sock.read_byte();
+                assert!(matches!(res, Ok(_) | Err(IoError::Closed)));
+            })
+            .expect("spawn reader");
+
+        let h_close = rt
+            .spawn(move || {
+                yield_current_task();
+                closer_sock.close();
+            })
+            .expect("spawn closer");
+
+        // Immediately create and exercise another socket pair to provoke OS FD reuse.
+        let (fresh_a, fresh_b) = Socket::pair().expect("fresh socketpair");
+        fresh_b.write_all(&[7]).expect("write fresh");
+        assert_eq!(fresh_a.read_byte(), Ok(7));
+
+        assert_eq!(h_read.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(h_close.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(sock.native_close_count(), 1);
+
+        fresh_a.close();
+        fresh_b.close();
+        peer.close();
+    }
+
+    rt.wait_idle();
+    let stats = rt.shutdown_with_stats();
+    assert_eq!(stats.available_permits, 2);
+    assert_eq!(stats.in_use_permits, 0);
+}
+
+#[test]
 fn sysmon_fairness_flags_cpu_loop_to_yield_at_rt_poll_check() {
     let _guard = test_serial_lock();
     let rt = Runtime::with_config(RuntimeConfig {

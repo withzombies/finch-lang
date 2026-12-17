@@ -110,6 +110,7 @@ pub(crate) struct WorkerTls {
     pub(crate) native_call_stack: GuardedStack,
     current_task: *const Task,
     exit_action: Option<TaskExitAction>,
+    holds_permit: bool,
 }
 
 thread_local! {
@@ -1017,7 +1018,28 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
     };
 
     if let Some((task_id, task_epoch)) = need_permit {
-        let _acquired = rt.permits.acquire_fair(&rt.shutdown);
+        // `sysmon` already released our previous permit when transitioning `InForeign -> HandedOff`.
+        ACTIVE_WORKER_TLS.with(|cell| {
+            let ptr = cell.get();
+            if !ptr.is_null() {
+                // SAFETY: `ptr` points to this worker thread's exclusively owned `WorkerTls`.
+                unsafe {
+                    (*ptr).holds_permit = false;
+                }
+            }
+        });
+
+        let acquired = rt.permits.acquire_fair(&rt.shutdown);
+        ACTIVE_WORKER_TLS.with(|cell| {
+            let ptr = cell.get();
+            if !ptr.is_null() {
+                // SAFETY: `ptr` points to this worker thread's exclusively owned `WorkerTls`.
+                unsafe {
+                    (*ptr).holds_permit = acquired;
+                }
+            }
+        });
+
         let mut ctrl = worker.control.lock().expect("worker control poisoned");
         ctrl.state = WorkerState::Running {
             task_id,
@@ -1052,6 +1074,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
         native_call_stack,
         current_task: std::ptr::null(),
         exit_action: None,
+        holds_permit: false,
     });
     let tls_ptr: *mut WorkerTls = &mut *tls;
     ACTIVE_WORKER_TLS.with(|cell| cell.set(tls_ptr));
@@ -1088,10 +1111,14 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
 
         // We hold 1 execution permit! Run tasks until queue is empty, shutdown, or a
         // returning pinned worker is waiting fairly for a permit.
+        tls.holds_permit = true;
         let mut released_to_waiter = false;
         while !runtime.shutdown.load(Ordering::Acquire) {
             if runtime.permits.has_waiters() {
-                runtime.permits.release();
+                if tls.holds_permit {
+                    runtime.permits.release();
+                    tls.holds_permit = false;
+                }
                 released_to_waiter = true;
                 break;
             }
@@ -1185,9 +1212,12 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
         }
 
         if !released_to_waiter {
-            let transferred = runtime.permits.release();
-            if !transferred {
-                runtime.wake_worker_with_work();
+            if tls.holds_permit {
+                tls.holds_permit = false;
+                let transferred = runtime.permits.release();
+                if !transferred {
+                    runtime.wake_worker_with_work();
+                }
             }
             // Sleep if there is genuinely no work visible right now.
             if !runtime.has_any_runnable_for(&worker) && !runtime.shutdown.load(Ordering::Acquire) {

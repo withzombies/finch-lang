@@ -459,16 +459,21 @@ impl SocketInner {
             w.wake(WakeReason::Closed);
         }
 
-        // Deregister from `kqueue` and wake any active parked read/write waiters.
+        // Take `raw_fd` under `fd.write()` BEFORE deregistering & closing so no concurrent
+        // `arm_waiter` or non-blocking syscall can ever race `kevent(EV_ADD)` against a
+        // closed/recycled FD. Drop `fd.write()` before calling `poller.close_token` to keep
+        // lock order strictly `fd -> slots` (deadlock-free).
+        let raw_fd = self.fd.write().expect("socket fd rwlock poisoned").take();
+
+        // Deregister from `kqueue` and wake any active parked read/write waiters while `raw_fd`
+        // is still open (not yet recycled by the kernel).
         if let Some((poller, token, _)) = &self.poller {
             poller.close_token(*token);
         }
 
-        // Acquire write lock on `fd` so any brief in-flight non-blocking syscall finishes
-        // before calling `libc::close` exactly once.
-        let raw_fd = self.fd.write().expect("socket fd rwlock poisoned").take();
         if let Some(fd) = raw_fd {
-            // SAFETY: `fd` was owned exclusively by this `SocketInner` and is closed once here.
+            // SAFETY: `fd` was owned exclusively by this `SocketInner`, all in-flight syscalls
+            // and `arm_waiter` calls have completed, and it is closed once here.
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -507,41 +512,48 @@ impl SocketInner {
                         (current_task(), &self.poller)
                     {
                         let wait_gen = task.park.prepare_wait();
-                        if poller
-                            .arm_waiter(
-                                *token,
-                                direction,
-                                Arc::clone(&task),
-                                wait_gen,
-                                Arc::clone(on_enqueue),
-                            )
-                            .is_err()
-                        {
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Closed);
-                        }
 
-                        // `book/scheduler.md`: publish readiness interest, THEN recheck close,
-                        // cancellation, and retry the non-blocking op BEFORE sleeping!
-                        if self.closed.load(Ordering::Acquire) {
-                            poller.disarm_waiter(*token, direction, wait_gen);
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Closed);
-                        }
-                        if task.park.is_cancel_active() {
-                            poller.disarm_waiter(*token, direction, wait_gen);
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Cancelled);
-                        }
-
-                        let retry = {
+                        // Hold `self.fd.read()` across `poller.arm_waiter` and the pre-park
+                        // retry (strictly released BEFORE `park_current_task`) so `close_once()`
+                        // cannot recycle the OS FD while `kevent(EV_ADD)` is in flight.
+                        let pre_park_result = {
                             let fd_guard = self.fd.read().expect("socket fd rwlock poisoned");
-                            match *fd_guard {
-                                Some(raw_fd) => try_op(raw_fd),
-                                None => Err(IoError::Closed),
+                            let Some(raw_fd) = *fd_guard else {
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
+                            };
+
+                            if poller
+                                .arm_waiter(
+                                    *token,
+                                    direction,
+                                    Arc::clone(&task),
+                                    wait_gen,
+                                    Arc::clone(on_enqueue),
+                                )
+                                .is_err()
+                            {
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
                             }
+
+                            // `book/scheduler.md`: publish readiness interest, THEN recheck close,
+                            // cancellation, and retry the non-blocking op BEFORE sleeping!
+                            if self.closed.load(Ordering::Acquire) {
+                                poller.disarm_waiter(*token, direction, wait_gen);
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
+                            }
+                            if task.park.is_cancel_active() {
+                                poller.disarm_waiter(*token, direction, wait_gen);
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Cancelled);
+                            }
+
+                            try_op(raw_fd)
                         };
-                        match retry {
+
+                        match pre_park_result {
                             Ok(n) => {
                                 poller.disarm_waiter(*token, direction, wait_gen);
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
@@ -888,12 +900,15 @@ impl ListenerInner {
         for w in queued {
             w.wake(WakeReason::Closed);
         }
+        // Take `raw_fd` under `fd.write()` first (then release lock) so no concurrent
+        // `arm_waiter` or `accept` syscall can race `kevent(EV_ADD)` against a closed/reused FD.
+        let raw_fd = self.fd.write().expect("listener fd rwlock poisoned").take();
         if let Some((poller, token, _)) = &self.poller {
             poller.close_token(*token);
         }
-        let raw_fd = self.fd.write().expect("listener fd rwlock poisoned").take();
         if let Some(fd) = raw_fd {
-            // SAFETY: `fd` was owned exclusively by this `ListenerInner` and is closed once.
+            // SAFETY: `fd` was owned exclusively by this `ListenerInner`, all in-flight syscalls
+            // and `arm_waiter` calls have finished, and it is closed once here.
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -1076,45 +1091,57 @@ impl Listener {
                         (current_task(), &self.inner.poller)
                     {
                         let wait_gen = task.park.prepare_wait();
-                        if poller
-                            .arm_waiter(
-                                *token,
-                                PollDirection::Read,
-                                Arc::clone(&task),
-                                wait_gen,
-                                Arc::clone(on_enqueue),
-                            )
-                            .is_err()
-                        {
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Closed);
-                        }
 
-                        // Recheck close, cancel, and retry accept before parking.
-                        if self.inner.closed.load(Ordering::Acquire) {
-                            poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Closed);
-                        }
-                        if task.park.is_cancel_active() {
-                            poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
-                            let _ = task.park.abort_wait_before_switch(wait_gen);
-                            return Err(IoError::Cancelled);
-                        }
-
+                        // Hold `self.inner.fd.read()` across `arm_waiter` and pre-park retry
+                        // (dropped before `park_current_task`) to prevent FD-reuse `kevent` races.
                         let retry = {
                             let fd_guard =
                                 self.inner.fd.read().expect("listener fd rwlock poisoned");
-                            match *fd_guard {
-                                Some(raw_fd) => try_accept(raw_fd),
-                                None => Err(IoError::Closed),
+                            let Some(raw_fd) = *fd_guard else {
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
+                            };
+
+                            if poller
+                                .arm_waiter(
+                                    *token,
+                                    PollDirection::Read,
+                                    Arc::clone(&task),
+                                    wait_gen,
+                                    Arc::clone(on_enqueue),
+                                )
+                                .is_err()
+                            {
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
                             }
+
+                            // Recheck close, cancel, and retry accept before parking.
+                            if self.inner.closed.load(Ordering::Acquire) {
+                                poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Closed);
+                            }
+                            if task.park.is_cancel_active() {
+                                poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
+                                let _ = task.park.abort_wait_before_switch(wait_gen);
+                                return Err(IoError::Cancelled);
+                            }
+
+                            try_accept(raw_fd)
                         };
+
                         match retry {
                             Ok(client_fd) => {
                                 poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
-                                configure_socket_fd(client_fd)?;
+                                if let Err(err) = configure_socket_fd(client_fd) {
+                                    // SAFETY: Close accepted FD on configuration failure.
+                                    unsafe {
+                                        let _ = libc::close(client_fd);
+                                    }
+                                    return Err(err);
+                                }
                                 return Ok(Socket {
                                     inner: SocketInner::from_configured_fd(client_fd),
                                 });
