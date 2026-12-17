@@ -148,7 +148,18 @@ impl<'pkg> LowerCtx<'pkg> {
                     return self.normalize_ty(&instantiated, depth + 1);
                 }
                 // Built-in iterable/cursor associated-type fallbacks.
-                match (&norm_base, assoc_name.as_str()) {
+                let eff_base = match (&norm_base, assoc_name.as_str()) {
+                    (
+                        Ty::AssocProj {
+                            base: iter_base,
+                            assoc_name: inner_assoc,
+                            ..
+                        },
+                        "Item",
+                    ) if inner_assoc == "Iter" => iter_base.as_ref(),
+                    _ => &norm_base,
+                };
+                match (eff_base, assoc_name.as_str()) {
                     (Ty::Array(elem), "Item") => return (**elem).clone(),
                     (Ty::String, "Item") => return Ty::String,
                     (Ty::Opaque { def, args }, "Item")
@@ -156,6 +167,9 @@ impl<'pkg> LowerCtx<'pkg> {
                             || *def == WellKnown::ClosedRange.def_id() =>
                     {
                         return args.first().cloned().unwrap_or_else(Ty::int);
+                    }
+                    (Ty::Opaque { def, args }, "Item") if *def == WellKnown::Stream.def_id() => {
+                        return args.first().cloned().unwrap_or(Ty::Void);
                     }
                     (Ty::Dict(k, v), "Item") => {
                         return Ty::Tuple(vec![
@@ -312,6 +326,16 @@ impl<'pkg> LowerCtx<'pkg> {
                 traits: traits.iter().map(|d| TraitId::new(d.raw())).collect(),
                 is_send: *is_send,
             },
+            Ty::AssocProj {
+                base, assoc_name, ..
+            } if assoc_name == "Iter" => {
+                if let Ty::Array(elem) = base.as_ref() {
+                    let elem_mty = self.lower_ty(elem);
+                    let cid = self.ensure_array_cursor_class(elem_mty);
+                    return MirType::Class(cid);
+                }
+                MirType::Void
+            }
             // Unresolved/poison types fallback safely so lowering can finish reporting diagnostics.
             Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy | Ty::Infer(_) | Ty::Error => {
                 MirType::Void
@@ -344,6 +368,21 @@ impl<'pkg> LowerCtx<'pkg> {
                     return MirType::Struct(sid);
                 }
                 WellKnown::UnicodeScalar => return MirType::u32(),
+                WellKnown::Stream => {
+                    let elem = args
+                        .first()
+                        .map(|t| self.lower_ty(t))
+                        .unwrap_or(MirType::Void);
+                    return MirType::array(elem);
+                }
+                WellKnown::Mutex => {
+                    let elem = args
+                        .first()
+                        .map(|t| self.lower_ty(t))
+                        .unwrap_or(MirType::Void);
+                    let cid = self.ensure_mutex_box_class(elem);
+                    return MirType::Class(cid);
+                }
                 _ => {}
             }
         }
@@ -467,6 +506,29 @@ impl<'pkg> LowerCtx<'pkg> {
             Span::DUMMY,
         );
         self.mutable_box_class.insert(inner_ty, cid);
+        cid
+    }
+
+    /// Ensures a 2-field `MutexBox<T> { lock: RawPtr, value: T }` class (`is_send = true`)
+    /// pairing a live `RtMutex` lock pointer with the mutex-owned value payload.
+    pub fn ensure_mutex_box_class(&mut self, inner_ty: MirType) -> ClassId {
+        if let Some(&cid) = self.mutex_box_class.get(&inner_ty) {
+            return cid;
+        }
+        let cid = self.module.add_class(
+            "MutexBox",
+            vec![
+                FieldDef::immutable("lock", MirType::RawPtr),
+                FieldDef::mutable("value", inner_ty.clone()),
+            ],
+            true,
+            false,
+            false,
+            false,
+            ClassKind::User,
+            Span::DUMMY,
+        );
+        self.mutex_box_class.insert(inner_ty, cid);
         cid
     }
 

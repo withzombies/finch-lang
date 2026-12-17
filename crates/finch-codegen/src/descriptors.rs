@@ -61,6 +61,10 @@ pub struct DescriptorTable {
     pub closure_env_descs: HashMap<Vec<MirType>, DataId>,
     /// Static `ElemOps` data symbol keyed by array element type.
     pub array_elem_ops: HashMap<MirType, DataId>,
+    /// Static `DictOps` data symbol keyed by `(key_ty, val_ty)`.
+    pub dict_ops: HashMap<(MirType, MirType), DataId>,
+    /// Static `SetOps` data symbol keyed by element `key_ty`.
+    pub set_ops: HashMap<MirType, DataId>,
     /// Generated helper CLIF dumps (`(symbol, ir_text)`).
     pub clif_dumps: Vec<(String, String)>,
 }
@@ -321,9 +325,101 @@ impl DescriptorTable {
             table.witness_tables.insert(wt.id, wt_data_id);
         }
 
-        // 4. Scan for array literal aggregates and emit static `ElemOps` descriptors.
+        // 4. Scan ALL types across the module for `Array<T>`, `Dict<K, V>`, and `Set<T>`
+        //    and emit static `ElemOps`, `DictOps`, and `SetOps` descriptors.
         let mut array_elem_tys: Vec<MirType> = Vec::new();
+        let mut dict_kv_tys: Vec<(MirType, MirType)> = Vec::new();
+        let mut set_elem_tys: Vec<MirType> = Vec::new();
+
+        fn collect_collection_types(
+            ty: &MirType,
+            arrays: &mut Vec<MirType>,
+            dicts: &mut Vec<(MirType, MirType)>,
+            sets: &mut Vec<MirType>,
+        ) {
+            match ty {
+                MirType::Array(elem) => {
+                    if !arrays.contains(elem) {
+                        arrays.push((**elem).clone());
+                    }
+                    collect_collection_types(elem, arrays, dicts, sets);
+                }
+                MirType::Dict(k, v) => {
+                    let pair = ((**k).clone(), (**v).clone());
+                    if !dicts.contains(&pair) {
+                        dicts.push(pair);
+                    }
+                    collect_collection_types(k, arrays, dicts, sets);
+                    collect_collection_types(v, arrays, dicts, sets);
+                }
+                MirType::Set(k) => {
+                    if !sets.contains(k) {
+                        sets.push((**k).clone());
+                    }
+                    collect_collection_types(k, arrays, dicts, sets);
+                }
+                MirType::Tuple(elems) => {
+                    for e in elems {
+                        collect_collection_types(e, arrays, dicts, sets);
+                    }
+                }
+                MirType::Closure { params, ret } | MirType::FnPtr { params, ret } => {
+                    for p in params {
+                        collect_collection_types(p, arrays, dicts, sets);
+                    }
+                    collect_collection_types(ret, arrays, dicts, sets);
+                }
+                _ => {}
+            }
+        }
+
+        for s in &mir_module.structs {
+            for f in &s.fields {
+                collect_collection_types(
+                    &f.ty,
+                    &mut array_elem_tys,
+                    &mut dict_kv_tys,
+                    &mut set_elem_tys,
+                );
+            }
+        }
+        for c in &mir_module.classes {
+            for f in &c.fields {
+                collect_collection_types(
+                    &f.ty,
+                    &mut array_elem_tys,
+                    &mut dict_kv_tys,
+                    &mut set_elem_tys,
+                );
+            }
+        }
+        for e in &mir_module.enums {
+            for v in &e.variants {
+                for p in &v.fields {
+                    collect_collection_types(
+                        p,
+                        &mut array_elem_tys,
+                        &mut dict_kv_tys,
+                        &mut set_elem_tys,
+                    );
+                }
+            }
+        }
         for func in &mir_module.functions {
+            collect_collection_types(
+                &func.return_ty,
+                &mut array_elem_tys,
+                &mut dict_kv_tys,
+                &mut set_elem_tys,
+            );
+            for local in &func.locals {
+                collect_collection_types(
+                    &local.ty,
+                    &mut array_elem_tys,
+                    &mut dict_kv_tys,
+                    &mut set_elem_tys,
+                );
+            }
             for block in &func.blocks {
                 for stmt in &block.statements {
                     if let StatementKind::Assign {
@@ -408,6 +504,229 @@ impl DescriptorTable {
                 .define_data(ops_data_id, &ops_desc)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
             table.array_elem_ops.insert(elem_ty, ops_data_id);
+        }
+
+        // Helper closure for resolving static `(hash_fn, eq_fn)` imports for hash table keys.
+        let mut hash_eq_cache: HashMap<&'static str, ClifFuncId> = HashMap::new();
+        let mut get_key_hash_eq = |om: &mut ObjectModule,
+                                   key_ty: &MirType|
+         -> Result<(ClifFuncId, ClifFuncId), CodegenError> {
+            let (hash_sym, eq_sym) = match key_ty {
+                MirType::String => ("rt_key_hash_string", "rt_key_eq_string"),
+                MirType::Bool | MirType::Int { bits: 8, .. } => ("rt_key_hash_u8", "rt_key_eq_u8"),
+                MirType::Int { bits: 32, .. } => ("rt_key_hash_u32", "rt_key_eq_u32"),
+                _ => ("rt_key_hash_i64", "rt_key_eq_i64"),
+            };
+            let hash_id = if let Some(&id) = hash_eq_cache.get(hash_sym) {
+                id
+            } else {
+                let mut sig = Signature::new(call_conv);
+                sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+                sig.params.push(AbiParam::new(types::I64));
+                sig.params.push(AbiParam::new(types::I64));
+                sig.returns.push(AbiParam::new(types::I64));
+                let id = om
+                    .declare_function(hash_sym, Linkage::Import, &sig)
+                    .map_err(|e| CodegenError::Module(e.to_string()))?;
+                hash_eq_cache.insert(hash_sym, id);
+                id
+            };
+            let eq_id = if let Some(&id) = hash_eq_cache.get(eq_sym) {
+                id
+            } else {
+                let mut sig = Signature::new(call_conv);
+                sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+                sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+                sig.returns.push(AbiParam::new(types::I8));
+                let id = om
+                    .declare_function(eq_sym, Linkage::Import, &sig)
+                    .map_err(|e| CodegenError::Module(e.to_string()))?;
+                hash_eq_cache.insert(eq_sym, id);
+                id
+            };
+            Ok((hash_id, eq_id))
+        };
+
+        // 5. Emit static `DictOps` descriptors (96 bytes: key ElemOps [0..40], val ElemOps [40..80], hash [80..88], eq [88..96]).
+        for (idx, (k_ty, v_ty)) in dict_kv_tys.into_iter().enumerate() {
+            let k_layout = layouts.type_layout(mir_module, &k_ty);
+            let v_layout = layouts.type_layout(mir_module, &v_ty);
+            let sym_base = format!("__finch_dict_ops_{idx}");
+            let (k_ret, k_rel, k_vis) = if k_ty.needs_arc(mir_module) {
+                let imports = ensure_rt_imports(object_module, call_conv, &mut rt_imports)?;
+                (
+                    Some(emit_elem_retain_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__kret"),
+                        &k_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_release_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__krel"),
+                        &k_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_visit_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__kvis"),
+                        &k_ty,
+                        &mut table.clif_dumps,
+                    )?),
+                )
+            } else {
+                (None, None, None)
+            };
+            let (v_ret, v_rel, v_vis) = if v_ty.needs_arc(mir_module) {
+                let imports = ensure_rt_imports(object_module, call_conv, &mut rt_imports)?;
+                (
+                    Some(emit_elem_retain_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__vret"),
+                        &v_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_release_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__vrel"),
+                        &v_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_visit_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__vvis"),
+                        &v_ty,
+                        &mut table.clif_dumps,
+                    )?),
+                )
+            } else {
+                (None, None, None)
+            };
+            let (hash_fn, eq_fn) = get_key_hash_eq(object_module, &k_ty)?;
+
+            let ops_data_id = object_module
+                .declare_data(&sym_base, Linkage::Local, false, false)
+                .map_err(|e| CodegenError::Module(e.to_string()))?;
+            let mut ops_bytes = vec![0u8; 96];
+            ops_bytes[0..8].copy_from_slice(&(k_layout.size as u64).to_le_bytes());
+            ops_bytes[8..16].copy_from_slice(&(k_layout.align as u64).to_le_bytes());
+            ops_bytes[40..48].copy_from_slice(&(v_layout.size as u64).to_le_bytes());
+            ops_bytes[48..56].copy_from_slice(&(v_layout.align as u64).to_le_bytes());
+
+            let mut ops_desc = DataDescription::new();
+            ops_desc.set_align(8);
+            ops_desc.define(ops_bytes.into_boxed_slice());
+            for (off, fopt) in [
+                (16u32, k_ret),
+                (24, k_rel),
+                (32, k_vis),
+                (56, v_ret),
+                (64, v_rel),
+                (72, v_vis),
+                (80, Some(hash_fn)),
+                (88, Some(eq_fn)),
+            ] {
+                if let Some(f) = fopt {
+                    let fref = object_module.declare_func_in_data(f, &mut ops_desc);
+                    ops_desc.write_function_addr(off, fref);
+                }
+            }
+            object_module
+                .define_data(ops_data_id, &ops_desc)
+                .map_err(|e| CodegenError::Module(e.to_string()))?;
+            table.dict_ops.insert((k_ty, v_ty), ops_data_id);
+        }
+
+        // 6. Emit static `SetOps` descriptors (56 bytes: key ElemOps [0..40], hash [40..48], eq [48..56]).
+        for (idx, k_ty) in set_elem_tys.into_iter().enumerate() {
+            let k_layout = layouts.type_layout(mir_module, &k_ty);
+            let sym_base = format!("__finch_set_ops_{idx}");
+            let (k_ret, k_rel, k_vis) = if k_ty.needs_arc(mir_module) {
+                let imports = ensure_rt_imports(object_module, call_conv, &mut rt_imports)?;
+                (
+                    Some(emit_elem_retain_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__kret"),
+                        &k_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_release_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__krel"),
+                        &k_ty,
+                        imports,
+                        &mut table.clif_dumps,
+                    )?),
+                    Some(emit_elem_visit_hook(
+                        object_module,
+                        mir_module,
+                        layouts,
+                        call_conv,
+                        &format!("{sym_base}__kvis"),
+                        &k_ty,
+                        &mut table.clif_dumps,
+                    )?),
+                )
+            } else {
+                (None, None, None)
+            };
+            let (hash_fn, eq_fn) = get_key_hash_eq(object_module, &k_ty)?;
+
+            let ops_data_id = object_module
+                .declare_data(&sym_base, Linkage::Local, false, false)
+                .map_err(|e| CodegenError::Module(e.to_string()))?;
+            let mut ops_bytes = vec![0u8; 56];
+            ops_bytes[0..8].copy_from_slice(&(k_layout.size as u64).to_le_bytes());
+            ops_bytes[8..16].copy_from_slice(&(k_layout.align as u64).to_le_bytes());
+
+            let mut ops_desc = DataDescription::new();
+            ops_desc.set_align(8);
+            ops_desc.define(ops_bytes.into_boxed_slice());
+            for (off, fopt) in [
+                (16u32, k_ret),
+                (24, k_rel),
+                (32, k_vis),
+                (40, Some(hash_fn)),
+                (48, Some(eq_fn)),
+            ] {
+                if let Some(f) = fopt {
+                    let fref = object_module.declare_func_in_data(f, &mut ops_desc);
+                    ops_desc.write_function_addr(off, fref);
+                }
+            }
+            object_module
+                .define_data(ops_data_id, &ops_desc)
+                .map_err(|e| CodegenError::Module(e.to_string()))?;
+            table.set_ops.insert(k_ty, ops_data_id);
         }
 
         Ok(table)
@@ -577,6 +896,17 @@ fn emit_drop_hook_thunk(
         let obj_ptr = fb.ins().iadd_imm_s(payload_ptr, -(payload_offset as i64));
         let drop_ref = object_module.declare_func_in_func(drop_clif_id, fb.func);
 
+        // `rt_rc_dec` sets `ObjHeader.count = 0` (`Dead`) and invalidates weaks before
+        // invoking `drop_hook`. Compiled `Drop.drop(self)` follows owned-parameter ARC
+        // conventions and emits `RcDec(self)` on exit (and may retain/release `self`
+        // internally when projecting fields). Temporarily set `count = 2` so `drop_fn`'s
+        // exit `RcDec` decrements `2 -> 1` without triggering a recursive destruction or
+        // dead-object trap, then restore `0` (`Dead`) before returning to `rt_rc_dec` for
+        // `destroy_fields` + deallocation.
+        let sentinel = fb.ins().iconst(types::I64, 2);
+        fb.ins()
+            .store(MemFlagsData::trusted(), sentinel, obj_ptr, 0);
+
         match drop_abi.mode {
             FuncAbiMode::Direct => {
                 fb.ins().call(drop_ref, &[obj_ptr]);
@@ -596,6 +926,9 @@ fn emit_drop_hook_thunk(
                 fb.ins().call(drop_ref, &[outcome_ptr, obj_ptr]);
             }
         }
+
+        let dead = fb.ins().iconst(types::I64, 0);
+        fb.ins().store(MemFlagsData::trusted(), dead, obj_ptr, 0);
 
         fb.ins().return_(&[]);
         fb.finalize(object_module.target_config());

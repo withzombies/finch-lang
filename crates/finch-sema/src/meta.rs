@@ -500,6 +500,7 @@ impl ModuleSummary {
                 is_opaque: false,
                 generic_params: t.generics.iter().map(|g| g.name.clone()).collect(),
                 facts: t.facts.clone(),
+                source_def_id: None,
             })
             .collect();
         let traits = self

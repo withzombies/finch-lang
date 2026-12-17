@@ -166,6 +166,9 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
                 .and_then(find_finch_workspace_root)
         })
         .or_else(|| {
+            if config.workspace_search_start.is_some() {
+                return None;
+            }
             std::env::current_dir()
                 .ok()
                 .as_deref()

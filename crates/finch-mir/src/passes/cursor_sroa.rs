@@ -460,6 +460,10 @@ fn elide_unused_traversal_scopes(func: &mut MirFunction, stats: &mut CursorSroaS
             } = &term.kind
             && callee.runtime_name() == Some(symbols::RT_SCOPE_BEGIN)
             && dest.is_local()
+            && !func
+                .local_decl(dest.local)
+                .and_then(|d| d.name.as_deref())
+                .is_some_and(|n| n.starts_with("par_"))
         {
             scope_locals.insert(dest.local);
         }

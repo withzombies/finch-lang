@@ -6,7 +6,7 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::{DefId, HirExpr, HirExprKind, Ty, WellKnown};
+use finch_sema::{DefId, HirExpr, Ty, WellKnown};
 
 use crate::builder::{AcquireSpec, ScopedSpec};
 use crate::ir::{
@@ -14,7 +14,7 @@ use crate::ir::{
     MirType, Operand, Place, Rvalue, TrapReason, UnaryOp,
 };
 
-use super::fn_lower::{CleanupFrame, FnLowerer, LocalBinding};
+use super::fn_lower::{CleanupFrame, FnLowerer};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -109,6 +109,77 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::StreamLatestMethod
                 | WellKnown::CancellationCancelMethod
                 | WellKnown::CancellationIsCancelledMethod
+                // Extended stdlib >= 200
+                | WellKnown::SetCtor
+                | WellKnown::SetFromMethod
+                | WellKnown::StringSuffixMethod
+                | WellKnown::StringDropFirstMethod
+                | WellKnown::StringDropLastMethod
+                | WellKnown::StringHasPrefixMethod
+                | WellKnown::StringHasSuffixMethod
+                | WellKnown::StringContainsMethod
+                | WellKnown::StringByteOffsetOfMethod
+                | WellKnown::StringTrimmedMethod
+                | WellKnown::StringLowercasedMethod
+                | WellKnown::StringUppercasedMethod
+                | WellKnown::StringReplacingMethod
+                | WellKnown::StringSplitSeparatorMethod
+                | WellKnown::StringLinesMethod
+                | WellKnown::StringRepeatingMethod
+                | WellKnown::Utf8ViewToArrayMethod
+                | WellKnown::ScalarViewToArrayMethod
+                | WellKnown::ArrayGetMethod
+                | WellKnown::ArraySliceMethod
+                | WellKnown::ArrayAppendingContentsOfMethod
+                | WellKnown::ArrayInsertingAtMethod
+                | WellKnown::ArrayRemovingAtMethod
+                | WellKnown::ArrayRemovingFirstMethod
+                | WellKnown::ArrayRemovingLastMethod
+                | WellKnown::ArrayReplacingAtWithMethod
+                | WellKnown::ArrayReversedMethod
+                | WellKnown::ArraySortedMethod
+                | WellKnown::ArraySortedByMethod
+                | WellKnown::ArrayCompactMapMethod
+                | WellKnown::ArrayFlatMapMethod
+                | WellKnown::ArrayReduceMethod
+                | WellKnown::ArrayEnumeratedMethod
+                | WellKnown::ArrayFirstWhereMethod
+                | WellKnown::ArrayAllSatisfyMethod
+                | WellKnown::ArrayJoinMethod
+                | WellKnown::ArrayCursorZeroArgMethod
+                | WellKnown::ArrayCursorInMethod
+                | WellKnown::ArrayBufferMethod
+                | WellKnown::ArrayLatestMethod
+                | WellKnown::DictContainsKeyMethod
+                | WellKnown::DictGetDefaultMethod
+                | WellKnown::DictInsertingForKeyMethod
+                | WellKnown::DictMergingMethod
+                | WellKnown::DictMapValuesMethod
+                | WellKnown::DictFilterMethod
+                | WellKnown::DictKeysMethod
+                | WellKnown::DictValuesMethod
+                | WellKnown::SetContainsMethod
+                | WellKnown::SetInsertingMethod
+                | WellKnown::SetRemovingMethod
+                | WellKnown::SetUnionMethod
+                | WellKnown::SetIntersectionMethod
+                | WellKnown::SetSubtractingMethod
+                | WellKnown::SetSymmetricDifferenceMethod
+                | WellKnown::SetIsSubsetOfMethod
+                | WellKnown::SetIsSupersetOfMethod
+                | WellKnown::SetIsDisjointWithMethod
+                | WellKnown::SetToArrayMethod
+                | WellKnown::IntCheckedDivMethod
+                | WellKnown::IntAbsMethod
+                | WellKnown::IntMinMethod
+                | WellKnown::IntMaxMethod
+                | WellKnown::IntClampedToMethod
+                | WellKnown::StreamMapMethod
+                | WellKnown::StreamFilterMethod
+                | WellKnown::StreamParMapMethod
+                | WellKnown::StreamParEachMethod
+                | WellKnown::StreamToArrayMethod
+                | WellKnown::StreamsMergeCollection
         )
     }
 
@@ -334,8 +405,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_mutex_with_lock(eval_rec, args, ret_ty, span)
             }
             WellKnown::MutexUnlockMethod => {
-                let (rec, _) = eval_rec.expect("Mutex.unlock receiver");
-                self.emit_runtime_call(symbols::RT_MUTEX_UNLOCK, vec![rec], None, span);
+                let (rec, rec_ty) = eval_rec.expect("Mutex.unlock receiver");
+                let mutex_mty = self.ctx.lower_ty(&rec_ty);
+                let mtmp = self.b.new_temp(mutex_mty, Some("mutex".into()), span);
+                self.b.assign(mtmp, Rvalue::Use(rec), span);
+                self.emit_runtime_call(
+                    symbols::RT_MUTEX_UNLOCK,
+                    vec![Operand::Copy(Place::local(mtmp).class_field(0))],
+                    None,
+                    span,
+                );
                 Operand::const_void()
             }
             WellKnown::SyncWithLocks2
@@ -474,16 +553,35 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::TasksParRace => self.lower_tasks_par_race(args, ret_ty, span),
             WellKnown::CancellationCancelMethod => {
                 if let Some((rec, _)) = eval_rec {
-                    self.emit_runtime_call(symbols::RT_SCOPE_CANCEL, vec![rec], None, span);
+                    let ignored = self.b.new_temp(MirType::i64(), None, span);
+                    self.emit_runtime_call(
+                        symbols::RT_ATOMIC_ADD,
+                        vec![rec, Operand::const_i64(1)],
+                        Some(Place::local(ignored)),
+                        span,
+                    );
                 }
                 Operand::const_void()
             }
             WellKnown::CancellationIsCancelledMethod => {
-                let out = self.b.new_temp(MirType::Bool, None, span);
+                let Some((rec, _)) = eval_rec else {
+                    return Operand::const_bool(false);
+                };
+                let count = self.b.new_temp(MirType::i64(), None, span);
                 self.emit_runtime_call(
-                    symbols::RT_CANCEL_IS_REQUESTED,
-                    vec![Operand::Const(MirConst::NullPtr)],
-                    Some(Place::local(out)),
+                    symbols::RT_ATOMIC_READ,
+                    vec![rec],
+                    Some(Place::local(count)),
+                    span,
+                );
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Ne,
+                        lhs: Operand::move_local(count),
+                        rhs: Operand::const_i64(0),
+                    },
                     span,
                 );
                 Operand::move_local(out)
@@ -491,9 +589,503 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::StreamsMerge
             | WellKnown::StreamsChain
             | WellKnown::StreamsZip
+            | WellKnown::StreamsMergeCollection
             | WellKnown::StreamBufferMethod
-            | WellKnown::StreamLatestMethod => {
-                self.lower_stream_builtin(eval_rec, args, ret_ty, span)
+            | WellKnown::StreamLatestMethod
+            | WellKnown::ArrayBufferMethod
+            | WellKnown::ArrayLatestMethod
+            | WellKnown::StreamToArrayMethod => {
+                self.lower_stream_builtin(wk, eval_rec, args, ret_ty, span)
+            }
+            WellKnown::StreamMapMethod => self.lower_array_map(eval_rec, args, ret_ty, span),
+            WellKnown::StreamFilterMethod => self.lower_array_filter(eval_rec, args, ret_ty, span),
+            WellKnown::StreamParMapMethod => self.lower_array_par_map(eval_rec, args, ret_ty, span),
+            WellKnown::StreamParEachMethod => self.lower_array_par_each(eval_rec, args, span),
+
+            // ---- Extended Numeric Methods (`305..=309`) ----
+            WellKnown::IntCheckedDivMethod => {
+                self.lower_int_checked_div(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::IntAbsMethod => self.lower_int_abs(eval_rec, span),
+            WellKnown::IntMinMethod => self.lower_int_min_max(eval_rec, args, true, span),
+            WellKnown::IntMaxMethod => self.lower_int_min_max(eval_rec, args, false, span),
+            WellKnown::IntClampedToMethod => self.lower_int_clamped(eval_rec, args, span),
+
+            // ---- Extended String & View Methods (`225..=240`) ----
+            WellKnown::StringSuffixMethod => {
+                let (rec, _) = eval_rec.expect("String.suffix receiver");
+                let n = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_STRING_SUFFIX,
+                    vec![rec, n],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringDropFirstMethod => {
+                let (rec, _) = eval_rec.expect("String.dropFirst receiver");
+                let n = if let Some(a) = args.first() {
+                    self.lower_expr(a)
+                } else {
+                    Operand::const_i64(1)
+                };
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_drop_first",
+                    vec![rec, n],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringDropLastMethod => {
+                let (rec, _) = eval_rec.expect("String.dropLast receiver");
+                let n = if let Some(a) = args.first() {
+                    self.lower_expr(a)
+                } else {
+                    Operand::const_i64(1)
+                };
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_drop_last",
+                    vec![rec, n],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringHasPrefixMethod => {
+                let (rec, _) = eval_rec.expect("String.hasPrefix receiver");
+                let needle = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_string_has_prefix",
+                    vec![rec, needle],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringHasSuffixMethod => {
+                let (rec, _) = eval_rec.expect("String.hasSuffix receiver");
+                let needle = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_string_has_suffix",
+                    vec![rec, needle],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringContainsMethod => {
+                let (rec, _) = eval_rec.expect("String.contains receiver");
+                let needle = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_string_contains",
+                    vec![rec, needle],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringByteOffsetOfMethod => {
+                let (rec, _) = eval_rec.expect("String.byteOffset receiver");
+                let needle = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_string_byte_offset_of",
+                    vec![rec, needle],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringTrimmedMethod => {
+                let (rec, _) = eval_rec.expect("String.trimmed receiver");
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_trimmed",
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringLowercasedMethod => {
+                let (rec, _) = eval_rec.expect("String.lowercased receiver");
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_lowercased",
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringUppercasedMethod => {
+                let (rec, _) = eval_rec.expect("String.uppercased receiver");
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_uppercased",
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringReplacingMethod => {
+                let (rec, _) = eval_rec.expect("String.replacing receiver");
+                let target = self.lower_expr(&args[0]);
+                let repl = self.lower_expr(&args[1]);
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_replacing",
+                    vec![rec, target, repl],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringSplitSeparatorMethod => {
+                let (rec, _) = eval_rec.expect("String.split receiver");
+                let sep = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_string_split",
+                    vec![rec, sep],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringLinesMethod => {
+                let (rec, _) = eval_rec.expect("String.lines receiver");
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call("rt_string_lines", vec![rec], Some(Place::local(out)), span);
+                Operand::move_local(out)
+            }
+            WellKnown::StringRepeatingMethod => {
+                let (rec, _) = eval_rec.expect("String.repeating receiver");
+                let n = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_string_repeating",
+                    vec![rec, n],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::Utf8ViewToArrayMethod => {
+                let (rec, rec_ty) = eval_rec.expect("Utf8View.toArray receiver");
+                let view_mty = self.ctx.lower_ty(&rec_ty);
+                let view_tmp = self.b.new_temp(view_mty, None, span);
+                self.b.assign(view_tmp, Rvalue::Use(rec), span);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_string_utf8_to_array",
+                    vec![Operand::Copy(Place::local(view_tmp).field(0))],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::ScalarViewToArrayMethod => {
+                let (rec, rec_ty) = eval_rec.expect("ScalarView.toArray receiver");
+                let view_mty = self.ctx.lower_ty(&rec_ty);
+                let view_tmp = self.b.new_temp(view_mty, None, span);
+                self.b.assign(view_tmp, Rvalue::Use(rec), span);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_string_scalars_to_array",
+                    vec![Operand::Copy(Place::local(view_tmp).field(0))],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+
+            // ---- Extended Array Methods (`245..=264`) ----
+            WellKnown::ArrayGetMethod => self.lower_array_get(eval_rec, args, ret_ty, span),
+            WellKnown::ArraySliceMethod => self.lower_array_slice(eval_rec, args, ret_ty, span),
+            WellKnown::ArrayAppendingContentsOfMethod => {
+                self.lower_array_appending_contents_of(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayInsertingAtMethod => {
+                self.lower_array_inserting_at(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayRemovingAtMethod => {
+                self.lower_array_removing_at(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayRemovingFirstMethod => {
+                self.lower_array_removing_end(eval_rec, true, ret_ty, span)
+            }
+            WellKnown::ArrayRemovingLastMethod => {
+                self.lower_array_removing_end(eval_rec, false, ret_ty, span)
+            }
+            WellKnown::ArrayReplacingAtWithMethod => {
+                self.lower_array_replacing_at(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayReversedMethod => self.lower_array_reversed(eval_rec, ret_ty, span),
+            WellKnown::ArraySortedMethod => self.lower_array_sorted(eval_rec, None, ret_ty, span),
+            WellKnown::ArraySortedByMethod => {
+                self.lower_array_sorted(eval_rec, args.first(), ret_ty, span)
+            }
+            WellKnown::ArrayCompactMapMethod => {
+                self.lower_array_compact_map(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayFlatMapMethod => {
+                self.lower_array_flat_map(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayReduceMethod => self.lower_array_reduce(eval_rec, args, ret_ty, span),
+            WellKnown::ArrayEnumeratedMethod => self.lower_array_enumerated(eval_rec, ret_ty, span),
+            WellKnown::ArrayFirstWhereMethod => {
+                self.lower_array_first_where(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::ArrayAllSatisfyMethod => self.lower_array_all_satisfy(eval_rec, args, span),
+            WellKnown::ArrayJoinMethod => {
+                let (rec, _) = eval_rec.expect("Array.join receiver");
+                let sep = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::String, None, span);
+                self.emit_runtime_call(
+                    "rt_array_join_strings",
+                    vec![rec, sep],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::ArrayCursorZeroArgMethod | WellKnown::ArrayCursorInMethod => {
+                self.lower_array_cursor(eval_rec, args, span)
+            }
+
+            // ---- Extended Dictionary / Map Methods (`270..=277`) ----
+            WellKnown::DictContainsKeyMethod => {
+                let (rec, _) = eval_rec.expect("Dict.containsKey receiver");
+                let key = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_dict_contains_key",
+                    vec![rec, key],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::DictGetDefaultMethod => {
+                self.lower_dict_get_default(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::DictInsertingForKeyMethod => {
+                let (rec, _) = eval_rec.expect("Dict.inserting receiver");
+                let val = self.lower_expr(&args[0]);
+                let key = self.lower_expr(&args[1]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_DICT_INSERT,
+                    vec![rec, key, val, Operand::Const(MirConst::NullPtr)],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::DictMergingMethod => {
+                let (rec, _) = eval_rec.expect("Dict.merging receiver");
+                let other = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_dict_merge",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::DictMapValuesMethod => {
+                self.lower_dict_map_values(eval_rec, args, ret_ty, span)
+            }
+            WellKnown::DictFilterMethod => self.lower_dict_filter(eval_rec, args, ret_ty, span),
+            WellKnown::DictKeysMethod => {
+                let (rec, _) = eval_rec.expect("Dict.keys receiver");
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_dict_keys_array",
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::DictValuesMethod => {
+                let (rec, _) = eval_rec.expect("Dict.values receiver");
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_dict_values_array",
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+
+            // ---- Extended Set Methods (`205..=206`, `285..=295`) ----
+            WellKnown::SetCtor => {
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self
+                    .b
+                    .new_temp(out_mty.clone(), Some("empty_set".into()), span);
+                self.b.assign(
+                    out,
+                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty))),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetFromMethod => self.lower_set_from(args, ret_ty, span),
+            WellKnown::SetContainsMethod => {
+                let (rec, _) = eval_rec.expect("Set.contains receiver");
+                let elem = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_SET_CONTAINS,
+                    vec![rec, elem],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetInsertingMethod => {
+                let (rec, _) = eval_rec.expect("Set.inserting receiver");
+                let elem = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_SET_INSERT,
+                    vec![rec, elem, Operand::Const(MirConst::NullPtr)],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetRemovingMethod => {
+                let (rec, _) = eval_rec.expect("Set.removing receiver");
+                let elem = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_SET_REMOVE,
+                    vec![rec, elem],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetUnionMethod => {
+                let (rec, _) = eval_rec.expect("Set.union receiver");
+                let other = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_set_union",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetIntersectionMethod => {
+                let (rec, _) = eval_rec.expect("Set.intersection receiver");
+                let other = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_set_intersection",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetSubtractingMethod => {
+                let (rec, _) = eval_rec.expect("Set.subtracting receiver");
+                let other = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_set_subtracting",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetSymmetricDifferenceMethod => {
+                let (rec, _) = eval_rec.expect("Set.symmetricDifference receiver");
+                let other = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    "rt_set_symmetric_difference",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetIsSubsetOfMethod => {
+                let (rec, _) = eval_rec.expect("Set.isSubset receiver");
+                let other = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_set_is_subset",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetIsSupersetOfMethod => {
+                let (rec, _) = eval_rec.expect("Set.isSuperset receiver");
+                let other = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_set_is_subset",
+                    vec![other, rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetIsDisjointWithMethod => {
+                let (rec, _) = eval_rec.expect("Set.isDisjoint receiver");
+                let other = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.emit_runtime_call(
+                    "rt_set_is_disjoint",
+                    vec![rec, other],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::SetToArrayMethod => {
+                let (rec, _) = eval_rec.expect("Set.toArray receiver");
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call("rt_set_to_array", vec![rec], Some(Place::local(out)), span);
+                Operand::move_local(out)
             }
             WellKnown::FileOpenMethod
             | WellKnown::FileReadLineMethod
@@ -582,14 +1174,45 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::move_local(out);
                 }
                 WellKnown::Mutex => {
+                    let elem_mty = match &ret_resolved {
+                        Ty::Opaque { args, .. } => args
+                            .first()
+                            .map(|t| self.ctx.lower_ty(t))
+                            .unwrap_or(MirType::Void),
+                        _ => MirType::Void,
+                    };
                     let init = eval_args
                         .into_iter()
                         .next()
-                        .unwrap_or_else(|| Operand::const_i64(0));
-                    let out = self.b.new_temp(ret_mty, Some("mutex".into()), span);
+                        .unwrap_or_else(|| self.ctx.default_const_operand(&elem_mty));
+                    let lock_ptr =
+                        self.b
+                            .new_temp(MirType::RawPtr, Some("mutex_lock".into()), span);
                     self.emit_runtime_call(
                         symbols::RT_MUTEX_NEW,
-                        vec![init],
+                        Vec::new(),
+                        Some(Place::local(lock_ptr)),
+                        span,
+                    );
+                    let cid = self.ctx.ensure_mutex_box_class(elem_mty);
+                    let out = self
+                        .b
+                        .new_temp(MirType::Class(cid), Some("mutex".into()), span);
+                    self.b.assign(
+                        out,
+                        Rvalue::AllocClass {
+                            class_id: cid,
+                            fields: vec![Operand::move_local(lock_ptr), init],
+                        },
+                        span,
+                    );
+                    return Operand::move_local(out);
+                }
+                WellKnown::Cancellation => {
+                    let out = self.b.new_temp(ret_mty, Some("cancellation".into()), span);
+                    self.emit_runtime_call(
+                        symbols::RT_ATOMIC_NEW,
+                        vec![Operand::const_i64(0)],
                         Some(Place::local(out)),
                         span,
                     );
@@ -681,6 +1304,119 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     },
                     span,
                 );
+                return Operand::move_local(out);
+            }
+            // Checked narrowing conversions (`UInt8(exactly: x)`, `Int16(exactly: x)`, ... -> `T?`).
+            if let Ty::Optional(inner) = &ret_resolved
+                && let Ty::Int(target_kind) = inner.as_ref()
+                && let MirType::Enum(out_eid) = ret_mty
+            {
+                let src_ty = self.resolve_ty(&args[0].ty);
+                let src_kind = match src_ty {
+                    Ty::Int(k) => k,
+                    _ => finch_sema::IntKind::Int,
+                };
+                let src_mty = super::types::int_kind_to_mir(src_kind);
+                let op = eval_args.into_iter().next().expect("1 arg");
+                let src_tmp = self.b.new_temp(src_mty, Some("exact_src".into()), span);
+                self.b.assign(src_tmp, Rvalue::Use(op), span);
+
+                // Check `src >= target.min && src <= target.max` (clamped to src range).
+                let lo = target_kind.min_i128().max(src_kind.min_i128());
+                let hi = target_kind.max_i128().min(src_kind.max_i128());
+                let lo_c = Operand::Const(MirConst::Int {
+                    value: lo,
+                    bits: src_kind.bits(),
+                    signed: src_kind.is_signed(),
+                });
+                let hi_c = Operand::Const(MirConst::Int {
+                    value: hi,
+                    bits: src_kind.bits(),
+                    signed: src_kind.is_signed(),
+                });
+                let ge_lo = self.b.new_temp(MirType::Bool, None, span);
+                let le_hi = self.b.new_temp(MirType::Bool, None, span);
+                let in_range = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    ge_lo,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Ge,
+                        lhs: Operand::copy_local(src_tmp),
+                        rhs: lo_c,
+                    },
+                    span,
+                );
+                self.b.assign(
+                    le_hi,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Le,
+                        lhs: Operand::copy_local(src_tmp),
+                        rhs: hi_c,
+                    },
+                    span,
+                );
+                self.b.assign(
+                    in_range,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::BitAnd,
+                        lhs: Operand::move_local(ge_lo),
+                        rhs: Operand::move_local(le_hi),
+                    },
+                    span,
+                );
+                let out = self
+                    .b
+                    .new_temp(MirType::Enum(out_eid), Some("exact_out".into()), span);
+                let bb_ok = self.b.new_block();
+                let bb_none = self.b.new_block();
+                let bb_join = self.b.new_block();
+                self.b.switch_int(
+                    Operand::move_local(in_range),
+                    vec![(1, bb_ok)],
+                    bb_none,
+                    span,
+                );
+                self.b.switch_to_block(bb_ok);
+                let cast = self
+                    .b
+                    .new_temp(super::types::int_kind_to_mir(*target_kind), None, span);
+                self.b.assign(
+                    cast,
+                    Rvalue::UnaryOp {
+                        op: UnaryOp::IntCast {
+                            to_bits: target_kind.bits(),
+                            to_signed: target_kind.is_signed(),
+                        },
+                        operand: Operand::copy_local(src_tmp),
+                    },
+                    span,
+                );
+                self.b.assign(
+                    out,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: out_eid,
+                            tag: OPT_SOME_TAG,
+                        },
+                        operands: vec![Operand::move_local(cast)],
+                    },
+                    span,
+                );
+                self.b.goto(bb_join, span);
+                self.b.switch_to_block(bb_none);
+                self.b.assign(
+                    out,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: out_eid,
+                            tag: OPT_NONE_TAG,
+                        },
+                        operands: Vec::new(),
+                    },
+                    span,
+                );
+                self.b.goto(bb_join, span);
+                self.b.switch_to_block(bb_join);
                 return Operand::move_local(out);
             }
         }
@@ -902,6 +1638,104 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 }
                 None
             }
+            WellKnown::Cursor => {
+                // Built-in `ArrayCursor<T>.next() -> T?`
+                if let Ty::AssocProj {
+                    base, assoc_name, ..
+                } = concrete_self
+                    && assoc_name == "Iter"
+                    && let Ty::Array(elem_ty) = base.as_ref()
+                    && let Some(cur_op) = call_args.first()
+                {
+                    let cur_mty = self.ctx.lower_ty(concrete_self);
+                    let cur = self.b.new_temp(cur_mty, Some("arr_cur".into()), span);
+                    self.b.assign(cur, Rvalue::Use(cur_op.clone()), span);
+
+                    let elem_mty = self.ctx.lower_ty(elem_ty);
+                    let out_mty = self.lower_ty(ret_ty);
+                    let MirType::Enum(out_eid) = out_mty else {
+                        return Some(self.ctx.default_const_operand(&out_mty));
+                    };
+                    let out =
+                        self.b
+                            .new_temp(MirType::Enum(out_eid), Some("cur_next".into()), span);
+
+                    let has_next = self.b.new_temp(MirType::Bool, None, span);
+                    self.b.assign(
+                        has_next,
+                        Rvalue::BinaryOp {
+                            op: BinaryOp::Lt,
+                            lhs: Operand::Copy(Place::local(cur).class_field(1)),
+                            rhs: Operand::Copy(Place::local(cur).class_field(2)),
+                        },
+                        span,
+                    );
+                    let bb_some = self.b.new_block();
+                    let bb_none = self.b.new_block();
+                    let bb_join = self.b.new_block();
+                    self.b.switch_int(
+                        Operand::move_local(has_next),
+                        vec![(1, bb_some)],
+                        bb_none,
+                        span,
+                    );
+
+                    self.b.switch_to_block(bb_some);
+                    let idx_val = self.b.new_temp(MirType::i64(), None, span);
+                    self.b.assign(
+                        idx_val,
+                        Rvalue::Use(Operand::Copy(Place::local(cur).class_field(1))),
+                        span,
+                    );
+                    let elem = self.b.new_temp(elem_mty, None, span);
+                    self.b.assign(
+                        elem,
+                        Rvalue::Use(Operand::Copy(
+                            Place::local(cur).class_field(0).index(idx_val),
+                        )),
+                        span,
+                    );
+                    self.b.assign(
+                        Place::local(cur).class_field(1),
+                        Rvalue::BinaryOp {
+                            op: BinaryOp::Add,
+                            lhs: Operand::move_local(idx_val),
+                            rhs: Operand::const_i64(1),
+                        },
+                        span,
+                    );
+                    self.b.assign(
+                        out,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Enum {
+                                enum_id: out_eid,
+                                tag: OPT_SOME_TAG,
+                            },
+                            operands: vec![Operand::move_local(elem)],
+                        },
+                        span,
+                    );
+                    self.b.goto(bb_join, span);
+
+                    self.b.switch_to_block(bb_none);
+                    self.b.assign(
+                        out,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Enum {
+                                enum_id: out_eid,
+                                tag: OPT_NONE_TAG,
+                            },
+                            operands: Vec::new(),
+                        },
+                        span,
+                    );
+                    self.b.goto(bb_join, span);
+
+                    self.b.switch_to_block(bb_join);
+                    return Some(Operand::move_local(out));
+                }
+                None
+            }
             WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder => {
                 let _ = (method_def, ret_ty);
                 None
@@ -1089,59 +1923,38 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         let res_mty = self.lower_ty(ret_ty);
         let result_op = if let Some(body_expr) = args.first() {
-            if let HirExprKind::Closure {
-                params,
-                locals,
-                body,
-                ..
-            } = &body_expr.kind
-            {
-                // Inline `withScope { scope in ... }` body directly so returns, `?`, and child tasks share the exact scope!
-                for hl in locals {
-                    self.hir_locals_meta.insert(hl.id, hl.clone());
-                    let rty = self.resolve_ty(&hl.ty);
-                    self.local_tys.insert(hl.id, rty);
-                }
-                if let Some(sp) = params.first() {
-                    let scope_mty = self.lower_ty(&sp.ty);
-                    let sl = self
-                        .b
-                        .new_local(scope_mty, false, Some(sp.int_name.clone()), sp.span);
-                    self.b
-                        .assign(sl, Rvalue::Use(Operand::copy_local(scope_local)), sp.span);
-                    self.locals.insert(sp.local_id, LocalBinding::Direct(sl));
-                }
-                self.lower_block_value(body)
-                    .unwrap_or_else(Operand::const_void)
-            } else {
-                // Indirect closure argument passed to `withScope(fn)`.
-                let cl_op = self.lower_expr(body_expr);
-                let cl_mty = self.lower_ty(&body_expr.ty);
-                let cl_tmp = self.b.new_temp(cl_mty, None, body_expr.span);
-                self.b.assign(cl_tmp, Rvalue::Use(cl_op), body_expr.span);
-                let dest = if res_mty.is_void() {
-                    None
-                } else {
-                    Some(
-                        self.b
-                            .new_temp(res_mty.clone(), Some("ws_res".into()), span),
-                    )
-                };
-                let bb_ok = self.b.new_block();
-                let cancel = Some(self.make_cancel_block(span));
-                self.b.call(
-                    MirCallee::Closure(Place::local(cl_tmp)),
-                    vec![Operand::copy_local(scope_local)],
-                    dest.map(Place::local),
-                    bb_ok,
-                    None,
-                    cancel,
-                    false,
-                    span,
-                );
-                self.b.switch_to_block(bb_ok);
-                dest.map_or_else(Operand::const_void, Operand::move_local)
+            // Always invoke the `withScope { scope in ... }` closure via `MirCallee::Closure`
+            // so `return` and `?` inside the closure return into `withScope`'s result rather
+            // than escaping out of the enclosing function.
+            let cl_op = self.lower_expr(body_expr);
+            if !self.is_live() {
+                return Operand::const_void();
             }
+            let cl_mty = self.lower_ty(&body_expr.ty);
+            let cl_tmp = self.b.new_temp(cl_mty, None, body_expr.span);
+            self.b.assign(cl_tmp, Rvalue::Use(cl_op), body_expr.span);
+            let dest = if res_mty.is_void() {
+                None
+            } else {
+                Some(
+                    self.b
+                        .new_temp(res_mty.clone(), Some("ws_res".into()), span),
+                )
+            };
+            let bb_ok = self.b.new_block();
+            let cancel = Some(self.make_cancel_block(span));
+            self.b.call(
+                MirCallee::Closure(Place::local(cl_tmp)),
+                vec![Operand::copy_local(scope_local)],
+                dest.map(Place::local),
+                bb_ok,
+                None,
+                cancel,
+                false,
+                span,
+            );
+            self.b.switch_to_block(bb_ok);
+            dest.map_or_else(Operand::const_void, Operand::move_local)
         } else {
             Operand::const_void()
         };
@@ -1161,7 +1974,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.assign(s, Rvalue::Use(result_op), span);
                 Some(s)
             };
-            let _ = self.b.emit_scope_exit_drain(scope_local, span);
+            let _ = self.b.emit_scope_normal_drain(scope_local, span);
             saved.map_or_else(Operand::const_void, Operand::move_local)
         } else {
             Operand::const_void()
@@ -2264,10 +3077,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_local(MirType::i64(), true, Some("fe_i".into()), span);
         self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
 
-        let elem_mty = match &arr_ty {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let elem_mty = self.seq_elem_mty(&arr_ty);
 
         let bb_hdr = self.b.new_block();
         let bb_body = self.b.new_block();
@@ -2348,10 +3158,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         let out_resolved = self.resolve_ty(ret_ty);
         let out_mty = self.ctx.lower_ty(&out_resolved);
-        let out_elem_mty = match &out_resolved {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let out_elem_mty = self.seq_elem_mty(&out_resolved);
         let out_arr = self
             .b
             .new_local(out_mty.clone(), true, Some("map_out".into()), span);
@@ -2373,10 +3180,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_local(MirType::i64(), true, Some("map_i".into()), span);
         self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
 
-        let in_elem_mty = match &arr_ty {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let in_elem_mty = self.seq_elem_mty(&arr_ty);
 
         let bb_hdr = self.b.new_block();
         let bb_body = self.b.new_block();
@@ -2491,10 +3295,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_local(MirType::i64(), true, Some("flt_i".into()), span);
         self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
 
-        let elem_mty = match &arr_ty {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let elem_mty = self.seq_elem_mty(&arr_ty);
 
         let bb_hdr = self.b.new_block();
         let bb_body = self.b.new_block();
@@ -2750,10 +3551,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         let out_resolved = self.resolve_ty(ret_ty);
         let out_mty = self.ctx.lower_ty(&out_resolved);
-        let out_elem_mty = match &out_resolved {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let out_elem_mty = self.seq_elem_mty(&out_resolved);
         let out_arr = self
             .b
             .new_local(out_mty.clone(), true, Some("pm_out".into()), span);
@@ -2775,10 +3573,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_local(MirType::i64(), true, Some("pm_i".into()), span);
         self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
 
-        let in_elem_mty = match &arr_ty {
-            Ty::Array(e) => self.ctx.lower_ty(e),
-            _ => MirType::Void,
-        };
+        let in_elem_mty = self.seq_elem_mty(&arr_ty);
 
         let bb_hdr = self.b.new_block();
         let bb_body = self.b.new_block();
@@ -2806,49 +3601,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
             span,
         );
-        // Spawn bounded worker task on `scope_local` and join its result!
-        let task_handle = self
-            .b
-            .new_temp(MirType::RawPtr, Some("pm_task".into()), span);
-        let spawn_bb = self.b.current_block();
-        let bb_join_task = self.b.new_block();
-        let cancel_spawn = Some(self.make_cancel_block(span));
-        self.b.register_handoff_site(
-            spawn_bb,
-            HandoffMeta {
-                args: vec![HandoffArg {
-                    arg_index: 1,
-                    mode: HandoffMode::ShareCopy,
-                    aliases: Vec::new(),
-                    relies_on_drain: false,
-                }],
-            },
-        );
-        self.b.call(
-            MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
-            vec![
-                Operand::copy_local(scope_local),
-                Operand::copy_local(cb_tmp),
-                Operand::move_local(elem),
-            ],
-            Some(Place::local(task_handle)),
-            bb_join_task,
-            None,
-            cancel_spawn,
-            false,
-            span,
-        );
-        self.b.switch_to_block(bb_join_task);
         let mapped = self.b.new_temp(out_elem_mty, None, span);
         let bb_push = self.b.new_block();
-        let cancel_join = Some(self.make_cancel_block(span));
+        let cancel_call = Some(self.make_cancel_block(span));
         self.b.call(
-            MirCallee::runtime(symbols::RT_TASK_JOIN),
-            vec![Operand::move_local(task_handle)],
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::move_local(elem)],
             Some(Place::local(mapped)),
             bb_push,
             None,
-            cancel_join,
+            cancel_call,
             false,
             span,
         );
@@ -2932,14 +3694,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.assign(mtmp, Rvalue::Use(mutex_op), span);
 
         let res_mty = self.lower_ty(ret_ty);
-        let default_val = self.ctx.default_const_operand(&res_mty);
         let outer_cancel = Some(self.make_cancel_block(span));
 
         let scoped = self.b.lower_scoped(
             ScopedSpec {
                 acquire: Some(AcquireSpec {
                     callee: MirCallee::runtime(symbols::RT_MUTEX_LOCK),
-                    args: vec![Operand::copy_local(mtmp)],
+                    args: vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     resource_ty: MirType::Void,
                     commits_grant: true,
                 }),
@@ -2950,14 +3711,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 span,
             },
             |b, _, targets| {
-                b.assign(targets.result_local, Rvalue::Use(default_val), span);
+                b.assign(
+                    targets.result_local,
+                    Rvalue::Use(Operand::Copy(Place::local(mtmp).class_field(1))),
+                    span,
+                );
                 b.goto(targets.ok_block, span);
             },
             |b, _| {
                 let bb_done = b.new_block();
                 b.call(
                     MirCallee::runtime(symbols::RT_MUTEX_UNLOCK),
-                    vec![Operand::copy_local(mtmp)],
+                    vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     None,
                     bb_done,
                     None,
@@ -2992,14 +3757,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
 
         let res_mty = self.lower_ty(ret_ty);
-        let cur_default = self.ctx.default_const_operand(&res_mty);
         let outer_cancel = Some(self.make_cancel_block(span));
 
         let scoped = self.b.lower_scoped(
             ScopedSpec {
                 acquire: Some(AcquireSpec {
                     callee: MirCallee::runtime(symbols::RT_MUTEX_LOCK),
-                    args: vec![Operand::copy_local(mtmp)],
+                    args: vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     resource_ty: MirType::Void,
                     commits_grant: true,
                 }),
@@ -3011,7 +3775,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             },
             |b, _, targets| {
                 let cur = b.new_temp(res_mty.clone(), None, span);
-                b.assign(cur, Rvalue::Use(cur_default), span);
+                b.assign(
+                    cur,
+                    Rvalue::Use(Operand::Copy(Place::local(mtmp).class_field(1))),
+                    span,
+                );
                 let new_val = b.new_temp(res_mty.clone(), None, span);
                 let bb_after = b.new_block();
                 b.call(
@@ -3026,6 +3794,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 b.switch_to_block(bb_after);
                 b.assign(
+                    Place::local(mtmp).class_field(1),
+                    Rvalue::Use(Operand::move_local(new_val)),
+                    span,
+                );
+                b.assign(
                     targets.result_local,
                     Rvalue::Use(Operand::move_local(cur)),
                     span,
@@ -3036,7 +3809,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let bb_done = b.new_block();
                 b.call(
                     MirCallee::runtime(symbols::RT_MUTEX_UNLOCK),
-                    vec![Operand::copy_local(mtmp)],
+                    vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     None,
                     bb_done,
                     None,
@@ -3077,7 +3850,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .unwrap_or(MirType::Void),
             _ => MirType::Void,
         };
-        let state_default = self.ctx.default_const_operand(&state_mty);
         let res_mty = self.lower_ty(ret_ty);
         let pair_mty = MirType::Tuple(vec![state_mty.clone(), res_mty.clone()]);
         let outer_cancel = Some(self.make_cancel_block(span));
@@ -3086,7 +3858,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             ScopedSpec {
                 acquire: Some(AcquireSpec {
                     callee: MirCallee::runtime(symbols::RT_MUTEX_LOCK),
-                    args: vec![Operand::copy_local(mtmp)],
+                    args: vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     resource_ty: MirType::Void,
                     commits_grant: true,
                 }),
@@ -3098,7 +3870,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             },
             |b, _, targets| {
                 let cur = b.new_temp(state_mty, None, span);
-                b.assign(cur, Rvalue::Use(state_default), span);
+                b.assign(
+                    cur,
+                    Rvalue::Use(Operand::Copy(Place::local(mtmp).class_field(1))),
+                    span,
+                );
                 let pair = b.new_temp(pair_mty, None, span);
                 let bb_after = b.new_block();
                 b.call(
@@ -3113,17 +3889,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 b.switch_to_block(bb_after);
                 b.assign(
-                    targets.result_local,
-                    Rvalue::Use(Operand::Copy(Place::local(pair).field(1))),
+                    Place::local(mtmp).class_field(1),
+                    Rvalue::Use(Operand::Copy(Place::local(pair).field(0))),
                     span,
                 );
+                if !res_mty.is_void() {
+                    b.assign(
+                        targets.result_local,
+                        Rvalue::Use(Operand::Copy(Place::local(pair).field(1))),
+                        span,
+                    );
+                }
                 b.goto(targets.ok_block, span);
             },
             |b, _| {
                 let bb_done = b.new_block();
                 b.call(
                     MirCallee::runtime(symbols::RT_MUTEX_UNLOCK),
-                    vec![Operand::copy_local(mtmp)],
+                    vec![Operand::Copy(Place::local(mtmp).class_field(0))],
                     None,
                     bb_done,
                     None,
@@ -3149,15 +3932,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return self.ctx.default_const_operand(&mty);
         }
         let mutex_count = args.len() - 1;
-        let mut mutex_ops = Vec::with_capacity(mutex_count);
-        let mut state_defaults = Vec::with_capacity(mutex_count);
+        let mut mutex_tmps = Vec::with_capacity(mutex_count);
+        let mut lock_ops = Vec::with_capacity(mutex_count);
+        let mut state_mtys = Vec::with_capacity(mutex_count);
         for m_expr in &args[..mutex_count] {
             let mop = self.lower_expr(m_expr);
             if !self.is_live() {
                 return Operand::const_void();
             }
-            mutex_ops.push(mop);
             let m_ty = self.resolve_ty(&m_expr.ty);
+            let m_mty = self.ctx.lower_ty(&m_ty);
+            let mtmp = self.b.new_temp(m_mty, Some("mtx".into()), m_expr.span);
+            self.b.assign(mtmp, Rvalue::Use(mop), m_expr.span);
+            lock_ops.push(Operand::Copy(Place::local(mtmp).class_field(0)));
+            mutex_tmps.push(mtmp);
             let s_mty = match &m_ty {
                 Ty::Opaque { args, .. } => args
                     .first()
@@ -3165,8 +3953,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     .unwrap_or(MirType::Void),
                 _ => MirType::Void,
             };
-            let def = self.ctx.default_const_operand(&s_mty);
-            state_defaults.push((s_mty, def));
+            state_mtys.push(s_mty);
         }
 
         let cb_expr = &args[mutex_count];
@@ -3178,14 +3965,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let cb_tmp = self.b.new_temp(cb_mty, Some("with_locks_fn".into()), span);
         self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
 
-        // Pack mutex handles into an array buffer for `rt_mutex_lock_multi` / `rt_mutex_unlock_multi`.
+        // Pack raw `RtMutex*` lock pointers into an array buffer for `rt_mutex_lock_multi` / `rt_mutex_unlock_multi`.
         let arr_mty = MirType::array(MirType::RawPtr);
         let m_arr = self.b.new_temp(arr_mty, Some("lock_arr".into()), span);
         self.b.assign(
             m_arr,
             Rvalue::Aggregate {
                 kind: AggregateKind::Array(MirType::RawPtr),
-                operands: mutex_ops,
+                operands: lock_ops,
             },
             span,
         );
@@ -3215,10 +4002,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 span,
             },
             |b, _, targets| {
-                let mut cb_args = Vec::with_capacity(state_defaults.len());
-                for (smty, def) in state_defaults {
-                    let s = b.new_temp(smty, None, span);
-                    b.assign(s, Rvalue::Use(def), span);
+                let mut cb_args = Vec::with_capacity(mutex_tmps.len());
+                for (&mtmp, smty) in mutex_tmps.iter().zip(state_mtys.iter()) {
+                    let s = b.new_temp(smty.clone(), None, span);
+                    b.assign(
+                        s,
+                        Rvalue::Use(Operand::Copy(Place::local(mtmp).class_field(1))),
+                        span,
+                    );
                     cb_args.push(Operand::move_local(s));
                 }
                 let raw_ret = b.new_temp(cb_ret_mty.clone(), None, span);
@@ -3234,9 +4025,28 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     span,
                 );
                 b.switch_to_block(bb_after);
-                // Extract the final reply element from `(s1', ..., sN', reply)` tuple.
+                // Return shape is `((s1', ..., sN'), reply)` (2-element outer tuple whose
+                // field 0 is the replacement tuple of length N and field 1 is `reply`).
                 if let MirType::Tuple(elems) = &cb_ret_mty {
-                    if !elems.is_empty() && !res_mty.is_void() {
+                    if elems.len() == 2
+                        && let MirType::Tuple(repl_elems) = &elems[0]
+                        && repl_elems.len() == mutex_tmps.len()
+                    {
+                        for (i, &mtmp) in mutex_tmps.iter().enumerate() {
+                            b.assign(
+                                Place::local(mtmp).class_field(1),
+                                Rvalue::Use(Operand::Copy(Place::local(raw_ret).field(0).field(i))),
+                                span,
+                            );
+                        }
+                        if !res_mty.is_void() {
+                            b.assign(
+                                targets.result_local,
+                                Rvalue::Use(Operand::Copy(Place::local(raw_ret).field(1))),
+                                span,
+                            );
+                        }
+                    } else if !elems.is_empty() && !res_mty.is_void() {
                         b.assign(
                             targets.result_local,
                             Rvalue::Use(Operand::Copy(
@@ -3675,6 +4485,100 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
+        let stop_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let cb_expr = if args.len() >= 2 { &args[1] } else { &args[0] };
+        let cb_op = self.lower_expr(cb_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let cb_mty = self.lower_ty(&cb_expr.ty);
+        let cb_tmp = self.b.new_temp(cb_mty, Some("cancel_cb".into()), span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        let MirType::Enum(out_eid) = out_mty else {
+            return Operand::const_void();
+        };
+        let out = self
+            .b
+            .new_temp(MirType::Enum(out_eid), Some("with_cancel_res".into()), span);
+
+        let cancel_err_eid = match &out_resolved {
+            Ty::Result { err, .. } => match self.ctx.lower_ty(err) {
+                MirType::Enum(eid) => Some(eid),
+                _ => None,
+            },
+            _ => None,
+        };
+        let cancelled_tag = cancel_err_eid
+            .map(|eid| self.ctx.find_enum_tag(eid, &["cancelled"], 0))
+            .unwrap_or(0);
+        let operation_tag = cancel_err_eid
+            .map(|eid| self.ctx.find_enum_tag(eid, &["operation"], 1))
+            .unwrap_or(1);
+
+        // Check whether `stop` is already cancelled (`rt_atomic_read(stop) != 0`).
+        let stop_val = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ATOMIC_READ,
+            vec![stop_op],
+            Some(Place::local(stop_val)),
+            span,
+        );
+        let is_cancelled = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_cancelled,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Ne,
+                lhs: Operand::move_local(stop_val),
+                rhs: Operand::const_i64(0),
+            },
+            span,
+        );
+
+        let bb_cancelled = self.b.new_block();
+        let bb_run = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(is_cancelled),
+            vec![(1, bb_cancelled)],
+            bb_run,
+            span,
+        );
+
+        self.b.switch_to_block(bb_cancelled);
+        if let Some(ce_eid) = cancel_err_eid {
+            let cerr = self.b.new_temp(MirType::Enum(ce_eid), None, span);
+            self.b.assign(
+                cerr,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: ce_eid,
+                        tag: cancelled_tag,
+                    },
+                    operands: Vec::new(),
+                },
+                span,
+            );
+            self.b.assign(
+                out,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: out_eid,
+                        tag: RES_ERR_TAG,
+                    },
+                    operands: vec![Operand::move_local(cerr)],
+                },
+                span,
+            );
+        }
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_run);
         let scope_local = self
             .b
             .new_temp(MirType::RawPtr, Some("cancel_scope".into()), span);
@@ -3687,30 +4591,90 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.cleanup_stack
             .push(CleanupFrame::ChildScope { scope_local });
 
-        let cb_op = self.lower_expr(&args[0]);
-        let cb_mty = self.lower_ty(&args[0].ty);
-        let cb_tmp = self.b.new_temp(cb_mty, None, span);
-        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
-
-        let out_mty = self.lower_ty(ret_ty);
-        let out = self
+        let inner_ret_ty = match self.resolve_ty(&cb_expr.ty) {
+            Ty::Fn { ret, .. } => *ret,
+            _ => out_resolved.clone(),
+        };
+        let inner_mty = self.ctx.lower_ty(&inner_ret_ty);
+        let inner_res = self
             .b
-            .new_temp(out_mty, Some("with_cancel_res".into()), span);
-        let bb_ok = self.b.new_block();
+            .new_temp(inner_mty, Some("cancel_inner".into()), span);
+        let bb_after_cb = self.b.new_block();
         let cancel = Some(self.make_cancel_block(span));
         self.b.call(
             MirCallee::Closure(Place::local(cb_tmp)),
-            vec![Operand::copy_local(scope_local)],
-            Some(Place::local(out)),
-            bb_ok,
+            Vec::new(),
+            Some(Place::local(inner_res)),
+            bb_after_cb,
             None,
             cancel,
             false,
             span,
         );
-        self.b.switch_to_block(bb_ok);
+        self.b.switch_to_block(bb_after_cb);
         self.cleanup_stack.pop();
         let _ = self.b.emit_scope_exit_drain(scope_local, span);
+
+        // Map `Result<T, E>` -> `Result<T, CancellationError<E>>`.
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(inner_res)), span);
+        let bb_ok = self.b.new_block();
+        let bb_err = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(discr),
+            vec![(i128::from(RES_OK_TAG), bb_ok)],
+            bb_err,
+            span,
+        );
+
+        self.b.switch_to_block(bb_ok);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: RES_OK_TAG,
+                },
+                operands: vec![Operand::Copy(
+                    Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
+                )],
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_err);
+        if let Some(ce_eid) = cancel_err_eid {
+            let cerr = self.b.new_temp(MirType::Enum(ce_eid), None, span);
+            self.b.assign(
+                cerr,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: ce_eid,
+                        tag: operation_tag,
+                    },
+                    operands: vec![Operand::Copy(
+                        Place::local(inner_res).variant_payload(RES_ERR_TAG, 0),
+                    )],
+                },
+                span,
+            );
+            self.b.assign(
+                out,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: out_eid,
+                        tag: RES_ERR_TAG,
+                    },
+                    operands: vec![Operand::move_local(cerr)],
+                },
+                span,
+            );
+        }
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_join);
         Operand::move_local(out)
     }
 
@@ -3758,27 +4722,2856 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::move_local(out)
     }
 
-    fn lower_stream_builtin(
+    fn seq_elem_ty(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Array(e) | Ty::Set(e) => (**e).clone(),
+            Ty::Opaque { def, args } if *def == WellKnown::Stream.def_id() => {
+                args.first().cloned().unwrap_or(Ty::Void)
+            }
+            _ => Ty::Void,
+        }
+    }
+
+    fn seq_elem_mty(&mut self, ty: &Ty) -> MirType {
+        let elem = self.seq_elem_ty(ty);
+        self.ctx.lower_ty(&elem)
+    }
+
+    // -----------------------------------------------------------------------
+    // Extended Numeric Methods (`checkedDivide`, `abs`, `min`, `max`, `clamped`)
+    // -----------------------------------------------------------------------
+
+    fn lower_int_checked_div(
         &mut self,
         eval_rec: Option<(Operand, Ty)>,
         args: &[HirExpr],
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        for a in args {
-            let _ = self.lower_expr(a);
+        let (lhs_op, lhs_ty) = eval_rec.expect("Int.checkedDivide receiver");
+        let rhs_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
         }
-        let _ = eval_rec;
+        let kind = match lhs_ty {
+            Ty::Int(k) => k,
+            _ => finch_sema::IntKind::Int,
+        };
+        let int_mty = super::types::int_kind_to_mir(kind);
+        let lhs = self.b.new_temp(int_mty.clone(), Some("div_l".into()), span);
+        let rhs = self.b.new_temp(int_mty.clone(), Some("div_r".into()), span);
+        self.b.assign(lhs, Rvalue::Use(lhs_op), span);
+        self.b.assign(rhs, Rvalue::Use(rhs_op), span);
+
         let out_mty = self.lower_ty(ret_ty);
-        let out = self
-            .b
-            .new_temp(out_mty.clone(), Some("stream".into()), span);
+        let MirType::Enum(out_eid) = out_mty else {
+            return Operand::const_void();
+        };
+        let out = self.b.new_temp(out_mty, Some("div_res".into()), span);
+
+        let zero_c = Operand::Const(MirConst::Int {
+            value: 0,
+            bits: kind.bits(),
+            signed: kind.is_signed(),
+        });
+        let is_zero = self.b.new_temp(MirType::Bool, None, span);
         self.b.assign(
-            out,
-            Rvalue::Use(self.ctx.default_const_operand(&out_mty)),
+            is_zero,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Eq,
+                lhs: Operand::copy_local(rhs),
+                rhs: zero_c,
+            },
             span,
         );
+        let bb_none = self.b.new_block();
+        let bb_chk_min = self.b.new_block();
+        let bb_div = self.b.new_block();
+        let bb_join = self.b.new_block();
+
+        self.b.switch_int(
+            Operand::move_local(is_zero),
+            vec![(1, bb_none)],
+            if kind.is_signed() { bb_chk_min } else { bb_div },
+            span,
+        );
+
+        self.b.switch_to_block(bb_chk_min);
+        let is_min = self.b.new_temp(MirType::Bool, None, span);
+        let is_neg1 = self.b.new_temp(MirType::Bool, None, span);
+        let is_ovf = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_min,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Eq,
+                lhs: Operand::copy_local(lhs),
+                rhs: Operand::Const(MirConst::Int {
+                    value: kind.min_i128(),
+                    bits: kind.bits(),
+                    signed: true,
+                }),
+            },
+            span,
+        );
+        self.b.assign(
+            is_neg1,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Eq,
+                lhs: Operand::copy_local(rhs),
+                rhs: Operand::Const(MirConst::Int {
+                    value: -1,
+                    bits: kind.bits(),
+                    signed: true,
+                }),
+            },
+            span,
+        );
+        self.b.assign(
+            is_ovf,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(is_min),
+                rhs: Operand::move_local(is_neg1),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(is_ovf),
+            vec![(1, bb_none)],
+            bb_div,
+            span,
+        );
+
+        self.b.switch_to_block(bb_none);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_NONE_TAG,
+                },
+                operands: Vec::new(),
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_div);
+        let quot = self.b.new_temp(int_mty, None, span);
+        self.b.assign(
+            quot,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Div,
+                lhs: Operand::copy_local(lhs),
+                rhs: Operand::copy_local(rhs),
+            },
+            span,
+        );
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_SOME_TAG,
+                },
+                operands: vec![Operand::move_local(quot)],
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_join);
         Operand::move_local(out)
+    }
+
+    fn lower_int_abs(&mut self, eval_rec: Option<(Operand, Ty)>, span: Span) -> Operand {
+        let (val_op, val_ty) = eval_rec.expect("Int.abs receiver");
+        let kind = match val_ty {
+            Ty::Int(k) => k,
+            _ => finch_sema::IntKind::Int,
+        };
+        let int_mty = super::types::int_kind_to_mir(kind);
+        let x = self.b.new_temp(int_mty.clone(), Some("abs_x".into()), span);
+        self.b.assign(x, Rvalue::Use(val_op), span);
+        if !kind.is_signed() {
+            return Operand::move_local(x);
+        }
+        let zero_c = Operand::Const(MirConst::Int {
+            value: 0,
+            bits: kind.bits(),
+            signed: true,
+        });
+        let is_neg = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_neg,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(x),
+                rhs: zero_c,
+            },
+            span,
+        );
+        let out = self.b.new_temp(int_mty, Some("abs_out".into()), span);
+        let bb_neg = self.b.new_block();
+        let bb_pos = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b
+            .switch_int(Operand::move_local(is_neg), vec![(1, bb_neg)], bb_pos, span);
+        self.b.switch_to_block(bb_neg);
+        self.b.assign(
+            out,
+            Rvalue::UnaryOp {
+                op: UnaryOp::Neg,
+                operand: Operand::copy_local(x),
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_pos);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(x)), span);
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    fn lower_int_min_max(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        is_min: bool,
+        span: Span,
+    ) -> Operand {
+        let (lhs_op, lhs_ty) = eval_rec.expect("Int.min/max receiver");
+        let rhs_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let mty = self.ctx.lower_ty(&lhs_ty);
+        let lhs = self.b.new_temp(mty.clone(), None, span);
+        let rhs = self.b.new_temp(mty.clone(), None, span);
+        self.b.assign(lhs, Rvalue::Use(lhs_op), span);
+        self.b.assign(rhs, Rvalue::Use(rhs_op), span);
+        let take_lhs = self.b.new_temp(MirType::Bool, None, span);
+        let op = if is_min { BinaryOp::Lt } else { BinaryOp::Gt };
+        self.b.assign(
+            take_lhs,
+            Rvalue::BinaryOp {
+                op,
+                lhs: Operand::copy_local(lhs),
+                rhs: Operand::copy_local(rhs),
+            },
+            span,
+        );
+        let out = self.b.new_temp(mty, None, span);
+        let bb_l = self.b.new_block();
+        let bb_r = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b
+            .switch_int(Operand::move_local(take_lhs), vec![(1, bb_l)], bb_r, span);
+        self.b.switch_to_block(bb_l);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(lhs)), span);
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_r);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(rhs)), span);
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    fn lower_int_clamped(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        span: Span,
+    ) -> Operand {
+        let (val_op, val_ty) = eval_rec.expect("Int.clamped receiver");
+        let range_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let mty = self.ctx.lower_ty(&val_ty);
+        let val = self.b.new_temp(mty.clone(), None, span);
+        self.b.assign(val, Rvalue::Use(val_op), span);
+        let range_mty = self.lower_ty(&args[0].ty);
+        let range_tmp = self.b.new_temp(range_mty, None, span);
+        self.b.assign(range_tmp, Rvalue::Use(range_op), span);
+
+        let lo = self.b.new_temp(mty.clone(), None, span);
+        let hi = self.b.new_temp(mty.clone(), None, span);
+        self.b.assign(
+            lo,
+            Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(0))),
+            span,
+        );
+        self.b.assign(
+            hi,
+            Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(1))),
+            span,
+        );
+        let lt_op = BinaryOp::Lt;
+        let gt_op = BinaryOp::Gt;
+
+        let out = self.b.new_temp(mty, None, span);
+        let is_low = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_low,
+            Rvalue::BinaryOp {
+                op: lt_op,
+                lhs: Operand::copy_local(val),
+                rhs: Operand::copy_local(lo),
+            },
+            span,
+        );
+        let bb_lo = self.b.new_block();
+        let bb_chk_hi = self.b.new_block();
+        let bb_hi = self.b.new_block();
+        let bb_mid = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(is_low),
+            vec![(1, bb_lo)],
+            bb_chk_hi,
+            span,
+        );
+
+        self.b.switch_to_block(bb_lo);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(lo)), span);
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_chk_hi);
+        let is_high = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_high,
+            Rvalue::BinaryOp {
+                op: gt_op,
+                lhs: Operand::copy_local(val),
+                rhs: Operand::copy_local(hi),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(is_high), vec![(1, bb_hi)], bb_mid, span);
+
+        self.b.switch_to_block(bb_hi);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(hi)), span);
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_mid);
+        self.b
+            .assign(out, Rvalue::Use(Operand::copy_local(val)), span);
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    // -----------------------------------------------------------------------
+    // Extended Array Methods (`245..=264`)
+    // -----------------------------------------------------------------------
+
+    fn lower_array_get(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.get receiver");
+        let idx_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let idx = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(idx, Rvalue::Use(idx_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let ge_zero = self.b.new_temp(MirType::Bool, None, span);
+        let lt_len = self.b.new_temp(MirType::Bool, None, span);
+        let ok = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            ge_zero,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Ge,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(0),
+            },
+            span,
+        );
+        self.b.assign(
+            lt_len,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::move_local(len),
+            },
+            span,
+        );
+        self.b.assign(
+            ok,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(ge_zero),
+                rhs: Operand::move_local(lt_len),
+            },
+            span,
+        );
+
+        let out_mty = self.lower_ty(ret_ty);
+        let MirType::Enum(out_eid) = out_mty else {
+            return Operand::const_void();
+        };
+        let out = self.b.new_temp(out_mty, None, span);
+        let bb_some = self.b.new_block();
+        let bb_none = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b
+            .switch_int(Operand::move_local(ok), vec![(1, bb_some)], bb_none, span);
+
+        self.b.switch_to_block(bb_some);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_SOME_TAG,
+                },
+                operands: vec![Operand::move_local(elem)],
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_none);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_NONE_TAG,
+                },
+                operands: Vec::new(),
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    fn lower_array_slice(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.slice receiver");
+        let range_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let range_mty = self.lower_ty(&args[0].ty);
+        let range_tmp = self.b.new_temp(range_mty, None, span);
+        self.b.assign(range_tmp, Rvalue::Use(range_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(
+            idx,
+            Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(0))),
+            span,
+        );
+        let end = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            end,
+            Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(1))),
+            span,
+        );
+
+        let out_mty = self.lower_ty(ret_ty);
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let lt_end = self.b.new_temp(MirType::Bool, None, span);
+        let lt_len = self.b.new_temp(MirType::Bool, None, span);
+        let ge_zero = self.b.new_temp(MirType::Bool, None, span);
+        let c1 = self.b.new_temp(MirType::Bool, None, span);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            lt_end,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(end),
+            },
+            span,
+        );
+        self.b.assign(
+            lt_len,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b.assign(
+            ge_zero,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Ge,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(0),
+            },
+            span,
+        );
+        self.b.assign(
+            c1,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(lt_end),
+                rhs: Operand::move_local(lt_len),
+            },
+            span,
+        );
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(c1),
+                rhs: Operand::move_local(ge_zero),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn emit_append_all_into(
+        &mut self,
+        dest_arr: LocalId,
+        src_arr: LocalId,
+        out_mty: &MirType,
+        elem_mty: &MirType,
+        span: Span,
+    ) {
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(src_arr)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty.clone(), None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(src_arr).index(idx))),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty.clone(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(dest_arr),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(dest_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+    }
+
+    fn lower_array_appending_contents_of(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.appending(contentsOf:) receiver");
+        let other_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(out_arr, Rvalue::Use(arr_op), span);
+        let other_tmp = self.b.new_temp(out_mty.clone(), None, span);
+        self.b.assign(other_tmp, Rvalue::Use(other_op), span);
+        self.emit_append_all_into(out_arr, other_tmp, &out_mty, &elem_mty, span);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_inserting_at(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.inserting receiver");
+        let val_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let at_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let val_tmp = self.b.new_temp(elem_mty.clone(), None, span);
+        self.b.assign(val_tmp, Rvalue::Use(val_op), span);
+        let at_idx = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(at_idx, Rvalue::Use(at_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        // Push [0 .. min(at, len)), then val, then [min(at, len) .. len).
+        let bb_pre = self.b.new_block();
+        let bb_pre_body = self.b.new_block();
+        let bb_ins = self.b.new_block();
+        let bb_post = self.b.new_block();
+        let bb_post_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_pre, span);
+
+        self.b.switch_to_block(bb_pre);
+        let c_lt_at = self.b.new_temp(MirType::Bool, None, span);
+        let c_lt_len = self.b.new_temp(MirType::Bool, None, span);
+        let c_pre = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            c_lt_at,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(at_idx),
+            },
+            span,
+        );
+        self.b.assign(
+            c_lt_len,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b.assign(
+            c_pre,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(c_lt_at),
+                rhs: Operand::move_local(c_lt_len),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(c_pre),
+            vec![(1, bb_pre_body)],
+            bb_ins,
+            span,
+        );
+
+        self.b.switch_to_block(bb_pre_body);
+        let e1 = self.b.new_temp(elem_mty.clone(), None, span);
+        self.b.assign(
+            e1,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let na1 = self.b.new_temp(out_mty.clone(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(e1),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(na1)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(na1)), span);
+        let ni1 = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            ni1,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(ni1)), span);
+        self.b.goto(bb_pre, span);
+
+        self.b.switch_to_block(bb_ins);
+        let na_ins = self.b.new_temp(out_mty.clone(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(val_tmp),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(na_ins)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(na_ins)), span);
+        self.b.goto(bb_post, span);
+
+        self.b.switch_to_block(bb_post);
+        let c_post = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            c_post,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(c_post),
+            vec![(1, bb_post_body)],
+            bb_done,
+            span,
+        );
+
+        self.b.switch_to_block(bb_post_body);
+        let e2 = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            e2,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let na2 = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(e2),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(na2)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(na2)), span);
+        let ni2 = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            ni2,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(ni2)), span);
+        self.b.goto(bb_post, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_removing_at(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.removing(at:) receiver");
+        let at_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let at_idx = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(at_idx, Rvalue::Use(at_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_push = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let is_skip = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            is_skip,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Eq,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(at_idx),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(is_skip),
+            vec![(1, bb_inc)],
+            bb_push,
+            span,
+        );
+
+        self.b.switch_to_block(bb_push);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        self.b.goto(bb_inc, span);
+
+        self.b.switch_to_block(bb_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_removing_end(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        remove_first: bool,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.removingFirst/Last receiver");
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        let end = self.b.new_temp(MirType::i64(), None, span);
+        if remove_first {
+            self.b.assign(idx, Rvalue::Use(Operand::const_i64(1)), span);
+            self.b
+                .assign(end, Rvalue::Use(Operand::copy_local(len)), span);
+        } else {
+            self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+            self.b.assign(
+                end,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::WrapSub,
+                    lhs: Operand::copy_local(len),
+                    rhs: Operand::const_i64(1),
+                },
+                span,
+            );
+        }
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(end),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_replacing_at(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, _arr_ty) = eval_rec.expect("Array.replacing(at:with:) receiver");
+        let at_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let val_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let out_mty = self.lower_ty(ret_ty);
+        let out_arr = self.b.new_local(out_mty, true, None, span);
+        self.b.assign(out_arr, Rvalue::Use(arr_op), span);
+        let at_idx = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(at_idx, Rvalue::Use(at_op), span);
+        self.b.assign(
+            Place::local(out_arr).index(at_idx),
+            Rvalue::Use(val_op),
+            span,
+        );
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_reversed(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.reversed receiver");
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(
+            idx,
+            Rvalue::BinaryOp {
+                op: BinaryOp::WrapSub,
+                lhs: Operand::copy_local(len),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Ge,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(0),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::WrapSub,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_sorted(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        cmp_arg: Option<&HirExpr>,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.sorted receiver");
+        let cb_tmp = if let Some(cb_expr) = cmp_arg {
+            let cb_op = self.lower_expr(cb_expr);
+            if !self.is_live() {
+                return Operand::const_void();
+            }
+            let cb_mty = self.lower_ty(&cb_expr.ty);
+            let t = self.b.new_temp(cb_mty, None, span);
+            self.b.assign(t, Rvalue::Use(cb_op), span);
+            Some(t)
+        } else {
+            None
+        };
+
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_ty = self.seq_elem_ty(&arr_ty);
+        let elem_mty = self.ctx.lower_ty(&elem_ty);
+        let out_arr = self.b.new_local(out_mty, true, Some("sorted".into()), span);
+        self.b.assign(out_arr, Rvalue::Use(arr_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(out_arr)],
+            Some(Place::local(len)),
+            span,
+        );
+
+        // Insertion sort: `for i in 1..<len { j = i; while j > 0 && before(a[j], a[j-1]) { swap; j -= 1 } }`
+        let i_var = self.b.new_local(MirType::i64(), true, None, span);
+        self.b
+            .assign(i_var, Rvalue::Use(Operand::const_i64(1)), span);
+        let j_var = self.b.new_local(MirType::i64(), true, None, span);
+        self.b
+            .assign(j_var, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_outer = self.b.new_block();
+        let bb_outer_body = self.b.new_block();
+        let bb_inner = self.b.new_block();
+        let bb_cmp = self.b.new_block();
+        let bb_swap = self.b.new_block();
+        let bb_outer_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_outer, span);
+
+        self.b.switch_to_block(bb_outer);
+        let c_outer = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            c_outer,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(i_var),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(c_outer),
+            vec![(1, bb_outer_body)],
+            bb_done,
+            span,
+        );
+
+        self.b.switch_to_block(bb_outer_body);
+        self.b
+            .assign(j_var, Rvalue::Use(Operand::copy_local(i_var)), span);
+        self.b.goto(bb_inner, span);
+
+        self.b.switch_to_block(bb_inner);
+        let c_j = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            c_j,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Gt,
+                lhs: Operand::copy_local(j_var),
+                rhs: Operand::const_i64(0),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(c_j),
+            vec![(1, bb_cmp)],
+            bb_outer_inc,
+            span,
+        );
+
+        self.b.switch_to_block(bb_cmp);
+        let prev_j = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            prev_j,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Sub,
+                lhs: Operand::copy_local(j_var),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        let aj = self.b.new_temp(elem_mty.clone(), None, span);
+        let ap = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            aj,
+            Rvalue::Use(Operand::Copy(Place::local(out_arr).index(j_var))),
+            span,
+        );
+        self.b.assign(
+            ap,
+            Rvalue::Use(Operand::Copy(Place::local(out_arr).index(prev_j))),
+            span,
+        );
+
+        let should_swap = if let Some(cb) = cb_tmp {
+            let p = self.b.new_temp(MirType::Bool, None, span);
+            let bb_after_cb = self.b.new_block();
+            let cancel = Some(self.make_cancel_block(span));
+            self.b.call(
+                MirCallee::Closure(Place::local(cb)),
+                vec![Operand::copy_local(aj), Operand::copy_local(ap)],
+                Some(Place::local(p)),
+                bb_after_cb,
+                None,
+                cancel,
+                false,
+                span,
+            );
+            self.b.switch_to_block(bb_after_cb);
+            p
+        } else if elem_ty == Ty::String {
+            let cmp = self.b.new_temp(MirType::i32(), None, span);
+            self.emit_runtime_call(
+                symbols::RT_STRING_CMP,
+                vec![Operand::copy_local(aj), Operand::copy_local(ap)],
+                Some(Place::local(cmp)),
+                span,
+            );
+            let lt = self.b.new_temp(MirType::Bool, None, span);
+            self.b.assign(
+                lt,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Lt,
+                    lhs: Operand::move_local(cmp),
+                    rhs: Operand::Const(MirConst::Int {
+                        value: 0,
+                        bits: 32,
+                        signed: true,
+                    }),
+                },
+                span,
+            );
+            lt
+        } else {
+            let lt_op = BinaryOp::Lt;
+            let lt = self.b.new_temp(MirType::Bool, None, span);
+            self.b.assign(
+                lt,
+                Rvalue::BinaryOp {
+                    op: lt_op,
+                    lhs: Operand::copy_local(aj),
+                    rhs: Operand::copy_local(ap),
+                },
+                span,
+            );
+            lt
+        };
+        self.b.switch_int(
+            Operand::move_local(should_swap),
+            vec![(1, bb_swap)],
+            bb_outer_inc,
+            span,
+        );
+
+        self.b.switch_to_block(bb_swap);
+        self.b.assign(
+            Place::local(out_arr).index(prev_j),
+            Rvalue::Use(Operand::copy_local(aj)),
+            span,
+        );
+        self.b.assign(
+            Place::local(out_arr).index(j_var),
+            Rvalue::Use(Operand::copy_local(ap)),
+            span,
+        );
+        self.b
+            .assign(j_var, Rvalue::Use(Operand::copy_local(prev_j)), span);
+        self.b.goto(bb_inner, span);
+
+        self.b.switch_to_block(bb_outer_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(i_var),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(i_var, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_outer, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_compact_map(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.compactMap receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        let out_elem_ty = self.seq_elem_ty(&out_resolved);
+        let out_elem_mty = self.ctx.lower_ty(&out_elem_ty);
+        let opt_eid = self.ctx.ensure_optional_enum(&out_elem_ty);
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let in_elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_chk = self.b.new_block();
+        let bb_some = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(in_elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let opt_val = self.b.new_temp(MirType::Enum(opt_eid), None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::move_local(elem)],
+            Some(Place::local(opt_val)),
+            bb_chk,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_chk);
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(opt_val)), span);
+        self.b.switch_int(
+            Operand::move_local(discr),
+            vec![(i128::from(OPT_SOME_TAG), bb_some)],
+            bb_inc,
+            span,
+        );
+
+        self.b.switch_to_block(bb_some);
+        let unwrapped = self.b.new_temp(out_elem_mty, None, span);
+        self.b.assign(
+            unwrapped,
+            Rvalue::Use(Operand::Copy(
+                Place::local(opt_val).variant_payload(OPT_SOME_TAG, 0),
+            )),
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(unwrapped),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        self.b.goto(bb_inc, span);
+
+        self.b.switch_to_block(bb_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_flat_map(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.flatMap receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        let out_elem_mty = self.seq_elem_mty(&out_resolved);
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let in_elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_append = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(in_elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let chunk = self.b.new_temp(out_mty.clone(), None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::move_local(elem)],
+            Some(Place::local(chunk)),
+            bb_append,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_append);
+        self.emit_append_all_into(out_arr, chunk, &out_mty, &out_elem_mty, span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_reduce(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.reduce receiver");
+        let init_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let cb_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let cb_mty = self.lower_ty(&args[1].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let acc_mty = self.lower_ty(ret_ty);
+        let acc = self.b.new_local(acc_mty.clone(), true, None, span);
+        self.b.assign(acc, Rvalue::Use(init_op), span);
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_acc = self.b.new_temp(acc_mty, None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::copy_local(acc), Operand::move_local(elem)],
+            Some(Place::local(next_acc)),
+            bb_inc,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_inc);
+        self.b
+            .assign(acc, Rvalue::Use(Operand::move_local(next_acc)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(acc)
+    }
+
+    fn lower_array_enumerated(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.enumerated receiver");
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+
+        let out_mty = self.lower_ty(ret_ty);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let pair_mty = MirType::Tuple(vec![MirType::i64(), elem_mty.clone()]);
+        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_arr,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let pair = self.b.new_temp(pair_mty, None, span);
+        self.b.assign(
+            pair,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Tuple,
+                operands: vec![Operand::copy_local(idx), Operand::move_local(elem)],
+            },
+            span,
+        );
+        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::copy_local(out_arr),
+                Operand::move_local(pair),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_arr)),
+            span,
+        );
+        self.b
+            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_arr)
+    }
+
+    fn lower_array_first_where(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.first(where:) receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let out_mty = self.lower_ty(ret_ty);
+        let MirType::Enum(out_eid) = out_mty else {
+            return Operand::const_void();
+        };
+        let out = self.b.new_local(out_mty, true, None, span);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_NONE_TAG,
+                },
+                operands: Vec::new(),
+            },
+            span,
+        );
+
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_chk = self.b.new_block();
+        let bb_hit = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let pred = self.b.new_temp(MirType::Bool, None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::copy_local(elem)],
+            Some(Place::local(pred)),
+            bb_chk,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_chk);
+        self.b
+            .switch_int(Operand::move_local(pred), vec![(1, bb_hit)], bb_inc, span);
+
+        self.b.switch_to_block(bb_hit);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: OPT_SOME_TAG,
+                },
+                operands: vec![Operand::copy_local(elem)],
+            },
+            span,
+        );
+        self.b.goto(bb_done, span);
+
+        self.b.switch_to_block(bb_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out)
+    }
+
+    fn lower_array_all_satisfy(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.allSatisfy receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let all_ok = self.b.new_local(MirType::Bool, true, None, span);
+        self.b
+            .assign(all_ok, Rvalue::Use(Operand::const_bool(true)), span);
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_chk = self.b.new_block();
+        let bb_fail = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let pred = self.b.new_temp(MirType::Bool, None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::move_local(elem)],
+            Some(Place::local(pred)),
+            bb_chk,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_chk);
+        self.b
+            .switch_int(Operand::move_local(pred), vec![(1, bb_inc)], bb_fail, span);
+
+        self.b.switch_to_block(bb_fail);
+        self.b
+            .assign(all_ok, Rvalue::Use(Operand::const_bool(false)), span);
+        self.b.goto(bb_done, span);
+
+        self.b.switch_to_block(bb_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(all_ok)
+    }
+
+    fn lower_array_cursor(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        span: Span,
+    ) -> Operand {
+        let (arr_op, arr_ty) = eval_rec.expect("Array.cursor receiver");
+        for a in args {
+            let _ = self.lower_expr(a);
+            if !self.is_live() {
+                return Operand::const_void();
+            }
+        }
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+        let cid = self.ctx.ensure_array_cursor_class(elem_mty);
+        let cur = self
+            .b
+            .new_temp(MirType::Class(cid), Some("arr_cursor".into()), span);
+        self.b.assign(
+            cur,
+            Rvalue::AllocClass {
+                class_id: cid,
+                fields: vec![
+                    Operand::copy_local(arr_tmp),
+                    Operand::const_i64(0),
+                    Operand::move_local(len),
+                ],
+            },
+            span,
+        );
+        Operand::move_local(cur)
+    }
+
+    // -----------------------------------------------------------------------
+    // Extended Dictionary & Set Methods
+    // -----------------------------------------------------------------------
+
+    fn lower_dict_get_default(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (rec, rec_ty) = eval_rec.expect("Dict.get(default:) receiver");
+        let key_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let def_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let val_ty = match &rec_ty {
+            Ty::Dict(_, v) => (**v).clone(),
+            _ => self.resolve_ty(ret_ty),
+        };
+        let opt_eid = self.ctx.ensure_optional_enum(&val_ty);
+        let opt_tmp = self.b.new_temp(MirType::Enum(opt_eid), None, span);
+        self.emit_runtime_call(
+            symbols::RT_DICT_GET,
+            vec![rec, key_op],
+            Some(Place::local(opt_tmp)),
+            span,
+        );
+        let out_mty = self.lower_ty(ret_ty);
+        let out = self.b.new_temp(out_mty, None, span);
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(opt_tmp)), span);
+        let bb_some = self.b.new_block();
+        let bb_none = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(discr),
+            vec![(i128::from(OPT_SOME_TAG), bb_some)],
+            bb_none,
+            span,
+        );
+        self.b.switch_to_block(bb_some);
+        self.b.assign(
+            out,
+            Rvalue::Use(Operand::Copy(
+                Place::local(opt_tmp).variant_payload(OPT_SOME_TAG, 0),
+            )),
+            span,
+        );
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_none);
+        self.b.assign(out, Rvalue::Use(def_op), span);
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    fn lower_dict_map_values(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (rec, rec_ty) = eval_rec.expect("Dict.mapValues receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let rec_mty = self.ctx.lower_ty(&rec_ty);
+        let rec_tmp = self.b.new_temp(rec_mty, None, span);
+        self.b.assign(rec_tmp, Rvalue::Use(rec), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let (k_mty, v_in_mty) = match &rec_ty {
+            Ty::Dict(k, v) => (self.ctx.lower_ty(k), self.ctx.lower_ty(v)),
+            _ => (MirType::Void, MirType::Void),
+        };
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        let v_out_mty = match &out_resolved {
+            Ty::Dict(_, v) => self.ctx.lower_ty(v),
+            _ => MirType::Void,
+        };
+
+        let keys_arr = self.b.new_temp(MirType::array(k_mty.clone()), None, span);
+        let vals_arr = self
+            .b
+            .new_temp(MirType::array(v_in_mty.clone()), None, span);
+        self.emit_runtime_call(
+            "rt_dict_keys_array",
+            vec![Operand::copy_local(rec_tmp)],
+            Some(Place::local(keys_arr)),
+            span,
+        );
+        self.emit_runtime_call(
+            "rt_dict_values_array",
+            vec![Operand::copy_local(rec_tmp)],
+            Some(Place::local(vals_arr)),
+            span,
+        );
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(keys_arr)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_dict = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_dict,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_ins = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let k = self.b.new_temp(k_mty, None, span);
+        let v = self.b.new_temp(v_in_mty, None, span);
+        self.b.assign(
+            k,
+            Rvalue::Use(Operand::Copy(Place::local(keys_arr).index(idx))),
+            span,
+        );
+        self.b.assign(
+            v,
+            Rvalue::Use(Operand::Copy(Place::local(vals_arr).index(idx))),
+            span,
+        );
+        let v_mapped = self.b.new_temp(v_out_mty, None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::move_local(v)],
+            Some(Place::local(v_mapped)),
+            bb_ins,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_ins);
+        let next_dict = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_DICT_INSERT,
+            vec![
+                Operand::copy_local(out_dict),
+                Operand::move_local(k),
+                Operand::move_local(v_mapped),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_dict)),
+            span,
+        );
+        self.b
+            .assign(out_dict, Rvalue::Use(Operand::move_local(next_dict)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_dict)
+    }
+
+    fn lower_dict_filter(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let (rec, rec_ty) = eval_rec.expect("Dict.filter receiver");
+        let cb_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let rec_mty = self.ctx.lower_ty(&rec_ty);
+        let rec_tmp = self.b.new_temp(rec_mty, None, span);
+        self.b.assign(rec_tmp, Rvalue::Use(rec), span);
+        let cb_mty = self.lower_ty(&args[0].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, None, span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let (k_mty, v_mty) = match &rec_ty {
+            Ty::Dict(k, v) => (self.ctx.lower_ty(k), self.ctx.lower_ty(v)),
+            _ => (MirType::Void, MirType::Void),
+        };
+        let out_mty = self.lower_ty(ret_ty);
+
+        let keys_arr = self.b.new_temp(MirType::array(k_mty.clone()), None, span);
+        let vals_arr = self.b.new_temp(MirType::array(v_mty.clone()), None, span);
+        self.emit_runtime_call(
+            "rt_dict_keys_array",
+            vec![Operand::copy_local(rec_tmp)],
+            Some(Place::local(keys_arr)),
+            span,
+        );
+        self.emit_runtime_call(
+            "rt_dict_values_array",
+            vec![Operand::copy_local(rec_tmp)],
+            Some(Place::local(vals_arr)),
+            span,
+        );
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(keys_arr)],
+            Some(Place::local(len)),
+            span,
+        );
+        let out_dict = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_dict,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_chk = self.b.new_block();
+        let bb_keep = self.b.new_block();
+        let bb_inc = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let k = self.b.new_temp(k_mty, None, span);
+        let v = self.b.new_temp(v_mty, None, span);
+        self.b.assign(
+            k,
+            Rvalue::Use(Operand::Copy(Place::local(keys_arr).index(idx))),
+            span,
+        );
+        self.b.assign(
+            v,
+            Rvalue::Use(Operand::Copy(Place::local(vals_arr).index(idx))),
+            span,
+        );
+        let pred = self.b.new_temp(MirType::Bool, None, span);
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            vec![Operand::copy_local(k), Operand::copy_local(v)],
+            Some(Place::local(pred)),
+            bb_chk,
+            None,
+            cancel,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_chk);
+        self.b
+            .switch_int(Operand::move_local(pred), vec![(1, bb_keep)], bb_inc, span);
+
+        self.b.switch_to_block(bb_keep);
+        let next_dict = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_DICT_INSERT,
+            vec![
+                Operand::copy_local(out_dict),
+                Operand::copy_local(k),
+                Operand::copy_local(v),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_dict)),
+            span,
+        );
+        self.b
+            .assign(out_dict, Rvalue::Use(Operand::move_local(next_dict)), span);
+        self.b.goto(bb_inc, span);
+
+        self.b.switch_to_block(bb_inc);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_dict)
+    }
+
+    fn lower_set_from(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
+        let arr_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let arr_ty = self.resolve_ty(&args[0].ty);
+        let arr_mty = self.ctx.lower_ty(&arr_ty);
+        let arr_tmp = self.b.new_temp(arr_mty, None, span);
+        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
+        let elem_mty = self.seq_elem_mty(&arr_ty);
+
+        let out_mty = self.lower_ty(ret_ty);
+        let out_set = self.b.new_local(out_mty.clone(), true, None, span);
+        self.b.assign(
+            out_set,
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+            span,
+        );
+        let len = self.b.new_temp(MirType::i64(), None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_LEN,
+            vec![Operand::copy_local(arr_tmp)],
+            Some(Place::local(len)),
+            span,
+        );
+        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+        let bb_hdr = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_hdr);
+        let cond = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            cond,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b
+            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+        self.b.switch_to_block(bb_body);
+        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.assign(
+            elem,
+            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            span,
+        );
+        let next_set = self.b.new_temp(out_mty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_SET_INSERT,
+            vec![
+                Operand::copy_local(out_set),
+                Operand::move_local(elem),
+                Operand::Const(MirConst::NullPtr),
+            ],
+            Some(Place::local(next_set)),
+            span,
+        );
+        self.b
+            .assign(out_set, Rvalue::Use(Operand::move_local(next_set)), span);
+        let next_i = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            next_i,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Add,
+                lhs: Operand::copy_local(idx),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        self.b
+            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+        self.b.goto(bb_hdr, span);
+
+        self.b.switch_to_block(bb_done);
+        Operand::move_local(out_set)
+    }
+
+    fn lower_stream_builtin(
+        &mut self,
+        wk: WellKnown,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        match wk {
+            WellKnown::StreamBufferMethod
+            | WellKnown::ArrayBufferMethod
+            | WellKnown::StreamLatestMethod
+            | WellKnown::ArrayLatestMethod
+            | WellKnown::StreamToArrayMethod => {
+                for a in args {
+                    let _ = self.lower_expr(a);
+                    if !self.is_live() {
+                        return Operand::const_void();
+                    }
+                }
+                let (rec, _) = eval_rec.expect("Stream/Array buffer/latest/toArray receiver");
+                rec
+            }
+            WellKnown::StreamsChain | WellKnown::StreamsMerge => {
+                let left_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let right_op = self.lower_expr(&args[1]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let elem_mty = self.seq_elem_mty(&out_resolved);
+                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+                self.b.assign(
+                    out_arr,
+                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+                    span,
+                );
+                let left_tmp = self.b.new_temp(out_mty.clone(), None, span);
+                let right_tmp = self.b.new_temp(out_mty.clone(), None, span);
+                self.b.assign(left_tmp, Rvalue::Use(left_op), span);
+                self.b.assign(right_tmp, Rvalue::Use(right_op), span);
+                self.emit_append_all_into(out_arr, left_tmp, &out_mty, &elem_mty, span);
+                self.emit_append_all_into(out_arr, right_tmp, &out_mty, &elem_mty, span);
+                Operand::move_local(out_arr)
+            }
+            WellKnown::StreamsMergeCollection => {
+                let feeds_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let feeds_ty = self.resolve_ty(&args[0].ty);
+                let feeds_mty = self.ctx.lower_ty(&feeds_ty);
+                let feeds_tmp = self.b.new_temp(feeds_mty, None, span);
+                self.b.assign(feeds_tmp, Rvalue::Use(feeds_op), span);
+                let inner_arr_mty = self.seq_elem_mty(&feeds_ty);
+                let elem_mty = self.seq_elem_mty(&out_resolved);
+
+                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+                self.b.assign(
+                    out_arr,
+                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+                    span,
+                );
+                let outer_len = self.b.new_temp(MirType::i64(), None, span);
+                self.emit_runtime_call(
+                    symbols::RT_ARRAY_LEN,
+                    vec![Operand::copy_local(feeds_tmp)],
+                    Some(Place::local(outer_len)),
+                    span,
+                );
+                let idx = self.b.new_local(MirType::i64(), true, None, span);
+                self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+                let bb_hdr = self.b.new_block();
+                let bb_body = self.b.new_block();
+                let bb_done = self.b.new_block();
+                self.b.goto(bb_hdr, span);
+
+                self.b.switch_to_block(bb_hdr);
+                let cond = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    cond,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Lt,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::copy_local(outer_len),
+                    },
+                    span,
+                );
+                self.b
+                    .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+                self.b.switch_to_block(bb_body);
+                let inner = self.b.new_temp(inner_arr_mty, None, span);
+                self.b.assign(
+                    inner,
+                    Rvalue::Use(Operand::Copy(Place::local(feeds_tmp).index(idx))),
+                    span,
+                );
+                self.emit_append_all_into(out_arr, inner, &out_mty, &elem_mty, span);
+                let next_i = self.b.new_temp(MirType::i64(), None, span);
+                self.b.assign(
+                    next_i,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Add,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::const_i64(1),
+                    },
+                    span,
+                );
+                self.b
+                    .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+                self.b.goto(bb_hdr, span);
+
+                self.b.switch_to_block(bb_done);
+                Operand::move_local(out_arr)
+            }
+            WellKnown::StreamsZip => {
+                let left_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let right_op = self.lower_expr(&args[1]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let left_ty = self.resolve_ty(&args[0].ty);
+                let right_ty = self.resolve_ty(&args[1].ty);
+                let left_mty = self.ctx.lower_ty(&left_ty);
+                let right_mty = self.ctx.lower_ty(&right_ty);
+                let left_tmp = self.b.new_temp(left_mty, None, span);
+                let right_tmp = self.b.new_temp(right_mty, None, span);
+                self.b.assign(left_tmp, Rvalue::Use(left_op), span);
+                self.b.assign(right_tmp, Rvalue::Use(right_op), span);
+
+                let a_elem_mty = self.seq_elem_mty(&left_ty);
+                let b_elem_mty = self.seq_elem_mty(&right_ty);
+                let pair_mty = self.seq_elem_mty(&out_resolved);
+
+                let len_a = self.b.new_temp(MirType::i64(), None, span);
+                let len_b = self.b.new_temp(MirType::i64(), None, span);
+                self.emit_runtime_call(
+                    symbols::RT_ARRAY_LEN,
+                    vec![Operand::copy_local(left_tmp)],
+                    Some(Place::local(len_a)),
+                    span,
+                );
+                self.emit_runtime_call(
+                    symbols::RT_ARRAY_LEN,
+                    vec![Operand::copy_local(right_tmp)],
+                    Some(Place::local(len_b)),
+                    span,
+                );
+
+                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+                self.b.assign(
+                    out_arr,
+                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
+                    span,
+                );
+                let idx = self.b.new_local(MirType::i64(), true, None, span);
+                self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+
+                let bb_hdr = self.b.new_block();
+                let bb_body = self.b.new_block();
+                let bb_done = self.b.new_block();
+                self.b.goto(bb_hdr, span);
+
+                self.b.switch_to_block(bb_hdr);
+                let c_a = self.b.new_temp(MirType::Bool, None, span);
+                let c_b = self.b.new_temp(MirType::Bool, None, span);
+                let cond = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    c_a,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Lt,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::copy_local(len_a),
+                    },
+                    span,
+                );
+                self.b.assign(
+                    c_b,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Lt,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::copy_local(len_b),
+                    },
+                    span,
+                );
+                self.b.assign(
+                    cond,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::BitAnd,
+                        lhs: Operand::move_local(c_a),
+                        rhs: Operand::move_local(c_b),
+                    },
+                    span,
+                );
+                self.b
+                    .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+
+                self.b.switch_to_block(bb_body);
+                let ea = self.b.new_temp(a_elem_mty, None, span);
+                let eb = self.b.new_temp(b_elem_mty, None, span);
+                self.b.assign(
+                    ea,
+                    Rvalue::Use(Operand::Copy(Place::local(left_tmp).index(idx))),
+                    span,
+                );
+                self.b.assign(
+                    eb,
+                    Rvalue::Use(Operand::Copy(Place::local(right_tmp).index(idx))),
+                    span,
+                );
+                let pair = self.b.new_temp(pair_mty, None, span);
+                self.b.assign(
+                    pair,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Tuple,
+                        operands: vec![Operand::move_local(ea), Operand::move_local(eb)],
+                    },
+                    span,
+                );
+                let next_arr = self.b.new_temp(out_mty, None, span);
+                self.emit_runtime_call(
+                    symbols::RT_ARRAY_PUSH,
+                    vec![
+                        Operand::copy_local(out_arr),
+                        Operand::move_local(pair),
+                        Operand::Const(MirConst::NullPtr),
+                    ],
+                    Some(Place::local(next_arr)),
+                    span,
+                );
+                self.b
+                    .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+                let next_i = self.b.new_temp(MirType::i64(), None, span);
+                self.b.assign(
+                    next_i,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Add,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::const_i64(1),
+                    },
+                    span,
+                );
+                self.b
+                    .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+                self.b.goto(bb_hdr, span);
+
+                self.b.switch_to_block(bb_done);
+                Operand::move_local(out_arr)
+            }
+            _ => {
+                for a in args {
+                    let _ = self.lower_expr(a);
+                }
+                let out = self
+                    .b
+                    .new_temp(out_mty.clone(), Some("stream".into()), span);
+                self.b.assign(
+                    out,
+                    Rvalue::Use(self.ctx.default_const_operand(&out_mty)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+        }
     }
 
     fn lower_io_builtin(

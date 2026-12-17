@@ -11,7 +11,7 @@ use finch_syntax::{TargetEnv, parse_with_target};
 use serde::{Deserialize, Serialize};
 
 use crate::hir::{ExitEffectSummary, ParamSummary, TypeFacts};
-use crate::ids::{CallableKey, ModuleId, PackageId};
+use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
 use crate::ty::Ty;
 
 /// Hint for an unselected public Rust item so `finch-sema` can diagnose it
@@ -32,6 +32,11 @@ pub struct ExternalTypeSummary {
     pub is_opaque: bool,
     pub generic_params: Vec<String>,
     pub facts: TypeFacts,
+    /// Optional source `DefId` used inside `ExternalFuncSummary` signatures so
+    /// `finch-sema::seed_external_module` remaps `Ty::Opaque` / nominal `DefId`s
+    /// cleanly to the newly allocated module `DefId`.
+    #[serde(default)]
+    pub source_def_id: Option<DefId>,
 }
 
 /// Parameter of an external function or method.

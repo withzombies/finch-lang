@@ -805,6 +805,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return;
         }
 
+        // Fast path 4: `Stream<T>` (backed by materialized `Array<T>` in MIR).
+        if let Ty::Opaque { def, args } = &iter_resolved
+            && *def == WellKnown::Stream.def_id()
+            && let Some(elem_ty) = args.first()
+        {
+            self.lower_for_array(pattern, iterable, elem_ty, body, span);
+            return;
+        }
+
         // General path: `Iterable.cursor(in:)` + `Cursor.next()` via `MirBuilder::lower_for_loop`!
         let src_op = self.lower_expr(iterable);
         if !self.is_live() {

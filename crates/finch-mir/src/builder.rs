@@ -333,6 +333,41 @@ impl MirBuilder {
         bb_done
     }
 
+    /// Emits normal-exit child-scope drain (`rt_scope_drain` + `rt_scope_end` with
+    /// cancellation masked) without pre-cancelling children spawned in the scope.
+    pub fn emit_scope_normal_drain(&mut self, scope_local: LocalId, span: Span) -> BlockId {
+        let bb_end = self.new_block();
+        let bb_done = self.new_block();
+
+        self.set_cancel_mask(true, span);
+        self.call(
+            MirCallee::runtime(symbols::RT_SCOPE_DRAIN),
+            vec![Operand::copy_local(scope_local)],
+            None,
+            bb_end,
+            None,
+            None,
+            false,
+            span,
+        );
+
+        self.switch_to_block(bb_end);
+        self.call(
+            MirCallee::runtime(symbols::RT_SCOPE_END),
+            vec![Operand::move_local(scope_local)],
+            None,
+            bb_done,
+            None,
+            None,
+            false,
+            span,
+        );
+
+        self.switch_to_block(bb_done);
+        self.set_cancel_mask(false, span);
+        bb_done
+    }
+
     // -----------------------------------------------------------------------
     // Canonical Lowering Template 1: `scoped(acquire:_:onExit:)`
     // -----------------------------------------------------------------------
@@ -735,7 +770,7 @@ impl MirBuilder {
             tb.switch_to_block(bb_ok);
             tb.assign(
                 LocalId::RETURN_PLACE,
-                Rvalue::Use(Operand::Move(
+                Rvalue::Use(Operand::Copy(
                     Place::local(raw_res).variant_payload(err_spec.ok_tag, 0),
                 )),
                 span,
@@ -745,7 +780,7 @@ impl MirBuilder {
             tb.switch_to_block(bb_err);
             tb.assign(
                 err_val,
-                Rvalue::Use(Operand::Move(
+                Rvalue::Use(Operand::Copy(
                     Place::local(raw_res).variant_payload(err_spec.err_tag, 0),
                 )),
                 span,

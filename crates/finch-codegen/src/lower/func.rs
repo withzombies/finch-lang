@@ -713,8 +713,28 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 fb.def_var(var, loaded);
                 Ok(())
             }
-            (ResolvedPlace::Addr { addr, .. }, LoweredValue::Scalar(v)) => {
+            (ResolvedPlace::Addr { addr, size, .. }, LoweredValue::Scalar(v)) => {
                 fb.ins().store(MemFlagsData::trusted(), v, addr, 0);
+                // When a scalar default (e.g. `NullPtr` / `0`) is written into a composite
+                // memory slot larger than 8 bytes, zero-initialize the trailing bytes so no
+                // nested enum discriminant or ARC pointer contains uninitialized stack data.
+                if size > 8 {
+                    let zero64 = fb.ins().iconst(types::I64, 0);
+                    let mut off = 8usize;
+                    while off + 8 <= size {
+                        fb.ins()
+                            .store(MemFlagsData::trusted(), zero64, addr, off as i32);
+                        off += 8;
+                    }
+                    if off < size {
+                        let zero8 = fb.ins().iconst(types::I8, 0);
+                        while off < size {
+                            fb.ins()
+                                .store(MemFlagsData::trusted(), zero8, addr, off as i32);
+                            off += 1;
+                        }
+                    }
+                }
                 Ok(())
             }
             (

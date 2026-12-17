@@ -5129,8 +5129,12 @@ impl SemaContext {
         };
 
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
+        let mut def_remap: HashMap<DefId, DefId> = HashMap::new();
         for et in &ext.types {
             let def_id = self.def_gen.next_id();
+            if let Some(src_def) = et.source_def_id {
+                def_remap.insert(src_def, def_id);
+            }
             let kind = if et.is_opaque {
                 DefKind::Opaque
             } else if et.is_class {
@@ -5215,7 +5219,7 @@ impl SemaContext {
                     .map(|p| ParamSig {
                         ext_label: p.external_label.clone(),
                         int_name: p.internal_name.clone(),
-                        ty: p.ty.clone(),
+                        ty: remap_external_ty(&p.ty, &def_remap),
                         is_sending: p.is_sending,
                         is_variadic: false,
                         default_expr: None,
@@ -5242,7 +5246,7 @@ impl SemaContext {
                         generics: vec![],
                         where_predicates: vec![],
                         params,
-                        ret_ty: em.ret_ty.clone(),
+                        ret_ty: remap_external_ty(&em.ret_ty, &def_remap),
                         ret_sending: em.ret_sending,
                         has_body: false,
                         ast_body: None,
@@ -5295,7 +5299,7 @@ impl SemaContext {
                 .map(|p| ParamSig {
                     ext_label: p.external_label.clone(),
                     int_name: p.internal_name.clone(),
-                    ty: p.ty.clone(),
+                    ty: remap_external_ty(&p.ty, &def_remap),
                     is_sending: p.is_sending,
                     is_variadic: false,
                     default_expr: None,
@@ -5333,7 +5337,7 @@ impl SemaContext {
                     generics: vec![],
                     where_predicates: vec![],
                     params,
-                    ret_ty: ef.ret_ty.clone(),
+                    ret_ty: remap_external_ty(&ef.ret_ty, &def_remap),
                     ret_sending: ef.ret_sending,
                     has_body: false,
                     ast_body: None,
@@ -7677,5 +7681,95 @@ fn check_ty_not_private(
             }
         }
         _ => {}
+    }
+}
+
+/// Remaps synthetic or source `DefId`s inside an `ExternalModuleSummary` type
+/// to the newly allocated `DefId`s in `def_remap` so methods on returned opaque
+/// Rust handles resolve identically.
+fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
+    if def_remap.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Ty::Opaque { def, args } => Ty::Opaque {
+            def: def_remap.get(def).copied().unwrap_or(*def),
+            args: args
+                .iter()
+                .map(|a| remap_external_ty(a, def_remap))
+                .collect(),
+        },
+        Ty::Struct { def, args } => Ty::Struct {
+            def: def_remap.get(def).copied().unwrap_or(*def),
+            args: args
+                .iter()
+                .map(|a| remap_external_ty(a, def_remap))
+                .collect(),
+        },
+        Ty::Class { def, args } => Ty::Class {
+            def: def_remap.get(def).copied().unwrap_or(*def),
+            args: args
+                .iter()
+                .map(|a| remap_external_ty(a, def_remap))
+                .collect(),
+        },
+        Ty::Enum { def, args } => Ty::Enum {
+            def: def_remap.get(def).copied().unwrap_or(*def),
+            args: args
+                .iter()
+                .map(|a| remap_external_ty(a, def_remap))
+                .collect(),
+        },
+        Ty::Array(inner) => Ty::Array(Box::new(remap_external_ty(inner, def_remap))),
+        Ty::Dict(k, v) => Ty::Dict(
+            Box::new(remap_external_ty(k, def_remap)),
+            Box::new(remap_external_ty(v, def_remap)),
+        ),
+        Ty::Set(inner) => Ty::Set(Box::new(remap_external_ty(inner, def_remap))),
+        Ty::Optional(inner) => Ty::Optional(Box::new(remap_external_ty(inner, def_remap))),
+        Ty::Result { ok, err } => Ty::Result {
+            ok: Box::new(remap_external_ty(ok, def_remap)),
+            err: Box::new(remap_external_ty(err, def_remap)),
+        },
+        Ty::Tuple(fields) => Ty::Tuple(
+            fields
+                .iter()
+                .map(|f| TupleFieldTy {
+                    label: f.label.clone(),
+                    ty: remap_external_ty(&f.ty, def_remap),
+                })
+                .collect(),
+        ),
+        Ty::AssocProj {
+            base,
+            trait_def,
+            assoc_name,
+        } => Ty::AssocProj {
+            base: Box::new(remap_external_ty(base, def_remap)),
+            trait_def: def_remap.get(trait_def).copied().unwrap_or(*trait_def),
+            assoc_name: assoc_name.clone(),
+        },
+        Ty::Fn {
+            params,
+            ret,
+            param_sending,
+            ret_sending,
+        } => Ty::Fn {
+            params: params
+                .iter()
+                .map(|p| remap_external_ty(p, def_remap))
+                .collect(),
+            ret: Box::new(remap_external_ty(ret, def_remap)),
+            param_sending: param_sending.clone(),
+            ret_sending: *ret_sending,
+        },
+        Ty::Existential { traits, is_send } => Ty::Existential {
+            traits: traits
+                .iter()
+                .map(|t| def_remap.get(t).copied().unwrap_or(*t))
+                .collect(),
+            is_send: *is_send,
+        },
+        other => other.clone(),
     }
 }

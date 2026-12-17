@@ -3,22 +3,27 @@
 //! `Call` (supporting both direct leaf ABI and 3-exit `Ok | Err | Cancel` ABI).
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
-use cranelift_frontend::{FunctionBuilder, Switch};
-use cranelift_module::Module;
+use cranelift_codegen::ir::{
+    AbiParam, Block, InstBuilder, MemFlagsData, Signature, TrapCode, Value, types,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
+use cranelift_module::{Linkage, Module};
 use finch_abi::{
     CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
     OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, symbols,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    BlockId, LocalId, MirCallee, MirType, Operand, Place, Terminator, TerminatorKind, TrapReason,
+    BlockId, FuncId, LocalId, MirCallee, MirConst, MirType, Operand, Place, Terminator,
+    TerminatorKind, TrapReason,
 };
 
 use crate::abi::{FuncAbiMode, OutcomeAllocation, compute_indirect_sig};
 use crate::descriptors::WITNESS_METHODS_OFFSET;
 use crate::error::CodegenError;
-use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, align_up};
+use crate::isa::default_call_conv;
+use crate::layout::{PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up};
+use crate::lower::ParThunkEntry;
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
 
 /// Non-zero user trap codes for Finch-specific runtime traps.
@@ -631,6 +636,25 @@ fn lower_call(
         }
 
         MirCallee::Runtime(name) | MirCallee::Foreign(name) => {
+            if let MirCallee::Runtime(rt_name) = callee
+                && lower_specialized_runtime_call(
+                    fl,
+                    fb,
+                    rt_name,
+                    args,
+                    &lowered_args,
+                    dest,
+                    &dest_ty,
+                    &dest_layout,
+                    ok_bb,
+                    err_bb,
+                    cancel_bb,
+                    span,
+                )?
+            {
+                return Ok(());
+            }
+
             let has_status_edges = err_bb.is_some() || cancel_bb.is_some();
             let sig = fl
                 .cg
@@ -686,6 +710,1178 @@ fn lower_call(
             Ok(())
         }
     }
+}
+
+/// Lowers runtime calls whose C ABI requires spilling element/key/value arguments
+/// to pointers, passing static `ElemOps`/`DictOps`/`SetOps` descriptor tables, or
+/// converting `(bool, *mut out)` results into Finch `Optional<T>` enums.
+///
+/// Returns `Ok(true)` if handled, or `Ok(false)` to fall through to generic extern call.
+#[allow(clippy::too_many_arguments)]
+fn lower_specialized_runtime_call(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    name: &str,
+    mir_args: &[Operand],
+    lowered_args: &[(LoweredValue, MirType)],
+    dest: Option<&Place>,
+    dest_ty: &MirType,
+    dest_layout: &TypeLayout,
+    ok_bb: Block,
+    err_bb: Option<Block>,
+    cancel_bb: Option<Block>,
+    span: Span,
+) -> Result<bool, CodegenError> {
+    match name {
+        symbols::RT_ARRAY_PUSH if lowered_args.len() >= 2 => {
+            let elem_ty = match dest_ty {
+                MirType::Array(inner) => (**inner).clone(),
+                _ => match &lowered_args[0].1 {
+                    MirType::Array(inner) => (**inner).clone(),
+                    _ => lowered_args[1].1.clone(),
+                },
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "rt_array_push buf", span)?;
+            let elem_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &elem_ty);
+            let ops_data_id = *fl
+                .cg
+                .descriptors
+                .array_elem_ops
+                .get(&elem_ty)
+                .ok_or_else(|| CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: format!(
+                        "missing ElemOps descriptor for array element type {elem_ty:?}"
+                    ),
+                    span,
+                })?;
+            let ops_gv = fl
+                .cg
+                .object_module
+                .declare_data_in_func(ops_data_id, fb.func);
+            let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, ops_gv);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_ARRAY_PUSH)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, elem_ptr, ops_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_DICT_INSERT if lowered_args.len() >= 3 => {
+            let (k_ty, v_ty) = match dest_ty {
+                MirType::Dict(k, v) => ((**k).clone(), (**v).clone()),
+                _ => match &lowered_args[0].1 {
+                    MirType::Dict(k, v) => ((**k).clone(), (**v).clone()),
+                    _ => (lowered_args[1].1.clone(), lowered_args[2].1.clone()),
+                },
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "rt_dict_insert buf", span)?;
+            let key_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &k_ty);
+            let val_ptr = spill_value_to_ptr(fl, fb, lowered_args[2].0, &v_ty);
+            let ops_data_id = *fl
+                .cg
+                .descriptors
+                .dict_ops
+                .get(&(k_ty.clone(), v_ty.clone()))
+                .ok_or_else(|| CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: format!("missing DictOps descriptor for ({k_ty:?}, {v_ty:?})"),
+                    span,
+                })?;
+            let ops_gv = fl
+                .cg
+                .object_module
+                .declare_data_in_func(ops_data_id, fb.func);
+            let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, ops_gv);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_DICT_INSERT)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, key_ptr, val_ptr, ops_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_DICT_GET if lowered_args.len() == 2 => {
+            let (k_ty, v_ty) = match &lowered_args[0].1 {
+                MirType::Dict(k, v) => ((**k).clone(), (**v).clone()),
+                _ => (lowered_args[1].1.clone(), MirType::i64()),
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "rt_dict_get buf", span)?;
+            let key_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &k_ty);
+            let v_layout = fl.type_layout(&v_ty);
+            let (_, out_val_addr) =
+                FuncLowering::alloc_temp_slot(fb, v_layout.size.max(8), v_layout.align.max(8));
+            // Zero-init `out_val` so unused bytes in `None` are deterministic.
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_val_addr, 0);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_DICT_GET)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, key_ptr, out_val_addr]);
+            let found_i8 = fb.inst_results(call_inst)[0];
+            write_optional_enum_dest(
+                fl,
+                fb,
+                dest,
+                dest_ty,
+                dest_layout,
+                found_i8,
+                out_val_addr,
+                &v_layout,
+                span,
+            )?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_DICT_REMOVE | "rt_dict_contains_key" if lowered_args.len() == 2 => {
+            let k_ty = match &lowered_args[0].1 {
+                MirType::Dict(k, _) => (**k).clone(),
+                _ => lowered_args[1].1.clone(),
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "dict key op buf", span)?;
+            let key_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &k_ty);
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, key_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_SET_INSERT if lowered_args.len() >= 2 => {
+            let k_ty = match dest_ty {
+                MirType::Set(k) => (**k).clone(),
+                _ => match &lowered_args[0].1 {
+                    MirType::Set(k) => (**k).clone(),
+                    _ => lowered_args[1].1.clone(),
+                },
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "rt_set_insert buf", span)?;
+            let key_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &k_ty);
+            let ops_data_id =
+                *fl.cg
+                    .descriptors
+                    .set_ops
+                    .get(&k_ty)
+                    .ok_or_else(|| CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: format!("missing SetOps descriptor for {k_ty:?}"),
+                        span,
+                    })?;
+            let ops_gv = fl
+                .cg
+                .object_module
+                .declare_data_in_func(ops_data_id, fb.func);
+            let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, ops_gv);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_SET_INSERT)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, key_ptr, ops_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_SET_CONTAINS | symbols::RT_SET_REMOVE if lowered_args.len() == 2 => {
+            let k_ty = match &lowered_args[0].1 {
+                MirType::Set(k) => (**k).clone(),
+                _ => lowered_args[1].1.clone(),
+            };
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "set key op buf", span)?;
+            let key_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &k_ty);
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &[buf_ptr, key_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_STRING_SLICE_UTF8 if lowered_args.len() == 3 => {
+            let s_ptr = fl.expect_scalar(lowered_args[0].0, "rt_string_slice_utf8 str", span)?;
+            let start = fl.expect_scalar(lowered_args[1].0, "rt_string_slice_utf8 start", span)?;
+            let end = fl.expect_scalar(lowered_args[2].0, "rt_string_slice_utf8 end", span)?;
+            let (_, out_handle_addr) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
+            let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero, out_handle_addr, 0);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_STRING_SLICE_UTF8)?;
+            let call_inst = fb.ins().call(fref, &[s_ptr, start, end, out_handle_addr]);
+            let ok_i8 = fb.inst_results(call_inst)[0];
+            let str_layout = fl.type_layout(&MirType::String);
+            write_optional_enum_dest(
+                fl,
+                fb,
+                dest,
+                dest_ty,
+                dest_layout,
+                ok_i8,
+                out_handle_addr,
+                &str_layout,
+                span,
+            )?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        "rt_string_byte_offset_of" if lowered_args.len() == 2 => {
+            let s_ptr = fl.expect_scalar(lowered_args[0].0, "byte_offset str", span)?;
+            let needle_ptr = fl.expect_scalar(lowered_args[1].0, "byte_offset needle", span)?;
+            let (_, out_off_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero, out_off_addr, 0);
+
+            let fref = fl.runtime_func_ref(fb, "rt_string_byte_offset_of")?;
+            let call_inst = fb.ins().call(fref, &[s_ptr, needle_ptr, out_off_addr]);
+            let found_i8 = fb.inst_results(call_inst)[0];
+            let i64_layout = fl.type_layout(&MirType::i64());
+            write_optional_enum_dest(
+                fl,
+                fb,
+                dest,
+                dest_ty,
+                dest_layout,
+                found_i8,
+                out_off_addr,
+                &i64_layout,
+                span,
+            )?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        symbols::RT_SCOPE_DRAIN if lowered_args.len() == 1 => {
+            let scope_ptr = fl.expect_scalar(lowered_args[0].0, "rt_scope_drain scope", span)?;
+            let null_out = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_DRAIN)?;
+            let call_inst = fb.ins().call(fref, &[scope_ptr, null_out]);
+            let status = fb.inst_results(call_inst)[0];
+            if err_bb.is_some() || cancel_bb.is_some() {
+                dispatch_status_only(fb, status, ok_bb, err_bb, cancel_bb);
+            } else {
+                fb.ins().jump(ok_bb, &[]);
+            }
+            Ok(true)
+        }
+
+        symbols::RT_MUTEX_LOCK_MULTI | symbols::RT_MUTEX_UNLOCK_MULTI
+            if lowered_args.len() == 2 =>
+        {
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "mutex multi buf", span)?;
+            let count = fl.expect_scalar(lowered_args[1].0, "mutex multi count", span)?;
+            let data_ptr = if matches!(lowered_args[0].1, MirType::Array(_)) {
+                let dref = fl.runtime_func_ref(fb, "rt_array_data_ptr")?;
+                let dcall = fb.ins().call(dref, &[buf_ptr]);
+                fb.inst_results(dcall)[0]
+            } else {
+                buf_ptr
+            };
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &[data_ptr, count]);
+            if name == symbols::RT_MUTEX_LOCK_MULTI && (err_bb.is_some() || cancel_bb.is_some()) {
+                let status = fb.inst_results(call_inst)[0];
+                dispatch_status_only(fb, status, ok_bb, err_bb, cancel_bb);
+            } else {
+                fb.ins().jump(ok_bb, &[]);
+            }
+            Ok(true)
+        }
+
+        symbols::RT_SCOPE_SIGNAL_ERR if lowered_args.len() == 2 => {
+            let scope_ptr =
+                fl.expect_scalar(lowered_args[0].0, "rt_scope_signal_err scope", span)?;
+            let child_id = fb.ins().iconst(types::I64, 0);
+            let err_word = match lowered_args[1].0 {
+                LoweredValue::Scalar(v) => {
+                    let vty = fb.func.dfg.value_type(v);
+                    if vty == types::I64 {
+                        v
+                    } else if vty.is_int() {
+                        fb.ins().uextend(types::I64, v)
+                    } else {
+                        fb.ins().iconst(types::I64, 0)
+                    }
+                }
+                _ => fb.ins().iconst(types::I64, 0),
+            };
+            let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_SIGNAL_ERR)?;
+            fb.ins().call(fref, &[scope_ptr, child_id, err_word]);
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        // `scope.spawn { ... }` — 2 args `(scope, Closure)`
+        symbols::RT_SCOPE_SPAWN
+            if lowered_args.len() == 2 && matches!(lowered_args[1].1, MirType::Closure { .. }) =>
+        {
+            let scope_ptr = fl.expect_scalar(lowered_args[0].0, "scope.spawn scope", span)?;
+            let cl_addr = match lowered_args[1].0 {
+                LoweredValue::Addr { addr, .. } => addr,
+                _ => {
+                    return Err(CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: "scope.spawn closure must be addressable 2-word pair".to_owned(),
+                        span,
+                    });
+                }
+            };
+            let fn_ptr = fb
+                .ins()
+                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), cl_addr, 0);
+            let env_ptr = fb.ins().load(
+                PTR_CLIF_TYPE,
+                MemFlagsData::trusted(),
+                cl_addr,
+                PTR_SIZE as i32,
+            );
+            let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
+            fb.ins().call(make_shared_ref, &[env_ptr]);
+            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
+            fb.ins().call(rc_inc_ref, &[env_ptr]);
+            let fref = fl.runtime_func_ref(fb, "rt_scope_spawn_closure_void")?;
+            let call_inst = fb.ins().call(fref, &[scope_ptr, fn_ptr, env_ptr]);
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        // `par let x = f(args...)` — `(scope, FnPtr(thunk_fid), args...)`
+        symbols::RT_SCOPE_SPAWN
+            if mir_args.len() >= 2 && matches!(mir_args[1], Operand::Const(MirConst::FnPtr(_))) =>
+        {
+            let Operand::Const(MirConst::FnPtr(thunk_fid)) = mir_args[1] else {
+                unreachable!()
+            };
+            let entry_info = ensure_par_thunk_entry(fl.cg, thunk_fid)?;
+            let scope_ptr = fl.expect_scalar(lowered_args[0].0, "par_let spawn scope", span)?;
+
+            let alloc_ref = fl.runtime_func_ref(fb, "rt_alloc_raw")?;
+            let ctx_sz_val = fb.ins().iconst(types::I64, entry_info.ctx_size as i64);
+            let ctx_call = fb.ins().call(alloc_ref, &[ctx_sz_val]);
+            let ctx_ptr = fb.inst_results(ctx_call)[0];
+
+            let out_sz_val = fb.ins().iconst(types::I64, entry_info.outcome_size as i64);
+            let out_call = fb.ins().call(alloc_ref, &[out_sz_val]);
+            let outcome_ptr = fb.inst_results(out_call)[0];
+            // Record `outcome_size` at `OUTCOME_PAYLOAD_SIZE_OFFSET` so `rt_task_join`
+            // knows the exact allocation size when calling `rt_free_raw`.
+            fb.ins().store(
+                MemFlagsData::trusted(),
+                out_sz_val,
+                outcome_ptr,
+                OUTCOME_PAYLOAD_SIZE_OFFSET as i32,
+            );
+            fb.ins()
+                .store(MemFlagsData::trusted(), outcome_ptr, ctx_ptr, 0);
+
+            for (i, (off, layout)) in entry_info.arg_offsets.iter().enumerate() {
+                if let Some((arg_val, _)) = lowered_args.get(2 + i) {
+                    let dst = fb.ins().iadd_imm_s(ctx_ptr, *off as i64);
+                    match *arg_val {
+                        LoweredValue::ZeroSized => {}
+                        LoweredValue::Scalar(v) => {
+                            fb.ins().store(MemFlagsData::trusted(), v, dst, 0);
+                        }
+                        LoweredValue::Addr { addr, .. } => {
+                            emit_memcpy(fb, dst, addr, layout.size, layout.align);
+                        }
+                    }
+                }
+            }
+
+            let entry_fref = fl.func_ref(fb, entry_info.entry_clif_id);
+            let entry_addr = fb.ins().func_addr(PTR_CLIF_TYPE, entry_fref);
+            let null_drop = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            let propagates_err = fb.ins().iconst(
+                types::I8,
+                i64::from(u8::from(
+                    fl.cg.mir.functions[thunk_fid.index()].error_ty.is_some(),
+                )),
+            );
+            let spawn_ref = fl.runtime_func_ref(fb, "rt_par_spawn_raw")?;
+            let call_inst = fb.ins().call(
+                spawn_ref,
+                &[scope_ptr, entry_addr, ctx_ptr, null_drop, propagates_err],
+            );
+            let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
+            write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        // `par let` lazy join — 1 arg `(par_task)` -> `value`
+        symbols::RT_TASK_JOIN if lowered_args.len() == 1 => {
+            let par_task = fl.expect_scalar(lowered_args[0].0, "rt_task_join handle", span)?;
+            let (_, out_word_addr) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
+            let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero, out_word_addr, 0);
+
+            let join_ref = fl.runtime_func_ref(fb, "rt_par_join_raw")?;
+            let call_inst = fb.ins().call(join_ref, &[par_task, out_word_addr]);
+            let status = fb.inst_results(call_inst)[0];
+            let outcome_ptr =
+                fb.ins()
+                    .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_word_addr, 0);
+
+            let bb_ok_copy = fb.create_block();
+            let bb_err_copy = fb.create_block();
+            let bb_cancel_copy = fb.create_block();
+            let bb_trap = fb.create_block();
+
+            let mut sw = Switch::new();
+            sw.set_entry(u128::from(CallStatus::Ok.as_u8()), bb_ok_copy);
+            sw.set_entry(u128::from(CallStatus::Err.as_u8()), bb_err_copy);
+            sw.set_entry(u128::from(CallStatus::Cancel.as_u8()), bb_cancel_copy);
+            sw.emit(fb, status, bb_trap);
+
+            let free_ref = fl.runtime_func_ref(fb, "rt_free_raw")?;
+
+            // Ok branch: copy return value from `outcome_ptr + OUTCOME_HEADER_SIZE`, then free.
+            fb.switch_to_block(bb_ok_copy);
+            if let Some(place) = dest
+                && dest_layout.size > 0
+            {
+                let payload_addr = fb.ins().iadd_imm_s(outcome_ptr, OUTCOME_HEADER_SIZE as i64);
+                let val = match dest_layout.repr {
+                    StorageRepr::ZeroSized => LoweredValue::ZeroSized,
+                    StorageRepr::Scalar(clif_ty) => LoweredValue::Scalar(fb.ins().load(
+                        clif_ty,
+                        MemFlagsData::trusted(),
+                        payload_addr,
+                        0,
+                    )),
+                    StorageRepr::Memory { size, align } => LoweredValue::Addr {
+                        addr: payload_addr,
+                        size,
+                        align,
+                    },
+                };
+                fl.write_place(fb, place, val, span)?;
+            }
+            let total_sz_ok = fb.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                outcome_ptr,
+                OUTCOME_PAYLOAD_SIZE_OFFSET as i32,
+            );
+            fb.ins().call(free_ref, &[outcome_ptr, total_sz_ok]);
+            fb.ins().jump(ok_bb, &[]);
+
+            // Err branch: forward error payload if caller has an error outcome slot, then free.
+            fb.switch_to_block(bb_err_copy);
+            if let Some(eb) = err_bb {
+                if fl.abi.err_size > 0
+                    && let Some(caller_out) = fl.outcome_ptr
+                {
+                    let src = fb.ins().iadd_imm_s(outcome_ptr, OUTCOME_HEADER_SIZE as i64);
+                    let dst = fb.ins().iadd_imm_s(caller_out, OUTCOME_HEADER_SIZE as i64);
+                    emit_memcpy(fb, dst, src, fl.abi.err_size, 8);
+                }
+                let is_non_null = fb.ins().icmp_imm_s(IntCC::NotEqual, outcome_ptr, 0);
+                let bb_free_e = fb.create_block();
+                fb.ins().brif(is_non_null, bb_free_e, &[], eb, &[]);
+                fb.switch_to_block(bb_free_e);
+                let total_sz_e = fb.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    outcome_ptr,
+                    OUTCOME_PAYLOAD_SIZE_OFFSET as i32,
+                );
+                fb.ins().call(free_ref, &[outcome_ptr, total_sz_e]);
+                fb.ins().jump(eb, &[]);
+            } else {
+                fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+            }
+
+            // Cancel branch
+            fb.switch_to_block(bb_cancel_copy);
+            if let Some(cb) = cancel_bb {
+                fb.ins().jump(cb, &[]);
+            } else {
+                fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+            }
+
+            fb.switch_to_block(bb_trap);
+            fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+            Ok(true)
+        }
+
+        // `tasks.withTimeout(milliseconds: ms) { body }` — 2 args `(ms: i64, Closure)`
+        symbols::RT_SCOPE_WITH_TIMEOUT
+            if lowered_args.len() == 2 && matches!(lowered_args[1].1, MirType::Closure { .. }) =>
+        {
+            let ms_val = fl.expect_scalar(lowered_args[0].0, "withTimeout ms", span)?;
+            let MirType::Closure {
+                ret: inner_ret_ty, ..
+            } = &lowered_args[1].1
+            else {
+                unreachable!()
+            };
+            let cl_addr = match lowered_args[1].0 {
+                LoweredValue::Addr { addr, .. } => addr,
+                _ => {
+                    return Err(CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: "withTimeout closure must be addressable".to_owned(),
+                        span,
+                    });
+                }
+            };
+            let fn_ptr = fb
+                .ins()
+                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), cl_addr, 0);
+            let env_ptr = fb.ins().load(
+                PTR_CLIF_TYPE,
+                MemFlagsData::trusted(),
+                cl_addr,
+                PTR_SIZE as i32,
+            );
+            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
+            fb.ins().call(rc_inc_ref, &[env_ptr]);
+
+            let inner_layout = fl.type_layout(inner_ret_ty);
+            let outcome_total = align_up(OUTCOME_HEADER_SIZE + inner_layout.size.max(8), 16);
+            let (_, outcome_addr) = FuncLowering::alloc_temp_slot(fb, outcome_total, 16);
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, outcome_addr, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, outcome_addr, 8);
+            let (_, expired_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, expired_addr, 0);
+
+            let fref = fl.runtime_func_ref(fb, "rt_timeout_call_three_exit")?;
+            fb.ins()
+                .call(fref, &[ms_val, fn_ptr, env_ptr, outcome_addr, expired_addr]);
+
+            if let Some(place) = dest
+                && let MirType::Enum(out_res_eid) = *dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, out_res_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                let te_ty = out_el
+                    .variant_by_tag(1)
+                    .and_then(|v| v.fields.first())
+                    .map(|f| f.ty.clone());
+                let te_el = match te_ty {
+                    Some(MirType::Enum(eid)) => {
+                        Some(fl.cg.layouts.enum_layout(fl.cg.mir, eid).clone())
+                    }
+                    _ => None,
+                };
+                let expired_tag = te_el
+                    .as_ref()
+                    .and_then(|el| el.variants.iter().find(|v| v.fields.is_empty()))
+                    .map_or(0, |v| v.tag);
+                let op_tag = te_el
+                    .as_ref()
+                    .and_then(|el| el.variants.iter().find(|v| !v.fields.is_empty()))
+                    .map_or(1, |v| v.tag);
+
+                let expired_u8 = fb
+                    .ins()
+                    .load(types::I8, MemFlagsData::trusted(), expired_addr, 0);
+                let is_expired = fb.ins().icmp_imm_s(IntCC::NotEqual, expired_u8, 0);
+                let bb_exp = fb.create_block();
+                let bb_done = fb.create_block();
+                let bb_write = fb.create_block();
+                fb.ins().brif(is_expired, bb_exp, &[], bb_done, &[]);
+
+                // Expired: write `.err(.expired)`.
+                fb.switch_to_block(bb_exp);
+                let err_tag_c = fb.ins().iconst(types::I32, 1);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    err_tag_c,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                if let Some(tel) = &te_el {
+                    let te_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                    let exp_c = fb.ins().iconst(types::I32, expired_tag as i64);
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        exp_c,
+                        te_dst,
+                        tel.tag_offset as i32,
+                    );
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                // Completed: unwrap `Result<T, E>` at `outcome_addr + OUTCOME_HEADER_SIZE`.
+                fb.switch_to_block(bb_done);
+                let inner_res_addr = fb
+                    .ins()
+                    .iadd_imm_s(outcome_addr, OUTCOME_HEADER_SIZE as i64);
+                if let MirType::Enum(in_eid) = inner_ret_ty.as_ref() {
+                    let in_el = fl.cg.layouts.enum_layout(fl.cg.mir, *in_eid).clone();
+                    let in_tag = fb.ins().load(
+                        types::I32,
+                        MemFlagsData::trusted(),
+                        inner_res_addr,
+                        in_el.tag_offset as i32,
+                    );
+                    let is_ok = fb.ins().icmp_imm_s(IntCC::Equal, in_tag, 0);
+                    let bb_inner_ok = fb.create_block();
+                    let bb_inner_err = fb.create_block();
+                    fb.ins().brif(is_ok, bb_inner_ok, &[], bb_inner_err, &[]);
+
+                    fb.switch_to_block(bb_inner_ok);
+                    let ok_tag_c = fb.ins().iconst(types::I32, 0);
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        ok_tag_c,
+                        tmp_dest,
+                        out_el.tag_offset as i32,
+                    );
+                    if let Some(ok_f) = in_el.variant_by_tag(0).and_then(|v| v.fields.first())
+                        && ok_f.size > 0
+                    {
+                        let src = fb
+                            .ins()
+                            .iadd_imm_s(inner_res_addr, in_el.payload_offset as i64);
+                        let dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                        emit_memcpy(fb, dst, src, ok_f.size, ok_f.align);
+                    }
+                    fb.ins().jump(bb_write, &[]);
+
+                    fb.switch_to_block(bb_inner_err);
+                    let err_tag_c2 = fb.ins().iconst(types::I32, 1);
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        err_tag_c2,
+                        tmp_dest,
+                        out_el.tag_offset as i32,
+                    );
+                    if let Some(tel) = &te_el {
+                        let te_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                        let op_c = fb.ins().iconst(types::I32, op_tag as i64);
+                        fb.ins().store(
+                            MemFlagsData::trusted(),
+                            op_c,
+                            te_dst,
+                            tel.tag_offset as i32,
+                        );
+                        if let Some(err_f) = in_el.variant_by_tag(1).and_then(|v| v.fields.first())
+                            && err_f.size > 0
+                        {
+                            let src = fb
+                                .ins()
+                                .iadd_imm_s(inner_res_addr, in_el.payload_offset as i64);
+                            let dst = fb.ins().iadd_imm_s(te_dst, tel.payload_offset as i64);
+                            emit_memcpy(fb, dst, src, err_f.size, err_f.align);
+                        }
+                    }
+                    fb.ins().jump(bb_write, &[]);
+                } else {
+                    fb.ins().jump(bb_write, &[]);
+                }
+
+                fb.switch_to_block(bb_write);
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        // `scope.serve(svc, factory)` — 3 args `(scope, svc, Closure)`
+        symbols::RT_SERVICE_SERVE
+            if lowered_args.len() == 3 && matches!(lowered_args[2].1, MirType::Closure { .. }) =>
+        {
+            let scope_ptr = fl.expect_scalar(lowered_args[0].0, "service.serve scope", span)?;
+            let svc_ptr = fl.expect_scalar(lowered_args[1].0, "service.serve svc", span)?;
+            let MirType::Closure {
+                ret: fac_ret_ty, ..
+            } = &lowered_args[2].1
+            else {
+                unreachable!()
+            };
+            let cl_addr = match lowered_args[2].0 {
+                LoweredValue::Addr { addr, .. } => addr,
+                _ => {
+                    return Err(CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: "scope.serve factory closure must be addressable".to_owned(),
+                        span,
+                    });
+                }
+            };
+            let fn_ptr = fb
+                .ins()
+                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), cl_addr, 0);
+            let env_ptr = fb.ins().load(
+                PTR_CLIF_TYPE,
+                MemFlagsData::trusted(),
+                cl_addr,
+                PTR_SIZE as i32,
+            );
+            let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
+            fb.ins().call(make_shared_ref, &[env_ptr]);
+            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
+            fb.ins().call(rc_inc_ref, &[env_ptr]);
+
+            let fac_res_layout = fl.type_layout(fac_ret_ty);
+            let (payload_off, state_is_arc, err_size) =
+                if let MirType::Enum(res_eid) = fac_ret_ty.as_ref() {
+                    let el = fl.cg.layouts.enum_layout(fl.cg.mir, *res_eid).clone();
+                    let s_arc = el
+                        .variant_by_tag(0)
+                        .and_then(|v| v.fields.first())
+                        .is_some_and(|f| f.ty.needs_arc(fl.cg.mir));
+                    let e_sz = el
+                        .variant_by_tag(1)
+                        .and_then(|v| v.fields.first())
+                        .map_or(0, |f| f.size);
+                    (el.payload_offset, u8::from(s_arc), e_sz)
+                } else {
+                    (8usize, 0u8, 0usize)
+                };
+
+            let (_, err_kind_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, err_kind_addr, 0);
+            let (_, err_buf_addr) = FuncLowering::alloc_temp_slot(fb, err_size.max(8), 8);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, err_buf_addr, 0);
+
+            let res_sz_v = fb.ins().iconst(types::I64, fac_res_layout.size as i64);
+            let off_v = fb.ins().iconst(types::I64, payload_off as i64);
+            let arc_v = fb.ins().iconst(types::I8, i64::from(state_is_arc));
+            let err_sz_v = fb.ins().iconst(types::I64, err_size as i64);
+
+            let fref = fl.runtime_func_ref(fb, "rt_service_serve_closure")?;
+            let call_inst = fb.ins().call(
+                fref,
+                &[
+                    svc_ptr,
+                    scope_ptr,
+                    fn_ptr,
+                    env_ptr,
+                    res_sz_v,
+                    off_v,
+                    arc_v,
+                    err_kind_addr,
+                    err_buf_addr,
+                    err_sz_v,
+                ],
+            );
+            let status = fb.inst_results(call_inst)[0];
+
+            if let Some(place) = dest
+                && let MirType::Enum(out_eid) = *dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, out_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                let is_ok =
+                    fb.ins()
+                        .icmp_imm_s(IntCC::Equal, status, CallStatus::Ok.as_u8() as i64);
+                let zero_tag = fb.ins().iconst(types::I32, 0);
+                let one_tag = fb.ins().iconst(types::I32, 1);
+                let res_tag = fb.ins().select(is_ok, zero_tag, one_tag);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    res_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                if dest_layout.size > out_el.payload_offset {
+                    let payload_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                    let ek = fb
+                        .ins()
+                        .load(types::I8, MemFlagsData::trusted(), err_kind_addr, 0);
+                    let ek_i32 = fb.ins().uextend(types::I32, ek);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), ek_i32, payload_dst, 0);
+                }
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        // `svc.call { state in ... }` — 2 args `(svc, Closure)`
+        symbols::RT_SERVICE_CALL
+            if lowered_args.len() == 2 && matches!(lowered_args[1].1, MirType::Closure { .. }) =>
+        {
+            let svc_ptr = fl.expect_scalar(lowered_args[0].0, "service.call svc", span)?;
+            let MirType::Closure {
+                params: cb_params,
+                ret: reply_ty,
+            } = &lowered_args[1].1
+            else {
+                unreachable!()
+            };
+            let cl_addr = match lowered_args[1].0 {
+                LoweredValue::Addr { addr, .. } => addr,
+                _ => {
+                    return Err(CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: "service.call closure must be addressable".to_owned(),
+                        span,
+                    });
+                }
+            };
+            let fn_ptr = fb
+                .ins()
+                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), cl_addr, 0);
+            let env_ptr = fb.ins().load(
+                PTR_CLIF_TYPE,
+                MemFlagsData::trusted(),
+                cl_addr,
+                PTR_SIZE as i32,
+            );
+            let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
+            fb.ins().call(make_shared_ref, &[env_ptr]);
+            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
+            fb.ins().call(rc_inc_ref, &[env_ptr]);
+
+            let state_is_arc = cb_params.first().is_some_and(|t| t.needs_arc(fl.cg.mir));
+            let reply_layout = fl.type_layout(reply_ty);
+            let (_, reply_buf) = FuncLowering::alloc_temp_slot(
+                fb,
+                reply_layout.size.max(8),
+                reply_layout.align.max(8),
+            );
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, reply_buf, 0);
+            let (_, err_kind_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, err_kind_addr, 0);
+
+            let arc_v = fb
+                .ins()
+                .iconst(types::I8, i64::from(u8::from(state_is_arc)));
+            let reply_sz_v = fb.ins().iconst(types::I64, reply_layout.size as i64);
+
+            let fref = fl.runtime_func_ref(fb, "rt_service_call_closure")?;
+            let call_inst = fb.ins().call(
+                fref,
+                &[
+                    svc_ptr,
+                    fn_ptr,
+                    env_ptr,
+                    arc_v,
+                    reply_buf,
+                    reply_sz_v,
+                    err_kind_addr,
+                ],
+            );
+            let status = fb.inst_results(call_inst)[0];
+
+            if let Some(place) = dest
+                && let MirType::Enum(out_eid) = *dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, out_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                let is_ok =
+                    fb.ins()
+                        .icmp_imm_s(IntCC::Equal, status, CallStatus::Ok.as_u8() as i64);
+                let bb_res_ok = fb.create_block();
+                let bb_res_err = fb.create_block();
+                let bb_write = fb.create_block();
+                fb.ins().brif(is_ok, bb_res_ok, &[], bb_res_err, &[]);
+
+                fb.switch_to_block(bb_res_ok);
+                let ok_tag = fb.ins().iconst(types::I32, 0);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    ok_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                if reply_layout.size > 0 {
+                    let dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                    emit_memcpy(fb, dst, reply_buf, reply_layout.size, reply_layout.align);
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_res_err);
+                let err_tag = fb.ins().iconst(types::I32, 1);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    err_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let ek = fb
+                    .ins()
+                    .load(types::I8, MemFlagsData::trusted(), err_kind_addr, 0);
+                let ek_sub = fb.ins().iadd_imm_s(ek, -1);
+                let ek_i32 = fb.ins().uextend(types::I32, ek_sub);
+                let err_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                fb.ins().store(MemFlagsData::trusted(), ek_i32, err_dst, 0);
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_write);
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        _ => Ok(false),
+    }
+}
+
+/// Emits and caches a C ABI `RtChildEntryFn` wrapper `(ctx, scope, child_id, out_payload) -> u8`
+/// for a `par let` child thunk `MirFunction`.
+fn ensure_par_thunk_entry(
+    cg: &mut crate::lower::ModuleCodegen<'_>,
+    thunk_fid: FuncId,
+) -> Result<ParThunkEntry, CodegenError> {
+    if let Some(cached) = cg.par_thunk_entries.get(&thunk_fid) {
+        return Ok(cached.clone());
+    }
+
+    let thunk_fn = &cg.mir.functions[thunk_fid.index()];
+    let thunk_clif_id = cg.func_ids[&thunk_fid];
+    let thunk_abi = cg.func_abis[&thunk_fid].clone();
+
+    // Layout of heap `ctx` pack: `[0..8]: outcome_ptr`, then each forwarded user arg (`params[1..]`).
+    let mut ctx_off = PTR_SIZE;
+    let mut arg_offsets = Vec::new();
+    for &param_local in thunk_fn.params.iter().skip(1) {
+        let pty = &thunk_fn.locals[param_local.index()].ty;
+        let layout = cg.layouts.type_layout(cg.mir, pty);
+        if layout.size > 0 {
+            ctx_off = align_up(ctx_off, layout.align.max(8));
+        }
+        let sz = layout.size;
+        arg_offsets.push((ctx_off, layout));
+        ctx_off += sz;
+    }
+    let ctx_size = align_up(ctx_off.max(16), 16);
+    let ret_layout = cg.layouts.type_layout(cg.mir, &thunk_fn.return_ty);
+    let outcome_size = align_up(
+        OUTCOME_HEADER_SIZE + ret_layout.size.max(thunk_abi.err_size).max(8),
+        16,
+    );
+
+    let call_conv = default_call_conv(cg.target);
+    let mut sig = Signature::new(call_conv);
+    sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // ctx
+    sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // scope
+    sig.params.push(AbiParam::new(types::I64)); // child_id
+    sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // out_payload
+    sig.returns.push(AbiParam::new(types::I8)); // CallStatus
+
+    let wrapper_sym = format!("{}$par_entry", thunk_fn.symbol);
+    let entry_clif_id = cg
+        .object_module
+        .declare_function(&wrapper_sym, Linkage::Local, &sig)
+        .map_err(|e| CodegenError::Module(e.to_string()))?;
+
+    let free_id = cg.ensure_known_runtime_import("rt_free_raw")?;
+
+    let mut ctx = cg.object_module.make_context();
+    ctx.func.signature = sig;
+    let mut fb_ctx = FunctionBuilderContext::new();
+    {
+        let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+        let entry_bb = fb.create_block();
+        fb.append_block_params_for_function_params(entry_bb);
+        fb.switch_to_block(entry_bb);
+        fb.seal_block(entry_bb);
+
+        let ctx_ptr = fb.block_params(entry_bb)[0];
+        let scope_ptr = fb.block_params(entry_bb)[1];
+        let out_payload_ptr = fb.block_params(entry_bb)[3];
+
+        let outcome_ptr = fb
+            .ins()
+            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), ctx_ptr, 0);
+
+        let thunk_fref = cg
+            .object_module
+            .declare_func_in_func(thunk_clif_id, fb.func);
+        let mut call_args = Vec::new();
+        if thunk_abi.mode == FuncAbiMode::ThreeExit {
+            call_args.push(outcome_ptr);
+        }
+        call_args.push(scope_ptr);
+        for (off, layout) in &arg_offsets {
+            let arg_addr = fb.ins().iadd_imm_s(ctx_ptr, *off as i64);
+            match layout.repr {
+                StorageRepr::ZeroSized => {}
+                StorageRepr::Scalar(clif_ty) => {
+                    let v = fb.ins().load(clif_ty, MemFlagsData::trusted(), arg_addr, 0);
+                    call_args.push(v);
+                }
+                StorageRepr::Memory { .. } => {
+                    call_args.push(arg_addr);
+                }
+            }
+        }
+
+        let call_inst = fb.ins().call(thunk_fref, &call_args);
+        let status = if thunk_abi.mode == FuncAbiMode::ThreeExit {
+            fb.inst_results(call_inst)[0]
+        } else {
+            fb.ins().iconst(types::I8, CallStatus::Ok.as_u8() as i64)
+        };
+
+        let free_fref = cg.object_module.declare_func_in_func(free_id, fb.func);
+        let ctx_sz_v = fb.ins().iconst(types::I64, ctx_size as i64);
+        fb.ins().call(free_fref, &[ctx_ptr, ctx_sz_v]);
+
+        fb.ins()
+            .store(MemFlagsData::trusted(), outcome_ptr, out_payload_ptr, 0);
+        fb.ins().return_(&[status]);
+        fb.finalize(cg.object_module.target_config());
+    }
+
+    let ir_text = ctx.func.display().to_string();
+    cranelift_codegen::verify_function(&ctx.func, cg.object_module.isa()).map_err(|e| {
+        CodegenError::ClifVerify {
+            symbol: wrapper_sym.clone(),
+            details: e.to_string(),
+            clif: ir_text,
+        }
+    })?;
+    cg.object_module
+        .define_function(entry_clif_id, &mut ctx)
+        .map_err(|e| CodegenError::Module(e.to_string()))?;
+    cg.object_module.clear_context(&mut ctx);
+
+    let info = ParThunkEntry {
+        entry_clif_id,
+        ctx_size,
+        arg_offsets,
+        outcome_size,
+    };
+    cg.par_thunk_entries.insert(thunk_fid, info.clone());
+    Ok(info)
+}
+
+fn spill_value_to_ptr(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    val: LoweredValue,
+    ty: &MirType,
+) -> Value {
+    let layout = fl.type_layout(ty);
+    match val {
+        LoweredValue::ZeroSized => fb.ins().iconst(PTR_CLIF_TYPE, layout.align.max(1) as i64),
+        LoweredValue::Scalar(v) => {
+            let (_, slot_addr) =
+                FuncLowering::alloc_temp_slot(fb, layout.size.max(8), layout.align.max(8));
+            fb.ins().store(MemFlagsData::trusted(), v, slot_addr, 0);
+            slot_addr
+        }
+        LoweredValue::Addr { addr, .. } => {
+            let (_, slot_addr) =
+                FuncLowering::alloc_temp_slot(fb, layout.size.max(8), layout.align.max(8));
+            emit_memcpy(fb, slot_addr, addr, layout.size, layout.align);
+            slot_addr
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_optional_enum_dest(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    dest: Option<&Place>,
+    dest_ty: &MirType,
+    dest_layout: &TypeLayout,
+    found_i8: Value,
+    out_payload_addr: Value,
+    inner_layout: &TypeLayout,
+    span: Span,
+) -> Result<(), CodegenError> {
+    let Some(place) = dest else {
+        return Ok(());
+    };
+    let MirType::Enum(eid) = *dest_ty else {
+        return Err(CodegenError::InvalidMir {
+            function: fl.mir_fn.symbol.clone(),
+            message: format!("expected Optional enum dest, got {dest_ty:?}"),
+            span,
+        });
+    };
+    let enum_layout = fl.cg.layouts.enum_layout(fl.cg.mir, eid).clone();
+    let (_, tmp_enum_addr) =
+        FuncLowering::alloc_temp_slot(fb, dest_layout.size.max(8), dest_layout.align.max(8));
+    // `OPT_NONE_TAG == 0`, `OPT_SOME_TAG == 1`, matching `found_i8` (0 or 1)!
+    let tag_i32 = fb.ins().uextend(types::I32, found_i8);
+    fb.ins().store(
+        MemFlagsData::trusted(),
+        tag_i32,
+        tmp_enum_addr,
+        enum_layout.tag_offset as i32,
+    );
+    if inner_layout.size > 0 {
+        let payload_dst = fb
+            .ins()
+            .iadd_imm_s(tmp_enum_addr, enum_layout.payload_offset as i64);
+        emit_memcpy(
+            fb,
+            payload_dst,
+            out_payload_addr,
+            inner_layout.size,
+            inner_layout.align,
+        );
+    }
+    fl.write_place(
+        fb,
+        place,
+        LoweredValue::Addr {
+            addr: tmp_enum_addr,
+            size: dest_layout.size,
+            align: dest_layout.align,
+        },
+        span,
+    )
 }
 
 fn push_marshaled_args(

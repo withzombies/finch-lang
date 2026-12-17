@@ -837,3 +837,218 @@ pub unsafe extern "C" fn rt_dict_remove(
         new_buf
     }
 }
+
+/// Exported `KeyHashFn` for Finch `String` keys.
+///
+/// # Safety
+/// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_hash_string(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `*const BufferHeader`.
+    unsafe { string_key_hash(key_ptr, seed0, seed1) }
+}
+
+/// Exported `KeyEqFn` for Finch `String` keys.
+///
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `*const BufferHeader` Finch `String` handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_eq_string(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `*const BufferHeader`s.
+    unsafe { string_key_eq(lhs, rhs) }
+}
+
+/// Exported `KeyHashFn` for 64-bit integer keys (`Int`/`UInt`/`Int64`/`UInt64`).
+///
+/// # Safety
+/// `key_ptr` must point to a readable `i64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_hash_i64(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `i64`.
+    unsafe { i64_key_hash(key_ptr, seed0, seed1) }
+}
+
+/// Exported `KeyEqFn` for 64-bit integer keys.
+///
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `i64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_eq_i64(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `i64`s.
+    unsafe { i64_key_eq(lhs, rhs) }
+}
+
+/// Exported `KeyHashFn` for 1-byte scalar keys (`Bool`, `Int8`, `UInt8`).
+///
+/// # Safety
+/// `key_ptr` must point to a readable `u8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_hash_u8(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `u8`.
+    let b = unsafe { *key_ptr };
+    siphash_1_3(&[b], seed0, seed1)
+}
+
+/// Exported `KeyEqFn` for 1-byte scalar keys (`Bool`, `Int8`, `UInt8`).
+///
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `u8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_eq_u8(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `u8`s.
+    unsafe { *lhs == *rhs }
+}
+
+/// Exported `KeyHashFn` for 32-bit integer keys (`Int32`, `UInt32`).
+///
+/// # Safety
+/// `key_ptr` must point to a readable `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_hash_u32(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `u32`.
+    let v = unsafe { core::ptr::read(key_ptr.cast::<u32>()) };
+    siphash_1_3(&v.to_le_bytes(), seed0, seed1)
+}
+
+/// Exported `KeyEqFn` for 32-bit integer keys (`Int32`, `UInt32`).
+///
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_key_eq_u32(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `u32`s.
+    unsafe { core::ptr::read(lhs.cast::<u32>()) == core::ptr::read(rhs.cast::<u32>()) }
+}
+
+/// Returns `true` if `key_ptr` is present in `buf` without copying the value.
+///
+/// # Safety
+/// - `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
+/// - `key_ptr` must point to a readable key matching `buf`'s key type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_dict_contains_key(
+    buf: *const BufferHeader,
+    key_ptr: *const u8,
+) -> bool {
+    if buf.is_null() {
+        return false;
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
+    if len == 0 || cap == 0 {
+        return false;
+    }
+    let mask = cap - 1;
+    // SAFETY: `key_ptr` is valid for `meta.ops.hash`.
+    let hash = unsafe { (meta.ops.hash)(key_ptr, meta.seed0, meta.seed1) };
+    let mut idx = (hash as usize) & mask;
+    for _ in 0..cap {
+        // SAFETY: `idx < cap`.
+        let st = unsafe { *dict_state_ptr(bh, &meta, idx) };
+        if st == SLOT_EMPTY {
+            return false;
+        }
+        // SAFETY: Occupied slot holds a valid key.
+        let slot_k = unsafe { dict_key_ptr(bh, &meta, idx) };
+        // SAFETY: Both pointers are valid for `meta.ops.eq`.
+        if unsafe { (meta.ops.eq)(slot_k, key_ptr) } {
+            return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    false
+}
+
+/// Returns a newly owned `Array<K>` containing all keys in `buf`.
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_dict_keys_array(buf: *const BufferHeader) -> *mut BufferHeader {
+    if buf.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
+    if len == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *dict_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key matching `meta.ops.key`.
+            unsafe {
+                let kptr = dict_key_ptr(bh, &meta, slot);
+                arr = crate::collections::array::rt_array_push(arr, kptr, &meta.ops.key);
+            }
+        }
+    }
+    arr
+}
+
+/// Returns a newly owned `Array<V>` containing all values in `buf`.
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_dict_values_array(buf: *const BufferHeader) -> *mut BufferHeader {
+    if buf.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
+    if len == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *dict_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid value matching `meta.ops.val`.
+            unsafe {
+                let vptr = dict_val_ptr(bh, &meta, slot);
+                arr = crate::collections::array::rt_array_push(arr, vptr, &meta.ops.val);
+            }
+        }
+    }
+    arr
+}
+
+/// Merges `rhs` entries into `lhs` (overwriting colliding keys with `rhs` values).
+///
+/// Consumes one owned claim on `lhs` and borrows `rhs`.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Dictionary` handles of the same `<K, V>`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_dict_merge(
+    lhs: *mut BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    if rhs.is_null() {
+        return lhs;
+    }
+    let rbh = rhs.cast_mut();
+    // SAFETY: Non-null `rhs` is a live `Dict` buffer.
+    let (rlen, rcap, rmeta) = unsafe { ((*rbh).len, (*rbh).cap, *dict_meta_ptr(rbh)) };
+    if rlen == 0 {
+        return lhs;
+    }
+    let mut acc = lhs;
+    for slot in 0..rcap {
+        // SAFETY: `slot < rcap`.
+        if unsafe { *dict_state_ptr(rbh, &rmeta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds valid key & value matching `rmeta.ops`.
+            unsafe {
+                let kptr = dict_key_ptr(rbh, &rmeta, slot);
+                let vptr = dict_val_ptr(rbh, &rmeta, slot);
+                acc = rt_dict_insert(acc, kptr, vptr, &rmeta.ops);
+            }
+        }
+    }
+    acc
+}

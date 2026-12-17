@@ -276,9 +276,44 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_STRING_BYTE_LEN | symbols::RT_STRING_CLUSTER_COUNT => {
             make(&[PTR_CLIF_TYPE], &[types::I64])
         }
+        "rt_string_scalar_count" => make(&[PTR_CLIF_TYPE], &[types::I64]),
         symbols::RT_STRING_BYTES_PTR => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_STRING_CONCAT => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_STRING_EQ => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_STRING_CMP => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_STRING_HASH => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[types::I64]),
+        symbols::RT_STRING_PREFIX | symbols::RT_STRING_SUFFIX => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
+        }
+        symbols::RT_STRING_SLICE_UTF8 => make(
+            &[PTR_CLIF_TYPE, types::I64, types::I64, PTR_CLIF_TYPE],
+            &[types::I8],
+        ),
+        symbols::RT_STRING_NORMALIZE => make(&[PTR_CLIF_TYPE, types::I8], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_FROM_I64 => make(&[types::I64], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_FROM_BOOL => make(&[types::I8], &[PTR_CLIF_TYPE]),
+        "rt_string_has_prefix" | "rt_string_has_suffix" | "rt_string_contains" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
+        "rt_string_byte_offset_of" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
+        "rt_string_trimmed"
+        | "rt_string_lowercased"
+        | "rt_string_uppercased"
+        | "rt_string_lines"
+        | "rt_string_utf8_to_array"
+        | "rt_string_scalars_to_array" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_string_replacing" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_string_drop_first" | "rt_string_drop_last" | "rt_string_repeating" => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
+        }
+        "rt_string_split" | "rt_array_join_strings" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
 
         // Arrays
         symbols::RT_ARRAY_NEW => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
@@ -291,6 +326,115 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_ARRAY_PUSH => make(
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_ARRAY_SLICE => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[PTR_CLIF_TYPE]),
+        "rt_array_data_ptr" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+
+        // Dictionaries
+        symbols::RT_DICT_NEW => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_DICT_LEN => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_DICT_GET => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_DICT_INSERT => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_DICT_REMOVE => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_dict_contains_key" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        "rt_dict_keys_array" | "rt_dict_values_array" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_dict_merge" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+
+        // Sets
+        symbols::RT_SET_NEW => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_SET_LEN => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_SET_CONTAINS => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_SET_INSERT => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_SET_REMOVE => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_set_to_array" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_set_union"
+        | "rt_set_intersection"
+        | "rt_set_subtracting"
+        | "rt_set_symmetric_difference" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_set_is_subset" | "rt_set_is_disjoint" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
+
+        // Sync & Scopes
+        symbols::RT_ATOMIC_NEW => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        symbols::RT_ATOMIC_READ => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_ATOMIC_STORE => make(&[PTR_CLIF_TYPE, types::I64], &[]),
+        symbols::RT_ATOMIC_ADD | symbols::RT_ATOMIC_FETCH_ADD => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[types::I64])
+        }
+        symbols::RT_MUTEX_NEW => make(&[], &[PTR_CLIF_TYPE]),
+        symbols::RT_MUTEX_LOCK => make(&[PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_MUTEX_UNLOCK => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_MUTEX_LOCK_MULTI => make(&[PTR_CLIF_TYPE, types::I64], &[types::I8]),
+        symbols::RT_MUTEX_UNLOCK_MULTI => make(&[PTR_CLIF_TYPE, types::I64], &[]),
+        symbols::RT_SEMAPHORE_NEW => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        symbols::RT_SEMAPHORE_ACQUIRE => make(&[PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_SEMAPHORE_TRY_ACQUIRE => make(&[PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_SEMAPHORE_RELEASE => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_SERVICE_NEW => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        "rt_service_serve_closure" => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                types::I8,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+            ],
+            &[types::I8],
+        ),
+        "rt_service_call_closure" => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I8,
+                PTR_CLIF_TYPE,
+                types::I64,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
+        ),
+        symbols::RT_SCOPE_BEGIN => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_SCOPE_CANCEL | symbols::RT_SCOPE_END => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_SCOPE_SIGNAL_ERR => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[]),
+        symbols::RT_SCOPE_DRAIN => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        "rt_alloc_raw" => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        "rt_free_raw" => make(&[PTR_CLIF_TYPE, types::I64], &[]),
+        "rt_scope_spawn_closure_void" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_par_spawn_raw" => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I8,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_par_join_raw" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        "rt_timeout_call_three_exit" => make(
+            &[
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
         ),
 
         // FFI bridge

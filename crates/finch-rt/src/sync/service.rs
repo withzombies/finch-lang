@@ -1064,3 +1064,180 @@ pub unsafe fn rt_service_free(service: *mut RtService) {
         unsafe { drop(Box::from_raw(service)) };
     }
 }
+
+/// Starts a `Service` owner inside `scope` using a compiled `ThreeExit` Finch factory
+/// closure `(outcome_ptr, env_ptr) -> u8` returning `Result<State, E>`.
+///
+/// # Safety
+/// - `service` and `scope` must be valid live handles.
+/// - `fn_ptr` must be a valid `ThreeExit` closure returning `Result<State, E>`.
+/// - Caller transfers one strong reference to `env_ptr` (or passes null).
+/// - `out_err_kind` and `out_err_buf` (when `err_buf_size > 0`) must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_service_serve_closure(
+    service: *mut RtService,
+    scope: *mut RtScope,
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+    env_ptr: *mut u8,
+    result_size: usize,
+    payload_offset: usize,
+    state_is_arc: u8,
+    out_err_kind: *mut u8,
+    out_err_buf: *mut u8,
+    err_buf_size: usize,
+) -> u8 {
+    struct FactoryCtx {
+        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+        env_ptr: *mut u8,
+        result_size: usize,
+        payload_offset: usize,
+        out_err_buf: *mut u8,
+        err_buf_size: usize,
+    }
+
+    unsafe extern "C" fn factory_trampoline(
+        ctx: *mut u8,
+        out_state: *mut usize,
+        _out_err: *mut usize,
+    ) -> u8 {
+        // SAFETY: `ctx` points to the synchronous `FactoryCtx` on caller's stack.
+        let c = unsafe { &*ctx.cast::<FactoryCtx>() };
+        let words = (16 + c.result_size.max(8)).div_ceil(8) + 2;
+        let mut buf = vec![0usize; words];
+        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `fn_ptr` writes `Result<State, E>` into `outcome_ptr + 16`.
+        let _status = unsafe { (c.fn_ptr)(outcome_ptr, c.env_ptr) };
+        // SAFETY: `outcome_ptr + 16` holds the 4-byte enum discriminant of `Result`.
+        let tag = unsafe { *(outcome_ptr.add(16).cast::<u32>()) };
+        if tag == 0 {
+            // `.ok(state)`: load 8-byte scalar/class state word.
+            // SAFETY: `payload_offset` is within `buf`.
+            let state_word = unsafe { *(outcome_ptr.add(16 + c.payload_offset).cast::<usize>()) };
+            if !out_state.is_null() {
+                // SAFETY: `out_state` is writable.
+                unsafe { *out_state = state_word };
+            }
+            CallStatus::Ok.as_u8()
+        } else {
+            if !c.out_err_buf.is_null() && c.err_buf_size > 0 {
+                // SAFETY: Both buffers have at least `err_buf_size` bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        outcome_ptr.add(16 + c.payload_offset),
+                        c.out_err_buf,
+                        c.err_buf_size,
+                    );
+                }
+            }
+            CallStatus::Err.as_u8()
+        }
+    }
+
+    unsafe extern "C" fn drop_arc_state(word: usize) {
+        if word != 0 {
+            // SAFETY: `word` is an owned ARC object pointer created by the factory.
+            unsafe { crate::arc::header::rt_rc_dec(word as *mut finch_abi::ObjHeader) };
+        }
+    }
+
+    let mut ctx = FactoryCtx {
+        fn_ptr,
+        env_ptr,
+        result_size,
+        payload_offset,
+        out_err_buf,
+        err_buf_size,
+    };
+    let mut err_word: usize = 0;
+    let drop_fn = if state_is_arc != 0 {
+        Some(drop_arc_state as unsafe extern "C" fn(usize))
+    } else {
+        None
+    };
+    // SAFETY: `rt_service_serve` awaits factory completion synchronously before returning.
+    unsafe {
+        rt_service_serve(
+            service,
+            scope,
+            factory_trampoline,
+            (&mut ctx as *mut FactoryCtx).cast::<u8>(),
+            drop_fn,
+            out_err_kind,
+            &mut err_word,
+        )
+    }
+}
+
+/// Submits a typed call to `service` using a compiled `ThreeExit` Finch closure
+/// `(outcome_ptr, env_ptr, state_word) -> u8` returning `Reply` of `reply_size` bytes.
+///
+/// # Safety
+/// - `service` must be a valid live `RtService` pointer.
+/// - `fn_ptr` must be a valid `ThreeExit` closure `(outcome_ptr, env_ptr, state) -> u8`.
+/// - Caller transfers one strong reference to `env_ptr` (or passes null).
+/// - `reply_buf` (when `reply_size > 0`) and `out_err_kind` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_service_call_closure(
+    service: *mut RtService,
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, usize) -> u8,
+    env_ptr: *mut u8,
+    state_is_arc: u8,
+    reply_buf: *mut u8,
+    reply_size: usize,
+    out_err_kind: *mut u8,
+) -> u8 {
+    struct CallCtx {
+        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, usize) -> u8,
+        env_ptr: *mut u8,
+        state_is_arc: u8,
+        reply_buf: *mut u8,
+        reply_size: usize,
+    }
+
+    unsafe extern "C" fn call_trampoline(
+        state_word: usize,
+        ctx: *mut u8,
+        _out_reply: *mut usize,
+    ) -> u8 {
+        // SAFETY: `ctx` points to the synchronous `CallCtx` on caller's stack.
+        let c = unsafe { &*ctx.cast::<CallCtx>() };
+        if c.state_is_arc != 0 && state_word != 0 {
+            // Retain `state` for the closure's consumed parameter claim so the service
+            // preserves ownership of `state` across calls.
+            // SAFETY: `state_word` is a live ARC object header pointer owned by the service.
+            unsafe { crate::arc::header::rt_rc_inc(state_word as *mut finch_abi::ObjHeader) };
+        }
+        let words = (16 + c.reply_size.max(8)).div_ceil(8) + 2;
+        let mut buf = vec![0usize; words];
+        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `fn_ptr` writes `reply_size` bytes into `outcome_ptr + 16`.
+        let status = unsafe { (c.fn_ptr)(outcome_ptr, c.env_ptr, state_word) };
+        if status == CallStatus::Ok.as_u8() && !c.reply_buf.is_null() && c.reply_size > 0 {
+            // SAFETY: Both `outcome_ptr + 16` and `c.reply_buf` cover `c.reply_size` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(outcome_ptr.add(16), c.reply_buf, c.reply_size);
+            }
+        }
+        status
+    }
+
+    let mut ctx = CallCtx {
+        fn_ptr,
+        env_ptr,
+        state_is_arc,
+        reply_buf,
+        reply_size,
+    };
+    let mut dummy_reply: usize = 0;
+    // SAFETY: `rt_service_call` blocks until `call_trampoline` finishes (or returns error).
+    unsafe {
+        rt_service_call(
+            service,
+            call_trampoline,
+            (&mut ctx as *mut CallCtx).cast::<u8>(),
+            None,
+            &mut dummy_reply,
+            out_err_kind,
+        )
+    }
+}

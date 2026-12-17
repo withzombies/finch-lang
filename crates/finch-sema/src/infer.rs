@@ -2771,7 +2771,24 @@ impl<'a> FnChecker<'a> {
                         self.check_assignable(&Ty::Bool, &hg.ty, g.span, "match guard");
                         hg
                     });
-                    let hbody = self.check_expr(&arm.body, arm_ty.as_ref());
+                    let hbody = if let ExprKind::Closure {
+                        params,
+                        ret_ty: None,
+                        body,
+                    } = &arm.body.kind
+                        && params.is_empty()
+                        && !matches!(arm_ty, Some(Ty::Fn { .. }))
+                    {
+                        let hb = self.check_block(body, arm_ty.as_ref());
+                        let ty = hb.ty.clone();
+                        HirExpr {
+                            kind: HirExprKind::Block(hb),
+                            ty,
+                            span: arm.body.span,
+                        }
+                    } else {
+                        self.check_expr(&arm.body, arm_ty.as_ref())
+                    };
                     self.scopes.pop();
                     if let Some(at) = &arm_ty {
                         if !hbody.ty.is_never() && !at.is_never() {

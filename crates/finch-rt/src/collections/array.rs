@@ -172,6 +172,22 @@ unsafe fn array_elem_ptr(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize)
     }
 }
 
+/// Returns a pointer to the contiguous element storage of a non-null `Array` buffer
+/// (or null if `buf` is empty).
+///
+/// # Safety
+/// `buf` must be null or a valid, live Finch `Array` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_data_ptr(buf: *const BufferHeader) -> *const u8 {
+    if buf.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: Caller guarantees `buf` is a live `Array` buffer allocation.
+    let meta = unsafe { &*array_meta_ptr(buf.cast_mut()) };
+    // SAFETY: `meta.data_offset` lies within the array buffer allocation.
+    unsafe { buf.cast::<u8>().add(meta.data_offset) }
+}
+
 /// Frees only the raw backing allocation of an array buffer without releasing
 /// its initialized elements (used after moving elements on resize and during
 /// cycle-collector white sweep).

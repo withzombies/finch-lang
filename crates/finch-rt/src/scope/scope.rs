@@ -145,6 +145,7 @@ struct ChildSlot {
     child_id: u64,
     task_id: Option<TaskId>,
     propagates_err: bool,
+    started: bool,
     cancelled: bool,
     signalled_err: bool,
     finished: bool,
@@ -419,6 +420,7 @@ impl Scope {
                 child_id,
                 task_id: None,
                 propagates_err,
+                started: false,
                 cancelled: false,
                 signalled_err: false,
                 finished: false,
@@ -437,11 +439,16 @@ impl Scope {
                     .inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
+                let scope_cancelled = inner.cancelled;
                 if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
                     if slot.task_id.is_none() {
                         slot.task_id = Some(tid);
                     }
-                    slot.cancelled || inner.cancelled
+                    let cancelled = slot.cancelled || scope_cancelled;
+                    if !cancelled {
+                        slot.started = true;
+                    }
+                    cancelled
                 } else {
                     true
                 }
@@ -809,13 +816,17 @@ impl Scope {
         // before this scope returns.
         let _mask = CancelMaskGuard::enter();
 
-        // Close admission and cancel unfinished children outside lock.
+        // Close admission and cancel already-running stragglers / nested scopes outside lock.
+        // When the scope was NOT explicitly cancelled (`!inner.cancelled`), leave unstarted
+        // fire-and-complete children (`!slot.started`) uncancelled so they still
+        // execute and complete before `withScope` returns (`book/parallel.md`).
         let (child_tasks, nested_scopes, cancel_hooks) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.admission_open = false;
+            let scope_cancelled = inner.cancelled;
             let mut child_tasks = Vec::new();
             for slot in &mut inner.children {
-                if !slot.finished {
+                if !slot.finished && (scope_cancelled || slot.started) {
                     slot.cancelled = true;
                     if let Some(tid) = slot.task_id {
                         child_tasks.push(tid);
@@ -1215,4 +1226,151 @@ pub unsafe extern "C" fn rt_scope_end(scope: *mut RtScope) {
     // SAFETY: Caller transfers ownership of `RtScope` allocated by `rt_scope_begin`.
     let boxed = unsafe { Box::from_raw(scope) };
     boxed.scope.end();
+}
+
+/// Allocates a zero-initialized 16-byte-aligned raw buffer of `size` bytes for
+/// compiler-generated task argument packs and heap outcome records.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_alloc_raw(size: usize) -> *mut u8 {
+    let alloc_size = size.max(16);
+    let Ok(layout) = std::alloc::Layout::from_size_align(alloc_size, 16) else {
+        std::process::abort();
+    };
+    // SAFETY: `layout` has non-zero size and power-of-two alignment 16.
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+    if ptr.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    ptr
+}
+
+/// Frees a buffer previously allocated by [`rt_alloc_raw`] with the same `size`.
+///
+/// # Safety
+/// `ptr` must be null or a pointer returned by [`rt_alloc_raw`] with matching `size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    let alloc_size = size.max(16);
+    let Ok(layout) = std::alloc::Layout::from_size_align(alloc_size, 16) else {
+        std::process::abort();
+    };
+    // SAFETY: Caller guarantees `ptr` was allocated by `rt_alloc_raw(size)`.
+    unsafe { std::alloc::dealloc(ptr, layout) };
+}
+
+/// Spawns a zero-arg `ThreeExit` void Finch closure (`scope.spawn { ... }`) on
+/// `scope` with proper ARC retention/release of `env_ptr`.
+///
+/// # Safety
+/// - `scope` must be a valid live `RtScope` pointer.
+/// - `fn_ptr` must be a compiled `ThreeExit` closure entrypoint `(outcome, env) -> u8`.
+/// - Caller must transfer one strong reference to `env_ptr` (or pass null for captureless).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_spawn_closure_void(
+    scope: *mut RtScope,
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+    env_ptr: *mut u8,
+) -> *mut RtChild {
+    struct ClosureBox {
+        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+        env_ptr: *mut u8,
+        ran: bool,
+    }
+
+    unsafe extern "C" fn entry(
+        ctx: *mut u8,
+        _scope: *mut RtScope,
+        _child_id: u64,
+        _out_payload: *mut usize,
+    ) -> u8 {
+        // SAFETY: `ctx` was created by `Box::into_raw(Box::new(ClosureBox { ... }))`.
+        let cb = unsafe { &mut *ctx.cast::<ClosureBox>() };
+        cb.ran = true;
+        let mut outcome = [0u64; 4];
+        // SAFETY: `fn_ptr` expects a 16-byte-aligned outcome buffer and consumes `env_ptr`.
+        unsafe { (cb.fn_ptr)(outcome.as_mut_ptr().cast::<u8>(), cb.env_ptr) }
+    }
+
+    unsafe extern "C" fn drop_box(ctx: *mut u8) {
+        if ctx.is_null() {
+            return;
+        }
+        // SAFETY: `ctx` was allocated by `Box::into_raw` below and dropped once.
+        let cb = unsafe { Box::from_raw(ctx.cast::<ClosureBox>()) };
+        if !cb.ran && !cb.env_ptr.is_null() {
+            // Closure was rejected before running; release caller's transferred env claim.
+            // SAFETY: `env_ptr` is a valid ARC header pointer transferred by caller.
+            unsafe { crate::arc::header::rt_rc_dec(cb.env_ptr.cast()) };
+        }
+    }
+
+    let boxed = Box::into_raw(Box::new(ClosureBox {
+        fn_ptr,
+        env_ptr,
+        ran: false,
+    }))
+    .cast::<u8>();
+
+    // SAFETY: `scope`, `entry`, `boxed`, and `drop_box` uphold `rt_scope_spawn`'s contract.
+    unsafe { rt_scope_spawn(scope, entry, boxed, Some(drop_box), 0) }
+}
+
+/// Opaque handle bundling a spawned `par let` child with a strong reference to its
+/// owning [`Scope`] so 1-argument `rt_par_join_raw(task, out_value)` can join it.
+pub struct RtParTask {
+    scope: Arc<Scope>,
+    child: *mut RtChild,
+}
+
+/// Spawns a `par let` child on `scope` and returns a self-contained [`RtParTask`].
+///
+/// # Safety
+/// Same requirements as [`rt_scope_spawn`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_par_spawn_raw(
+    scope: *mut RtScope,
+    entry: RtChildEntryFn,
+    ctx: *mut u8,
+    drop_ctx: Option<unsafe extern "C" fn(*mut u8)>,
+    propagates_err: u8,
+) -> *mut RtParTask {
+    if scope.is_null() {
+        if let Some(f) = drop_ctx {
+            // SAFETY: Caller guarantees `drop_ctx` cleans up `ctx`.
+            unsafe { f(ctx) };
+        }
+        return std::ptr::null_mut();
+    }
+    // SAFETY: Caller guarantees `scope` is a valid live `RtScope`.
+    let scope_arc = Arc::clone(unsafe { &(*scope).scope });
+    // SAFETY: Caller guarantees all arguments satisfy `rt_scope_spawn`.
+    let child = unsafe { rt_scope_spawn(scope, entry, ctx, drop_ctx, propagates_err) };
+    if child.is_null() {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(RtParTask {
+        scope: scope_arc,
+        child,
+    }))
+}
+
+/// Joins a [`RtParTask`] produced by [`rt_par_spawn_raw`], writing the child
+/// payload word to `out_value` and freeing the handle.
+///
+/// # Safety
+/// - `task` must be null or a valid pointer returned by [`rt_par_spawn_raw`] not yet joined.
+/// - `out_value`, if non-null, must point to writable `usize` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_par_join_raw(task: *mut RtParTask, out_value: *mut usize) -> u8 {
+    if task.is_null() {
+        return CallStatus::Cancel.as_u8();
+    }
+    // SAFETY: Caller transfers ownership of `RtParTask` from `rt_par_spawn_raw`.
+    let boxed = unsafe { Box::from_raw(task) };
+    let mut raw_scope = RtScope { scope: boxed.scope };
+    // SAFETY: `raw_scope` and `boxed.child` are valid live handles for this join.
+    unsafe { rt_task_join(&mut raw_scope, boxed.child, out_value) }
 }

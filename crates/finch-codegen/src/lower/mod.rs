@@ -109,6 +109,15 @@ pub struct CompiledObject {
     pub clif_ir: Option<String>,
 }
 
+/// Metadata cached per `par let` child thunk wrapper function.
+#[derive(Debug, Clone)]
+pub struct ParThunkEntry {
+    pub entry_clif_id: ClifFuncId,
+    pub ctx_size: usize,
+    pub arg_offsets: Vec<(usize, crate::layout::TypeLayout)>,
+    pub outcome_size: usize,
+}
+
 /// Shared module-level compilation state passed into function lowering.
 pub struct ModuleCodegen<'a> {
     pub mir: &'a MirModule,
@@ -121,6 +130,7 @@ pub struct ModuleCodegen<'a> {
     pub extern_funcs: HashMap<String, (ClifFuncId, Signature)>,
     pub descriptors: DescriptorTable,
     pub string_literals: HashMap<String, DataId>,
+    pub par_thunk_entries: HashMap<FuncId, ParThunkEntry>,
     pub clif_dumps: Vec<(String, String)>,
 }
 
@@ -160,6 +170,7 @@ impl<'a> ModuleCodegen<'a> {
             extern_funcs: HashMap::new(),
             descriptors: DescriptorTable::default(),
             string_literals: HashMap::new(),
+            par_thunk_entries: HashMap::new(),
             clif_dumps: Vec::new(),
         };
 

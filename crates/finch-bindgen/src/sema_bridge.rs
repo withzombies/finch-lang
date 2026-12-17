@@ -64,6 +64,7 @@ pub fn binding_summary_to_external_module(
                 non_send_reason,
                 cycle_path: Vec::new(),
             },
+            source_def_id: Some(synthetic_def),
         });
     }
 
@@ -838,6 +839,82 @@ impl Compiled {
         assert!(
             !has_unselected,
             "unselected function must not be exported in staticlib archive"
+        );
+    }
+
+    #[test]
+    fn opaque_handle_def_id_remaps_for_methods_in_sema() {
+        let tmp = TempDir::new().expect("tempdir");
+        let crate_dir = tmp.path().join("counters_rs");
+        fs::create_dir_all(crate_dir.join("src")).expect("create src");
+        fs::write(
+            crate_dir.join("Cargo.toml"),
+            "[package]\nname = \"counters_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write Cargo.toml");
+        fs::write(
+            crate_dir.join("src/lib.rs"),
+            r#"
+pub struct Counter {
+    val: i64,
+}
+impl Counter {
+    pub fn create(init: i64) -> Self {
+        Self { val: init }
+    }
+    pub fn current(&self) -> i64 {
+        self.val
+    }
+}
+pub fn bump(c: &Counter, delta: i64) -> i64 {
+    c.val + delta
+}
+"#,
+        )
+        .expect("write lib.rs");
+
+        let cfg = RustPackageConfig {
+            crate_name: Some("counters_rs".to_string()),
+            version: None,
+            path: Some(PathBuf::from("counters_rs")),
+            features: Vec::new(),
+            default_features: None,
+            exports: ExportPolicy::All,
+            adapter: None,
+            renames: BTreeMap::new(),
+            blocking: Default::default(),
+            send_types: Default::default(),
+            labels: BTreeMap::new(),
+        };
+
+        let (_, ext) = generate_rust_external_module(
+            tmp.path(),
+            "counters",
+            &cfg,
+            SupportedTarget::MacOsArm64,
+        )
+        .expect("generate external module");
+
+        assert_eq!(ext.types.len(), 1);
+        assert!(ext.types[0].source_def_id.is_some());
+
+        let finch_src = r#"
+import counters
+
+func main() {
+    let c = counters.Counter.create(40)
+    let cur: Int = c.current()
+    let total: Int = counters.bump(c, 2)
+    print(cur + total)
+}
+"#;
+        let mut pkg = PackageInput::single_file("main.finch", finch_src);
+        pkg.external_modules.push(ext);
+        let sema = check_package(&pkg, SemaConfig::default());
+        assert!(
+            sema.is_ok(),
+            "opaque handle methods & function calls must resolve after DefId remap: {:?}",
+            sema.diagnostics.diagnostics()
         );
     }
 }

@@ -639,3 +639,223 @@ pub unsafe extern "C" fn rt_set_remove(
         new_buf
     }
 }
+
+/// Copies all elements of `buf` into a newly owned Finch `Array<T>`.
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Set` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_to_array(buf: *const BufferHeader) -> *mut BufferHeader {
+    if buf.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Set` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *set_meta_ptr(bh)) };
+    if len == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key matching `meta.ops.key`.
+            unsafe {
+                let kptr = set_key_ptr(bh, &meta, slot);
+                arr = crate::collections::array::rt_array_push(arr, kptr, &meta.ops.key);
+            }
+        }
+    }
+    arr
+}
+
+/// Returns a newly owned `Set<T>` equal to `lhs ∪ rhs`. Borrows both operands.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_union(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    let mut out = EMPTY_BUFFER_HANDLE;
+    for src in [lhs, rhs] {
+        if src.is_null() {
+            continue;
+        }
+        let bh = src.cast_mut();
+        // SAFETY: Non-null `src` is a live `Set` buffer.
+        let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+        for slot in 0..cap {
+            // SAFETY: `slot < cap`.
+            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+                // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+                unsafe {
+                    let kptr = set_key_ptr(bh, &meta, slot);
+                    out = rt_set_insert(out, kptr, &meta.ops);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns a newly owned `Set<T>` equal to `lhs ∩ rhs`. Borrows both operands.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_intersection(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    if lhs.is_null() || rhs.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let bh = lhs.cast_mut();
+    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+    let mut out = EMPTY_BUFFER_HANDLE;
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+            unsafe {
+                let kptr = set_key_ptr(bh, &meta, slot);
+                if rt_set_contains(rhs, kptr) {
+                    out = rt_set_insert(out, kptr, &meta.ops);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns a newly owned `Set<T>` equal to `lhs \ rhs`. Borrows both operands.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_subtracting(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    if lhs.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let bh = lhs.cast_mut();
+    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+    let mut out = EMPTY_BUFFER_HANDLE;
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+            unsafe {
+                let kptr = set_key_ptr(bh, &meta, slot);
+                if !rt_set_contains(rhs, kptr) {
+                    out = rt_set_insert(out, kptr, &meta.ops);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns a newly owned `Set<T>` equal to `(lhs \ rhs) ∪ (rhs \ lhs)`. Borrows both operands.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_symmetric_difference(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    let mut out = EMPTY_BUFFER_HANDLE;
+    for (src, other) in [(lhs, rhs), (rhs, lhs)] {
+        if src.is_null() {
+            continue;
+        }
+        let bh = src.cast_mut();
+        // SAFETY: Non-null `src` is a live `Set` buffer.
+        let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+        for slot in 0..cap {
+            // SAFETY: `slot < cap`.
+            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+                // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+                unsafe {
+                    let kptr = set_key_ptr(bh, &meta, slot);
+                    if !rt_set_contains(other, kptr) {
+                        out = rt_set_insert(out, kptr, &meta.ops);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns `true` if every element of `lhs` is contained in `rhs`.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_is_subset(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> bool {
+    if lhs.is_null() {
+        return true;
+    }
+    let bh = lhs.cast_mut();
+    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *set_meta_ptr(bh)) };
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: `buffer_len` safely handles null `rhs`.
+    if len > unsafe { buffer_len(rhs) } {
+        return false;
+    }
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key.
+            let kptr = unsafe { set_key_ptr(bh, &meta, slot) };
+            // SAFETY: `rhs` and `kptr` are valid.
+            if !unsafe { rt_set_contains(rhs, kptr) } {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Returns `true` if `lhs` and `rhs` share no common elements.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_is_disjoint(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> bool {
+    if lhs.is_null() || rhs.is_null() {
+        return true;
+    }
+    let bh = lhs.cast_mut();
+    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds a valid key.
+            let kptr = unsafe { set_key_ptr(bh, &meta, slot) };
+            // SAFETY: `rhs` and `kptr` are valid.
+            if unsafe { rt_set_contains(rhs, kptr) } {
+                return false;
+            }
+        }
+    }
+    true
+}

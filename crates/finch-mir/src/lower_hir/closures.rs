@@ -148,6 +148,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let rty = cfl.resolve_ty(&hl.ty);
                 cfl.local_tys.insert(hl.id, rty);
             }
+            super::fn_lower::mark_shared_mutable_captures_in_block(body, &mut cfl.hir_locals_meta);
 
             let env_local = LocalId::new(1);
             for (idx, (sema_lid, is_boxed, rty, inner_mty)) in

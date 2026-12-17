@@ -1029,6 +1029,141 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 return Operand::move_local(out);
             }
+            (Ty::Optional(_), "isSome" | "isNone") => {
+                let opt_mty = self.ctx.lower_ty(&rec_ty);
+                let opt_tmp = self.b.new_temp(opt_mty, None, span);
+                self.b.assign(opt_tmp, Rvalue::Use(rec_op), span);
+                let discr = self.b.new_temp(MirType::i64(), None, span);
+                self.b
+                    .assign(discr, Rvalue::Discriminant(Place::local(opt_tmp)), span);
+                let target_tag = if field_name == "isSome" {
+                    OPT_SOME_TAG
+                } else {
+                    OPT_NONE_TAG
+                };
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::move_local(discr),
+                        rhs: Operand::const_i64(i64::from(target_tag)),
+                    },
+                    span,
+                );
+                return Operand::move_local(out);
+            }
+            (Ty::Result { .. }, "isOk" | "isErr") => {
+                let res_mty = self.ctx.lower_ty(&rec_ty);
+                let res_tmp = self.b.new_temp(res_mty, None, span);
+                self.b.assign(res_tmp, Rvalue::Use(rec_op), span);
+                let discr = self.b.new_temp(MirType::i64(), None, span);
+                self.b
+                    .assign(discr, Rvalue::Discriminant(Place::local(res_tmp)), span);
+                let target_tag = if field_name == "isOk" {
+                    RES_OK_TAG
+                } else {
+                    RES_ERR_TAG
+                };
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::move_local(discr),
+                        rhs: Operand::const_i64(i64::from(target_tag)),
+                    },
+                    span,
+                );
+                return Operand::move_local(out);
+            }
+            (Ty::Array(elem_ty), "first" | "last") => {
+                let arr_mty = self.ctx.lower_ty(&rec_ty);
+                let arr_tmp = self.b.new_temp(arr_mty, None, span);
+                self.b.assign(arr_tmp, Rvalue::Use(rec_op), span);
+                let len = self.b.new_temp(MirType::i64(), None, span);
+                self.emit_runtime_call(
+                    symbols::RT_ARRAY_LEN,
+                    vec![Operand::copy_local(arr_tmp)],
+                    Some(Place::local(len)),
+                    span,
+                );
+                let is_empty = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    is_empty,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::copy_local(len),
+                        rhs: Operand::const_i64(0),
+                    },
+                    span,
+                );
+                let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
+                let out = self
+                    .b
+                    .new_temp(MirType::Enum(opt_eid), Some("arr_edge".into()), span);
+                let bb_none = self.b.new_block();
+                let bb_some = self.b.new_block();
+                let bb_join = self.b.new_block();
+                self.b.switch_int(
+                    Operand::move_local(is_empty),
+                    vec![(1, bb_none)],
+                    bb_some,
+                    span,
+                );
+
+                self.b.switch_to_block(bb_none);
+                self.b.assign(
+                    out,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: opt_eid,
+                            tag: OPT_NONE_TAG,
+                        },
+                        operands: Vec::new(),
+                    },
+                    span,
+                );
+                self.b.goto(bb_join, span);
+
+                self.b.switch_to_block(bb_some);
+                let idx = self.b.new_temp(MirType::i64(), None, span);
+                if field_name == "first" {
+                    self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+                } else {
+                    self.b.assign(
+                        idx,
+                        Rvalue::BinaryOp {
+                            op: BinaryOp::Sub,
+                            lhs: Operand::copy_local(len),
+                            rhs: Operand::const_i64(1),
+                        },
+                        span,
+                    );
+                }
+                let elem_mty = self.ctx.lower_ty(elem_ty);
+                let elem_val = self.b.new_temp(elem_mty, None, span);
+                self.b.assign(
+                    elem_val,
+                    Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+                    span,
+                );
+                self.b.assign(
+                    out,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: opt_eid,
+                            tag: OPT_SOME_TAG,
+                        },
+                        operands: vec![Operand::move_local(elem_val)],
+                    },
+                    span,
+                );
+                self.b.goto(bb_join, span);
+
+                self.b.switch_to_block(bb_join);
+                return Operand::move_local(out);
+            }
             (Ty::Opaque { def, .. }, "count")
                 if *def == WellKnown::Utf8View.def_id()
                     || *def == WellKnown::ScalarView.def_id() =>
@@ -1042,12 +1177,38 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let sym = if *def == WellKnown::Utf8View.def_id() {
                     symbols::RT_STRING_BYTE_LEN
                 } else {
-                    symbols::RT_STRING_CLUSTER_COUNT
+                    "rt_string_scalar_count"
                 };
                 self.emit_runtime_call(
                     sym,
                     vec![Operand::Copy(Place::local(view_tmp).field(0))],
                     Some(Place::local(out)),
+                    span,
+                );
+                return Operand::move_local(out);
+            }
+            (Ty::Opaque { def, .. }, "isEmpty")
+                if *def == WellKnown::Utf8View.def_id()
+                    || *def == WellKnown::ScalarView.def_id() =>
+            {
+                let view_mty = self.ctx.lower_ty(&rec_ty);
+                let view_tmp = self.b.new_temp(view_mty, None, span);
+                self.b.assign(view_tmp, Rvalue::Use(rec_op), span);
+                let len = self.b.new_temp(MirType::i64(), None, span);
+                self.emit_runtime_call(
+                    symbols::RT_STRING_BYTE_LEN,
+                    vec![Operand::Copy(Place::local(view_tmp).field(0))],
+                    Some(Place::local(len)),
+                    span,
+                );
+                let out = self.b.new_temp(MirType::Bool, None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Eq,
+                        lhs: Operand::move_local(len),
+                        rhs: Operand::const_i64(0),
+                    },
                     span,
                 );
                 return Operand::move_local(out);
@@ -1895,7 +2056,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             CallTarget::Indirect => {
                 let Some(callee_expr) = callee else {
-                    return Operand::const_void();
+                    // Built-in numeric conversions (`Int(x)`, `UInt8(exactly: x)`, `Float64(x)`)
+                    // arrive from `finch-sema` as `CallTarget::Indirect` with `callee: None`.
+                    return self.lower_builtin_by_name(
+                        "",
+                        DefId::new(0),
+                        None,
+                        args,
+                        &[],
+                        ret_ty,
+                        span,
+                    );
                 };
                 let callee_op = self.lower_expr(callee_expr);
                 if !self.is_live() {

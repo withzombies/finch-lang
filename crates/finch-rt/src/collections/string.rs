@@ -693,3 +693,348 @@ pub unsafe extern "C" fn rt_string_from_i64(val: i64) -> *mut BufferHeader {
 pub unsafe extern "C" fn rt_string_from_bool(val: bool) -> *mut BufferHeader {
     string_from_str(if val { "true" } else { "false" })
 }
+
+/// Counts Unicode scalar values (`char`s) in `handle` (`text.scalars.count`).
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_scalar_count(handle: *const BufferHeader) -> usize {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    unsafe { string_scalar_count(handle) }
+}
+
+/// Returns `true` if `handle` begins with `prefix`.
+///
+/// # Safety
+/// `handle` and `prefix` must be null or valid, live Finch `String` `BufferHeader`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_has_prefix(
+    handle: *const BufferHeader,
+    prefix: *const BufferHeader,
+) -> bool {
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let (s, p) = unsafe { (string_as_str(handle), string_as_str(prefix)) };
+    s.starts_with(p)
+}
+
+/// Returns `true` if `handle` ends with `suffix`.
+///
+/// # Safety
+/// `handle` and `suffix` must be null or valid, live Finch `String` `BufferHeader`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_has_suffix(
+    handle: *const BufferHeader,
+    suffix: *const BufferHeader,
+) -> bool {
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let (s, p) = unsafe { (string_as_str(handle), string_as_str(suffix)) };
+    s.ends_with(p)
+}
+
+/// Returns `true` if `handle` contains `needle`.
+///
+/// # Safety
+/// `handle` and `needle` must be null or valid, live Finch `String` `BufferHeader`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_contains(
+    handle: *const BufferHeader,
+    needle: *const BufferHeader,
+) -> bool {
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let (s, n) = unsafe { (string_as_str(handle), string_as_str(needle)) };
+    s.contains(n)
+}
+
+/// Finds the first UTF-8 byte offset of `needle` inside `handle`.
+///
+/// Returns `true` and writes the byte offset to `*out_offset` if found, else `false`.
+///
+/// # Safety
+/// - `handle` and `needle` must be null or valid, live Finch `String` `BufferHeader`s.
+/// - `out_offset` must be a valid, non-null writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_byte_offset_of(
+    handle: *const BufferHeader,
+    needle: *const BufferHeader,
+    out_offset: *mut i64,
+) -> bool {
+    if out_offset.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let (s, n) = unsafe { (string_as_str(handle), string_as_str(needle)) };
+    if let Some(off) = s.find(n) {
+        // SAFETY: Caller guarantees `out_offset` is writable.
+        unsafe {
+            *out_offset = off as i64;
+        }
+        true
+    } else {
+        // SAFETY: Caller guarantees `out_offset` is writable.
+        unsafe {
+            *out_offset = 0;
+        }
+        false
+    }
+}
+
+/// Returns a newly owned `String` with leading and trailing Unicode whitespace removed.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_trimmed(handle: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    string_from_str(s.trim())
+}
+
+/// Returns a newly owned lowercased `String`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_lowercased(handle: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    string_from_str(&s.to_lowercase())
+}
+
+/// Returns a newly owned uppercased `String`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_uppercased(handle: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    string_from_str(&s.to_uppercase())
+}
+
+/// Returns a newly owned `String` replacing all occurrences of `target` with `replacement`.
+///
+/// # Safety
+/// All three handles must be null or valid, live Finch `String` `BufferHeader`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_replacing(
+    handle: *const BufferHeader,
+    target: *const BufferHeader,
+    replacement: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees all handles are null or live `String` buffers.
+    let (s, t, r) = unsafe {
+        (
+            string_as_str(handle),
+            string_as_str(target),
+            string_as_str(replacement),
+        )
+    };
+    if t.is_empty() {
+        return string_from_str(s);
+    }
+    string_from_str(&s.replace(t, r))
+}
+
+/// Returns a newly owned `String` dropping the first `count` extended grapheme clusters.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_drop_first(
+    handle: *const BufferHeader,
+    count: usize,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let mut start = 0usize;
+    for g in s.graphemes(true).take(count) {
+        start += g.len();
+    }
+    string_from_str(&s[start..])
+}
+
+/// Returns a newly owned `String` dropping the last `count` extended grapheme clusters.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_drop_last(
+    handle: *const BufferHeader,
+    count: usize,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let mut dropped = 0usize;
+    for g in s.graphemes(true).rev().take(count) {
+        dropped += g.len();
+    }
+    let end = s.len().saturating_sub(dropped);
+    string_from_str(&s[..end])
+}
+
+/// Returns a newly owned `String` repeating `handle` `count` times (`count <= 0` -> empty).
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_repeating(
+    handle: *const BufferHeader,
+    count: i64,
+) -> *mut BufferHeader {
+    if count <= 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    string_from_str(&s.repeat(count as usize))
+}
+
+/// Splits `handle` by `separator` into a newly owned Finch `Array<String>`.
+///
+/// # Safety
+/// `handle` and `separator` must be null or valid, live Finch `String` `BufferHeader`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_split(
+    handle: *const BufferHeader,
+    separator: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let (s, sep) = unsafe { (string_as_str(handle), string_as_str(separator)) };
+    let ops = crate::collections::array::array_elem_ops_rc();
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    let parts: Vec<&str> = if sep.is_empty() {
+        s.graphemes(true).collect()
+    } else {
+        s.split(sep).collect()
+    };
+    for part in parts {
+        let elem = string_from_str(part);
+        // SAFETY: `arr` is empty or a valid `Array<String>`; `elem` is a valid `*mut BufferHeader`
+        // slot matching `ops` (`array_elem_ops_rc`). `rt_array_push` retains `elem` internally,
+        // so release our local claim on `elem` immediately after pushing.
+        unsafe {
+            arr = crate::collections::array::rt_array_push(
+                arr,
+                (&elem as *const *mut BufferHeader).cast::<u8>(),
+                &ops,
+            );
+            if !elem.is_null() {
+                crate::arc::header::rt_rc_dec(elem.cast());
+            }
+        }
+    }
+    arr
+}
+
+/// Splits `handle` into lines (`\n` / `\r\n`) as a newly owned Finch `Array<String>`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let ops = crate::collections::array::array_elem_ops_rc();
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for line in s.lines() {
+        let elem = string_from_str(line);
+        // SAFETY: `arr` is empty or a valid `Array<String>`; `elem` matches `ops`.
+        // `rt_array_push` retains `elem` internally, so release our local claim.
+        unsafe {
+            arr = crate::collections::array::rt_array_push(
+                arr,
+                (&elem as *const *mut BufferHeader).cast::<u8>(),
+                &ops,
+            );
+            if !elem.is_null() {
+                crate::arc::header::rt_rc_dec(elem.cast());
+            }
+        }
+    }
+    arr
+}
+
+/// Copies the UTF-8 bytes of `handle` into a newly owned Finch `Array<UInt8>`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_utf8_to_array(handle: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let bytes = unsafe { string_as_bytes(handle) };
+    let ops = crate::collections::array::array_elem_ops_copy::<u8>();
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for &b in bytes {
+        // SAFETY: `b` matches `u8` layout in `ops`.
+        arr = unsafe {
+            crate::collections::array::rt_array_push(arr, (&b as *const u8).cast::<u8>(), &ops)
+        };
+    }
+    arr
+}
+
+/// Copies the Unicode scalar values of `handle` into a newly owned Finch `Array<UInt32>`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_scalars_to_array(
+    handle: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let ops = crate::collections::array::array_elem_ops_copy::<u32>();
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    for ch in s.chars() {
+        let scalar = ch as u32;
+        // SAFETY: `scalar` matches `u32` layout in `ops`.
+        arr = unsafe {
+            crate::collections::array::rt_array_push(
+                arr,
+                (&scalar as *const u32).cast::<u8>(),
+                &ops,
+            )
+        };
+    }
+    arr
+}
+
+/// Joins an `Array<String>` using `separator` into a newly owned Finch `String`.
+///
+/// # Safety
+/// - `arr` must be null or a valid `Array<String>` `BufferHeader`.
+/// - `separator` must be null or a valid `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_join_strings(
+    arr: *const BufferHeader,
+    separator: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `arr` and `separator` are valid buffer handles.
+    let len = unsafe { crate::collections::array::rt_array_len(arr) };
+    if len == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller guarantees `separator` is null or a live `String` buffer.
+    let sep = unsafe { string_as_str(separator) };
+    let mut out = String::new();
+    for i in 0..len {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        let mut elem: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+        // SAFETY: `i < len` and `arr` holds `*mut BufferHeader` string elements.
+        unsafe {
+            crate::collections::array::rt_array_get(
+                arr,
+                i,
+                (&mut elem as *mut *mut BufferHeader).cast::<u8>(),
+            );
+            out.push_str(string_as_str(elem));
+            if !elem.is_null() {
+                crate::arc::header::rt_rc_dec(elem.cast());
+            }
+        }
+    }
+    string_from_str(&out)
+}

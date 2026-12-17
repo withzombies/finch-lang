@@ -562,6 +562,9 @@ struct BlockState {
     /// `DropFlag`s awaiting `flag = true` or `flag = false` immediately after tracked update.
     pending_flag_true: BTreeSet<LocalId>,
     pending_flag_false: BTreeSet<LocalId>,
+    /// `DropFlag`s cleared to `false` immediately before a block terminator (`Call`)
+    /// that moves the tracked local on entry (resynchronized by `apply_operand_move`).
+    pre_cleared_flags: BTreeSet<LocalId>,
     armed_actions: Vec<ArmState>,
     active_scopes: BTreeSet<LocalId>,
     pending_grant: Option<BlockId>,
@@ -583,6 +586,7 @@ impl BlockState {
             synced_flags: BTreeSet::new(),
             pending_flag_true: BTreeSet::new(),
             pending_flag_false: BTreeSet::new(),
+            pre_cleared_flags: BTreeSet::new(),
             armed_actions: vec![ArmState::Unarmed; func.exit_actions.len()],
             active_scopes: BTreeSet::new(),
             pending_grant: None,
@@ -604,6 +608,10 @@ impl BlockState {
             }
         }
 
+        if !self.pre_cleared_flags.is_empty() {
+            self.pre_cleared_flags.clear();
+            changed = true;
+        }
         let next_synced: BTreeSet<LocalId> = self
             .synced_flags
             .intersection(&incoming.synced_flags)
@@ -762,6 +770,7 @@ fn transfer_block(
     //    a subsequent write `B.f1 = ...`, flag interleaved replacement!
     let mut partial_writes_before_rc_dec: Vec<(Place, usize, Span)> = Vec::new();
     let mut rc_dec_displaced_parents: Vec<(Place, usize, Span)> = Vec::new();
+    let mut recent_rc_inc_places: BTreeSet<Place> = BTreeSet::new();
 
     for (s_idx, stmt) in block.statements.iter().enumerate() {
         transfer_statement(
@@ -775,6 +784,7 @@ fn transfer_block(
             &mut rc_dec_places_in_block,
             &mut partial_writes_before_rc_dec,
             &mut rc_dec_displaced_parents,
+            &mut recent_rc_inc_places,
             errors,
             emit_errors,
         );
@@ -808,6 +818,7 @@ fn transfer_statement(
     rc_dec_places_in_block: &mut BTreeMap<Place, (usize, Span)>,
     partial_writes_before_rc_dec: &mut Vec<(Place, usize, Span)>,
     rc_dec_displaced_parents: &mut Vec<(Place, usize, Span)>,
+    recent_rc_inc_places: &mut BTreeSet<Place>,
     errors: &mut Vec<VerifyError>,
     emit_errors: bool,
 ) {
@@ -827,15 +838,18 @@ fn transfer_statement(
             );
 
             // Detect stashing a displaced old claim into a temporary local:
-            // `_old = Move(P)` or `_old = Copy(P)` where `P` is a projected/ARC place.
+            // `_old = Move(P)` or `_old = Copy(P)` where `P` is a projected/ARC place
+            // and `P` was NOT just explicitly retained via `RcInc(P)` for a fresh copy.
             let mut stashed_source: Option<Place> = None;
             if dest.is_local()
                 && let Rvalue::Use(Operand::Move(src) | Operand::Copy(src)) = value
             {
+                let was_fresh_copy = matches!(value, Rvalue::Use(Operand::Copy(_)))
+                    && recent_rc_inc_places.remove(src);
                 let src_needs_arc = module
                     .place_ty(func, src)
                     .is_some_and(|ty| ty.needs_arc(module));
-                if src_needs_arc {
+                if src_needs_arc && !was_fresh_copy {
                     // Only treat whole-local Move as displacement if the source is an ARC place
                     // that might be overwritten (or any projected place like `screen.state` or
                     // `screen.state.token`).
@@ -844,6 +858,7 @@ fn transfer_statement(
                     }
                 }
             }
+            recent_rc_inc_places.clear();
 
             // Apply moves in RHS operands.
             apply_rvalue_moves(module, func, value, tracked_to_flags, state);
@@ -952,6 +967,7 @@ fn transfer_statement(
                     for &f in flags {
                         state.synced_flags.remove(&f);
                         state.pending_flag_false.remove(&f);
+                        state.pre_cleared_flags.remove(&f);
                         state.pending_flag_true.insert(f);
                     }
                 }
@@ -964,12 +980,18 @@ fn transfer_statement(
                     let tracked_state = state.slots[tracked.index()];
                     if *val && tracked_state == SlotState::Init {
                         state.pending_flag_true.remove(&local);
+                        state.pre_cleared_flags.remove(&local);
                         state.synced_flags.insert(local);
                     } else if !*val && !tracked_state.is_live() {
                         state.pending_flag_false.remove(&local);
+                        state.pre_cleared_flags.remove(&local);
                         state.synced_flags.insert(local);
+                    } else if !*val && tracked_state == SlotState::Init {
+                        state.synced_flags.remove(&local);
+                        state.pre_cleared_flags.insert(local);
                     } else {
                         state.synced_flags.remove(&local);
+                        state.pre_cleared_flags.remove(&local);
                     }
                 }
             }
@@ -1020,6 +1042,13 @@ fn transfer_statement(
                 errors,
                 emit_errors,
             );
+            // An explicit `RcInc` on a local means this local holds an independent
+            // copied retain rather than an unretained displaced claim awaiting an
+            // overwrite of its source place.
+            if place.is_local() {
+                state.displaced_from.remove(&place.local);
+            }
+            recent_rc_inc_places.insert(place.clone());
         }
         StatementKind::RcDec { place, cyclic } => {
             check_place_read(
@@ -1835,9 +1864,15 @@ fn apply_operand_move(
             state.slots[local.index()] = SlotState::Moved;
             if let Some(flags) = tracked_to_flags.get(&local) {
                 for &f in flags {
-                    state.synced_flags.remove(&f);
-                    state.pending_flag_true.remove(&f);
-                    state.pending_flag_false.insert(f);
+                    if state.pre_cleared_flags.remove(&f) {
+                        state.pending_flag_true.remove(&f);
+                        state.pending_flag_false.remove(&f);
+                        state.synced_flags.insert(f);
+                    } else {
+                        state.synced_flags.remove(&f);
+                        state.pending_flag_true.remove(&f);
+                        state.pending_flag_false.insert(f);
+                    }
                 }
             }
         }

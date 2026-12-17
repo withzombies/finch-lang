@@ -240,3 +240,57 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
         }
     }
 }
+
+/// Executes a zero-arg `ThreeExit` Finch closure inside a real `rt_scope_with_timeout`
+/// boundary, writing its full outcome record into `outcome_ptr` and setting `*out_expired`
+/// (`0 = completed`, `1 = expired`, `2 = ancestor cancelled`).
+///
+/// # Safety
+/// - `fn_ptr` must be a valid `ThreeExit` closure `(outcome_ptr, env_ptr) -> u8`.
+/// - `outcome_ptr` must point to writable 16-byte-aligned outcome storage.
+/// - `out_expired` must point to a writable `u8`.
+/// - Caller transfers one strong reference to `env_ptr` (or passes null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_timeout_call_three_exit(
+    duration_ms: u64,
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+    env_ptr: *mut u8,
+    outcome_ptr: *mut u8,
+    out_expired: *mut u8,
+) -> u8 {
+    struct TimeoutClosureCtx {
+        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+        env_ptr: *mut u8,
+        outcome_ptr: *mut u8,
+    }
+
+    unsafe extern "C" fn trampoline(
+        ctx: *mut u8,
+        _scope: *mut RtScope,
+        _out_payload: *mut usize,
+    ) -> u8 {
+        // SAFETY: `ctx` points to the stack-allocated `TimeoutClosureCtx` below.
+        let c = unsafe { &*ctx.cast::<TimeoutClosureCtx>() };
+        // SAFETY: `fn_ptr` expects `(outcome_ptr, env_ptr)` and consumes `env_ptr`.
+        unsafe { (c.fn_ptr)(c.outcome_ptr, c.env_ptr) }
+    }
+
+    let mut ctx = TimeoutClosureCtx {
+        fn_ptr,
+        env_ptr,
+        outcome_ptr,
+    };
+    let mut payload: usize = 0;
+    // SAFETY: `ctx`, `payload`, and `out_expired` are valid writable pointers for the
+    // synchronous duration of `rt_scope_with_timeout`.
+    unsafe {
+        rt_scope_with_timeout(
+            std::ptr::null_mut(),
+            duration_ms,
+            trampoline,
+            (&mut ctx as *mut TimeoutClosureCtx).cast::<u8>(),
+            &mut payload,
+            out_expired,
+        )
+    }
+}

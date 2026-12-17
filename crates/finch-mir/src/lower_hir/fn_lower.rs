@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
+use finch_sema::hir::{HirCondition, HirStringPart};
 use finch_sema::{
-    DefId, FuncKind, HirBlock, HirExpr, HirLocal, LocalId as SemaLocalId, Ty, TypeParamId,
-    WellKnown,
+    CaptureMode, DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirLocal, HirStmt, HirStmtKind,
+    LocalId as SemaLocalId, Ty, TypeParamId, WellKnown,
 };
 
 use crate::builder::{MirBuilder, ParLetSlot};
@@ -663,6 +664,10 @@ impl<'pkg> LowerCtx<'pkg> {
             let rty = fl.resolve_ty(&hl.ty);
             fl.local_tys.insert(hl.id, rty);
         }
+        // Any local captured with `CaptureMode::SharedMutableBox` (including by non-escaping
+        // closures such as `Array.forEach`) must be boxed in MIR so mutations inside the
+        // closure propagate back to the enclosing scope.
+        mark_shared_mutable_captures_in_block(body, &mut fl.hir_locals_meta);
 
         // Bind MIR parameter locals (`_1..=N`) to HIR locals.
         let mut next_param_idx = 0usize;
@@ -918,5 +923,183 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         tail_op
+    }
+}
+
+/// Walks an HIR block and marks every local captured with `CaptureMode::SharedMutableBox`
+/// in any nested closure so MIR allocates a shared heap `MutableBox` even for non-escaping
+/// closures (such as `Array.forEach`).
+pub(crate) fn mark_shared_mutable_captures_in_block(
+    block: &HirBlock,
+    meta: &mut HashMap<SemaLocalId, HirLocal>,
+) {
+    for stmt in &block.stmts {
+        mark_shared_mutable_captures_in_stmt(stmt, meta);
+    }
+    if let Some(tail) = &block.tail_expr {
+        mark_shared_mutable_captures_in_expr(tail, meta);
+    }
+}
+
+fn mark_shared_mutable_captures_in_stmt(stmt: &HirStmt, meta: &mut HashMap<SemaLocalId, HirLocal>) {
+    match &stmt.kind {
+        HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
+            if let Some(e) = init {
+                mark_shared_mutable_captures_in_expr(e, meta);
+            }
+        }
+        HirStmtKind::ParLet { init, .. } => mark_shared_mutable_captures_in_expr(init, meta),
+        HirStmtKind::Assign { value, .. } => mark_shared_mutable_captures_in_expr(value, meta),
+        HirStmtKind::Expr(e) => mark_shared_mutable_captures_in_expr(e, meta),
+        HirStmtKind::Return(Some(e)) => mark_shared_mutable_captures_in_expr(e, meta),
+        HirStmtKind::Guard {
+            conditions,
+            else_body,
+        } => {
+            for c in conditions {
+                mark_shared_mutable_captures_in_cond(c, meta);
+            }
+            mark_shared_mutable_captures_in_block(else_body, meta);
+        }
+        HirStmtKind::While { conditions, body } => {
+            for c in conditions {
+                mark_shared_mutable_captures_in_cond(c, meta);
+            }
+            mark_shared_mutable_captures_in_block(body, meta);
+        }
+        HirStmtKind::For { iterable, body, .. } => {
+            mark_shared_mutable_captures_in_expr(iterable, meta);
+            mark_shared_mutable_captures_in_block(body, meta);
+        }
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+    }
+}
+
+fn mark_shared_mutable_captures_in_cond(
+    cond: &HirCondition,
+    meta: &mut HashMap<SemaLocalId, HirLocal>,
+) {
+    match cond {
+        HirCondition::Expr(e)
+        | HirCondition::Let { value: e, .. }
+        | HirCondition::Case { value: e, .. } => {
+            mark_shared_mutable_captures_in_expr(e, meta);
+        }
+    }
+}
+
+fn mark_shared_mutable_captures_in_expr(expr: &HirExpr, meta: &mut HashMap<SemaLocalId, HirLocal>) {
+    match &expr.kind {
+        HirExprKind::Closure { captures, body, .. } => {
+            for cap in captures {
+                if cap.mode == CaptureMode::SharedMutableBox
+                    && let Some(hl) = meta.get_mut(&cap.local)
+                {
+                    hl.needs_mutable_box = true;
+                }
+            }
+            mark_shared_mutable_captures_in_block(body, meta);
+        }
+        HirExprKind::Call {
+            callee,
+            receiver,
+            args,
+            ..
+        } => {
+            if let Some(c) = callee {
+                mark_shared_mutable_captures_in_expr(c, meta);
+            }
+            if let Some(r) = receiver {
+                mark_shared_mutable_captures_in_expr(r, meta);
+            }
+            for a in args {
+                mark_shared_mutable_captures_in_expr(a, meta);
+            }
+        }
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            mark_shared_mutable_captures_in_expr(lhs, meta);
+            mark_shared_mutable_captures_in_expr(rhs, meta);
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Propagate(operand)
+        | HirExprKind::ForceUnwrap(operand)
+        | HirExprKind::BoxExistential { inner: operand, .. }
+        | HirExprKind::FieldAccess {
+            receiver: operand, ..
+        }
+        | HirExprKind::ComputedPropAccess {
+            receiver: operand, ..
+        }
+        | HirExprKind::TupleIndex {
+            receiver: operand, ..
+        }
+        | HirExprKind::OptionalChainField {
+            receiver: operand, ..
+        }
+        | HirExprKind::OptionalChainTupleIndex {
+            receiver: operand, ..
+        }
+        | HirExprKind::Expect { expr: operand, .. } => {
+            mark_shared_mutable_captures_in_expr(operand, meta);
+        }
+        HirExprKind::FuncRef {
+            receiver: Some(r), ..
+        } => {
+            mark_shared_mutable_captures_in_expr(r, meta);
+        }
+        HirExprKind::OptionalChainCall { receiver, args, .. } => {
+            mark_shared_mutable_captures_in_expr(receiver, meta);
+            for a in args {
+                mark_shared_mutable_captures_in_expr(a, meta);
+            }
+        }
+        HirExprKind::Index {
+            receiver, index, ..
+        } => {
+            mark_shared_mutable_captures_in_expr(receiver, meta);
+            mark_shared_mutable_captures_in_expr(index, meta);
+        }
+        HirExprKind::Tuple(items) | HirExprKind::ArrayLit(items) => {
+            for e in items {
+                mark_shared_mutable_captures_in_expr(e, meta);
+            }
+        }
+        HirExprKind::InterpolatedString(parts) => {
+            for p in parts {
+                if let HirStringPart::Expr(e) = p {
+                    mark_shared_mutable_captures_in_expr(e, meta);
+                }
+            }
+        }
+        HirExprKind::DictLit(entries) => {
+            for (k, v) in entries {
+                mark_shared_mutable_captures_in_expr(k, meta);
+                mark_shared_mutable_captures_in_expr(v, meta);
+            }
+        }
+        HirExprKind::Block(b) => mark_shared_mutable_captures_in_block(b, meta),
+        HirExprKind::If {
+            conditions,
+            then_branch,
+            else_branch,
+        } => {
+            for c in conditions {
+                mark_shared_mutable_captures_in_cond(c, meta);
+            }
+            mark_shared_mutable_captures_in_block(then_branch, meta);
+            if let Some(eb) = else_branch {
+                mark_shared_mutable_captures_in_expr(eb, meta);
+            }
+        }
+        HirExprKind::Match { subject, arms } => {
+            mark_shared_mutable_captures_in_expr(subject, meta);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    mark_shared_mutable_captures_in_expr(g, meta);
+                }
+                mark_shared_mutable_captures_in_expr(&arm.body, meta);
+            }
+        }
+        _ => {}
     }
 }
