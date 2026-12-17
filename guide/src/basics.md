@@ -23,7 +23,10 @@ Trying to reassign a `let` binding is a compile-time error. Finch separates stat
 Use `_` to discard a value intentionally:
 
 ```finch
+# func computeTemporaryChecksum() -> Int { 42 }
+# func demo() {
 let _ = computeTemporaryChecksum()
+# }
 ```
 
 ## Primitive types and arithmetic
@@ -54,15 +57,21 @@ let ratio: Float64 = 0.75
 
 Finch never performs silent numeric widening or narrowing. Mixing different numeric types in an expression is rejected at compile time so precision loss and sign bugs cannot slip in unnoticed:
 
-```finch
+```finch,compile_fail
 let count: Int = 10
 let offset: Int32 = 4
 
 // Compile-time error: cannot add `Int` and `Int32` implicitly
-// let bad = count + offset
+let bad = count + offset
+```
 
-// Explicit conversion makes the intent clear:
+Explicit conversion makes the intent clear:
+
+```finch
+let count: Int = 10
+let offset: Int32 = 4
 let total = count + Int(offset)
+assert(total == 14)
 ```
 
 ### Checked vs. wrapping arithmetic
@@ -130,11 +139,11 @@ Conditions must be `Bool` (Finch does not treat integers or optionals as truthy)
 ```finch
 func classifyLatency(_ ms: Int) -> String {
     if ms < 50 {
-        return "fast"
+        "fast"
     } else if ms < 250 {
-        return "normal"
+        "normal"
     } else {
-        return "slow"
+        "slow"
     }
 }
 ```

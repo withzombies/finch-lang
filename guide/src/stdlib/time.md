@@ -47,11 +47,12 @@ pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
 
 ## Usage with `tasks` and Codecs
 
-```finch
+```finch,no_run
 import time
 import tasks
 import Json
 
+# func demo() -> Result<Void, JsonError> {
 let base = Duration.milliseconds(250)
 let backoff = base.scaled(by: 4)          // 1 second
 let budget = Duration.seconds(5)
@@ -67,4 +68,6 @@ tasks.sleep(milliseconds: backoff.asMilliseconds())
 let encoded = Json.encode(budget)?
 let decoded: Duration = Json.decode(encoded)?
 assert(decoded == budget)
+# return .ok(())
+# }
 ```

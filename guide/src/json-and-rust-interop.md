@@ -21,7 +21,7 @@ func main() {
     let jsonText = Json.encode(p).unwrapOr("ERR")
     let tinyText = Tiny.encode(p).unwrapOr("ERR")
     print(jsonText) // {"x":3,"y":4}
-    print(tinyText) // Point(x: 3, y: 4)
+    print(tinyText) // Point{x=3;y=4;}
 
     let decoded: Result<Point, JsonError> = Json.decode(jsonText)
     match decoded {
@@ -70,6 +70,8 @@ Finch's `Json` decoder is intentionally strict so subtle wire-format bugs fail f
 6. **Ambiguous nested optionals** (`String??` with `.some(nil)`) fail encoding with `.ambiguousNull` because JSON only has one `null`.
 
 ```finch
+import Json
+
 struct SettingsInput: Decode, Debug, Equatable {
     let port: Int
     let label: String?
@@ -201,7 +203,7 @@ exports = [
 
 Then import `stats` in Finch like any ordinary module (snake_case Rust function names are mapped to idiomatic Finch camelCase):
 
-```finch
+```finch,ignore
 import stats
 
 func main() {

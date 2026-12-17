@@ -61,7 +61,7 @@ These two functions have distinct identities — `parse(_:)` and `parse(_:radix:
 
 By contrast, declaring two functions with the **same base name and the same labels** but different parameter types is rejected at compile time:
 
-```finch
+```finch,compile_fail
 // Compile-time error: duplicate declaration `format(_:)`
 // Finch does not overload by parameter type.
 func format(_ value: Int) -> String { "\(value)" }
@@ -104,11 +104,16 @@ Notice that the **first** trailing closure is always unlabeled, even if its para
 When a function ends with two or more closure parameters, the first trailing closure is unlabeled and each subsequent trailing closure carries its external label in declaration order. You will see this pattern throughout Finch, most famously in `scoped`:
 
 ```finch
+# func computeWork() -> Int { 42 }
+# func releaseTemporaryState() {}
+# func demo() {
 let value = scoped {
     computeWork()
 } onExit: {
     releaseTemporaryState()
 }
+# let _ = value
+# }
 ```
 
 Here `{ computeWork() }` is the first trailing closure and `onExit: { releaseTemporaryState() }` is the labeled second trailing closure.
@@ -121,7 +126,7 @@ Closures can capture bindings from their enclosing scope.
 - Capturing a mutable `var` binding **within a single task** shares that variable, so mutations inside the closure are visible afterward:
 
 ```finch
-func countMatching(_ items: [Int], predicate: (Int) -> Bool) -> Int {
+func countMatching(_ items: [Int], _ predicate: (Int) -> Bool) -> Int {
     var matched = 0
     for item in items {
         if predicate(item) {

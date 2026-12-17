@@ -23,11 +23,17 @@ The `onExit:` block runs on **every** exit path from the body — normal return,
 When cleanup depends on a value returned by an acquisition step, use the `acquire:` form:
 
 ```finch
+# func openHandle() -> Int { 1 }
+# func useHandle(_ handle: Int) -> Int { handle * 2 }
+# func closeHandle(_ handle: Int) { let _ = handle }
+# func demo() {
 let result = scoped(acquire: { openHandle() }) { handle in
     useHandle(handle)
 } onExit: { handle in
     closeHandle(handle)
 }
+# let _ = result
+# }
 ```
 
 Every normal return from `acquire:` arms `onExit:` with that exact returned value (even if it is `nil` or `.err(...)`, so libraries inspect and handle refusal explicitly).
@@ -155,6 +161,9 @@ Use `Semaphore(permits)` to cap concurrent access to a scarce resource (such as 
 ```finch
 import sync
 
+# func runBoundedQuery() -> Int { 42 }
+# func runOptionalWork() -> Int { 7 }
+# func demo() {
 let gate = Semaphore(4)
 
 let reply = gate.withPermit {
@@ -165,6 +174,8 @@ let reply = gate.withPermit {
 let maybeReply = gate.tryWithPermit {
     runOptionalWork()
 }
+# let _ = (reply, maybeReply)
+# }
 ```
 
 Permits are acquired and released via `scoped` internally, so a permit is always returned even if the body fails via `?` or is cancelled.

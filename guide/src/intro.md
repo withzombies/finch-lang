@@ -32,6 +32,8 @@ enum CostError: Equatable, Debug {
     case noHotel(String)
 }
 
+# func flight(_ trip: Trip) -> Result<Int, CostError> { .ok(320) }
+# func hotel(_ trip: Trip) -> Result<Int, CostError> { .ok(180 * trip.nights) }
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?

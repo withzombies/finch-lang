@@ -32,6 +32,16 @@ impl Trip {
 Every `struct` method receives an **immutable** `self`. Instead of mutating a struct in place, methods return a replacement value for the caller to bind or assign:
 
 ```finch
+# pub struct Trip {
+#     pub let city: String
+#     pub let nights: Int
+#     pub let directOnly: Bool = false
+# }
+# impl Trip {
+#     pub func extending(by extraNights: Int) -> Trip {
+#         self.copy(nights: self.nights + extraNights)
+#     }
+# }
 let rome = Trip(city: "Rome", nights: 3)
 let longerRome = rome.extending(by: 2)
 let paris = rome.copy(city: "Paris")
@@ -163,7 +173,7 @@ Break parent/back-pointer cycles with `weak var` on a stored class property whos
 ```finch
 class Node {
     let name: String
-    var children: [Node] = []
+    var children: [Node]
     weak var parent: Node? = nil
 }
 

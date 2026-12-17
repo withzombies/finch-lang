@@ -71,12 +71,17 @@ func loadSummary(id: Int) async throws -> String {
 struct Profile: Equatable, Encode, Decode {
     let name: String
     let retries: Int
+}
 
+impl Profile {
     func bumpingRetries() -> Profile {
         self.copy(retries: self.retries + 1)
     }
 }
 
+# enum AppError { case failed(String) }
+# func fetchProfile(id: Int) -> Result<Profile, AppError> { .ok(Profile(name: "Ada", retries: 0)) }
+# func fetchOrderCount(id: Int) -> Result<Int, AppError> { .ok(3) }
 func loadSummary(id: Int) -> Result<String, AppError> {
     par let profile = fetchProfile(id: id)?
     par let count = fetchOrderCount(id: id)?
@@ -139,6 +144,12 @@ func fetchBoth(ctx context.Context, id int) (Report, error) {
 **Finch:**
 
 ```finch
+# struct User { let name: String }
+# struct Stats { let visits: Int }
+# struct Report { let user: User; let stats: Stats }
+# enum AppError { case unavailable }
+# func getUser(_ id: Int) -> Result<User, AppError> { .ok(User(name: "Ada")) }
+# func getStats(_ id: Int) -> Result<Stats, AppError> { .ok(Stats(visits: id)) }
 func fetchBoth(_ id: Int) -> Result<Report, AppError> {
     par let user = getUser(id)?
     par let stats = getStats(id)?
@@ -187,11 +198,13 @@ end
 
 **Finch:**
 
-```finch
+```finch,no_run
 import io
 
+# struct User { let email: String; let isActive: Bool }
+# func parseUser(_ line: String) -> User? { .some(User(email: line, isActive: true)) }
 func loadActiveEmails(_ path: String) -> Result<[String], IOError> {
-    io.withFile(path) { file in
+    io.withFile(path, body: { file in
         let raw = file.readAll()?
         let emails = raw.lines()
             .map { line in line.trimmed() }
@@ -200,7 +213,7 @@ func loadActiveEmails(_ path: String) -> Result<[String], IOError> {
             .filter { user in user.isActive }
             .map { user in user.email }
         return .ok(emails)
-    }
+    })
 }
 ```
 
@@ -260,10 +273,12 @@ func loadConfig(_ raw: String) -> Result<ServiceConfig, JsonError> {
     Json.decode(raw)
 }
 
+# enum FetchError { case unreachable }
+# func fetchStatus(_ url: String) -> Result<Int, FetchError> { .ok(200) }
 func checkEndpoints(_ urls: [String]) -> Result<[Int], FetchError> {
-    tasks.parMapFallible(urls, limit: 8) { url in
+    tasks.parMapFallible(urls, limit: 8, transform: { url in
         fetchStatus(url)
-    }
+    })
 }
 ```
 

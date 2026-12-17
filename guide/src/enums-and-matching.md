@@ -9,7 +9,7 @@ An `enum` defines a closed set of cases, each of which may carry associated payl
 ```finch
 pub enum JobStatus: Equatable, Debug {
     case queued
-    case running(workerId: Int)
+    case running(Int)
     case completed(Int)
     case failed(String)
 }
@@ -18,11 +18,17 @@ pub enum JobStatus: Equatable, Debug {
 When the expected enum type is known from context (such as a function return type, parameter type, or variable annotation), use **leading-dot syntax** instead of repeating the enum name:
 
 ```finch
+# pub enum JobStatus: Equatable, Debug {
+#     case queued
+#     case running(Int)
+#     case completed(Int)
+#     case failed(String)
+# }
 func startStatus(for worker: Int) -> JobStatus {
     if worker <= 0 {
         return .queued
     }
-    return .running(workerId: worker)
+    return .running(worker)
 }
 ```
 
@@ -31,6 +37,12 @@ func startStatus(for worker: Int) -> JobStatus {
 `match` inspects a value and branches on its structure. It is an expression, so you can assign its result directly to a binding or return it from a function:
 
 ```finch
+# pub enum JobStatus: Equatable, Debug {
+#     case queued
+#     case running(Int)
+#     case completed(Int)
+#     case failed(String)
+# }
 func describe(_ status: JobStatus) -> String {
     return match status {
         case .queued => "waiting in queue"
@@ -48,6 +60,12 @@ Every `match` must be **exhaustive**: if you add a new `case` to `JobStatus`, th
 Combine multiple cases that share one branch with `|`, ignore values with `_`, and use `{ ... }` when an arm needs multiple statements:
 
 ```finch
+# pub enum JobStatus: Equatable, Debug {
+#     case queued
+#     case running(Int)
+#     case completed(Int)
+#     case failed(String)
+# }
 enum HttpMethod {
     case get
     case head
@@ -80,11 +98,13 @@ func logStatus(_ status: JobStatus) {
 Patterns compose cleanly across nested enums, tuples, and `Result` / `Optional` values:
 
 ```finch
+# func describeOutcome(_ outcome: Result<String?, String>) -> String {
 match outcome {
     case let .ok(.some(name)) => "found \(name)"
     case .ok(.none) => "not found"
     case let .err(reason) => "error: \(reason)"
 }
+# }
 ```
 
 ## Optionals (`T?`)
@@ -135,6 +155,18 @@ func greetIfPresent(_ name: String?, fallback: String?) {
 Use `while let` to pull values until a source returns `nil` (for example, draining a custom cursor):
 
 ```finch
+# class DemoCursor {
+#     var remaining: Int
+# }
+# impl DemoCursor {
+#     func next() -> Int? {
+#         if self.remaining <= 0 { return nil }
+#         self.remaining -= 1
+#         return .some(self.remaining)
+#     }
+# }
+# func process(_ item: Int) { let _ = item }
+# let cursor = DemoCursor(remaining: 2)
 while let item = cursor.next() {
     process(item)
 }
@@ -150,7 +182,7 @@ struct User {
 }
 
 func upperName(_ user: User?) -> String? {
-    user?.displayName.uppercased()
+    user?.displayName?.uppercased()
 }
 ```
 
@@ -161,6 +193,8 @@ Notice that `?.` is reserved strictly for optionals. For `Result<T, E>` propagat
 Provide a default value when an optional is `nil` with `??` (or `.unwrapOr(...)`):
 
 ```finch
+# let configuredHost: String? = nil
+# let optionalLabel: String? = .some("web")
 let host = configuredHost ?? "127.0.0.1"
 let label = optionalLabel.unwrapOr("unnamed")
 ```
@@ -168,6 +202,7 @@ let label = optionalLabel.unwrapOr("unnamed")
 You can also transform the inner value of an optional without unwrapping it manually using `.map`:
 
 ```finch
+# let optionalName: String? = .some("Finch")
 let length: Int? = optionalName.map { name in name.count }
 ```
 

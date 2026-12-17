@@ -19,6 +19,10 @@ pub trait Scored {
 Implement a trait for a type with `impl Trait for Type`. Any method whose signature matches a default method replaces that default:
 
 ```finch
+# pub trait Scored {
+#     func points() -> Int
+#     func label() -> String { "\(self.points()) points" }
+# }
 pub struct Bonus {
     pub let amount: Int
 }
@@ -61,6 +65,9 @@ func parseOrDefault<T: Parseable & Default>(_ text: String) -> T {
 Declare named generic parameters inside `<...>` and place direct trait bounds inline:
 
 ```finch
+# pub trait Scored {
+#     func points() -> Int
+# }
 func twice<T: Scored>(_ item: T) -> Int {
     item.points() + item.points()
 }
@@ -165,6 +172,13 @@ The standard library uses `pub typealias Map<K, V> = Dictionary<K, V>` in exactl
 Generic functions (`func twice<T: Scored>(_ item: T)`) specialize for a single concrete type per call. When you need to store different implementing types in the same variable or array, use an explicit existential type written `any Trait`:
 
 ```finch
+# pub trait Scored {
+#     func points() -> Int
+# }
+# pub struct Bonus { pub let amount: Int }
+# impl Scored for Bonus { func points() -> Int { self.amount } }
+# pub struct Medal { pub let name: String; pub let value: Int }
+# impl Scored for Medal { func points() -> Int { self.value } }
 func totalPoints(_ items: [any Scored]) -> Int {
     var sum = 0
     for item in items {

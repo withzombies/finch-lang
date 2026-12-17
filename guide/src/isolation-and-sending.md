@@ -18,6 +18,9 @@ struct Trip {
     let nights: Int
 }
 
+# enum CostError { case unavailable }
+# func flight(_ trip: Trip) -> Result<Int, CostError> { .ok(320) }
+# func hotel(_ trip: Trip) -> Result<Int, CostError> { .ok(180 * trip.nights) }
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?
@@ -31,11 +34,16 @@ A `class` has shared mutable identity: two variables can point to the same insta
 
 Therefore, **ordinary `class` instances are never `Send`**. You can alias and mutate a class freely inside one task, but the compiler rejects sharing it across parallel tasks:
 
-```finch
+```finch,compile_fail
 class Connection {
     var queriesRun: Int = 0
 }
 
+# func runQuery(_ conn: Connection, sql: String) -> Int {
+#     let _ = sql
+#     conn.queriesRun += 1
+#     return conn.queriesRun
+# }
 func badParallelQueries(_ conn: Connection) {
     let alias = conn
 
@@ -83,7 +91,7 @@ For an exclusive transfer to be data-race free, **no alias in the sending task m
 
 Reading a second binding after transferring the first is rejected at compile time:
 
-```finch
+```finch,compile_fail
 class Buffer {
     var bytes: [Int]
 }

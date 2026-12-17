@@ -87,6 +87,9 @@ Postfix `?` unwraps `.ok(v)` or returns `.err(e)` immediately from the enclosing
 - To access a field or method on the unwrapped value, parenthesize the propagation:
 
 ```finch
+# struct User { let name: String }
+# enum AppError { case notFound }
+# func fetchUser(_ id: Int) -> Result<User, AppError> { .ok(User(name: "Ada")) }
 func loadUserName(_ id: Int) -> Result<String, AppError> {
     let name = (fetchUser(id)?).name
     return .ok(name)
@@ -96,8 +99,15 @@ func loadUserName(_ id: Int) -> Result<String, AppError> {
 - Map domain and service errors explicitly before propagating:
 
 ```finch
+# import sync
+# class Store { let name: String }
+# impl Store { func lookup(_ id: Int) -> String { self.name } }
+# enum AppError { case service(ServiceError) }
+# func demo(_ service: Service<Store>, _ id: Int) -> Result<String, AppError> {
 let profile = service.call { store in store.lookup(id) }
     .mapError { err in AppError.service(err) }?
+# return .ok(profile)
+# }
 ```
 
 ---

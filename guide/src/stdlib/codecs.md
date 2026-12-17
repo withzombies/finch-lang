@@ -176,13 +176,16 @@ import Json
 struct Event: Equatable, Encode, Decode {
     let id: Int
     let kind: String
-    let tags: [String] = []
+    let retries: Int = 3
 }
 
+# func demo() -> Result<String, JsonError> {
 let raw = #"{"id":7,"kind":"deploy"}"#
 let event: Event = Json.decode(raw)?
-assert(event.id == 7 && event.tags.isEmpty)
+assert(event.id == 7 && event.retries == 3)
 let out = Json.encode(event)?
+# return .ok(out)
+# }
 ```
 
 ---
@@ -209,7 +212,9 @@ To enforce domain invariants on decode without weakening type safety, wrap a pri
 ```finch
 pub struct ValidPort: Equatable, Debug {
     let raw: Int
+}
 
+impl ValidPort {
     pub static func parse(_ value: Int) -> Result<ValidPort, DecodeError> {
         if value < 1 || value > 65535 {
             return .err(.invalidValue("port must be in 1...65535"))

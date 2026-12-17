@@ -28,7 +28,7 @@ Finch supports two test locations automatically:
 1. **Unit tests (`src/**/*.finch`):** Place `@Test` functions right alongside your module code to test both `pub` and module-private helpers.
 2. **Integration tests (`tests/*.finch`):** Place standalone `.finch` test files under `tests/` to exercise your package strictly through its `pub` library API (linking any `[dev-dependencies]` declared in `finch.toml`).
 
-```finch
+```finch,ignore
 // tests/metrics_api.finch
 import finch_metrics
 

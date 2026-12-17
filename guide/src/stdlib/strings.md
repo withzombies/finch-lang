@@ -93,7 +93,7 @@ All `String` methods leave the receiver unchanged and return a new `String` (or 
 let text = "hello, 世界"
 if let idx = text.byteOffset(of: "世") {
     let tail = text.slice(utf8: idx..<text.utf8.count)
-    assert(tail == "世界")
+    assert(tail == .some("世界"))
 }
 // Slicing into the middle of a multi-byte UTF-8 sequence returns nil:
 assert(text.slice(utf8: 7..<8) == nil)
@@ -162,8 +162,12 @@ pub enum ParseIntError: Equatable, Debug {
 ```finch
 import strings
 
+# func demo() -> Result<Int, ParseIntError> {
 let n = parseInt("ff", radix: 16)?       // 255
 let padded = padLeft("42", toLength: 5, with: "0")  // "00042"
 let stripped = trimPrefix("https://finch.dev", prefix: "https://")
 assert(stripped == "finch.dev")
+# let _ = padded
+# return .ok(n)
+# }
 ```

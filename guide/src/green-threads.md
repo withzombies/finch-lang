@@ -7,10 +7,13 @@ Finch schedules lightweight green threads across a pool of OS threads (M:N sched
 Suppose `loadProfile(id)` starts out as an in-memory map lookup and later becomes a database query over TCP. In Finch, neither the signature nor any caller changes:
 
 ```finch
+# struct Profile { let id: Int }
+# enum StoreError { case notFound }
+# func lookupProfile(_ id: Int) -> Result<Profile, StoreError> { .ok(Profile(id: id)) }
 func loadProfile(_ id: Int) -> Result<Profile, StoreError> {
     // May read memory, disk, or a remote TCP service.
     // While waiting on I/O, the OS worker thread runs other green threads.
-    ...
+    return lookupProfile(id)
 }
 ```
 
@@ -21,6 +24,10 @@ When a green thread waits on a socket, timer, mutex, or child task, it parks coo
 When two calls do not depend on each other, prefix their `let` bindings with `par` to run them concurrently as child tasks of the current scope:
 
 ```finch
+# struct Trip { let city: String }
+# enum CostError { case unavailable }
+# func flight(_ trip: Trip) -> Result<Int, CostError> { .ok(320) }
+# func hotel(_ trip: Trip) -> Result<Int, CostError> { .ok(180) }
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?
@@ -42,6 +49,10 @@ Look closely at the `?` on `par let air = flight(trip)?` and `par let room = hot
 - **Without `?`:** The `Result` stays ordinary data so you can inspect both outcomes yourself:
 
 ```finch
+# struct Trip { let city: String }
+# enum CostError { case unavailable }
+# func flight(_ trip: Trip) -> Result<Int, CostError> { .ok(320) }
+# func hotel(_ trip: Trip) -> Result<Int, CostError> { .ok(180) }
 func tryBoth(_ trip: Trip) -> (Result<Int, CostError>, Result<Int, CostError>) {
     par let airResult = flight(trip)
     par let roomResult = hotel(trip)
@@ -54,6 +65,8 @@ func tryBoth(_ trip: Trip) -> (Result<Int, CostError>, Result<Int, CostError>) {
 Use `par let` when you know the number of concurrent calls at compile time. When the number of tasks is dynamic (such as iterating over a slice of jobs or accepting incoming network connections), use `withScope` and `scope.spawn`:
 
 ```finch
+# struct Job { let id: Int }
+# func runJob(_ job: Job) { let _ = job }
 func fanOut(_ jobs: [Job]) -> Int {
     let completed = Atomic(0)
 
@@ -91,8 +104,8 @@ enum FetchError: Equatable, Debug {
     case offline
 }
 
-func fetchWithStop(_ id: Int, stop: Cancellation)
-    -> Result<String, CancellationError<FetchError>> {
+# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok("record-\(id)") }
+func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<String, CancellationError<FetchError>> {
     tasks.withCancellation(stop) {
         fetchRemoteRecord(id)
     }
@@ -113,6 +126,8 @@ Bound any operation by wall-clock time using `tasks.withTimeout(milliseconds:)`:
 ```finch
 import tasks
 
+# enum FetchError { case offline }
+# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok("record-\(id)") }
 func fetchBounded(_ id: Int) -> Result<String, TimeoutError<FetchError>> {
     tasks.withTimeout(milliseconds: 250) {
         fetchRemoteRecord(id)
@@ -134,6 +149,8 @@ When you want the first result from two competing computations (for example, que
 ```finch
 import tasks
 
+# func queryMirrorA() -> Int { 10 }
+# func queryMirrorB() -> Int { 20 }
 func fastestMirror() -> Int {
     tasks.parRace(
         { queryMirrorA() },
@@ -151,6 +168,7 @@ For testing or polite cooperative loops, `tasks.sleep(milliseconds: 50)` parks t
 To process a collection concurrently while capping maximum concurrency (so you don't overwhelm a database or remote API), use `Array.parMap(limit:)`:
 
 ```finch
+# func computeExpensiveHash(_ item: String) -> Int { item.count }
 func hashAll(_ payloads: [String]) -> [Int] {
     payloads.parMap(limit: 8) { item in
         computeExpensiveHash(item)

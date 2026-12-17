@@ -48,7 +48,7 @@ Every standard collection (`[T]`, `[K: V]`, `Set<T>`, `String`, `Range<T>`, `Clo
 
 ### `streams.chain`
 
-```finch
+```finch,ignore
 pub func chain<A: Iterable, B: Iterable>(_ first: A, _ second: B) -> Stream<A.Iter.Item>
     where A.Iter.Item == B.Iter.Item
 ```
@@ -57,7 +57,7 @@ Pulls all items from `first`, then pulls all items from `second`. Runs strictly 
 
 ### `streams.zip`
 
-```finch
+```finch,ignore
 pub func zip<A: Iterable, B: Iterable>(_ first: A, _ second: B) -> Stream<(A.Iter.Item, B.Iter.Item)>
 ```
 
@@ -65,7 +65,7 @@ Pulls one item from `first` and one from `second` per step, yielding `(a, b)` pa
 
 ### `streams.merge` (2-Way & Collection Fan-In)
 
-```finch
+```finch,ignore
 pub func merge<A: Iterable & Send, B: Iterable & Send>(_ first: A, _ second: B) -> Stream<A.Iter.Item>
     where A.Iter.Item == B.Iter.Item, A.Iter.Item: Send
 
@@ -118,7 +118,7 @@ import streams
 func firstMatch(_ a: [Int], _ b: [Int]) -> Int? {
     for value in streams.merge(a, b) {
         if value > 100 {
-            return value
+            return .some(value)
         }
     }
     return nil

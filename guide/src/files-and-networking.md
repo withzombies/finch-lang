@@ -66,16 +66,16 @@ Each `Reader` starts at offset `0` and tracks its own position independently; co
 
 Unlike `io.File`, `io.Listener` and `io.Socket` are `Send`, so you can accept connections in a loop and hand each accepted `Socket` to its own green thread with `scope.spawn` (or `listener.connections().parEach(limit:)`):
 
-```finch
+```finch,no_run
 import io
 
 func handleConnection(_ socket: Socket, handled: Atomic<Int>) {
     let _ = scoped {
         while true {
-            let line = match socket.readLine() {
-                case let .ok(text) => text.trimmed()
-                case .err(_) => { break }
+            guard case let .ok(text) = socket.readLine() else {
+                break
             }
+            let line = text.trimmed()
             if line.isEmpty || line == "QUIT" {
                 let _ = socket.writeAll("BYE\n")
                 break
@@ -99,9 +99,8 @@ func serveEcho(maxClients: Int) -> Result<Int, IOError> {
 
         withScope { scope in
             for _ in 0..<maxClients {
-                let client = match listener.accept() {
-                    case let .ok(conn) => conn
-                    case .err(_) => { break }
+                guard case let .ok(client) = listener.accept() else {
+                    break
                 }
                 scope.spawn {
                     handleConnection(client, handled: handled)

@@ -23,6 +23,14 @@ pub func validatePort(_ raw: Int) -> Result<Int, ParsePortError> {
 When a function returns `Result<T, E>`, the caller sees every failure mode right in the signature and can inspect it with `match`:
 
 ```finch
+# pub enum ParsePortError: Equatable, Debug {
+#     case empty
+#     case outOfRange(Int)
+# }
+# pub func validatePort(_ raw: Int) -> Result<Int, ParsePortError> {
+#     if raw < 1 || raw > 65535 { return .err(.outOfRange(raw)) }
+#     return .ok(raw)
+# }
 match validatePort(8080) {
     case let .ok(port) => print("listening on :\(port)")
     case .err(.empty) => print("no port supplied")
@@ -35,6 +43,14 @@ match validatePort(8080) {
 In functions that themselves return `Result<U, E>`, postfix `?` unwraps `.ok(value)` or returns `.err(error)` immediately to the caller:
 
 ```finch
+# pub enum ParsePortError: Equatable, Debug {
+#     case empty
+#     case outOfRange(Int)
+# }
+# pub func validatePort(_ raw: Int) -> Result<Int, ParsePortError> {
+#     if raw < 1 || raw > 65535 { return .err(.outOfRange(raw)) }
+#     return .ok(raw)
+# }
 struct Endpoint {
     let host: String
     let port: Int
@@ -54,6 +70,9 @@ func buildEndpoint(host: String, rawPort: Int) -> Result<Endpoint, ParsePortErro
 Finch keeps optional chaining (`?.`) and result propagation (`?`) visually distinct. To access a property or call a method on the unwrapped value of a `Result`, parenthesize the propagation expression:
 
 ```finch
+# struct User { let name: String }
+# enum DbError { case notFound }
+# func fetchUser(_ id: Int) -> Result<User, DbError> { .ok(User(name: "Ada")) }
 func userName(for id: Int) -> Result<String, DbError> {
     let name = (fetchUser(id)?).name
     return .ok(name)
@@ -67,6 +86,10 @@ Each `?` unwraps exactly one `Result` layer. If an expression returns `Result<Re
 When you place `?` on a `par let` binding:
 
 ```finch
+# struct Trip { let city: String }
+# enum CostError { case unavailable }
+# func flight(_ trip: Trip) -> Result<Int, CostError> { .ok(200) }
+# func hotel(_ trip: Trip) -> Result<Int, CostError> { .ok(150) }
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?
@@ -86,6 +109,14 @@ If `hotel(trip)` fails while `flight(trip)` is still running, `?` immediately re
 - **`unwrapOr`** — extracts the `.ok` value or falls back to a default.
 
 ```finch
+# pub enum ParsePortError: Equatable, Debug {
+#     case empty
+#     case outOfRange(Int)
+# }
+# pub func validatePort(_ raw: Int) -> Result<Int, ParsePortError> {
+#     if raw < 1 || raw > 65535 { return .err(.outOfRange(raw)) }
+#     return .ok(raw)
+# }
 pub enum ConfigError: Equatable, Debug {
     case badPort(ParsePortError)
     case readFailed(String)
@@ -108,14 +139,22 @@ func describePort(_ raw: Int) -> String {
 Finch does not perform implicit error conversions on `?`. When a function calls subsystems with different error enums (for example, `IOError` and `JsonError`), wrap them in a domain error enum and map explicitly with `.mapError`:
 
 ```finch
-pub enum LoadError: Equatable, Debug {
+import io
+import Json
+
+pub enum LoadError {
     case io(IOError)
     case json(JsonError)
 }
 
+# struct Settings: Decode { let host: String }
+# func readTextFile(_ path: String) -> Result<String, IOError> {
+#     .ok(#"{"host":"localhost"}"#)
+# }
 func loadSettings(from path: String) -> Result<Settings, LoadError> {
     let text = readTextFile(path).mapError { e in LoadError.io(e) }?
-    let settings: Settings = Json.decode(text).mapError { e in LoadError.json(e) }?
+    let decoded: Result<Settings, JsonError> = Json.decode(text)
+    let settings = decoded.mapError { e in LoadError.json(e) }?
     return .ok(settings)
 }
 ```
@@ -129,6 +168,7 @@ The standard library defines an empty enum called `Never` that has **no cases** 
 `Never` is used wherever a generic API accepts an error type parameter, but your particular operation cannot fail — for example, a `Service` factory whose initialization is infallible:
 
 ```finch
+# class ProfileCache { var entries: [String: String] }
 func makeCache() -> Result<ProfileCache, Never> {
     .ok(ProfileCache(entries: [:]))
 }

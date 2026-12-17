@@ -75,7 +75,7 @@ func withdraw(_ balance: Mutex<Int>, amount: Int) -> WithdrawDecision {
 
 Acquires **2 to 10** distinct `Mutex`es simultaneously in a **stable identity order** to prevent AB-BA deadlocks, while presenting snapshots and accepting replacements in the **caller's argument order**.
 
-```finch
+```finch,ignore
 // 2-mutex signature (fixed overloads exist for 2, 3, 4, 5, 6, 7, 8, 9, and 10 mutexes):
 pub func withLocks<A: Send, B: Send, R>(
     _ a: Mutex<A>,

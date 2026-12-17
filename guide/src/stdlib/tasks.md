@@ -15,6 +15,12 @@ Finch schedules green threads across an M:N pool of OS threads. Ordinary functio
 Use `par let` when a fixed set of independent operations should run concurrently:
 
 ```finch
+# struct Profile { let id: Int }
+# struct Metrics { let count: Int }
+# struct Dashboard { let profile: Profile; let metrics: Metrics }
+# enum AppError { case offline }
+# func fetchProfile(_ id: Int) -> Result<Profile, AppError> { .ok(Profile(id: id)) }
+# func fetchMetrics(_ id: Int) -> Result<Metrics, AppError> { .ok(Metrics(count: id)) }
 func loadDashboard(_ id: Int) -> Result<Dashboard, AppError> {
     par let profile = fetchProfile(id)?
     par let metrics = fetchMetrics(id)?
@@ -62,6 +68,7 @@ assert(hits.read() == 8)
 `Cancellation` is a `Send`, monotonically latching cancellation token for cancelling a group of operations together. Once cancelled, it **cannot be reset** (there is intentionally no `reset()` method).
 
 ```finch
+# import tasks
 let stop = tasks.Cancellation() // or Cancellation()
 ```
 
@@ -85,7 +92,7 @@ Distinguishes cancellation of the boundary (`.cancelled`) from a domain failure 
 
 ### `tasks.withCancellation`
 
-```finch
+```finch,ignore
 pub func withCancellation<T, E>(
     _ stop: Cancellation,
     _ body: () -> Result<T, E>
@@ -115,7 +122,7 @@ Derived `Send` when `E: Send`.
 
 ### `tasks.withTimeout`
 
-```finch
+```finch,ignore
 pub func withTimeout<T, E>(
     milliseconds: Int,
     _ work: () -> Result<T, E>
@@ -125,9 +132,13 @@ pub func withTimeout<T, E>(
 - **Suspension / `onExit`**: Parks on a timer and creates a bounded child scope; **not allowed** in `onExit` or `Drop.drop()`.
 - **Behavior**: Cancels and drains `work` if `milliseconds` elapses first, returning `.err(.expired)`. Otherwise maps `.ok(v)` to `.ok(v)` and `.err(e)` to `.err(.operation(e))`.
 
-```finch
+```finch,no_run
 import tasks
 
+# enum ConfigError { case missing }
+# func fetchRemoteConfig() -> Result<String, ConfigError> { .ok("ok") }
+# func useConfig(_ cfg: String) { let _ = cfg }
+# func handleError(_ err: ConfigError) { let _ = err }
 let result = tasks.withTimeout(milliseconds: 500) {
     fetchRemoteConfig()
 }
@@ -144,7 +155,7 @@ match result {
 
 ### `tasks.parRace`
 
-```finch
+```finch,ignore
 pub func parRace<T: Send>(_ first: () -> T, _ second: () -> T) -> T
 ```
 
@@ -154,7 +165,7 @@ Runs `first` and `second` concurrently as sibling child tasks. As soon as either
 
 ### `tasks.sleep`
 
-```finch
+```finch,ignore
 pub func sleep(milliseconds: Int) -> Void
 ```
 
@@ -164,7 +175,7 @@ Suspends the current green thread for at least `milliseconds` without blocking i
 
 ### `tasks.yieldNow`
 
-```finch
+```finch,ignore
 pub func yieldNow() -> Void
 ```
 

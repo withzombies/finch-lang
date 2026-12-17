@@ -89,32 +89,36 @@ func loadText(_ path: String) -> Result<String, IOError> {
 
 ### Full-Duplex Server & Client Example
 
-```finch
+```finch,no_run
 import io
+
+func acceptAndEcho(_ listener: Listener) -> Result<String, IOError> {
+    let conn = listener.accept()?
+    return scoped {
+        let line = conn.readLine()?
+        conn.writeAll("echo: " + line)?
+        return .ok(line)
+    } onExit: {
+        conn.close()
+    }
+}
+
+func sendHello(port: Int) -> Result<String, IOError> {
+    let client = io.Socket.connect("127.0.0.1:\(port)")?
+    return scoped {
+        client.writeAll("hello\n")?
+        return client.readLine()
+    } onExit: {
+        client.close()
+    }
+}
 
 func echoServer() -> Result<String, IOError> {
     let listener = io.Listener.bind("127.0.0.1:0")?
     return scoped {
         let port = listener.localPort()
-        par let serverReply = {
-            let conn = listener.accept()?
-            return scoped {
-                let line = conn.readLine()?
-                conn.writeAll("echo: " + line)?
-                return .ok(line)
-            } onExit: {
-                conn.close()
-            }
-        }()
-        par let clientReply = {
-            let client = io.Socket.connect("127.0.0.1:\(port)")?
-            return scoped {
-                client.writeAll("hello\n")?
-                return client.readLine()
-            } onExit: {
-                client.close()
-            }
-        }()
+        par let serverReply = acceptAndEcho(listener)
+        par let clientReply = sendHello(port: port)
         let _ = serverReply?
         return clientReply
     } onExit: {

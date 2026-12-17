@@ -10,7 +10,7 @@ The Finch prelude is automatically available in every module without an `import`
 
 ### `print`
 
-```finch
+```finch,ignore
 pub func print<T: Display>(_ value: T)
 ```
 
@@ -26,7 +26,7 @@ print(42)
 
 ### `assert`
 
-```finch
+```finch,ignore
 pub func assert(_ condition: Bool)
 ```
 
@@ -36,7 +36,7 @@ Verifies an internal invariant. Traps if `condition` is `false`.
 
 ### `precondition`
 
-```finch
+```finch,ignore
 pub func precondition(_ condition: Bool)
 ```
 
@@ -48,7 +48,7 @@ Verifies a caller contract (for example, valid capacity or index bounds). Traps 
 
 Finch provides two overloads of `scoped` for deterministic, cancellation-safe cleanup:
 
-```finch
+```finch,ignore
 pub func scoped<T>(_ body: () -> T, onExit: () -> Void) -> T
 
 pub func scoped<R, T>(
@@ -77,7 +77,7 @@ func readFirstLine(_ path: String) -> Result<String, IOError> {
 
 ### `withScope`
 
-```finch
+```finch,ignore
 pub func withScope<T>(_ body: (Scope) -> T) -> T
 ```
 

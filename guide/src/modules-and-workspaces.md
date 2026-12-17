@@ -33,7 +33,7 @@ If another package tries to call `metrics.clampNonNegative(5)`, `finch check` re
 
 Use `import` at the top of a file to bring a standard library module, sibling submodule, local package dependency, or Rust bridge module into scope:
 
-```finch
+```finch,ignore
 import tasks
 import sync
 import io

@@ -137,7 +137,7 @@ var counts: Map<String, Int> = ["a": 1, "b": 2]
 counts = counts.inserting(3, forKey: "c")
 assert(counts.get("missing", default: 0) == 0)
 let doubled = counts.mapValues { n in n * 2 }
-assert(doubled["b"] == 4)
+assert(doubled["b"] == .some(4))
 ```
 
 ---

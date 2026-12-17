@@ -173,9 +173,13 @@ pub enum MathError: Equatable, Debug {
 ```finch
 import math
 
+# func demo() -> Result<Void, MathError> {
 let q = divEuclid(-7, by: 4)?    // -2
 let r = remEuclid(-7, by: 4)?    // 1  (because -2 * 4 + 1 == -7)
 let cap = nextPowerOfTwo(100)    // 128
 assert(gcd(48, 18) == 6)
 assert(approxEqual(0.1 + 0.2, 0.3, epsilon: 0.000001))
+# let _ = (q, r, cap)
+# return .ok(())
+# }
 ```
