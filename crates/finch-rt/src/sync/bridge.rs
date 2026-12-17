@@ -349,6 +349,12 @@ pub fn scheduler_hooks() -> &'static dyn SchedulerHooks {
     REGISTERED_HOOKS.get().copied().unwrap_or(&*DEFAULT_HOOKS)
 }
 
+/// Returns the default OS-thread fallback [`SchedulerHooks`] for delegation when
+/// calls originate outside a green thread.
+pub(crate) fn default_scheduler_hooks() -> &'static DefaultSchedulerHooks {
+    &DEFAULT_HOOKS
+}
+
 /// Resets cancellation / targeted-interrupt flags on the current OS thread's
 /// default task control block and assigns it a fresh `TaskId`.
 ///

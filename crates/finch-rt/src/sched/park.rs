@@ -123,10 +123,29 @@ struct ParkInner {
     pending_wake: bool,
     pending_reasons: WakeReasons,
     committed_grant: Option<usize>,
+    unconditional_cancel: bool,
+    targeted_scopes: Vec<u64>,
     cancel_requested: bool,
     targeted_cancel_scope: u64,
     cancel_mask_depth: u32,
+    park_respect_cancel: bool,
     total_enqueues: usize,
+}
+
+impl ParkInner {
+    fn record_cancel(&mut self, scope_id: u64) {
+        if scope_id == 0 {
+            self.unconditional_cancel = true;
+        } else if !self.targeted_scopes.contains(&scope_id) {
+            self.targeted_scopes.push(scope_id);
+        }
+        self.recompute_cancel_flags();
+    }
+
+    fn recompute_cancel_flags(&mut self) {
+        self.cancel_requested = self.unconditional_cancel || !self.targeted_scopes.is_empty();
+        self.targeted_cancel_scope = self.targeted_scopes.first().copied().unwrap_or(0);
+    }
 }
 
 /// Synchronized generation-counted parking handshake for a single green thread.
@@ -145,9 +164,12 @@ impl ParkStateMachine {
                 pending_wake: false,
                 pending_reasons: WakeReasons::EMPTY,
                 committed_grant: None,
+                unconditional_cancel: false,
+                targeted_scopes: Vec::new(),
                 cancel_requested: false,
                 targeted_cancel_scope: 0,
                 cancel_mask_depth: 0,
+                park_respect_cancel: true,
                 total_enqueues: 1,
             }),
         }
@@ -162,9 +184,12 @@ impl ParkStateMachine {
                 pending_wake: false,
                 pending_reasons: WakeReasons::EMPTY,
                 committed_grant: None,
+                unconditional_cancel: false,
+                targeted_scopes: Vec::new(),
                 cancel_requested: false,
                 targeted_cancel_scope: 0,
                 cancel_mask_depth: 0,
+                park_respect_cancel: true,
                 total_enqueues: 0,
             }),
         }
@@ -224,11 +249,53 @@ impl ParkStateMachine {
         was_masked
     }
 
+    /// Returns `true` if cancellation is currently masked (`cancel_mask_depth > 0`).
+    pub fn is_cancel_masked(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("park lock poisoned")
+            .cancel_mask_depth
+            > 0
+    }
+
+    /// Returns `true` if unconditional (ancestor/task) cancellation has been requested.
+    pub fn has_unconditional_cancel(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("park lock poisoned")
+            .unconditional_cancel
+    }
+
+    /// Removes a targeted scope cancellation once its owning scope has drained.
+    ///
+    /// Unconditional cancellation and outer targeted scopes remain intact.
+    pub fn consume_targeted_cancel(&self, scope_id: u64) -> bool {
+        if scope_id == 0 {
+            return false;
+        }
+        let mut inner = self.inner.lock().expect("park lock poisoned");
+        if let Some(pos) = inner.targeted_scopes.iter().position(|&id| id == scope_id) {
+            inner.targeted_scopes.remove(pos);
+            inner.recompute_cancel_flags();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Transitions `Running -> Parking(gen)` and returns the fresh wait `generation`.
     ///
     /// Callers MUST publish wait interest with this `generation`, then recheck
     /// cancellation and retry the nonblocking operation before switching out.
     pub fn prepare_wait(&self) -> u64 {
+        self.prepare_wait_with_cancel_policy(true)
+    }
+
+    /// Transitions `Running -> Parking(gen)` with an explicit cancellation wake policy.
+    ///
+    /// When `respect_cancel` is `false` (e.g. an uninterruptible or masked wait),
+    /// cancellation requests are still recorded without waking the parked task.
+    pub fn prepare_wait_with_cancel_policy(&self, respect_cancel: bool) -> u64 {
         let mut inner = self.inner.lock().expect("park lock poisoned");
         assert_eq!(
             inner.state,
@@ -242,6 +309,7 @@ impl ParkStateMachine {
         inner.pending_wake = false;
         inner.pending_reasons = WakeReasons::EMPTY;
         inner.committed_grant = None;
+        inner.park_respect_cancel = respect_cancel;
         gen_id
     }
 
@@ -266,11 +334,8 @@ impl ParkStateMachine {
                 inner.committed_grant = Some(payload);
             }
             WakeReason::Cancelled { scope_id } => {
-                inner.cancel_requested = true;
-                if scope_id != 0 && inner.targeted_cancel_scope == 0 {
-                    inner.targeted_cancel_scope = scope_id;
-                }
-                if inner.cancel_mask_depth > 0 {
+                inner.record_cancel(scope_id);
+                if inner.cancel_mask_depth > 0 || !inner.park_respect_cancel {
                     return WakeDecision::RecordedPending;
                 }
                 inner.pending_reasons.insert(WakeReasons::CANCELLED);
@@ -301,11 +366,8 @@ impl ParkStateMachine {
     /// without waking the masked wait (`book/scheduler.md#interrupting-a-wait`).
     pub fn request_cancel(&self, scope_id: u64) -> WakeDecision {
         let mut inner = self.inner.lock().expect("park lock poisoned");
-        inner.cancel_requested = true;
-        if scope_id != 0 && inner.targeted_cancel_scope == 0 {
-            inner.targeted_cancel_scope = scope_id;
-        }
-        if inner.cancel_mask_depth > 0 {
+        inner.record_cancel(scope_id);
+        if inner.cancel_mask_depth > 0 || !inner.park_respect_cancel {
             return WakeDecision::RecordedPending;
         }
         inner.pending_reasons.insert(WakeReasons::CANCELLED);
@@ -351,6 +413,7 @@ impl ParkStateMachine {
         inner.generation = inner.generation.wrapping_add(1);
         inner.pending_wake = false;
         inner.pending_reasons = WakeReasons::EMPTY;
+        inner.park_respect_cancel = true;
         outcome
     }
 
@@ -370,7 +433,8 @@ impl ParkStateMachine {
             "commit_park_after_switch requires Parking({expected_gen}), found {:?}",
             inner.state
         );
-        let unmasked_cancel = inner.cancel_requested && inner.cancel_mask_depth == 0;
+        let unmasked_cancel =
+            inner.park_respect_cancel && inner.cancel_requested && inner.cancel_mask_depth == 0;
         if inner.pending_wake || unmasked_cancel {
             if unmasked_cancel {
                 inner.pending_reasons.insert(WakeReasons::CANCELLED);
@@ -432,6 +496,7 @@ impl ParkStateMachine {
         inner.generation = inner.generation.wrapping_add(1);
         inner.pending_wake = false;
         inner.pending_reasons = WakeReasons::EMPTY;
+        inner.park_respect_cancel = true;
         outcome
     }
 

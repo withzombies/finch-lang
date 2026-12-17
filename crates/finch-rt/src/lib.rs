@@ -8,6 +8,7 @@ pub mod core_io;
 pub mod ffi;
 pub mod io;
 pub mod sched;
+pub mod sched_bridge;
 pub mod scope;
 pub mod sync;
 

@@ -185,12 +185,17 @@ impl SlotTable {
 
 const WAKE_USER_IDENT: usize = 0;
 
+enum TimerAction {
+    Wake(RegisteredWaiter),
+    Callback(Box<dyn FnOnce() + Send + 'static>),
+}
+
 /// Real macOS `kqueue` reactor driving non-blocking sockets, listeners, timers,
 /// and cross-thread `EVFILT_USER` wakeups.
 pub struct KqueuePoller {
     kq: RawFd,
     slots: Mutex<SlotTable>,
-    timers: Mutex<HashMap<u64, RegisteredWaiter>>,
+    timers: Mutex<HashMap<u64, TimerAction>>,
     next_timer_id: AtomicU64,
     closed: AtomicBool,
     ignored_stale_events: AtomicUsize,
@@ -416,6 +421,15 @@ impl KqueuePoller {
         }
     }
 
+    /// Registers `task` for a oneshot `EVFILT_TIMER`, or invokes an arbitrary callback.
+    pub(crate) fn schedule_callback_timer(
+        &self,
+        duration: Duration,
+        callback: Box<dyn FnOnce() + Send + 'static>,
+    ) -> Result<TimerToken, PollError> {
+        self.schedule_timer_action(duration, TimerAction::Callback(callback))
+    }
+
     /// Schedules a oneshot `EVFILT_TIMER` waking `task` with `WakeReason::TimedOut` after `duration`.
     pub fn schedule_timer(
         &self,
@@ -424,16 +438,24 @@ impl KqueuePoller {
         wait_gen: u64,
         on_enqueue: EnqueueCallback,
     ) -> Result<TimerToken, PollError> {
-        let id = self.next_timer_id.fetch_add(1, Ordering::Relaxed);
         let waiter = RegisteredWaiter {
             task,
             wait_gen,
             on_enqueue,
         };
+        self.schedule_timer_action(duration, TimerAction::Wake(waiter))
+    }
+
+    fn schedule_timer_action(
+        &self,
+        duration: Duration,
+        action: TimerAction,
+    ) -> Result<TimerToken, PollError> {
+        let id = self.next_timer_id.fetch_add(1, Ordering::Relaxed);
         self.timers
             .lock()
             .expect("timer map poisoned")
-            .insert(id, waiter);
+            .insert(id, action);
 
         // Use microsecond precision (`NOTE_USECONDS`) clamped to >= 1us so short timers fire crisply.
         let micros = duration.as_micros().clamp(1, isize::MAX as u128) as isize;
@@ -566,14 +588,19 @@ impl KqueuePoller {
                 }
                 libc::EVFILT_TIMER => {
                     let timer_id = ev.ident as u64;
-                    let waiter = self
+                    let action = self
                         .timers
                         .lock()
                         .expect("timer map poisoned")
                         .remove(&timer_id);
-                    if let Some(w) = waiter {
+                    if let Some(action) = action {
                         self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                        w.deliver(WakeReason::TimedOut);
+                        match action {
+                            TimerAction::Wake(w) => {
+                                let _ = w.deliver(WakeReason::TimedOut);
+                            }
+                            TimerAction::Callback(cb) => cb(),
+                        }
                     } else {
                         self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
                     }

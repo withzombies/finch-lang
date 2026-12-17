@@ -92,9 +92,18 @@ impl Task {
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
     ) -> std::io::Result<Arc<Self>> {
+        Self::new_with_id(TaskId::next(), entry, trampoline_entry)
+    }
+
+    /// Allocates a stealable green thread with a pre-assigned `TaskId`.
+    pub fn new_with_id(
+        id: TaskId,
+        entry: Box<dyn FnOnce() + Send + 'static>,
+        trampoline_entry: TaskEntryFn,
+    ) -> std::io::Result<Arc<Self>> {
         let stack = GuardedStack::allocate_default()?;
         let task = Arc::new(Self {
-            id: TaskId::next(),
+            id,
             park: ParkStateMachine::new_runnable(),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
             dispatch_epoch: AtomicU64::new(0),

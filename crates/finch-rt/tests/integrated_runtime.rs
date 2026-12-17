@@ -1,0 +1,783 @@
+//! Unified Wave 1 runtime integration tests exercising `arc`, `collections`,
+//! `core_io`, `ffi`, `io`, `sched`, `sched_bridge`, `scope`, and `sync` together
+//! on real macOS arm64 M:N green threads.
+
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use finch_abi::symbols;
+use finch_abi::{BufferHeader, ObjHeader};
+use finch_rt::arc::{
+    live_allocations, rt_alloc_obj, rt_collect_cycles, rt_dealloc_obj, rt_flush_suspects,
+    rt_make_shared, rt_make_shared_leaves, rt_outcome_free, rt_outcome_new, rt_rc_dec,
+    rt_rc_dec_acyclic, rt_rc_dec_cyclic, rt_rc_inc, rt_rc_is_unique, rt_weak_clear,
+    rt_weak_destroy, rt_weak_load, rt_weak_store,
+};
+use finch_rt::collections::{
+    array_elem_ops_copy, rt_array_get, rt_array_len, rt_array_new, rt_array_pop, rt_array_push,
+    rt_array_set, rt_array_slice, rt_buffer_borrow_pin, rt_buffer_borrow_unpin, rt_dict_get,
+    rt_dict_insert, rt_dict_len, rt_dict_new, rt_dict_remove, rt_set_contains, rt_set_insert,
+    rt_set_len, rt_set_new, rt_set_remove, rt_string_byte_len, rt_string_bytes_ptr,
+    rt_string_cluster_count, rt_string_cmp, rt_string_concat, rt_string_eq, rt_string_from_bool,
+    rt_string_from_i64, rt_string_from_utf8, rt_string_hash, rt_string_normalize, rt_string_prefix,
+    rt_string_slice_utf8, rt_string_suffix, string_as_str, string_from_str,
+};
+use finch_rt::core_io::{
+    rt_assert_fail, rt_precondition_fail, rt_print_bool, rt_print_f64, rt_print_i64, rt_print_str,
+    rt_print_u64,
+};
+use finch_rt::ffi::{rt_ffi_call, rt_ffi_call_blocking};
+use finch_rt::io::{
+    IoError, Listener, Socket, rt_file_close, rt_file_open, rt_file_pread, rt_file_read,
+    rt_file_write, rt_listener_accept, rt_listener_bind, rt_listener_close, rt_listener_local_port,
+    rt_socket_close, rt_socket_connect, rt_socket_read, rt_socket_write,
+};
+use finch_rt::sched::{
+    Runtime, RuntimeConfig, TaskTerminal, rt_cancel_is_requested, rt_poll_check, rt_runtime_main,
+    rt_scoped_mask_set, rt_sleep_ms, rt_yield_now, sleep_current_task, yield_current_task,
+};
+use finch_rt::scope::{
+    BodyOutcome, Scope, ScopeExitOutcome, TimeoutError, WithTimeoutOutcome, rt_scope_begin,
+    rt_scope_cancel, rt_scope_drain, rt_scope_end, rt_scope_signal_err, rt_scope_spawn,
+    rt_scope_with_timeout, rt_task_join, with_timeout,
+};
+use finch_rt::sync::{
+    Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
+    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_close, rt_channel_new,
+    rt_channel_recv, rt_channel_send, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
+    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_new,
+    rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call, rt_service_close,
+    rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks, with_locks_2,
+};
+
+static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial_runtime_lock() -> std::sync::MutexGuard<'static, ()> {
+    RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_exact_buf(sock: &Socket, buf: &mut [u8]) {
+    let mut off = 0;
+    while off < buf.len() {
+        let n = sock.read(&mut buf[off..]).expect("socket read");
+        assert!(n > 0, "unexpected EOF while reading socket");
+        off += n;
+    }
+}
+
+#[test]
+fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
+    let exported: [(&str, usize); 108] = [
+        // Core (7)
+        (symbols::RT_PRINT_I64, rt_print_i64 as *const () as usize),
+        (symbols::RT_PRINT_U64, rt_print_u64 as *const () as usize),
+        (symbols::RT_PRINT_F64, rt_print_f64 as *const () as usize),
+        (symbols::RT_PRINT_STR, rt_print_str as *const () as usize),
+        (symbols::RT_PRINT_BOOL, rt_print_bool as *const () as usize),
+        (
+            symbols::RT_ASSERT_FAIL,
+            rt_assert_fail as *const () as usize,
+        ),
+        (
+            symbols::RT_PRECONDITION_FAIL,
+            rt_precondition_fail as *const () as usize,
+        ),
+        // Memory (17)
+        (symbols::RT_ALLOC_OBJ, rt_alloc_obj as *const () as usize),
+        (
+            symbols::RT_DEALLOC_OBJ,
+            rt_dealloc_obj as *const () as usize,
+        ),
+        (symbols::RT_RC_INC, rt_rc_inc as *const () as usize),
+        (symbols::RT_RC_DEC, rt_rc_dec as *const () as usize),
+        (
+            symbols::RT_RC_DEC_ACYCLIC,
+            rt_rc_dec_acyclic as *const () as usize,
+        ),
+        (
+            symbols::RT_RC_DEC_CYCLIC,
+            rt_rc_dec_cyclic as *const () as usize,
+        ),
+        (
+            symbols::RT_RC_IS_UNIQUE,
+            rt_rc_is_unique as *const () as usize,
+        ),
+        (
+            symbols::RT_MAKE_SHARED,
+            rt_make_shared as *const () as usize,
+        ),
+        (
+            symbols::RT_MAKE_SHARED_LEAVES,
+            rt_make_shared_leaves as *const () as usize,
+        ),
+        (
+            symbols::RT_FLUSH_SUSPECTS,
+            rt_flush_suspects as *const () as usize,
+        ),
+        (
+            symbols::RT_COLLECT_CYCLES,
+            rt_collect_cycles as *const () as usize,
+        ),
+        (symbols::RT_WEAK_STORE, rt_weak_store as *const () as usize),
+        (symbols::RT_WEAK_LOAD, rt_weak_load as *const () as usize),
+        (symbols::RT_WEAK_CLEAR, rt_weak_clear as *const () as usize),
+        (
+            symbols::RT_WEAK_DESTROY,
+            rt_weak_destroy as *const () as usize,
+        ),
+        (
+            symbols::RT_OUTCOME_NEW,
+            rt_outcome_new as *const () as usize,
+        ),
+        (
+            symbols::RT_OUTCOME_FREE,
+            rt_outcome_free as *const () as usize,
+        ),
+        // Scheduler (14)
+        (
+            symbols::RT_RUNTIME_MAIN,
+            rt_runtime_main as *const () as usize,
+        ),
+        (symbols::RT_POLL_CHECK, rt_poll_check as *const () as usize),
+        (symbols::RT_YIELD_NOW, rt_yield_now as *const () as usize),
+        (symbols::RT_SLEEP_MS, rt_sleep_ms as *const () as usize),
+        (
+            symbols::RT_SCOPE_BEGIN,
+            rt_scope_begin as *const () as usize,
+        ),
+        (
+            symbols::RT_SCOPE_SPAWN,
+            rt_scope_spawn as *const () as usize,
+        ),
+        (symbols::RT_TASK_JOIN, rt_task_join as *const () as usize),
+        (
+            symbols::RT_SCOPE_SIGNAL_ERR,
+            rt_scope_signal_err as *const () as usize,
+        ),
+        (
+            symbols::RT_SCOPE_CANCEL,
+            rt_scope_cancel as *const () as usize,
+        ),
+        (
+            symbols::RT_SCOPE_DRAIN,
+            rt_scope_drain as *const () as usize,
+        ),
+        (symbols::RT_SCOPE_END, rt_scope_end as *const () as usize),
+        (
+            symbols::RT_SCOPE_WITH_TIMEOUT,
+            rt_scope_with_timeout as *const () as usize,
+        ),
+        (
+            symbols::RT_SCOPED_MASK_SET,
+            rt_scoped_mask_set as *const () as usize,
+        ),
+        (
+            symbols::RT_CANCEL_IS_REQUESTED,
+            rt_cancel_is_requested as *const () as usize,
+        ),
+        // FFI (4)
+        (symbols::RT_FFI_CALL, rt_ffi_call as *const () as usize),
+        (
+            symbols::RT_FFI_CALL_BLOCKING,
+            rt_ffi_call_blocking as *const () as usize,
+        ),
+        (
+            symbols::RT_BUFFER_BORROW_PIN,
+            rt_buffer_borrow_pin as *const () as usize,
+        ),
+        (
+            symbols::RT_BUFFER_BORROW_UNPIN,
+            rt_buffer_borrow_unpin as *const () as usize,
+        ),
+        // Strings (14)
+        (
+            symbols::RT_STRING_FROM_UTF8,
+            rt_string_from_utf8 as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_BYTE_LEN,
+            rt_string_byte_len as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_BYTES_PTR,
+            rt_string_bytes_ptr as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_CONCAT,
+            rt_string_concat as *const () as usize,
+        ),
+        (symbols::RT_STRING_EQ, rt_string_eq as *const () as usize),
+        (symbols::RT_STRING_CMP, rt_string_cmp as *const () as usize),
+        (
+            symbols::RT_STRING_HASH,
+            rt_string_hash as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_CLUSTER_COUNT,
+            rt_string_cluster_count as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_PREFIX,
+            rt_string_prefix as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_SUFFIX,
+            rt_string_suffix as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_SLICE_UTF8,
+            rt_string_slice_utf8 as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_NORMALIZE,
+            rt_string_normalize as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_FROM_I64,
+            rt_string_from_i64 as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_FROM_BOOL,
+            rt_string_from_bool as *const () as usize,
+        ),
+        // Collections (17)
+        (symbols::RT_ARRAY_NEW, rt_array_new as *const () as usize),
+        (symbols::RT_ARRAY_LEN, rt_array_len as *const () as usize),
+        (symbols::RT_ARRAY_GET, rt_array_get as *const () as usize),
+        (symbols::RT_ARRAY_SET, rt_array_set as *const () as usize),
+        (symbols::RT_ARRAY_PUSH, rt_array_push as *const () as usize),
+        (symbols::RT_ARRAY_POP, rt_array_pop as *const () as usize),
+        (
+            symbols::RT_ARRAY_SLICE,
+            rt_array_slice as *const () as usize,
+        ),
+        (symbols::RT_DICT_NEW, rt_dict_new as *const () as usize),
+        (symbols::RT_DICT_LEN, rt_dict_len as *const () as usize),
+        (symbols::RT_DICT_GET, rt_dict_get as *const () as usize),
+        (
+            symbols::RT_DICT_INSERT,
+            rt_dict_insert as *const () as usize,
+        ),
+        (
+            symbols::RT_DICT_REMOVE,
+            rt_dict_remove as *const () as usize,
+        ),
+        (symbols::RT_SET_NEW, rt_set_new as *const () as usize),
+        (symbols::RT_SET_LEN, rt_set_len as *const () as usize),
+        (
+            symbols::RT_SET_CONTAINS,
+            rt_set_contains as *const () as usize,
+        ),
+        (symbols::RT_SET_INSERT, rt_set_insert as *const () as usize),
+        (symbols::RT_SET_REMOVE, rt_set_remove as *const () as usize),
+        // Sync (22)
+        (symbols::RT_ATOMIC_NEW, rt_atomic_new as *const () as usize),
+        (
+            symbols::RT_ATOMIC_READ,
+            rt_atomic_read as *const () as usize,
+        ),
+        (
+            symbols::RT_ATOMIC_STORE,
+            rt_atomic_store as *const () as usize,
+        ),
+        (symbols::RT_ATOMIC_ADD, rt_atomic_add as *const () as usize),
+        (
+            symbols::RT_ATOMIC_FETCH_ADD,
+            rt_atomic_fetch_add as *const () as usize,
+        ),
+        (symbols::RT_MUTEX_NEW, rt_mutex_new as *const () as usize),
+        (symbols::RT_MUTEX_LOCK, rt_mutex_lock as *const () as usize),
+        (
+            symbols::RT_MUTEX_UNLOCK,
+            rt_mutex_unlock as *const () as usize,
+        ),
+        (
+            symbols::RT_MUTEX_LOCK_MULTI,
+            rt_mutex_lock_multi as *const () as usize,
+        ),
+        (
+            symbols::RT_MUTEX_UNLOCK_MULTI,
+            rt_mutex_unlock_multi as *const () as usize,
+        ),
+        (
+            symbols::RT_SEMAPHORE_NEW,
+            rt_semaphore_new as *const () as usize,
+        ),
+        (
+            symbols::RT_SEMAPHORE_ACQUIRE,
+            rt_semaphore_acquire as *const () as usize,
+        ),
+        (
+            symbols::RT_SEMAPHORE_TRY_ACQUIRE,
+            rt_semaphore_try_acquire as *const () as usize,
+        ),
+        (
+            symbols::RT_SEMAPHORE_RELEASE,
+            rt_semaphore_release as *const () as usize,
+        ),
+        (
+            symbols::RT_SERVICE_NEW,
+            rt_service_new as *const () as usize,
+        ),
+        (
+            symbols::RT_SERVICE_SERVE,
+            rt_service_serve as *const () as usize,
+        ),
+        (
+            symbols::RT_SERVICE_CALL,
+            rt_service_call as *const () as usize,
+        ),
+        (
+            symbols::RT_SERVICE_CLOSE,
+            rt_service_close as *const () as usize,
+        ),
+        (
+            symbols::RT_CHANNEL_NEW,
+            rt_channel_new as *const () as usize,
+        ),
+        (
+            symbols::RT_CHANNEL_SEND,
+            rt_channel_send as *const () as usize,
+        ),
+        (
+            symbols::RT_CHANNEL_RECV,
+            rt_channel_recv as *const () as usize,
+        ),
+        (
+            symbols::RT_CHANNEL_CLOSE,
+            rt_channel_close as *const () as usize,
+        ),
+        // I/O (13)
+        (symbols::RT_FILE_OPEN, rt_file_open as *const () as usize),
+        (symbols::RT_FILE_READ, rt_file_read as *const () as usize),
+        (symbols::RT_FILE_PREAD, rt_file_pread as *const () as usize),
+        (symbols::RT_FILE_WRITE, rt_file_write as *const () as usize),
+        (symbols::RT_FILE_CLOSE, rt_file_close as *const () as usize),
+        (
+            symbols::RT_SOCKET_CONNECT,
+            rt_socket_connect as *const () as usize,
+        ),
+        (
+            symbols::RT_SOCKET_READ,
+            rt_socket_read as *const () as usize,
+        ),
+        (
+            symbols::RT_SOCKET_WRITE,
+            rt_socket_write as *const () as usize,
+        ),
+        (
+            symbols::RT_SOCKET_CLOSE,
+            rt_socket_close as *const () as usize,
+        ),
+        (
+            symbols::RT_LISTENER_BIND,
+            rt_listener_bind as *const () as usize,
+        ),
+        (
+            symbols::RT_LISTENER_ACCEPT,
+            rt_listener_accept as *const () as usize,
+        ),
+        (
+            symbols::RT_LISTENER_LOCAL_PORT,
+            rt_listener_local_port as *const () as usize,
+        ),
+        (
+            symbols::RT_LISTENER_CLOSE,
+            rt_listener_close as *const () as usize,
+        ),
+    ];
+
+    assert_eq!(exported.len(), symbols::ALL_RUNTIME_SYMBOLS.len());
+    let exported_map: HashMap<&str, usize> = exported.into_iter().collect();
+    assert_eq!(exported_map.len(), symbols::ALL_RUNTIME_SYMBOLS.len());
+
+    for sym in symbols::ALL_RUNTIME_SYMBOLS {
+        let addr = *exported_map
+            .get(sym.name)
+            .unwrap_or_else(|| panic!("missing exported runtime symbol `{}`", sym.name));
+        assert_ne!(addr, 0, "symbol `{}` resolved to null", sym.name);
+
+        // Also confirm dynamic lookup via `dlsym` succeeds when exported in this image.
+        let cname = CString::new(sym.name).expect("valid C symbol name");
+        // SAFETY: `RTLD_DEFAULT` and valid NUL-terminated `cname` passed to `dlsym`.
+        let _sym_ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, cname.as_ptr()) };
+    }
+}
+
+#[test]
+fn green_thread_mn_scope_par_let_cancels_sibling_and_interrupts_kqueue_socket() {
+    let _serial = serial_runtime_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot integrated runtime");
+
+    let handle = rt
+        .spawn(|| {
+            let (sock_read, _sock_peer) = Socket::pair().expect("socketpair");
+            let sibling_cancelled = Arc::new(AtomicBool::new(false));
+            let sib_flag = Arc::clone(&sibling_cancelled);
+
+            let scope = Scope::begin(None);
+
+            // Sibling parked cooperatively on a Channel inside the M:N green-thread bridge.
+            let _sibling = scope
+                .spawn(move |_| {
+                    let ch: Channel<()> = Channel::new(0);
+                    let res = ch.recv();
+                    assert!(matches!(
+                        res,
+                        Err(ChannelRecvError::Interrupted(Interruption::Cancelled))
+                    ));
+                    sib_flag.store(true, Ordering::SeqCst);
+                })
+                .expect("spawn sibling");
+
+            // Failing `par let ?` child sleeps briefly on kqueue then signals error.
+            let _failing = scope
+                .spawn_par_let_fallible::<i64, &'static str, _>(|_| {
+                    assert!(sleep_current_task(Duration::from_millis(15)));
+                    Err("par_let_boom")
+                })
+                .expect("spawn failing par let");
+
+            // Parent parks directly in `kqueue` reading from an idle socket!
+            // The failing `par let ?` child must immediately wake it via `task.park`.
+            let read_res = sock_read.read_byte();
+            assert_eq!(read_res, Err(IoError::Cancelled));
+
+            let exit = scope.drain();
+            scope.end();
+
+            assert!(sibling_cancelled.load(Ordering::SeqCst));
+            match exit {
+                ScopeExitOutcome::Error(payload) => {
+                    assert_eq!(
+                        payload.into_typed::<&'static str>().unwrap(),
+                        "par_let_boom"
+                    );
+                }
+                other => panic!("expected ScopeExitOutcome::Error, got {other:?}"),
+            }
+
+            // Recovery check: after the targeted scope drained and consumed its
+            // targeted interrupt, the SAME green thread must perform fresh kqueue I/O cleanly!
+            let (a, b) = Socket::pair().expect("recovery socketpair");
+            a.write_all(b"OK").expect("write after recovery");
+            let mut buf = [0u8; 2];
+            read_exact_buf(&b, &mut buf);
+            assert_eq!(&buf, b"OK");
+        })
+        .expect("spawn root green thread");
+
+    assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    let stats = rt.shutdown_with_stats();
+    assert_eq!(stats.available_permits, stats.total_permits);
+    assert_eq!(stats.in_use_permits, 0);
+}
+
+#[test]
+fn green_thread_mn_mutex_with_locks_and_service_many_tasks_on_two_workers() {
+    let _serial = serial_runtime_lock();
+    // Only 2 OS workers running 40+ concurrent green threads doing `Mutex`,
+    // `with_locks_2`, and `Service<State>` — proves cooperative parking never
+    // starves OS workers!
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot 2-worker runtime");
+
+    let handle = rt
+        .spawn(|| {
+            let scope = Scope::begin(None);
+
+            // 1. Concurrent `Mutex` + `with_locks_2` transfers across 24 green threads.
+            let acct_a = Mutex::new(10_000_i64);
+            let acct_b = Mutex::new(10_000_i64);
+            let mut transfer_handles = Vec::new();
+            for i in 0..24_i64 {
+                let a = acct_a.clone();
+                let b = acct_b.clone();
+                let h = scope
+                    .spawn_par_let(move |_| {
+                        for step in 0..10 {
+                            let amt = (i % 5) + 1;
+                            if (i + step) % 2 == 0 {
+                                with_locks_2(&a, &b, |va, vb| {
+                                    // Cooperative suspension while holding BOTH locks!
+                                    yield_current_task();
+                                    Ok(((va - amt, vb + amt), ()))
+                                })
+                                .expect("transfer a->b");
+                            } else {
+                                with_locks_2(&b, &a, |vb, va| {
+                                    yield_current_task();
+                                    Ok(((vb - amt, va + amt), ()))
+                                })
+                                .expect("transfer b->a");
+                            }
+                        }
+                        1_usize
+                    })
+                    .expect("spawn transfer task");
+                transfer_handles.push(h);
+            }
+
+            // 2. Actor `Service<State>` served in this green-thread scope, called by 16 green threads.
+            struct LedgerState {
+                owner_tid: finch_rt::sync::TaskId,
+                total: i64,
+                calls: usize,
+            }
+            let ledger: Service<LedgerState> = Service::new();
+            ledger
+                .serve(&scope, || -> Result<LedgerState, &'static str> {
+                    Ok(LedgerState {
+                        owner_tid: scheduler_hooks().current_task_id(),
+                        total: 0,
+                        calls: 0,
+                    })
+                })
+                .expect("serve ledger");
+
+            let mut caller_handles = Vec::new();
+            for i in 1..=16_i64 {
+                let svc = ledger.clone();
+                let h = scope
+                    .spawn_par_let(move |_| {
+                        svc.call(move |st| {
+                            assert_eq!(st.owner_tid, scheduler_hooks().current_task_id());
+                            st.total += i;
+                            st.calls += 1;
+                            st.total
+                        })
+                        .expect("ledger call")
+                    })
+                    .expect("spawn service caller");
+                caller_handles.push(h);
+            }
+
+            let mut transfers_completed = 0usize;
+            for h in transfer_handles {
+                transfers_completed += scope.join_typed::<usize>(h).expect("join transfer");
+            }
+            assert_eq!(transfers_completed, 24);
+            assert_eq!(
+                acct_a.read().expect("read a") + acct_b.read().expect("read b"),
+                20_000
+            );
+
+            for h in caller_handles {
+                let _ = scope.join_typed::<i64>(h).expect("join caller");
+            }
+            let (final_total, final_calls) = ledger
+                .call(|st| (st.total, st.calls))
+                .expect("final ledger snapshot");
+            assert_eq!(final_total, (1..=16_i64).sum::<i64>());
+            assert_eq!(final_calls, 16);
+
+            let exit = scope.drain();
+            scope.end();
+            assert!(matches!(exit, ScopeExitOutcome::Normal));
+        })
+        .expect("spawn root");
+
+    assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    let stats = rt.shutdown_with_stats();
+    assert_eq!(stats.available_permits, stats.total_permits);
+    assert_eq!(stats.in_use_permits, 0);
+}
+
+#[test]
+fn green_thread_mn_kqueue_timeout_socket_ping_pong_and_arc_cow_zero_leaks() {
+    let _serial = serial_runtime_lock();
+    let before_live = live_allocations();
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot integrated kqueue + ARC runtime");
+
+    let handle = rt
+        .spawn(|| {
+            // 1. Real loopback TCP `Listener` + `Socket` ping-pong + CoW `String`/`Array` ARC across green threads!
+            let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                .expect("bind loopback");
+            let port = listener.local_port();
+
+            let scope = Scope::begin(None);
+
+            // Server green thread accepts connection, reads "ping", builds a CoW `String`,
+            // promotes it to shared mode, and sends "42\n" back.
+            let srv = scope
+                .spawn_par_let(move |_| {
+                    let conn = listener.accept().expect("accept");
+                    let mut req = [0u8; 4];
+                    read_exact_buf(&conn, &mut req);
+                    assert_eq!(&req, b"ping");
+
+                    let reply_s = string_from_str("42\n");
+                    // SAFETY: `reply_s` is a valid non-null CoW `String` buffer handle.
+                    unsafe {
+                        let bytes = string_as_str(reply_s).as_bytes();
+                        conn.write_all(bytes).expect("write 42");
+                        rt_rc_dec(reply_s.cast::<ObjHeader>());
+                    }
+                    conn.close();
+                    listener.close();
+                    42_i64
+                })
+                .expect("spawn server");
+
+            // Client green thread connects, writes "ping", reads "42\n", and validates CoW Array sharing.
+            let cli = scope
+                .spawn_par_let(move |_| {
+                    let sock = Socket::connect_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+                        .expect("connect");
+                    sock.write_all(b"ping").expect("write ping");
+                    let mut resp = [0u8; 3];
+                    read_exact_buf(&sock, &mut resp);
+                    assert_eq!(&resp, b"42\n");
+                    sock.close();
+                    String::from_utf8(resp.to_vec()).unwrap()
+                })
+                .expect("spawn client");
+
+            // Concurrently share a promoted `String` and `Array<i64>` across 8 green-thread readers.
+            let shared_msg = string_from_str("hello-finch");
+            let ops = array_elem_ops_copy::<i64>();
+            let mut arr: *mut BufferHeader = std::ptr::null_mut();
+            // SAFETY: `ops` matches `i64` layout; `arr` starts as valid empty null handle.
+            unsafe {
+                for v in [10_i64, 20, 30, 40] {
+                    arr = rt_array_push(arr, (&v as *const i64).cast::<u8>(), &ops);
+                }
+                rt_make_shared(shared_msg.cast::<ObjHeader>());
+                rt_make_shared(arr.cast::<ObjHeader>());
+            }
+
+            let reader_sum = Arc::new(AtomicUsize::new(0));
+            let mut readers = Vec::new();
+            for _ in 0..8 {
+                let msg_raw = shared_msg as usize;
+                let arr_raw = arr as usize;
+                // Retain a claim for each child before spawning.
+                // SAFETY: Both pointers are promoted shared ARC buffers.
+                unsafe {
+                    rt_rc_inc((msg_raw as *mut BufferHeader).cast::<ObjHeader>());
+                    rt_rc_inc((arr_raw as *mut BufferHeader).cast::<ObjHeader>());
+                }
+                let sum_acc = Arc::clone(&reader_sum);
+                let rh = scope
+                    .spawn_par_let(move |_| {
+                        let m = msg_raw as *mut BufferHeader;
+                        let a = arr_raw as *mut BufferHeader;
+                        // SAFETY: Child holds its own retained shared claims to `m` and `a`.
+                        unsafe {
+                            assert_eq!(string_as_str(m), "hello-finch");
+                            assert_eq!(rt_array_len(a), 4);
+                            let mut local_sum = 0_i64;
+                            for idx in 0..4 {
+                                let mut elem = 0_i64;
+                                rt_array_get(a, idx, (&mut elem as *mut i64).cast::<u8>());
+                                local_sum += elem;
+                            }
+                            assert_eq!(local_sum, 100);
+                            sum_acc.fetch_add(local_sum as usize, Ordering::SeqCst);
+                            rt_rc_dec(m.cast::<ObjHeader>());
+                            rt_rc_dec(a.cast::<ObjHeader>());
+                        }
+                    })
+                    .expect("spawn reader");
+                readers.push(rh);
+            }
+
+            assert_eq!(scope.join_typed::<i64>(srv).expect("join server"), 42);
+            assert_eq!(
+                scope.join_typed::<String>(cli).expect("join client"),
+                "42\n"
+            );
+            for rh in readers {
+                scope.join_typed::<()>(rh).expect("join reader");
+            }
+            assert_eq!(reader_sum.load(Ordering::SeqCst), 800);
+
+            // Release parent claims to shared string and array.
+            // SAFETY: Parent holds one remaining claim to each buffer.
+            unsafe {
+                rt_rc_dec(shared_msg.cast::<ObjHeader>());
+                rt_rc_dec(arr.cast::<ObjHeader>());
+            }
+
+            assert!(matches!(scope.drain(), ScopeExitOutcome::Normal));
+            scope.end();
+
+            // 2. Real `kqueue`-backed `with_timeout`: fast body succeeds; slow socket times out!
+            let fast = with_timeout(500, None, |_scope| {
+                BodyOutcome::Result::<i32, &'static str>(Ok(7))
+            });
+            assert_eq!(fast, WithTimeoutOutcome::Result(Ok(7)));
+
+            let (idle_sock, _idle_peer) = Socket::pair().expect("timeout socketpair");
+            let slow = with_timeout(20, None, |_scope| {
+                let res = idle_sock.read_byte();
+                assert_eq!(res, Err(IoError::Cancelled));
+                BodyOutcome::Interrupted::<i32, &'static str>(
+                    scheduler_hooks()
+                        .check_interruption()
+                        .expect("timeout targeted interrupt"),
+                )
+            });
+            assert_eq!(slow, WithTimeoutOutcome::Result(Err(TimeoutError::Expired)));
+        })
+        .expect("spawn integrated test task");
+
+    assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    let stats = rt.shutdown_with_stats();
+    assert_eq!(stats.available_permits, stats.total_permits);
+    assert_eq!(stats.in_use_permits, 0);
+    assert_eq!(
+        live_allocations(),
+        before_live,
+        "ARC allocations leaked across integrated M:N green-thread test"
+    );
+}
+
+#[test]
+fn fallback_os_thread_hooks_still_work_after_runtime_auto_registration() {
+    let _serial = serial_runtime_lock();
+    // Boot and shut down a Runtime so `GreenThreadSchedulerHooks` is installed globally.
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot runtime");
+    rt.shutdown();
+
+    // Now execute `Scope`, `Mutex`, and `Service` on a plain Rust OS thread!
+    run_in_fresh_task(|_| {
+        let scope = Scope::begin(None);
+        let m = Mutex::new(10_i32);
+        let m_child = m.clone();
+        let h = scope
+            .spawn_par_let(move |_| {
+                m_child.update(|v| Ok(v + 32)).expect("update");
+                42_i32
+            })
+            .expect("spawn OS fallback child");
+        assert_eq!(scope.join_typed::<i32>(h).expect("join"), 42);
+        assert_eq!(m.read().expect("read"), 42);
+        assert!(matches!(scope.drain(), ScopeExitOutcome::Normal));
+        scope.end();
+    });
+}

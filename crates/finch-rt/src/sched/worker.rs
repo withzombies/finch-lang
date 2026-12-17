@@ -598,6 +598,26 @@ impl RuntimeInner {
         Ok(handle)
     }
 
+    /// Allocates a new green thread with `id`, invokes `before_enqueue(&task)` while
+    /// the task is not yet runnable, and enqueues it onto the scheduler.
+    pub(crate) fn spawn_task_with_id<F, R>(
+        self: &Arc<Self>,
+        id: TaskId,
+        f: F,
+        before_enqueue: R,
+    ) -> io::Result<TaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+        R: FnOnce(&Arc<Task>),
+    {
+        let task = Task::new_with_id(id, Box::new(f), finch_task_entry_trampoline)?;
+        before_enqueue(&task);
+        self.live_tasks.fetch_add(1, Ordering::AcqRel);
+        let handle = TaskHandle::new(Arc::clone(&task));
+        self.enqueue_task(task);
+        Ok(handle)
+    }
+
     pub(crate) fn spawn_task_on_worker_stealable<F>(
         self: &Arc<Self>,
         worker_idx: usize,
@@ -723,6 +743,7 @@ pub struct Runtime {
 impl Runtime {
     /// Boots a new M:N runtime with the given configuration.
     pub fn with_config(config: RuntimeConfig) -> io::Result<Self> {
+        crate::sched_bridge::install_green_thread_hooks();
         let inner = RuntimeInner::new(config)?;
         inner.start_background_threads()?;
         install_default_runtime(&inner);
@@ -1202,6 +1223,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
                 }
                 TaskExitAction::Complete => {
                     task.park.mark_completed();
+                    crate::sched_bridge::unregister_green_task(task.id);
                     // SAFETY: Task is permanently `Completed` and we are executing on the
                     // worker's scheduler stack; reclaiming its guarded stack is sound.
                     unsafe { task.reclaim_stack_on_scheduler() };
