@@ -26,25 +26,159 @@ Every standard collection (`[T]`, `[K: V]`, `Set<T>`, `String`, `Range<T>`, `Clo
 
 - **`Send`**: `Stream<T>` is `Send` when `T: Send`.
 - **Lazy by default**: Pure combinators (`map`, `filter`, `streams.chain`, `streams.zip`) do not spawn tasks; work runs on demand when the consumer pulls.
-- **Explicit concurrency & buffering**: `buffer(capacity:)`, `latest()`, `parMap(limit:)`, `parEach(limit:)`, and `streams.merge` start scoped producer/worker tasks inside the traversal scope and are **not allowed** inside `onExit` or `Drop.drop()`.
+- **Explicit concurrency & buffering**: `buffer(capacity:)`, `latest()`, `parMap(limit:maxInFlight:)`, `parMapOrdered(limit:maxInFlight:)`, `parReduce(limit:identity:fold:merge:)`, `parEach(limit:)`, `batched(size:flushAfterMs:)`, `streams.worklist(...)`, and `streams.merge` start scoped producer/worker tasks (or timers) inside the traversal scope and are **not allowed** inside `onExit` or `Drop.drop()`.
+
+### Creating Streams with `.stream()`
+
+`Array<T>`, `Set<T>`, `Range<T>`, `ClosedRange<T>`, and `Stream<T>` itself expose an **exit-safe** `.stream()` method that lazily bridges into a `Stream<T>` without spawning a task or allocating a buffer:
+
+```finch
+func main() {
+    let fromArray = [1, 2, 3].stream().toArray()
+    let fromSet = Set.from([10, 20]).stream().toArray()
+    let fromRange = (0..<4).stream().toArray()
+    let fromClosed = (1...3).stream().toArray()
+    assert(fromArray == [1, 2, 3])
+    assert(fromSet.count == 2)
+    assert(fromRange == [0, 1, 2, 3])
+    assert(fromClosed == [1, 2, 3])
+}
+```
 
 ### Methods on `Stream<T>`
 
 | Method | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
+| `stream` | `func stream() -> Stream<T>` | **Yes** | Returns the stream itself as a lazy bridge. |
 | `map` | `func map<U>(_ transform: (T) -> U) -> Stream<U>` | Yes | Lazily transforms each pulled item on the consumer's task. |
 | `filter` | `func filter(_ predicate: (T) -> Bool) -> Stream<T>` | Yes | Lazily yields only items where `predicate` returns `true`. |
 | `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Decouples producer and consumer with a bounded queue of `capacity` items; the producer parks when full (bounded backpressure). |
 | `latest` | `func latest() -> Stream<T>` | No (spawns) | Keeps only the single most recent snapshot; a fast producer overwrites unread older values instead of blocking. |
-| `parMap` | `func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently (bounded by `limit` when `> 0`), yielding results in **completion order** to avoid head-of-line blocking. |
+| `parMap` | `func parMap<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently (bounded by `limit`, `maxInFlight`, and any enclosing [`tasks.Pool`](tasks.md#shared-worker-pools-taskspool--taskswithpool)), yielding results in **completion order** to avoid head-of-line blocking. Requires `T: Send`. |
+| `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently and reorders results through a bounded sliding window so items are yielded in **exact input order**. Requires `T: Send`. |
+| `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Consumes the stream concurrently across worker partitions initialized with `identity()`, folded with `fold`, and combined via `merge`. Requires `T: Send`. |
 | `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. |
+| `batched` | `func batched(size: Int, flushAfterMs: Int = 0) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size`. When `flushAfterMs > 0`, flushes a non-empty partial batch if `flushAfterMs` milliseconds pass before reaching `size`. Always flushes any remaining partial batch at end of stream. |
 | `toArray` | `func toArray() -> [T]` | Yes | Drains the stream into an `[T]` array. |
 
-> **Collection bridges**: `Array<T>` also exposes `.buffer(capacity:)` and `.latest()` directly to enter a `Stream<T>` pipeline without an intermediate wrapper.
+> **Collection bridges**: `Array<T>` also exposes `.buffer(capacity:)` and `.latest()` directly alongside `.stream()`.
+
+### Ordered vs. Unordered `parMap`, `parReduce`, and `batched`
+
+```finch
+import streams
+import tasks
+
+func main() {
+    let items = [0, 1, 2, 3]
+
+    // Exact input order even though item 3 finishes first.
+    let ordered = items.stream().parMapOrdered(limit: 4, maxInFlight: 8) { x in
+        tasks.sleep(milliseconds: (3 - x) * 15)
+        return x * 10
+    }.toArray()
+    assert(ordered == [0, 10, 20, 30])
+
+    // Completion order avoids head-of-line blocking when input order is not needed.
+    let unordered = items.stream().parMap(limit: 4) { x in
+        tasks.sleep(milliseconds: (3 - x) * 15)
+        return x
+    }.toArray()
+    assert(unordered.count == 4 && unordered[0] != 0)
+
+    // Parallel reduction over a closed-range stream.
+    let total = (1...10).stream().parReduce(
+        limit: 4,
+        identity: { 0 },
+        fold: { acc, x in acc + x },
+        merge: { a, b in a + b }
+    )
+    assert(total == 55)
+
+    // Size-bounded batching (and optional timeout flushing via flushAfterMs:).
+    let chunks = (0..<7).stream().batched(size: 3, flushAfterMs: 100).toArray()
+    assert(chunks.count == 3 && chunks[0].count == 3 && chunks[2].count == 1)
+}
+```
 
 ---
 
 ## Module Functions (`streams`)
+
+### `streams.worklist` and `Feeder<T>`
+
+Use `streams.worklist` when workers dynamically discover more work while processing items (such as graph traversal or web crawling). The stream terminates automatically once the frontier is empty and all in-flight workers finish (or when a worker calls `feeder.close()` and active items drain).
+
+```finch,ignore
+pub func worklist<T: Send, U: Send>(
+    seeds: [T],
+    limit: Int = 0,
+    maxInFlight: Int = 0,
+    _ worker: (T, Feeder<T>) -> U
+) -> Stream<U>
+
+pub func worklist<T: Send, K: Hashable & Send, U: Send>(
+    seeds: [T],
+    dedupBy: (T) -> K,
+    limit: Int = 0,
+    maxInFlight: Int = 0,
+    _ worker: (T, Feeder<T>) -> U
+) -> Stream<U>
+```
+
+- **Deduplication (`dedupBy:`)**: When provided, `seeds` and every item pushed through `feeder` are deduplicated by `dedupBy(item)` before scheduling; duplicates are skipped automatically.
+- **Pool integration**: Honors `limit:`, `maxInFlight:`, and any enclosing `tasks.withPool(limit:)` quota (with downstream-first priority).
+- **`onExit` safety**: **Not allowed** (spawns worker tasks).
+
+#### `Feeder<T>`
+
+Handle passed to each `worklist` worker for enqueueing newly discovered items. `Feeder<T>` is `Send` when `T: Send`.
+
+| Method | Signature | Description |
+| :--- | :--- | :--- |
+| `push` | `func push(_ item: T) -> Bool` | Enqueues `item` if the worklist is still open (and `item`'s key has not been seen when `dedupBy:` is used); returns `true` if accepted. |
+| `pushAll` | `func pushAll(_ items: [T])` | Enqueues every item in `items` in order, skipping duplicates or closed-worklist rejections. |
+| `close` | `func close()` | Stops accepting newly pushed items so the worklist finishes after draining queued and active items. |
+
+```finch
+import streams
+
+func main() {
+    let nodes = streams.worklist(
+        seeds: [1, 1],
+        dedupBy: { n in n },
+        limit: 4,
+        maxInFlight: 8
+    ) { item, feeder in
+        if item < 4 {
+            feeder.pushAll([item + 1, item + 2])
+        } else {
+            let accepted = feeder.push(1)
+            assert(!accepted)
+        }
+        return item
+    }.toArray()
+
+    // Unique nodes visited: 1, 2, 3, 4, 5
+    assert(nodes.count == 5)
+    assert(nodes.reduce(0) { acc, x in acc + x } == 15)
+}
+```
+
+**Reject:** `streams.worklist` requires `T: Send` and shareable (`Send`) captures in both `worker` and `dedupBy`, and cannot be called inside `onExit` because it spawns worker tasks:
+
+```finch,compile_fail
+import streams
+
+class LocalState { var count: Int }
+
+func bad() {
+    let state = LocalState(count: 0)
+    let _ = streams.worklist(seeds: [1]) { item, _ in
+        item + state.count
+    }
+}
+```
 
 ### `streams.chain`
 

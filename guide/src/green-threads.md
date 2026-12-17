@@ -19,6 +19,17 @@ func loadProfile(_ id: Int) -> Result<Profile, StoreError> {
 
 When a green thread waits on a socket, timer, mutex, or child task, it parks cooperatively and lets other ready green threads run on the same worker thread.
 
+## Choosing a concurrency construct
+
+Finch gives you four composable tiers of structured concurrency, from fixed fan-out to dynamic multi-stage pipelines:
+
+| Construct | Best For | Ordering / Bounding |
+| :--- | :--- | :--- |
+| `par let` | Fixed, heterogeneous branches (`flight` + `hotel`, `sha256` + `gzip`) | Awaited by binding name; `?` cancels siblings immediately |
+| `Array.parMap` / `parMapOrdered` / `parReduce` | Parallel transforms and reductions over an in-memory collection | `parMap` returns completion order; `parMapOrdered` preserves input order; optional `limit:` |
+| `Stream` pipelines & `streams.worklist` | Multi-stage streaming (`parMap`, `parMapOrdered`, `parReduce`, `batched`) and self-feeding dynamic work (crawlers, graph traversal) | Explicit backpressure (`maxInFlight:`, `buffer(capacity:)`, `latest()`); drains upstream on early exit |
+| `tasks.Pool` & `tasks.withPool(limit:)` | One shared worker quota across pipeline stages and nested `par let` | Downstream-first priority and deadlock-free inline fallback (even at `limit: 1`) |
+
 ## Structured parallelism with `par let`
 
 When two calls do not depend on each other, prefix their `let` bindings with `par` to run them concurrently as child tasks of the current scope:
@@ -163,21 +174,70 @@ As soon as either closure returns, the sibling is cancelled and drained before `
 
 For testing or polite cooperative loops, `tasks.sleep(milliseconds: 50)` parks the current green thread without blocking its OS worker thread, and `tasks.yieldNow()` yields to other ready green threads.
 
-## Bounded parallel mapping with `parMap`
+## Collection parallelism: `parMap`, `parMapOrdered`, and `parReduce`
 
-To process a collection concurrently while capping maximum concurrency (so you don't overwhelm a database or remote API), use `Array.parMap(limit:)`:
+To process a collection concurrently while capping maximum concurrency (so you don't overwhelm a database or remote API), use `Array.parMap(limit:)`, `Array.parMapOrdered(limit:)`, or `Array.parReduce(...)`:
+
+- **`parMap(limit:)`** runs at most `limit` worker green threads at a time and delivers results in **completion order** (remember [explicit ordering](strings-and-collections.md#make-ordering-explicit)).
+- **`parMapOrdered(limit:)`** runs work concurrently while preserving exact **input index order**.
+- **`parReduce(limit:identity:fold:merge:)`** folds partitions concurrently and combines partial accumulators with `merge`.
 
 ```finch
-# func computeExpensiveHash(_ item: String) -> Int { item.count }
-func hashAll(_ payloads: [String]) -> [Int] {
-    payloads.parMap(limit: 8) { item in
-        computeExpensiveHash(item)
-    }
+func main() {
+    let nums = [1, 2, 3, 4]
+    let unordered = nums.parMap(limit: 4) { n in n * 2 }
+    assert(unordered.count == 4)
+
+    let ordered = nums.parMapOrdered(limit: 4) { n in n * 10 }
+    assert(ordered == [10, 20, 30, 40])
+
+    let total = nums.parReduce(
+        limit: 2,
+        identity: { 0 },
+        fold: { acc, n in acc + n },
+        merge: { a, b in a + b }
+    )
+    assert(total == 10)
 }
 ```
 
-`parMap(limit:)` runs at most `limit` worker green threads at a time and delivers results as they complete (completion order — remember [explicit ordering](strings-and-collections.md#make-ordering-explicit); sort or attach an index if you need input order).
+## Shared worker pools and multi-stage pipelines
 
-For the full `tasks` and `Duration` APIs (including retry/backoff helpers, deadlines, and cancellation tokens), see [Structured Concurrency (`tasks`)](stdlib/tasks.md) and [Time & Duration](stdlib/time.md).
+When a multi-stage `Stream` pipeline feeds a `streams.worklist` into `.parMap` and nested `par let` calls, capping each stage with its own separate limit can either oversubscribe workers or deadlock when upstream workers fill the quota while waiting for downstream consumers to drain.
+
+Wrap the pipeline in **`tasks.withPool(limit:)`** (or reuse a `Send` **`tasks.Pool(limit:)`** handle via `tasks.withPool(pool)`) to share one worker quota across every stage and nested `par let`. The pool prioritizes **downstream** stages first to drain in-flight work and falls back to **inline execution** when all worker slots are occupied, so even `limit: 1` completes without deadlock:
+
+```finch
+import streams
+import tasks
+
+func runPipeline(limit: Int) -> Int {
+    let pool = tasks.Pool(limit: limit)
+    return tasks.withPool(pool) {
+        let discovered = streams.worklist(seeds: [1], dedupBy: { x in x }) { n, feeder in
+            if n * 2 <= 7 {
+                _ = feeder.push(n * 2)
+            }
+            if n * 2 + 1 <= 7 {
+                _ = feeder.push(n * 2 + 1)
+            }
+            par let a = n + 1
+            par let b = n * 2
+            return a + b
+        }
+        return discovered
+            .parMap(maxInFlight: 8) { x in x * 10 }
+            .parReduce(identity: { 0 }, fold: { acc, x in acc + x }, merge: { a, b in a + b })
+    }
+}
+
+func main() {
+    let single = runPipeline(limit: 1)
+    let parallel = runPipeline(limit: 4)
+    assert(single == parallel && single == 910)
+}
+```
+
+For the full `tasks`, `streams`, and `Duration` APIs (including `Combinable`, `worklist`, `parMapOrdered`, `batched`, retry helpers, and deadlines), see [Structured Concurrency (`tasks`)](stdlib/tasks.md), [Streams & Pull Iteration (`streams`)](stdlib/streams.md), and [Time & Duration](stdlib/time.md).
 
 What types are allowed to cross into a `par let`, `scope.spawn`, or `parMap` task? That is the job of Finch's static isolation rules — covered next in [Task Isolation and `sending` Transfers](isolation-and-sending.md).

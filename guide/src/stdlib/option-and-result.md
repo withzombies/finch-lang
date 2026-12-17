@@ -75,6 +75,8 @@ Both `T` and `E` are always written explicitly.
 | :--- | :--- | :--- |
 | `isOk` | `var isOk: Bool` | `true` when `.ok(_)`. |
 | `isErr` | `var isErr: Bool` | `true` when `.err(_)`. |
+| `ok` | `func ok() -> T?` | Returns `.some(value)` on `.ok(value)`, or `nil` on `.err(_)`. |
+| `err` | `func err() -> E?` | Returns `.some(error)` on `.err(error)`, or `nil` on `.ok(_)`. |
 | `map` | `func map<U>(_ transform: (T) -> U) -> Result<U, E>` | Transforms the `.ok` value, preserving any `.err`. Non-escaping, invoked at most once. |
 | `mapError` | `func mapError<F>(_ transform: (E) -> F) -> Result<T, F>` | Transforms the `.err` value, preserving any `.ok`. Non-escaping, invoked at most once. |
 | `andThen` | `func andThen<U>(_ next: (T) -> Result<U, E>) -> Result<U, E>` | Chains a second fallible operation sharing the same error type `E`. Non-escaping, invoked at most once. |
