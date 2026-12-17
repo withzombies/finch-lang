@@ -1,0 +1,1460 @@
+//! M:N green-thread scheduler runtime, worker loops, work stealing, and C ABI entry points.
+//!
+//! Design invariants (`book/scheduler.md`, `book/workers.md`, `book/plan.md` Section 2):
+//! - Fixed 64 KiB guarded stacks reclaimed ONLY from the worker's scheduler stack on exit.
+//! - Each worker has two synchronized local lanes:
+//!   - `stealable`: never-started tasks eligible for work stealing and `sysmon` rescue.
+//!   - `pinned`: active suspended stack continuations pinned to their starting OS worker
+//!     (stack migration remains OFF until proven safe).
+//! - Dedicated `kqueue` reactor thread keeps socket readiness and timers independent of
+//!   any worker blocked in foreign code.
+//! - Background `sysmon` thread drives cooperative fairness yields and `InForeign(g) ->
+//!   HandedOff(g)` permit handoff + spare worker wakeup.
+
+use core::cell::Cell;
+use core::ffi::c_void;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use finch_abi::CallStatus;
+
+use crate::sched::blocking_pool::BlockingPool;
+use crate::sched::cli_flags::{parse_c_argv, set_par_map_default};
+use crate::sched::context_aarch64::{CpuContext, context_switch};
+use crate::sched::park::{ParkCommit, WaitOutcome, WakeDecision, WakeReasons};
+use crate::sched::poller_kqueue::{EnqueueCallback, KqueuePoller};
+use crate::sched::stack::GuardedStack;
+use crate::sched::sysmon::{
+    PermitPool, PermitStats, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump, WorkerState,
+};
+use crate::sched::task::{Task, TaskHandle, TaskId, TaskTerminal};
+
+const STEAL_BATCH_LIMIT: usize = 16;
+const GLOBAL_POLL_CADENCE: usize = 8;
+
+/// Reason a green thread switched back onto its worker's scheduler stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskExitAction {
+    Yield,
+    Park { wait_gen: u64 },
+    Complete,
+}
+
+/// Synchronized dual-lane local run queues owned by one OS worker.
+struct LocalQueues {
+    /// Unstarted tasks safe for stealing by peer workers or `sysmon` handoff.
+    stealable: VecDeque<Arc<Task>>,
+    /// Already-started continuations pinned to this worker OS thread.
+    pinned: VecDeque<Arc<Task>>,
+}
+
+impl LocalQueues {
+    fn new() -> Self {
+        Self {
+            stealable: VecDeque::new(),
+            pinned: VecDeque::new(),
+        }
+    }
+}
+
+/// Shared worker metadata accessible from peer workers, poller, and `sysmon`.
+pub(crate) struct WorkerSlot {
+    pub(crate) index: usize,
+    local: Mutex<LocalQueues>,
+    pub(crate) control: Mutex<WorkerControl>,
+    wake_signal: Mutex<bool>,
+    wake_cv: Condvar,
+}
+
+impl WorkerSlot {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            local: Mutex::new(LocalQueues::new()),
+            control: Mutex::new(WorkerControl::new()),
+            wake_signal: Mutex::new(false),
+            wake_cv: Condvar::new(),
+        }
+    }
+
+    fn wake(&self) {
+        let mut sig = self.wake_signal.lock().expect("worker wake lock poisoned");
+        *sig = true;
+        self.wake_cv.notify_one();
+    }
+
+    fn has_pinned(&self) -> bool {
+        !self
+            .local
+            .lock()
+            .expect("local queue poisoned")
+            .pinned
+            .is_empty()
+    }
+
+    fn has_any_local(&self) -> bool {
+        let q = self.local.lock().expect("local queue poisoned");
+        !q.pinned.is_empty() || !q.stealable.is_empty()
+    }
+}
+
+/// Thread-local context active only while executing inside a Finch worker OS thread.
+pub(crate) struct WorkerTls {
+    pub(crate) runtime: Arc<RuntimeInner>,
+    pub(crate) worker: Arc<WorkerSlot>,
+    sched_ctx: CpuContext,
+    pub(crate) native_call_stack: GuardedStack,
+    current_task: *const Task,
+    exit_action: Option<TaskExitAction>,
+}
+
+thread_local! {
+    static ACTIVE_WORKER_TLS: Cell<*mut WorkerTls> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+static DEFAULT_RUNTIME: OnceLock<Mutex<Option<Weak<RuntimeInner>>>> = OnceLock::new();
+
+fn default_runtime_slot() -> &'static Mutex<Option<Weak<RuntimeInner>>> {
+    DEFAULT_RUNTIME.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers `rt` as the process's current active runtime for C ABI entry points.
+fn install_default_runtime(rt: &Arc<RuntimeInner>) {
+    let mut slot = default_runtime_slot()
+        .lock()
+        .expect("default runtime slot poisoned");
+    *slot = Some(Arc::downgrade(rt));
+}
+
+/// Returns the active runtime from TLS (if on a green-thread worker) or the default runtime.
+pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
+    let from_tls = ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            None
+        } else {
+            // SAFETY: `ptr` points to the live `WorkerTls` on the current worker OS thread's
+            // scheduler stack for the entire lifetime of the worker loop.
+            Some(Arc::clone(unsafe { &(*ptr).runtime }))
+        }
+    });
+    if from_tls.is_some() {
+        return from_tls;
+    }
+    default_runtime_slot()
+        .lock()
+        .expect("default runtime slot poisoned")
+        .as_ref()
+        .and_then(Weak::upgrade)
+}
+
+/// Returns a clone of the currently executing green thread's `Arc<Task>`, if running
+/// inside a Finch green thread.
+pub fn current_task() -> Option<Arc<Task>> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `ptr` is valid on the active worker thread, and `current_task` is non-null
+        // only while a task is actively executing with a live `Arc<Task>` held on the worker's
+        // scheduler stack.
+        unsafe {
+            let task_ptr = (*ptr).current_task;
+            if task_ptr.is_null() {
+                None
+            } else {
+                Arc::increment_strong_count(task_ptr);
+                Some(Arc::from_raw(task_ptr))
+            }
+        }
+    })
+}
+
+/// Returns the current green thread's `TaskId`, or `None` if called on an external OS thread.
+pub fn current_task_id() -> Option<TaskId> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `ptr` is valid on the active worker thread.
+        unsafe {
+            let task_ptr = (*ptr).current_task;
+            if task_ptr.is_null() {
+                None
+            } else {
+                Some((*task_ptr).id)
+            }
+        }
+    })
+}
+
+/// Returns the current OS worker index, or `None` if called outside a Finch worker thread.
+pub fn current_worker_index() -> Option<usize> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            None
+        } else {
+            // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
+            Some(unsafe { (&*ptr).worker.index })
+        }
+    })
+}
+
+/// Shared internal state of an M:N `Runtime`.
+pub(crate) struct RuntimeInner {
+    pub(crate) config: RuntimeConfig,
+    pub(crate) permits: PermitPool,
+    global_stealable: Mutex<VecDeque<Arc<Task>>>,
+    workers: Mutex<Vec<Arc<WorkerSlot>>>,
+    worker_threads: Mutex<Vec<JoinHandle<()>>>,
+    pub(crate) poller: Arc<KqueuePoller>,
+    pub(crate) blocking_pool: Arc<BlockingPool>,
+    live_tasks: AtomicUsize,
+    all_done_lock: Mutex<()>,
+    all_done_cv: Condvar,
+    shutdown: AtomicBool,
+    poller_thread: Mutex<Option<JoinHandle<()>>>,
+    sysmon_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RuntimeInner {
+    fn new(config: RuntimeConfig) -> io::Result<Arc<Self>> {
+        let poller = Arc::new(KqueuePoller::new()?);
+        let blocking_pool = Arc::new(BlockingPool::new(
+            config.blocking_pool_threads,
+            config.blocking_pool_queue,
+        ));
+        let permits = PermitPool::new(config.worker_permits);
+        Ok(Arc::new(Self {
+            config,
+            permits,
+            global_stealable: Mutex::new(VecDeque::new()),
+            workers: Mutex::new(Vec::new()),
+            worker_threads: Mutex::new(Vec::new()),
+            poller,
+            blocking_pool,
+            live_tasks: AtomicUsize::new(0),
+            all_done_lock: Mutex::new(()),
+            all_done_cv: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+            poller_thread: Mutex::new(None),
+            sysmon_thread: Mutex::new(None),
+        }))
+    }
+
+    fn start_background_threads(self: &Arc<Self>) -> io::Result<()> {
+        // Spawn initial OS worker threads (one per execution permit).
+        for _ in 0..self.config.worker_permits {
+            self.spawn_worker_thread()?;
+        }
+
+        // Spawn dedicated `kqueue` reactor thread (independent of any stuck worker!).
+        let rt_poller = Arc::clone(self);
+        let poller_handle = thread::Builder::new()
+            .name("finch-kqueue-poller".to_owned())
+            .spawn(move || {
+                while !rt_poller.shutdown.load(Ordering::Acquire) {
+                    let _ = rt_poller.poller.poll_once(Some(Duration::from_millis(50)));
+                }
+            })?;
+        *self
+            .poller_thread
+            .lock()
+            .expect("poller thread lock poisoned") = Some(poller_handle);
+
+        // Spawn `sysmon` background monitor thread.
+        let rt_sysmon = Arc::clone(self);
+        let sysmon_handle = thread::Builder::new()
+            .name("finch-sysmon".to_owned())
+            .spawn(move || {
+                sysmon_loop(&rt_sysmon);
+            })?;
+        *self
+            .sysmon_thread
+            .lock()
+            .expect("sysmon thread lock poisoned") = Some(sysmon_handle);
+
+        Ok(())
+    }
+
+    fn max_total_workers(&self) -> usize {
+        self.config
+            .worker_permits
+            .saturating_add(self.config.max_spare_workers)
+    }
+
+    fn spawn_worker_thread(self: &Arc<Self>) -> io::Result<Option<usize>> {
+        let mut workers = self.workers.lock().expect("workers lock poisoned");
+        if workers.len() >= self.max_total_workers() {
+            return Ok(None);
+        }
+        let idx = workers.len();
+        let slot = Arc::new(WorkerSlot::new(idx));
+        workers.push(Arc::clone(&slot));
+        drop(workers);
+
+        let rt = Arc::clone(self);
+        let handle = thread::Builder::new()
+            .name(format!("finch-worker-{idx}"))
+            .spawn(move || {
+                worker_thread_main(rt, slot);
+            })?;
+        self.worker_threads
+            .lock()
+            .expect("worker_threads lock poisoned")
+            .push(handle);
+        Ok(Some(idx))
+    }
+
+    /// Returns a reusable `EnqueueCallback` that schedules a woken task back onto this runtime.
+    pub(crate) fn enqueue_callback(self: &Arc<Self>) -> EnqueueCallback {
+        let rt = Arc::clone(self);
+        Arc::new(move |task: Arc<Task>| {
+            rt.enqueue_task(task);
+        })
+    }
+
+    /// Enqueues a `Runnable` task into its pinned worker's lane (if already started) or
+    /// into a stealable lane / global queue (if unstarted), and wakes an appropriate worker.
+    pub(crate) fn enqueue_task(self: &Arc<Self>, task: Arc<Task>) {
+        if let Some(pinned_idx) = task.pinned_worker() {
+            let worker = {
+                let workers = self.workers.lock().expect("workers lock poisoned");
+                workers.get(pinned_idx).cloned()
+            };
+            if let Some(w) = worker {
+                w.local
+                    .lock()
+                    .expect("local queue poisoned")
+                    .pinned
+                    .push_back(task);
+                w.wake();
+                return;
+            }
+        }
+
+        // Unstarted stealable task: place in current worker's local stealable lane if on a
+        // Finch worker, otherwise in the global stealable queue.
+        let pushed_local = ACTIVE_WORKER_TLS.with(|cell| {
+            let ptr = cell.get();
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `ptr` is valid on the active worker thread.
+            let worker = unsafe { &(*ptr).worker };
+            worker
+                .local
+                .lock()
+                .expect("local queue poisoned")
+                .stealable
+                .push_back(Arc::clone(&task));
+            Some(worker.index)
+        });
+
+        if let Some(caller_idx) = pushed_local {
+            self.wake_idle_worker(Some(caller_idx));
+        } else {
+            self.global_stealable
+                .lock()
+                .expect("global queue poisoned")
+                .push_back(task);
+            self.wake_idle_worker(None);
+        }
+    }
+
+    /// Explicitly enqueues a fresh stealable task directly into a specific worker's
+    /// local stealable lane (useful for tests exercising `sysmon` local-backlog stealing).
+    pub(crate) fn enqueue_local_stealable(self: &Arc<Self>, worker_idx: usize, task: Arc<Task>) {
+        let worker = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.get(worker_idx).cloned()
+        };
+        if let Some(w) = worker {
+            w.local
+                .lock()
+                .expect("local queue poisoned")
+                .stealable
+                .push_back(task);
+            self.wake_idle_worker(Some(worker_idx));
+        } else {
+            self.global_stealable
+                .lock()
+                .expect("global queue poisoned")
+                .push_back(task);
+            self.wake_idle_worker(None);
+        }
+    }
+
+    fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        // Prefer waking an Idle worker other than `skip_worker`.
+        for w in &snapshot {
+            if Some(w.index) == skip_worker {
+                continue;
+            }
+            if matches!(
+                w.control.lock().expect("worker control poisoned").state,
+                WorkerState::Idle
+            ) {
+                w.wake();
+                return;
+            }
+        }
+        // If no idle peer exists and permits are available (e.g. after a handoff),
+        // wake any non-skipped worker or spawn a spare worker if under the spare cap.
+        if self.permits.stats().available_permits > 0 {
+            let _ = self.spawn_worker_thread();
+        }
+        if let Some(idx) = skip_worker
+            && let Some(w) = snapshot.get(idx)
+        {
+            w.wake();
+        }
+    }
+
+    /// Wakes an idle worker or spawns a spare worker (up to `max_spare_workers`) to use
+    /// a permit freed by `sysmon` handoff.
+    fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        for w in &snapshot {
+            if matches!(
+                w.control.lock().expect("worker control poisoned").state,
+                WorkerState::Idle
+            ) {
+                w.wake();
+                return;
+            }
+        }
+        // No idle worker available -> spawn a spare OS worker up to the configured limit.
+        if let Ok(Some(new_idx)) = self.spawn_worker_thread() {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            if let Some(w) = workers.get(new_idx) {
+                w.wake();
+            }
+        }
+    }
+
+    fn wake_worker_with_work(self: &Arc<Self>) {
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        // First prioritize any worker that has pinned work waiting.
+        for w in &snapshot {
+            if w.has_pinned() {
+                w.wake();
+                return;
+            }
+        }
+        let has_global = !self
+            .global_stealable
+            .lock()
+            .expect("global queue poisoned")
+            .is_empty();
+        if has_global || snapshot.iter().any(|w| w.has_any_local()) {
+            self.wake_idle_worker(None);
+        }
+    }
+
+    fn has_any_runnable_for(&self, worker: &WorkerSlot) -> bool {
+        if worker.has_any_local() {
+            return true;
+        }
+        if !self
+            .global_stealable
+            .lock()
+            .expect("global queue poisoned")
+            .is_empty()
+        {
+            return true;
+        }
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        for other in snapshot {
+            if other.index != worker.index
+                && !other
+                    .local
+                    .lock()
+                    .expect("local queue poisoned")
+                    .stealable
+                    .is_empty()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn next_task_for_worker(&self, worker: &WorkerSlot, tick: usize) -> Option<Arc<Task>> {
+        // Periodically check the global queue first to guarantee fairness (`book/workers.md`).
+        if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
+            && let Some(t) = self.pop_global_batch(worker)
+        {
+            return Some(t);
+        }
+
+        // 1. Pinned continuations on this worker.
+        // 2. Local stealable lane on this worker.
+        {
+            let mut local = worker.local.lock().expect("local queue poisoned");
+            if let Some(t) = local.pinned.pop_front() {
+                return Some(t);
+            }
+            if let Some(t) = local.stealable.pop_front() {
+                return Some(t);
+            }
+        }
+
+        // 3. Global injection queue (taking a bounded batch).
+        if let Some(t) = self.pop_global_batch(worker) {
+            return Some(t);
+        }
+
+        // 4. Steal a bounded batch of unstarted tasks from another worker's stealable lane.
+        self.steal_from_peer(worker, tick)
+    }
+
+    fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Arc<Task>> {
+        let mut global = self.global_stealable.lock().expect("global queue poisoned");
+        let first = global.pop_front()?;
+        let extra_count = (global.len() / 2).min(STEAL_BATCH_LIMIT.saturating_sub(1));
+        if extra_count > 0 {
+            let mut local = worker.local.lock().expect("local queue poisoned");
+            for _ in 0..extra_count {
+                if let Some(t) = global.pop_front() {
+                    local.stealable.push_back(t);
+                }
+            }
+        }
+        Some(first)
+    }
+
+    fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Arc<Task>> {
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        let n = snapshot.len();
+        if n <= 1 {
+            return None;
+        }
+        for offset in 1..n {
+            let victim_idx = (thief.index + seed + offset) % n;
+            if victim_idx == thief.index {
+                continue;
+            }
+            let victim = &snapshot[victim_idx];
+            let stolen: Vec<Arc<Task>> = {
+                let mut vq = victim.local.lock().expect("victim local queue poisoned");
+                if vq.stealable.is_empty() {
+                    continue;
+                }
+                let take = vq.stealable.len().div_ceil(2).min(STEAL_BATCH_LIMIT);
+                let mut batch = Vec::with_capacity(take);
+                for _ in 0..take {
+                    if let Some(t) = vq.stealable.pop_back() {
+                        batch.push(t);
+                    }
+                }
+                batch
+            };
+            if let Some((first, rest)) = stolen.split_first() {
+                if !rest.is_empty() {
+                    let mut lq = thief.local.lock().expect("thief local queue poisoned");
+                    for t in rest {
+                        lq.stealable.push_back(Arc::clone(t));
+                    }
+                }
+                return Some(Arc::clone(first));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn spawn_task<F>(self: &Arc<Self>, f: F) -> io::Result<TaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let task = Task::new(Box::new(f), finch_task_entry_trampoline)?;
+        self.live_tasks.fetch_add(1, Ordering::AcqRel);
+        let handle = TaskHandle::new(Arc::clone(&task));
+        self.enqueue_task(task);
+        Ok(handle)
+    }
+
+    pub(crate) fn spawn_task_on_worker_stealable<F>(
+        self: &Arc<Self>,
+        worker_idx: usize,
+        f: F,
+    ) -> io::Result<TaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let task = Task::new(Box::new(f), finch_task_entry_trampoline)?;
+        self.live_tasks.fetch_add(1, Ordering::AcqRel);
+        let handle = TaskHandle::new(Arc::clone(&task));
+        self.enqueue_local_stealable(worker_idx, task);
+        Ok(handle)
+    }
+
+    pub(crate) fn cancel_task(self: &Arc<Self>, task: &Arc<Task>, scope_id: u64) {
+        let decision = task.park.request_cancel(scope_id);
+        if decision == WakeDecision::EnqueueOnce {
+            self.enqueue_task(Arc::clone(task));
+        }
+    }
+
+    pub(crate) fn dump(&self) -> RuntimeDump {
+        let permits = self.permits.stats();
+        let global_stealable_len = self
+            .global_stealable
+            .lock()
+            .expect("global queue poisoned")
+            .len();
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+        let mut workers_dump = Vec::with_capacity(snapshot.len());
+        for w in snapshot {
+            let (stealable_len, pinned_len) = {
+                let q = w.local.lock().expect("local queue poisoned");
+                (q.stealable.len(), q.pinned.len())
+            };
+            let ctrl = w.control.lock().expect("worker control poisoned");
+            workers_dump.push(WorkerDump {
+                worker_index: w.index,
+                state: ctrl.state,
+                stealable_len,
+                pinned_len,
+                handoff_count: ctrl.handoff_count,
+                total_foreign_time: ctrl.total_foreign_time,
+            });
+        }
+        RuntimeDump {
+            permits,
+            global_stealable_len,
+            live_tasks: self.live_tasks.load(Ordering::Acquire),
+            workers: workers_dump,
+        }
+    }
+
+    fn mark_task_finished(&self) {
+        let prev = self.live_tasks.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 {
+            let _guard = self.all_done_lock.lock().expect("all_done lock poisoned");
+            self.all_done_cv.notify_all();
+        }
+    }
+
+    fn wait_all_tasks_idle(&self) {
+        let mut guard = self.all_done_lock.lock().expect("all_done lock poisoned");
+        while self.live_tasks.load(Ordering::Acquire) > 0 {
+            guard = self
+                .all_done_cv
+                .wait(guard)
+                .expect("all_done lock poisoned");
+        }
+    }
+
+    fn shutdown(&self) {
+        if self.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.poller.wake();
+        self.permits.notify_all_waiters();
+        {
+            let workers = self.workers.lock().expect("workers lock poisoned");
+            for w in workers.iter() {
+                w.wake();
+            }
+        }
+        if let Some(h) = self
+            .sysmon_thread
+            .lock()
+            .expect("sysmon thread lock poisoned")
+            .take()
+        {
+            let _ = h.join();
+        }
+        if let Some(h) = self
+            .poller_thread
+            .lock()
+            .expect("poller thread lock poisoned")
+            .take()
+        {
+            let _ = h.join();
+        }
+        let handles: Vec<_> = {
+            let mut wt = self
+                .worker_threads
+                .lock()
+                .expect("worker_threads lock poisoned");
+            std::mem::take(&mut *wt)
+        };
+        for h in handles {
+            let _ = h.join();
+        }
+        self.blocking_pool.shutdown();
+    }
+}
+
+/// Public handle to a running Finch M:N green-thread runtime.
+pub struct Runtime {
+    inner: Arc<RuntimeInner>,
+}
+
+impl Runtime {
+    /// Boots a new M:N runtime with the given configuration.
+    pub fn with_config(config: RuntimeConfig) -> io::Result<Self> {
+        let inner = RuntimeInner::new(config)?;
+        inner.start_background_threads()?;
+        install_default_runtime(&inner);
+        Ok(Self { inner })
+    }
+
+    /// Boots a new M:N runtime with default configuration.
+    pub fn new() -> io::Result<Self> {
+        Self::with_config(RuntimeConfig::default())
+    }
+
+    /// Spawns a new stealable green thread onto the runtime.
+    pub fn spawn<F>(&self, f: F) -> io::Result<TaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.inner.spawn_task(f)
+    }
+
+    /// Spawns a stealable green thread directly onto a specific worker's local stealable lane.
+    pub fn spawn_on_worker_stealable<F>(&self, worker_idx: usize, f: F) -> io::Result<TaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.inner.spawn_task_on_worker_stealable(worker_idx, f)
+    }
+
+    /// Requests sticky cancellation on `handle` (`scope_id == 0` for untargeted cancellation).
+    pub fn cancel(&self, handle: &TaskHandle, scope_id: u64) {
+        self.inner.cancel_task(handle.task(), scope_id);
+    }
+
+    /// Blocks the calling OS thread until all currently live green threads finish.
+    pub fn wait_idle(&self) {
+        self.inner.wait_all_tasks_idle();
+    }
+
+    /// Returns a snapshot of execution permit conservation and handoff counters.
+    pub fn permit_stats(&self) -> PermitStats {
+        self.inner.permits.stats()
+    }
+
+    /// Returns a diagnostic snapshot of workers, queues, permits, and foreign-call states.
+    pub fn dump(&self) -> RuntimeDump {
+        self.inner.dump()
+    }
+
+    /// Returns a shared handle to this runtime's `KqueuePoller`.
+    pub fn poller(&self) -> Arc<KqueuePoller> {
+        Arc::clone(&self.inner.poller)
+    }
+
+    /// Returns a shared handle to this runtime's bounded `BlockingPool`.
+    pub fn blocking_pool(&self) -> Arc<BlockingPool> {
+        Arc::clone(&self.inner.blocking_pool)
+    }
+
+    /// Returns the total number of spawned OS workers (initial + spare).
+    pub fn worker_count(&self) -> usize {
+        self.inner
+            .workers
+            .lock()
+            .expect("workers lock poisoned")
+            .len()
+    }
+
+    /// Cleanly shuts down background threads, workers, and the blocking pool.
+    pub fn shutdown(self) {
+        self.inner.shutdown();
+    }
+
+    /// Cleanly shuts down all threads and returns final execution permit statistics
+    /// (guaranteeing `available_permits == total_permits` and `in_use_permits == 0`).
+    pub fn shutdown_with_stats(self) -> PermitStats {
+        self.inner.shutdown();
+        self.inner.permits.stats()
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.inner.shutdown();
+    }
+}
+
+/// Rust `extern "C"` task entry invoked by `_finch_task_trampoline` on the task's guarded stack.
+///
+/// # Safety
+/// - `arg` must be the valid `*const Task` pointer installed by `Task::new`.
+/// - Must run inside a Finch worker thread with valid `ACTIVE_WORKER_TLS`.
+/// - Never returns or unwinds across the context switch.
+unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
+    let task_ptr = arg.cast::<Task>();
+    // SAFETY: `task_ptr` is kept alive by the worker's `Arc<Task>` on the scheduler stack
+    // until after this trampoline switches back to the scheduler.
+    let task: &Task = unsafe { &*task_ptr };
+
+    // SAFETY: This is the task's first and only launch; take the entry closure once.
+    let entry_opt = unsafe { task.take_entry() };
+
+    let terminal = match entry_opt {
+        Some(entry) => {
+            // Never allow Rust unwinding to cross a context switch (`book/scheduler.md`).
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(entry)) {
+                Ok(()) => TaskTerminal::Completed,
+                Err(payload) => {
+                    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                        (*s).to_owned()
+                    } else if let Some(s) = payload.downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        "green thread panicked".to_owned()
+                    };
+                    TaskTerminal::Panicked(msg)
+                }
+            }
+        }
+        None => TaskTerminal::Completed,
+    };
+
+    task.publish_terminal(terminal);
+
+    // Switch back to the worker's scheduler stack for final state transition & stack reclamation.
+    switch_to_scheduler(TaskExitAction::Complete);
+    unreachable!("scheduler never resumes a completed task");
+}
+
+/// Switches the currently executing green thread back onto its worker's scheduler stack.
+///
+/// Must NOT be called while holding any scheduler or resource mutex.
+fn switch_to_scheduler(action: TaskExitAction) {
+    let (task_ctx, sched_ctx) = ACTIVE_WORKER_TLS.with(|cell| {
+        let tls_ptr = cell.get();
+        assert!(
+            !tls_ptr.is_null(),
+            "switch_to_scheduler called outside a Finch worker thread"
+        );
+        // SAFETY: `tls_ptr` belongs exclusively to this worker OS thread.
+        unsafe {
+            let tls = &mut *tls_ptr;
+            assert!(
+                !tls.current_task.is_null(),
+                "switch_to_scheduler called with no active task"
+            );
+            tls.exit_action = Some(action);
+            (
+                (*tls.current_task).context_ptr(),
+                &tls.sched_ctx as *const CpuContext,
+            )
+        }
+    });
+
+    // SAFETY: `task_ctx` is owned exclusively by this worker (`executing_workers == 1`),
+    // `sched_ctx` is the worker's live scheduler context, and no locks are held across switch.
+    unsafe { context_switch(task_ctx, sched_ctx) };
+}
+
+/// Cooperatively yields the currently executing green thread back to its worker's run queue.
+pub fn yield_current_task() {
+    let on_green = ACTIVE_WORKER_TLS.with(|c| {
+        let p = c.get();
+        // SAFETY: `p` is either null or points to this worker thread's live `WorkerTls`.
+        !p.is_null() && unsafe { !(*p).current_task.is_null() }
+    });
+    if on_green {
+        switch_to_scheduler(TaskExitAction::Yield);
+    } else {
+        thread::yield_now();
+    }
+}
+
+/// Parks the currently executing green thread for `wait_gen` (already published via
+/// `task.park.prepare_wait()`) and retires the wait upon resumption.
+pub fn park_current_task(wait_gen: u64) -> WaitOutcome {
+    let task = current_task().expect("park_current_task called outside a green thread");
+    switch_to_scheduler(TaskExitAction::Park { wait_gen });
+    task.park.retire_after_resume(wait_gen)
+}
+
+/// Spawns a new green thread on the currently active runtime (for nested task spawns from
+/// inside green threads).
+pub fn spawn_current<F>(f: F) -> io::Result<TaskHandle>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let rt = active_runtime_inner()
+        .ok_or_else(|| io::Error::other("no active Finch runtime available for spawn"))?;
+    rt.spawn_task(f)
+}
+
+/// Parks the current green thread for `duration` using the runtime's `kqueue` `EVFILT_TIMER`,
+/// returning `true` if completed normally or `false` if interrupted by cancellation.
+pub fn sleep_current_task(duration: Duration) -> bool {
+    if duration.is_zero() {
+        yield_current_task();
+        return !current_task().is_some_and(|t| t.park.is_cancel_active());
+    }
+
+    let Some(task) = current_task() else {
+        thread::sleep(duration);
+        return true;
+    };
+    let Some(rt) = active_runtime_inner() else {
+        thread::sleep(duration);
+        return !task.park.is_cancel_active();
+    };
+
+    if task.park.is_cancel_active() {
+        return false;
+    }
+
+    let wait_gen = task.park.prepare_wait();
+    let timer_res =
+        rt.poller
+            .schedule_timer(duration, Arc::clone(&task), wait_gen, rt.enqueue_callback());
+    let Ok(timer_token) = timer_res else {
+        let _ = task.park.abort_wait_before_switch(wait_gen);
+        return false;
+    };
+
+    // Recheck cancellation after publishing timer interest (`book/scheduler.md`).
+    if task.park.is_cancel_active() {
+        rt.poller.cancel_timer(timer_token);
+        let _ = task.park.abort_wait_before_switch(wait_gen);
+        return false;
+    }
+
+    let outcome = park_current_task(wait_gen);
+    rt.poller.cancel_timer(timer_token);
+    !outcome.cancel_requested && outcome.reasons.contains(WakeReasons::TIMED_OUT)
+}
+
+/// Enters the direct foreign-call boundary on the current worker (`Running -> InForeign(g)`),
+/// returning `(worker_slot, foreign_gen)` if running on a Finch worker thread.
+pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
+        let worker = unsafe { Arc::clone(&(*ptr).worker) };
+        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        let task_id = match ctrl.state {
+            WorkerState::Running { task_id, .. } => task_id,
+            other => panic!("enter_worker_foreign requires Running state, found {other:?}"),
+        };
+        ctrl.foreign_gen = ctrl.foreign_gen.wrapping_add(1).max(1);
+        let gen_id = ctrl.foreign_gen;
+        ctrl.state = WorkerState::InForeign {
+            foreign_gen: gen_id,
+            task_id,
+            entered_at: Instant::now(),
+        };
+        drop(ctrl);
+        Some((worker, gen_id))
+    })
+}
+
+/// Exits the direct foreign-call boundary (`InForeign(g) -> Running` or
+/// `HandedOff(g) -> WaitingForPermit -> Running` acquiring a permit fairly).
+pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
+    let rt = active_runtime_inner().expect("exit_worker_foreign requires active runtime");
+    let need_permit = {
+        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        let task_epoch = ctrl.current_task.as_ref().map_or(0, |t| t.dispatch_epoch());
+        match ctrl.state {
+            WorkerState::InForeign {
+                foreign_gen,
+                task_id,
+                entered_at,
+            } if foreign_gen == expected_gen => {
+                ctrl.total_foreign_time += entered_at.elapsed();
+                ctrl.state = WorkerState::Running {
+                    task_id,
+                    task_epoch,
+                    started_at: Instant::now(),
+                };
+                None
+            }
+            WorkerState::HandedOff {
+                foreign_gen,
+                task_id,
+            } if foreign_gen == expected_gen => {
+                ctrl.state = WorkerState::WaitingForPermit {
+                    foreign_gen,
+                    task_id,
+                };
+                Some((task_id, task_epoch))
+            }
+            other => panic!("exit_worker_foreign mismatch for gen {expected_gen}: found {other:?}"),
+        }
+    };
+
+    if let Some((task_id, task_epoch)) = need_permit {
+        let _acquired = rt.permits.acquire_fair(&rt.shutdown);
+        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        ctrl.state = WorkerState::Running {
+            task_id,
+            task_epoch,
+            started_at: Instant::now(),
+        };
+    }
+}
+
+/// Invokes `f` with a reference to the current worker's reserved native call stack (if on a worker).
+pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) -> R) -> R {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        if ptr.is_null() {
+            f(None)
+        } else {
+            // SAFETY: `ptr` points to this worker thread's live `WorkerTls` and `native_call_stack`
+            // is exclusively owned by this OS worker thread.
+            let stack_ref = unsafe { &(*ptr).native_call_stack };
+            f(Some(stack_ref))
+        }
+    })
+}
+
+fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
+    let native_call_stack =
+        GuardedStack::allocate_native_call_stack().expect("allocate worker native call stack");
+    let mut tls = Box::new(WorkerTls {
+        runtime: Arc::clone(&runtime),
+        worker: Arc::clone(&worker),
+        sched_ctx: CpuContext::default(),
+        native_call_stack,
+        current_task: std::ptr::null(),
+        exit_action: None,
+    });
+    let tls_ptr: *mut WorkerTls = &mut *tls;
+    ACTIVE_WORKER_TLS.with(|cell| cell.set(tls_ptr));
+
+    let mut dispatch_tick: usize = 0;
+
+    while !runtime.shutdown.load(Ordering::Acquire) {
+        // Acquire an execution permit before claiming work.
+        let acquired = if worker.has_pinned() {
+            runtime.permits.acquire_fair(&runtime.shutdown)
+        } else {
+            runtime.permits.try_acquire()
+        };
+
+        if !acquired {
+            // Wait until woken by new work, permit release, or shutdown.
+            let mut sig = worker
+                .wake_signal
+                .lock()
+                .expect("worker wake lock poisoned");
+            while !*sig && !runtime.shutdown.load(Ordering::Acquire) {
+                let (guard, timeout_res) = worker
+                    .wake_cv
+                    .wait_timeout(sig, Duration::from_millis(5))
+                    .expect("worker wake lock poisoned");
+                sig = guard;
+                if timeout_res.timed_out() && runtime.has_any_runnable_for(&worker) {
+                    break;
+                }
+            }
+            *sig = false;
+            continue;
+        }
+
+        // We hold 1 execution permit! Run tasks until queue is empty, shutdown, or a
+        // returning pinned worker is waiting fairly for a permit.
+        let mut released_to_waiter = false;
+        while !runtime.shutdown.load(Ordering::Acquire) {
+            if runtime.permits.has_waiters() {
+                runtime.permits.release();
+                released_to_waiter = true;
+                break;
+            }
+
+            dispatch_tick = dispatch_tick.wrapping_add(1);
+            let Some(task) = runtime.next_task_for_worker(&worker, dispatch_tick) else {
+                break;
+            };
+
+            // Claim exclusive execution (`Runnable -> Running`).
+            if task.park.claim_runnable().is_err() {
+                continue;
+            }
+            let pinned_idx = task.pin_to_worker(worker.index);
+            debug_assert_eq!(
+                pinned_idx, worker.index,
+                "invariant violation: worker {} executed task pinned to worker {}",
+                worker.index, pinned_idx
+            );
+            let epoch = task.begin_execution();
+
+            {
+                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                ctrl.current_task = Some(Arc::clone(&task));
+                ctrl.state = WorkerState::Running {
+                    task_id: task.id,
+                    task_epoch: epoch,
+                    started_at: Instant::now(),
+                };
+            }
+
+            tls.current_task = Arc::as_ptr(&task);
+            tls.exit_action = None;
+
+            // SAFETY: `tls.sched_ctx` is exclusively owned by this worker OS thread,
+            // `task` is exclusively claimed (`executing_workers == 1`), and zero locks
+            // are held across `context_switch`.
+            unsafe {
+                context_switch(&mut tls.sched_ctx, task.context_ptr());
+            }
+
+            // Back on the OS worker's scheduler stack!
+            tls.current_task = std::ptr::null();
+            let action = tls
+                .exit_action
+                .take()
+                .expect("task must specify exit action before switching to scheduler");
+
+            {
+                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                ctrl.current_task = None;
+                ctrl.state = WorkerState::Idle;
+            }
+            task.end_execution();
+
+            match action {
+                TaskExitAction::Yield => {
+                    task.clear_yield_request();
+                    task.park.commit_yield_after_switch();
+                    worker
+                        .local
+                        .lock()
+                        .expect("local queue poisoned")
+                        .pinned
+                        .push_back(task);
+                }
+                TaskExitAction::Park { wait_gen } => {
+                    match task.park.commit_park_after_switch(wait_gen) {
+                        ParkCommit::EnqueueNow => {
+                            worker
+                                .local
+                                .lock()
+                                .expect("local queue poisoned")
+                                .pinned
+                                .push_back(task);
+                        }
+                        ParkCommit::Parked => {
+                            // Task stays off all run queues until woken by poller/waker.
+                        }
+                    }
+                }
+                TaskExitAction::Complete => {
+                    task.park.mark_completed();
+                    // SAFETY: Task is permanently `Completed` and we are executing on the
+                    // worker's scheduler stack; reclaiming its guarded stack is sound.
+                    unsafe { task.reclaim_stack_on_scheduler() };
+                    drop(task);
+                    runtime.mark_task_finished();
+                }
+            }
+        }
+
+        if !released_to_waiter {
+            let transferred = runtime.permits.release();
+            if !transferred {
+                runtime.wake_worker_with_work();
+            }
+            // Sleep if there is genuinely no work visible right now.
+            if !runtime.has_any_runnable_for(&worker) && !runtime.shutdown.load(Ordering::Acquire) {
+                let mut sig = worker
+                    .wake_signal
+                    .lock()
+                    .expect("worker wake lock poisoned");
+                if !*sig && !runtime.has_any_runnable_for(&worker) {
+                    let (guard, _) = worker
+                        .wake_cv
+                        .wait_timeout(sig, Duration::from_millis(5))
+                        .expect("worker wake lock poisoned");
+                    sig = guard;
+                }
+                *sig = false;
+            }
+        }
+    }
+
+    worker
+        .control
+        .lock()
+        .expect("worker control poisoned")
+        .state = WorkerState::Shutdown;
+    ACTIVE_WORKER_TLS.with(|cell| cell.set(std::ptr::null_mut()));
+}
+
+fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
+    let tick = runtime.config.sysmon_tick;
+    let fairness_quantum = runtime.config.fairness_quantum;
+    let handoff_threshold = runtime.config.foreign_handoff_threshold;
+
+    while !runtime.shutdown.load(Ordering::Acquire) {
+        thread::sleep(tick);
+        if runtime.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+
+        let snapshot: Vec<Arc<WorkerSlot>> = {
+            let workers = runtime.workers.lock().expect("workers lock poisoned");
+            workers.clone()
+        };
+
+        for worker in snapshot {
+            enum MonitorAction {
+                None,
+                RequestYield { task: Arc<Task>, epoch: u64 },
+                HandedOff,
+            }
+
+            let action = {
+                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                match ctrl.state {
+                    WorkerState::Running {
+                        task_epoch,
+                        started_at,
+                        ..
+                    } if started_at.elapsed() >= fairness_quantum => {
+                        if let Some(task) = ctrl.current_task.clone() {
+                            MonitorAction::RequestYield {
+                                task,
+                                epoch: task_epoch,
+                            }
+                        } else {
+                            MonitorAction::None
+                        }
+                    }
+                    WorkerState::InForeign {
+                        foreign_gen,
+                        task_id,
+                        entered_at,
+                    } if entered_at.elapsed() >= handoff_threshold => {
+                        // Atomically transition InForeign(g) -> HandedOff(g)!
+                        ctrl.state = WorkerState::HandedOff {
+                            foreign_gen,
+                            task_id,
+                        };
+                        ctrl.handoff_count += 1;
+                        MonitorAction::HandedOff
+                    }
+                    _ => MonitorAction::None,
+                }
+            };
+
+            match action {
+                MonitorAction::None => {}
+                MonitorAction::RequestYield { task, epoch } => {
+                    task.request_yield_for_epoch(epoch);
+                }
+                MonitorAction::HandedOff => {
+                    // Drain eligible unstarted tasks from the stuck worker's stealable lane
+                    // into the global ready queue; pinned continuations remain explicitly tracked.
+                    let rescued: Vec<Arc<Task>> = {
+                        let mut lq = worker.local.lock().expect("local queue poisoned");
+                        lq.stealable.drain(..).collect()
+                    };
+                    if !rescued.is_empty() {
+                        let mut gq = runtime
+                            .global_stealable
+                            .lock()
+                            .expect("global queue poisoned");
+                        for t in rescued {
+                            gq.push_back(t);
+                        }
+                    }
+
+                    // Transfer the worker's execution permit once and wake/spawn a spare worker.
+                    let transferred = runtime.permits.release_from_handoff();
+                    if !transferred {
+                        runtime.wake_or_spawn_for_handoff();
+                    }
+                    // Ensure timers and `kqueue` sockets stay active independently of the stuck worker.
+                    runtime.poller.wake();
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C ABI Exports matching `finch_abi::symbols`
+// ---------------------------------------------------------------------------
+
+/// Boots the Finch M:N runtime, validates `--finch-par-map-default=N` startup flags
+/// before entering `entry`, runs `entry` as the root green thread, and returns its exit code.
+///
+/// # Safety
+/// - `argc` / `argv` must satisfy `parse_c_argv` preconditions.
+/// - `entry`, if `Some`, must be a valid `extern "C" fn() -> i32` function pointer that
+///   does not unwind across the C ABI boundary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_runtime_main(
+    argc: i32,
+    argv: *const *const libc::c_char,
+    entry: Option<unsafe extern "C" fn() -> i32>,
+) -> i32 {
+    // SAFETY: Caller guarantees valid C `argc`/`argv` for program startup.
+    let flags = match unsafe { parse_c_argv(argc, argv) } {
+        Ok(flags) => flags,
+        Err(err) => {
+            eprintln!("finch runtime error: {err}");
+            return 2;
+        }
+    };
+    set_par_map_default(flags.par_map_default);
+
+    let Some(entry_fn) = entry else {
+        return 0;
+    };
+
+    let rt = match Runtime::new() {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("finch runtime bootstrap failed: {err}");
+            return 1;
+        }
+    };
+
+    let exit_code = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let exit_code_clone = Arc::clone(&exit_code);
+    let handle = match rt.spawn(move || {
+        // SAFETY: Caller guarantees `entry_fn` is a valid C-ABI Finch entry point.
+        let code = unsafe { entry_fn() };
+        exit_code_clone.store(code, Ordering::Release);
+    }) {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("finch runtime failed to spawn root task: {err}");
+            rt.shutdown();
+            return 1;
+        }
+    };
+
+    let terminal = handle.join_blocking();
+    rt.wait_idle();
+    rt.shutdown();
+
+    match terminal {
+        TaskTerminal::Completed => exit_code.load(Ordering::Acquire),
+        TaskTerminal::Panicked(msg) => {
+            eprintln!("finch root task panicked: {msg}");
+            101
+        }
+    }
+}
+
+/// Cooperative loop-back-edge poll point checking cancellation and `sysmon` fairness yields.
+///
+/// Returns `CallStatus::Cancel` (`2`) if unmasked cancellation is active, else `CallStatus::Ok` (`0`).
+///
+/// # Safety
+/// `_task` may be null or a valid task pointer; the active task is resolved from worker TLS.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
+    let Some(task) = current_task() else {
+        return CallStatus::Ok.as_u8();
+    };
+    if task.park.is_cancel_active() {
+        return CallStatus::Cancel.as_u8();
+    }
+    if task.is_yield_requested() {
+        yield_current_task();
+        if task.park.is_cancel_active() {
+            return CallStatus::Cancel.as_u8();
+        }
+    }
+    CallStatus::Ok.as_u8()
+}
+
+/// Voluntarily yields the calling green thread to the scheduler.
+///
+/// Returns `CallStatus::Cancel` (`2`) if cancelled, else `CallStatus::Ok` (`0`).
+///
+/// # Safety
+/// `_task` may be null or a valid task pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
+    yield_current_task();
+    if current_task().is_some_and(|t| t.park.is_cancel_active()) {
+        CallStatus::Cancel.as_u8()
+    } else {
+        CallStatus::Ok.as_u8()
+    }
+}
+
+/// Suspends the calling green thread for `millis` milliseconds using `kqueue` `EVFILT_TIMER`.
+///
+/// Returns `CallStatus::Cancel` (`2`) if interrupted by cancellation, else `CallStatus::Ok` (`0`).
+///
+/// # Safety
+/// `_task` may be null or a valid task pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_sleep_ms(_task: *mut c_void, millis: i64) -> u8 {
+    let dur = if millis <= 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(millis as u64)
+    };
+    if sleep_current_task(dur) {
+        CallStatus::Ok.as_u8()
+    } else {
+        CallStatus::Cancel.as_u8()
+    }
+}
+
+/// Sets (`masked != 0`) or clears (`masked == 0`) cancellation masking for `scoped` cleanup.
+///
+/// Returns `1` if cancellation was previously masked, `0` otherwise. Never parks.
+///
+/// # Safety
+/// `_task` may be null or a valid task pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u8 {
+    let Some(task) = current_task() else {
+        return 0;
+    };
+    u8::from(task.park.set_cancel_masked(masked != 0))
+}
+
+/// Returns `1` if unmasked cancellation is currently requested on the calling task, else `0`.
+///
+/// # Safety
+/// `_task` may be null or a valid task pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
+    let Some(task) = current_task() else {
+        return 0;
+    };
+    u8::from(task.park.is_cancel_active())
+}

@@ -1,0 +1,317 @@
+//! Execution permit accounting, worker state machine, and `sysmon` background monitor
+//! (`book/workers.md#two-jobs-for-a-monitor`).
+//!
+//! `sysmon` performs two jobs without requiring cooperation from stuck workers:
+//! 1. **Fairness**: flags tasks running longer than `fairness_quantum` (~10 ms default)
+//!    for their current `dispatch_epoch` so `rt_poll_check` yields cooperatively.
+//! 2. **Blocking foreign-call recovery**: atomically transitions
+//!    `InForeign(g) -> HandedOff(g)` after `foreign_handoff_threshold`, drains the
+//!    blocked worker's stealable local lane to the global queue, transfers its execution
+//!    permit once (conserving `available + in_use == total_permits`), and wakes/spawns
+//!    a spare worker so timers, `kqueue` sockets, and queued tasks keep making progress.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::sched::task::{Task, TaskId};
+
+/// Runtime tuning parameters for workers, permits, `sysmon`, and the blocking pool.
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    /// Number of execution permits (and initial OS workers).
+    pub worker_permits: usize,
+    /// Maximum additional spare OS workers spawned to compensate for handed-off foreign calls.
+    pub max_spare_workers: usize,
+    /// Cooperative fairness time slice before `sysmon` flags a running task to yield.
+    pub fairness_quantum: Duration,
+    /// Duration in direct foreign code before `sysmon` hands off the worker's execution permit.
+    pub foreign_handoff_threshold: Duration,
+    /// Interval between `sysmon` background scans.
+    pub sysmon_tick: Duration,
+    /// Maximum OS threads in the bounded `BlockingPool`.
+    pub blocking_pool_threads: usize,
+    /// Maximum queued jobs in the bounded `BlockingPool`.
+    pub blocking_pool_queue: usize,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .max(1);
+        Self {
+            worker_permits: cpus,
+            max_spare_workers: (cpus * 4).max(8),
+            fairness_quantum: Duration::from_millis(10),
+            foreign_handoff_threshold: Duration::from_millis(10),
+            sysmon_tick: Duration::from_millis(2),
+            blocking_pool_threads: (cpus * 2).clamp(4, 32),
+            blocking_pool_queue: 256,
+        }
+    }
+}
+
+/// Snapshot of execution permit conservation and handoff telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermitStats {
+    pub total_permits: usize,
+    pub available_permits: usize,
+    pub in_use_permits: usize,
+    pub waiting_for_permit: usize,
+    pub handoff_count: usize,
+    pub permit_wait_count: usize,
+}
+
+struct PermitWaiter {
+    granted: Mutex<bool>,
+    cv: Condvar,
+}
+
+struct PermitInner {
+    total: usize,
+    available: usize,
+    in_use: usize,
+    waiters: VecDeque<Arc<PermitWaiter>>,
+}
+
+/// Fair execution-permit pool enforcing `available + in_use == total_permits` at every step.
+pub struct PermitPool {
+    inner: Mutex<PermitInner>,
+    handoff_count: AtomicUsize,
+    permit_wait_count: AtomicUsize,
+}
+
+impl PermitPool {
+    /// Creates a new pool with `total_permits` (minimum `1`).
+    pub fn new(total_permits: usize) -> Self {
+        let total = total_permits.max(1);
+        Self {
+            inner: Mutex::new(PermitInner {
+                total,
+                available: total,
+                in_use: 0,
+                waiters: VecDeque::new(),
+            }),
+            handoff_count: AtomicUsize::new(0),
+            permit_wait_count: AtomicUsize::new(0),
+        }
+    }
+
+    /// Attempts to immediately acquire a permit if available and no returning pinned
+    /// worker is waiting ahead in the fair queue.
+    pub fn try_acquire(&self) -> bool {
+        let mut inner = self.inner.lock().expect("permit pool poisoned");
+        if inner.available > 0 && inner.waiters.is_empty() {
+            inner.available -= 1;
+            inner.in_use += 1;
+            debug_assert_eq!(inner.available + inner.in_use, inner.total);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Fairly acquires a permit in FIFO order (used by `HandedOff -> WaitingForPermit`
+    /// workers returning from a handed-off foreign call, or pinned workers with pending work).
+    ///
+    /// Returns `true` if a permit was acquired, or `false` if aborted due to `shutdown`.
+    pub fn acquire_fair(&self, shutdown: &AtomicBool) -> bool {
+        let waiter = {
+            let mut inner = self.inner.lock().expect("permit pool poisoned");
+            if inner.available > 0 && inner.waiters.is_empty() {
+                inner.available -= 1;
+                inner.in_use += 1;
+                debug_assert_eq!(inner.available + inner.in_use, inner.total);
+                return true;
+            }
+            if shutdown.load(Ordering::Acquire) {
+                return false;
+            }
+            let w = Arc::new(PermitWaiter {
+                granted: Mutex::new(false),
+                cv: Condvar::new(),
+            });
+            inner.waiters.push_back(Arc::clone(&w));
+            self.permit_wait_count.fetch_add(1, Ordering::Relaxed);
+            w
+        };
+
+        let mut granted = waiter.granted.lock().expect("permit waiter poisoned");
+        while !*granted && !shutdown.load(Ordering::Acquire) {
+            let (guard, _) = waiter
+                .cv
+                .wait_timeout(granted, Duration::from_millis(2))
+                .expect("permit waiter poisoned");
+            granted = guard;
+        }
+        if *granted {
+            return true;
+        }
+        drop(granted);
+
+        // Shutdown interrupted wait: check under pool lock whether a permit was transferred
+        // concurrently so we never leak a permit!
+        let mut inner = self.inner.lock().expect("permit pool poisoned");
+        let already_granted = *waiter.granted.lock().expect("permit waiter poisoned");
+        if already_granted {
+            // Release the transferred permit cleanly back to the pool.
+            inner.in_use -= 1;
+            inner.available += 1;
+            debug_assert_eq!(inner.available + inner.in_use, inner.total);
+            false
+        } else {
+            inner.waiters.retain(|w| !Arc::ptr_eq(w, &waiter));
+            false
+        }
+    }
+
+    /// Releases one held execution permit, directly transferring it to the oldest
+    /// `WaitingForPermit` waiter if any exist.
+    ///
+    /// Returns `true` if the permit was transferred directly to a waiter, or `false`
+    /// if returned to `available`.
+    pub fn release(&self) -> bool {
+        let transferred = {
+            let mut inner = self.inner.lock().expect("permit pool poisoned");
+            assert!(
+                inner.in_use > 0,
+                "permit pool underflow: release called with in_use == 0"
+            );
+            if let Some(front) = inner.waiters.pop_front() {
+                // Direct transfer keeps `in_use` unchanged and preserves `available + in_use == total`.
+                debug_assert_eq!(inner.available + inner.in_use, inner.total);
+                Some(front)
+            } else {
+                inner.in_use -= 1;
+                inner.available += 1;
+                debug_assert_eq!(inner.available + inner.in_use, inner.total);
+                None
+            }
+        };
+
+        if let Some(waiter) = transferred {
+            let mut granted = waiter.granted.lock().expect("permit waiter poisoned");
+            *granted = true;
+            waiter.cv.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records a `sysmon` foreign handoff and releases the stuck worker's permit once.
+    pub fn release_from_handoff(&self) -> bool {
+        self.handoff_count.fetch_add(1, Ordering::AcqRel);
+        self.release()
+    }
+
+    /// Returns `true` if any returning worker is currently waiting for a permit.
+    pub fn has_waiters(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .expect("permit pool poisoned")
+            .waiters
+            .is_empty()
+    }
+
+    /// Wakes all waiters so they can observe a `shutdown` flag promptly.
+    pub fn notify_all_waiters(&self) {
+        let waiters: Vec<_> = {
+            let inner = self.inner.lock().expect("permit pool poisoned");
+            inner.waiters.iter().cloned().collect()
+        };
+        for w in waiters {
+            w.cv.notify_all();
+        }
+    }
+
+    /// Returns a consistent snapshot of permit accounting and handoff telemetry.
+    pub fn stats(&self) -> PermitStats {
+        let inner = self.inner.lock().expect("permit pool poisoned");
+        debug_assert_eq!(inner.available + inner.in_use, inner.total);
+        PermitStats {
+            total_permits: inner.total,
+            available_permits: inner.available,
+            in_use_permits: inner.in_use,
+            waiting_for_permit: inner.waiters.len(),
+            handoff_count: self.handoff_count.load(Ordering::Acquire),
+            permit_wait_count: self.permit_wait_count.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// Lifecycle state of an OS worker (`book/workers.md#two-jobs-for-a-monitor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerState {
+    /// Parked without an execution permit waiting for runnable work.
+    Idle,
+    /// Executing a Finch green thread with an active permit.
+    Running {
+        task_id: TaskId,
+        task_epoch: u64,
+        started_at: Instant,
+    },
+    /// Executing direct native code (`rt_ffi_call`) while still holding its permit.
+    InForeign {
+        foreign_gen: u64,
+        task_id: TaskId,
+        entered_at: Instant,
+    },
+    /// Still inside direct native code after `sysmon` handed off its execution permit.
+    HandedOff { foreign_gen: u64, task_id: TaskId },
+    /// Returned from a handed-off foreign call; reacquiring a permit fairly before resuming Finch.
+    WaitingForPermit { foreign_gen: u64, task_id: TaskId },
+    /// Worker loop has exited during runtime shutdown.
+    Shutdown,
+}
+
+/// Per-worker synchronized control record observed by both the worker and `sysmon`.
+pub struct WorkerControl {
+    pub state: WorkerState,
+    pub foreign_gen: u64,
+    pub current_task: Option<Arc<Task>>,
+    pub total_foreign_time: Duration,
+    pub handoff_count: usize,
+}
+
+impl WorkerControl {
+    pub fn new() -> Self {
+        Self {
+            state: WorkerState::Idle,
+            foreign_gen: 0,
+            current_task: None,
+            total_foreign_time: Duration::ZERO,
+            handoff_count: 0,
+        }
+    }
+}
+
+impl Default for WorkerControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Diagnostic snapshot of one worker for stall/task dumps (`book/workers.md`).
+#[derive(Debug, Clone)]
+pub struct WorkerDump {
+    pub worker_index: usize,
+    pub state: WorkerState,
+    pub stealable_len: usize,
+    pub pinned_len: usize,
+    pub handoff_count: usize,
+    pub total_foreign_time: Duration,
+}
+
+/// Diagnostic snapshot of the entire runtime scheduler.
+#[derive(Debug, Clone)]
+pub struct RuntimeDump {
+    pub permits: PermitStats,
+    pub global_stealable_len: usize,
+    pub live_tasks: usize,
+    pub workers: Vec<WorkerDump>,
+}
