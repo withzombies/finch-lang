@@ -1,0 +1,73 @@
+/// Multi-crate concurrent telemetry hub combining `finch_metrics`, `finch_wire`,
+/// and `withScope` green threads.
+
+import finch_metrics
+import finch_metrics.agg
+import finch_wire
+
+pub struct PulseResult: Equatable, Debug {
+    pub let frame: finch_wire.WireFrame
+    pub let workerTicks: Int
+    pub let weightedScore: Int
+}
+
+pub func aggregatePulse(
+    service: String,
+    primaryLatencies: [Int],
+    secondaryLatencies: [Int]
+) -> PulseResult {
+    let ticks = Atomic(0)
+    let _ = withScope { scope in
+        scope.spawn {
+            _ = ticks.add(primaryLatencies.count)
+        }
+        scope.spawn {
+            _ = ticks.add(secondaryLatencies.count)
+        }
+    }
+
+    var combined: [Int] = []
+    for v in primaryLatencies {
+        combined = combined.appending(v)
+    }
+    for v in secondaryLatencies {
+        combined = combined.appending(v)
+    }
+
+    par let summary = agg.summarizeValues(combined)
+    par let hist = finch_metrics.Histogram.fromLatencies(combined, fastLimit: 10, slowLimit: 50)
+
+    let tags = finch_metrics.TagSet.empty().adding("pulse").adding("workspace")
+    let frame = finch_wire.buildFrame(
+        service: service,
+        tags: tags,
+        summary: summary,
+        histogram: hist
+    )
+
+    let weighted = finch_metrics.weightedTotal([
+        finch_metrics.WeightedSample(millis: summary.average(), factor: 2),
+        finch_metrics.WeightedSample(millis: hist.fast, factor: 3),
+    ])
+
+    return PulseResult(
+        frame: frame,
+        workerTicks: ticks.read(),
+        weightedScore: weighted
+    )
+}
+
+@Test
+func testPulseHubConcurrentAggregation() {
+    let res = aggregatePulse(
+        service: "pulse-api",
+        primaryLatencies: [5, 10, 15],
+        secondaryLatencies: [20, 30]
+    )
+    #expect(res.workerTicks == 5)
+    #expect(res.frame.sampleCount == 5)
+    #expect(res.frame.totalMillis == 80)
+    #expect(res.frame.peakMillis == 30)
+    #expect(res.frame.fastCount == 2)
+    #expect(res.weightedScore == 38)
+}

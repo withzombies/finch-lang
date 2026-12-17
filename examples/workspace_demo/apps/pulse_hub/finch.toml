@@ -1,0 +1,7 @@
+[package]
+name = "pulse_hub"
+version = "0.1.0"
+
+[dependencies]
+finch_metrics = { workspace = true }
+finch_wire = { workspace = true }

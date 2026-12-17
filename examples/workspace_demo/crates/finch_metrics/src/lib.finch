@@ -1,0 +1,133 @@
+/// Shared generic and trait-based metrics, histogram, and tag library.
+
+pub trait MetricValue {
+    func numericValue() -> Int
+
+    func weight() -> Int {
+        return 1
+    }
+}
+
+pub struct LatencySample: Equatable, Debug {
+    pub let millis: Int
+    pub let tag: String
+}
+
+impl MetricValue for LatencySample {
+    func numericValue() -> Int {
+        return self.millis
+    }
+}
+
+pub struct WeightedSample: Equatable, Debug {
+    pub let millis: Int
+    pub let factor: Int
+}
+
+impl MetricValue for WeightedSample {
+    func numericValue() -> Int {
+        return self.millis
+    }
+
+    func weight() -> Int {
+        return self.factor
+    }
+}
+
+pub struct Histogram: Equatable, Debug {
+    pub let fast: Int
+    pub let medium: Int
+    pub let slow: Int
+}
+
+impl Histogram {
+    pub static func fromLatencies(_ values: [Int], fastLimit: Int, slowLimit: Int) -> Histogram {
+        var fast = 0
+        var medium = 0
+        var slow = 0
+        for raw in values {
+            let v = clampNonNegative(raw)
+            if v <= fastLimit {
+                fast += 1
+            } else if v >= slowLimit {
+                slow += 1
+            } else {
+                medium += 1
+            }
+        }
+        return Histogram(fast: fast, medium: medium, slow: slow)
+    }
+
+    pub func totalSamples() -> Int {
+        return self.fast + self.medium + self.slow
+    }
+}
+
+pub struct TagSet {
+    pub let tags: [String]
+}
+
+impl TagSet {
+    pub static func empty() -> TagSet {
+        return TagSet(tags: [])
+    }
+
+    pub func adding(_ tag: String) -> TagSet {
+        for existing in self.tags {
+            if existing == tag {
+                return self
+            }
+        }
+        return TagSet(tags: self.tags.appending(tag))
+    }
+
+    pub func count() -> Int {
+        return self.tags.count
+    }
+
+    pub func joined() -> String {
+        return self.tags.join(",")
+    }
+}
+
+/// Generic weighted sum over any `MetricValue` implementation.
+pub func weightedTotal<T: MetricValue>(_ items: [T]) -> Int {
+    var total = 0
+    for item in items {
+        total += item.numericValue() * item.weight()
+    }
+    return total
+}
+
+/// Module-private helper (inaccessible to downstream packages).
+func clampNonNegative(_ raw: Int) -> Int {
+    if raw < 0 {
+        return 0
+    }
+    return raw
+}
+
+@Test
+func testHistogramBuckets() {
+    let h = Histogram.fromLatencies([5, 10, 25, 90, 120], fastLimit: 10, slowLimit: 100)
+    #expect(h.fast == 2)
+    #expect(h.medium == 2)
+    #expect(h.slow == 1)
+    #expect(h.totalSamples() == 5)
+}
+
+@Test
+func testGenericWeightedTotal() {
+    let samples = [
+        WeightedSample(millis: 10, factor: 2),
+        WeightedSample(millis: 15, factor: 3),
+    ]
+    #expect(weightedTotal(samples) == 65)
+}
+
+@Test
+func testTagSetDeduplication() {
+    let tags = TagSet.empty().adding("edge").adding("api").adding("edge")
+    #expect(tags.count() == 2)
+    #expect(tags.joined() == "edge,api")
+}

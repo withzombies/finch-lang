@@ -1,0 +1,62 @@
+/// Shared JSON wire-frame protocol library layered on `finch_metrics`.
+
+import Json
+import finch_metrics
+import finch_metrics.agg
+
+pub struct WireFrame: Encode, Decode, Debug, Equatable {
+    pub let service: String
+    pub let tags: String
+    pub let sampleCount: Int
+    pub let totalMillis: Int
+    pub let peakMillis: Int
+    pub let fastCount: Int
+}
+
+pub func buildFrame(
+    service: String,
+    tags: finch_metrics.TagSet,
+    summary: finch_metrics.agg.RollingSummary,
+    histogram: finch_metrics.Histogram
+) -> WireFrame {
+    return WireFrame(
+        service: service,
+        tags: tags.joined(),
+        sampleCount: summary.count,
+        totalMillis: summary.total,
+        peakMillis: summary.max,
+        fastCount: histogram.fast
+    )
+}
+
+pub func encodeFrame(_ frame: WireFrame) -> Result<String, JsonError> {
+    return Json.encode(frame)
+}
+
+pub func decodeFrame(_ payload: String) -> Result<WireFrame, JsonError> {
+    return Json.decode(payload)
+}
+
+@Test
+func testWireFrameRoundTrip() {
+    let summary = agg.summarizeValues([6, 14, 22])
+    let hist = finch_metrics.Histogram.fromLatencies([6, 14, 22], fastLimit: 10, slowLimit: 100)
+    let tags = finch_metrics.TagSet.empty().adding("prod").adding("us-west")
+    let frame = buildFrame(service: "edge", tags: tags, summary: summary, histogram: hist)
+
+    let encoded = encodeFrame(frame).unwrapOr("")
+    #expect(!encoded.isEmpty)
+
+    let decoded = decodeFrame(encoded)
+    match decoded {
+        case let .ok(parsed) => {
+            #expect(parsed == frame)
+            #expect(parsed.service == "edge")
+            #expect(parsed.totalMillis == 42)
+            #expect(parsed.peakMillis == 22)
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+}

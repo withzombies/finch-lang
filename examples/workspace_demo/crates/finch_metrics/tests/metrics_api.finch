@@ -1,0 +1,26 @@
+/// External integration test verifying `finch_metrics` and `finch_metrics.agg` `pub` APIs.
+
+import finch_metrics
+import finch_metrics.agg
+
+@Test
+func testPublicMetricsIntegration() {
+    let samples = [
+        finch_metrics.LatencySample(millis: 8, tag: "login"),
+        finch_metrics.LatencySample(millis: 14, tag: "query"),
+    ]
+    #expect(finch_metrics.weightedTotal(samples) == 22)
+
+    let hist = finch_metrics.Histogram.fromLatencies([4, 15, 110], fastLimit: 10, slowLimit: 100)
+    #expect(hist.fast == 1)
+    #expect(hist.medium == 1)
+    #expect(hist.slow == 1)
+}
+
+@Test
+func testAggSubmoduleIntegration() {
+    let summary = agg.summarizeValues([10, 20, 30])
+    #expect(summary.count == 3)
+    #expect(summary.total == 60)
+    #expect(summary.average() == 20)
+}

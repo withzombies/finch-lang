@@ -1,0 +1,6 @@
+[package]
+name = "finch_wire"
+version = "0.1.0"
+
+[dependencies]
+finch_metrics = { workspace = true }
