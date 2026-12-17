@@ -81,6 +81,10 @@ pub(crate) struct LowerCtx<'pkg> {
     pub array_cursor_class: HashMap<MirType, ClassId>,
     pub mutable_box_class: HashMap<MirType, ClassId>,
     pub mutex_box_class: HashMap<MirType, ClassId>,
+    pub hasher_class: Option<ClassId>,
+    pub listener_box_class: Option<ClassId>,
+    pub stream_cursor_opaque: Option<OpaqueId>,
+    pub pool_opaque: Option<OpaqueId>,
     pub closure_env_class: HashMap<Vec<MirType>, ClassId>,
 
     // Function & witness table monomorphization caches
@@ -163,6 +167,10 @@ impl<'pkg> LowerCtx<'pkg> {
             array_cursor_class: HashMap::new(),
             mutable_box_class: HashMap::new(),
             mutex_box_class: HashMap::new(),
+            hasher_class: None,
+            listener_box_class: None,
+            stream_cursor_opaque: None,
+            pool_opaque: None,
             closure_env_class: HashMap::new(),
             mono_funcs: HashMap::new(),
             worklist: VecDeque::new(),

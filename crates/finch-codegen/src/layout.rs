@@ -218,6 +218,7 @@ impl LayoutCache {
             | MirType::Array(_)
             | MirType::Dict(_, _)
             | MirType::Set(_)
+            | MirType::Stream(_)
             | MirType::Class(_)
             | MirType::FnPtr { .. }
             | MirType::OpaqueHandle(_)
@@ -270,6 +271,7 @@ impl LayoutCache {
             | MirType::Array(_)
             | MirType::Dict(_, _)
             | MirType::Set(_)
+            | MirType::Stream(_)
             | MirType::Class(_)
             | MirType::FnPtr { .. }
             | MirType::OpaqueHandle(_)

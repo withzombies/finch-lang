@@ -10,8 +10,8 @@ use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
 use crate::ir::{
-    AggregateKind, BinaryOp, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TraitId,
-    WitnessTableId,
+    AggregateKind, BinaryOp, FuncId, LocalId, MirCallee, MirConst, MirType, Operand, Place, Rvalue,
+    TraitId, WitnessTableId,
 };
 
 use super::LowerCtx;
@@ -1234,49 +1234,295 @@ impl<'pkg> LowerCtx<'pkg> {
         out
     }
 
-    fn emit_synth_hashable(&mut self, b: &mut MirBuilder, target_ty: &Ty, span: Span) {
-        let self_local = LocalId::new(1);
-        let hasher_local = LocalId::new(2);
-        if let Ty::Struct { def, .. } = target_ty {
-            let fields: Vec<(usize, Ty)> = if let Some(hs) = self.structs.get(def).copied() {
-                let subst = self.build_owner_subst(*def, false, target_ty);
-                hs.fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| (i, self.resolve_ty(&f.ty, &subst, Some(target_ty))))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            for (i, fty) in fields {
-                if let Ty::String = fty {
-                    let h = b.new_temp(MirType::u64(), None, span);
-                    let bb_next = b.new_block();
-                    b.call(
-                        MirCallee::runtime(symbols::RT_STRING_HASH),
-                        vec![Operand::Copy(Place::local(self_local).field(i))],
-                        Some(Place::local(h)),
-                        bb_next,
-                        None,
-                        None,
-                        false,
+    /// Mixes a `UInt64` word into `hasher` (1-field `Hasher { var state: UInt64 }`) using FNV-1a.
+    pub fn emit_hasher_mix_u64(
+        &mut self,
+        b: &mut MirBuilder,
+        hasher_local: LocalId,
+        word: Operand,
+        span: Span,
+    ) {
+        let cur = b.new_temp(MirType::u64(), None, span);
+        b.assign(
+            cur,
+            Rvalue::Use(Operand::Copy(Place::local(hasher_local).class_field(0))),
+            span,
+        );
+        let xored = b.new_temp(MirType::u64(), None, span);
+        b.assign(
+            xored,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitXor,
+                lhs: Operand::move_local(cur),
+                rhs: word,
+            },
+            span,
+        );
+        let prime = Operand::Const(MirConst::Int {
+            value: 0x0000_0100_0000_01b3,
+            bits: 64,
+            signed: false,
+        });
+        let next = b.new_temp(MirType::u64(), None, span);
+        b.assign(
+            next,
+            Rvalue::BinaryOp {
+                op: BinaryOp::WrapMul,
+                lhs: Operand::move_local(xored),
+                rhs: prime,
+            },
+            span,
+        );
+        b.assign(
+            Place::local(hasher_local).class_field(0),
+            Rvalue::Use(Operand::move_local(next)),
+            span,
+        );
+    }
+
+    /// Mixes a value of concrete type `val_ty` into `hasher_local`.
+    pub fn emit_hash_value(
+        &mut self,
+        b: &mut MirBuilder,
+        hasher_local: LocalId,
+        val: Operand,
+        val_ty: &Ty,
+        span: Span,
+    ) {
+        match val_ty {
+            Ty::Void | Ty::Never => {}
+            Ty::Bool => {
+                let w = b.new_temp(MirType::u64(), None, span);
+                let bt = b.new_temp(MirType::Bool, None, span);
+                b.assign(bt, Rvalue::Use(val), span);
+                let bb_t = b.new_block();
+                let bb_f = b.new_block();
+                let bb_j = b.new_block();
+                b.switch_int(Operand::move_local(bt), vec![(1, bb_t)], bb_f, span);
+                b.switch_to_block(bb_t);
+                b.assign(
+                    w,
+                    Rvalue::Use(Operand::Const(MirConst::Int {
+                        value: 1,
+                        bits: 64,
+                        signed: false,
+                    })),
+                    span,
+                );
+                b.goto(bb_j, span);
+                b.switch_to_block(bb_f);
+                b.assign(
+                    w,
+                    Rvalue::Use(Operand::Const(MirConst::Int {
+                        value: 0,
+                        bits: 64,
+                        signed: false,
+                    })),
+                    span,
+                );
+                b.goto(bb_j, span);
+                b.switch_to_block(bb_j);
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
+            }
+            Ty::Int(_) => {
+                let w = b.new_temp(MirType::u64(), None, span);
+                b.assign(
+                    w,
+                    Rvalue::UnaryOp {
+                        op: crate::ir::UnaryOp::IntCast {
+                            to_bits: 64,
+                            to_signed: false,
+                        },
+                        operand: val,
+                    },
+                    span,
+                );
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
+            }
+            Ty::Float64 => {
+                let w = b.new_temp(MirType::u64(), None, span);
+                b.assign(
+                    w,
+                    Rvalue::UnaryOp {
+                        op: crate::ir::UnaryOp::FloatToBits,
+                        operand: val,
+                    },
+                    span,
+                );
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
+            }
+            Ty::String => {
+                let h = b.new_temp(MirType::u64(), None, span);
+                let bb_next = b.new_block();
+                b.call(
+                    MirCallee::runtime(symbols::RT_STRING_HASH),
+                    vec![
+                        val,
+                        Operand::Const(MirConst::Int {
+                            value: 0x0706_0504_0302_0100,
+                            bits: 64,
+                            signed: false,
+                        }),
+                        Operand::Const(MirConst::Int {
+                            value: 0x0f0e_0d0c_0b0a_0908,
+                            bits: 64,
+                            signed: false,
+                        }),
+                    ],
+                    Some(Place::local(h)),
+                    bb_next,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_next);
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(h), span);
+            }
+            Ty::Tuple(fields) => {
+                let mty = self.lower_ty(val_ty);
+                let tmp = b.new_temp(mty, None, span);
+                b.assign(tmp, Rvalue::Use(val), span);
+                for (i, f) in fields.iter().enumerate() {
+                    self.emit_hash_value(
+                        b,
+                        hasher_local,
+                        Operand::Copy(Place::local(tmp).field(i)),
+                        &f.ty,
                         span,
                     );
-                    b.switch_to_block(bb_next);
-                } else if let Some(hfid) = self.resolve_trait_method_func(
+                }
+            }
+            Ty::Array(elem_ty) => {
+                let mty = self.lower_ty(val_ty);
+                let arr_tmp = b.new_temp(mty, None, span);
+                b.assign(arr_tmp, Rvalue::Use(val), span);
+                let len = b.new_temp(MirType::i64(), None, span);
+                let bb_len = b.new_block();
+                b.call(
+                    MirCallee::runtime(symbols::RT_ARRAY_LEN),
+                    vec![Operand::copy_local(arr_tmp)],
+                    Some(Place::local(len)),
+                    bb_len,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_len);
+                let len_u = b.new_temp(MirType::u64(), None, span);
+                b.assign(
+                    len_u,
+                    Rvalue::UnaryOp {
+                        op: crate::ir::UnaryOp::IntCast {
+                            to_bits: 64,
+                            to_signed: false,
+                        },
+                        operand: Operand::copy_local(len),
+                    },
+                    span,
+                );
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(len_u), span);
+                let idx = b.new_local(MirType::i64(), true, None, span);
+                b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+                let bb_hdr = b.new_block();
+                let bb_body = b.new_block();
+                let bb_done = b.new_block();
+                b.goto(bb_hdr, span);
+                b.switch_to_block(bb_hdr);
+                let cond = b.new_temp(MirType::Bool, None, span);
+                b.assign(
+                    cond,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::Lt,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::copy_local(len),
+                    },
+                    span,
+                );
+                b.switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+                b.switch_to_block(bb_body);
+                self.emit_hash_value(
+                    b,
+                    hasher_local,
+                    Operand::Copy(Place::local(arr_tmp).index(idx)),
+                    elem_ty,
+                    span,
+                );
+                let next_i = b.new_temp(MirType::i64(), None, span);
+                b.assign(
+                    next_i,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::WrapAdd,
+                        lhs: Operand::copy_local(idx),
+                        rhs: Operand::const_i64(1),
+                    },
+                    span,
+                );
+                b.assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+                b.goto(bb_hdr, span);
+                b.switch_to_block(bb_done);
+            }
+            Ty::Optional(inner_ty) => {
+                let mty = self.lower_ty(val_ty);
+                let tmp = b.new_temp(mty, None, span);
+                b.assign(tmp, Rvalue::Use(val), span);
+                let discr = b.new_temp(MirType::i64(), None, span);
+                b.assign(discr, Rvalue::Discriminant(Place::local(tmp)), span);
+                let bb_some = b.new_block();
+                let bb_none = b.new_block();
+                let bb_done = b.new_block();
+                b.switch_int(
+                    Operand::move_local(discr),
+                    vec![(i128::from(super::types::OPT_SOME_TAG), bb_some)],
+                    bb_none,
+                    span,
+                );
+                b.switch_to_block(bb_some);
+                self.emit_hasher_mix_u64(
+                    b,
+                    hasher_local,
+                    Operand::Const(MirConst::Int {
+                        value: 1,
+                        bits: 64,
+                        signed: false,
+                    }),
+                    span,
+                );
+                self.emit_hash_value(
+                    b,
+                    hasher_local,
+                    Operand::Copy(Place::local(tmp).variant_payload(super::types::OPT_SOME_TAG, 0)),
+                    inner_ty,
+                    span,
+                );
+                b.goto(bb_done, span);
+                b.switch_to_block(bb_none);
+                self.emit_hasher_mix_u64(
+                    b,
+                    hasher_local,
+                    Operand::Const(MirConst::Int {
+                        value: 0,
+                        bits: 64,
+                        signed: false,
+                    }),
+                    span,
+                );
+                b.goto(bb_done, span);
+                b.switch_to_block(bb_done);
+            }
+            _ => {
+                if let Some(hfid) = self.resolve_trait_method_func(
                     WellKnown::Hashable.def_id(),
                     WellKnown::HashableHashMethod.def_id(),
-                    &fty,
+                    val_ty,
                     &[],
                 ) {
                     let bb_next = b.new_block();
                     let bb_cancel = b.new_block();
                     b.call(
                         MirCallee::Direct(hfid),
-                        vec![
-                            Operand::Copy(Place::local(self_local).field(i)),
-                            Operand::copy_local(hasher_local),
-                        ],
+                        vec![val, Operand::copy_local(hasher_local)],
                         None,
                         bb_next,
                         None,
@@ -1289,6 +1535,93 @@ impl<'pkg> LowerCtx<'pkg> {
                     b.switch_to_block(bb_next);
                 }
             }
+        }
+    }
+
+    fn emit_synth_hashable(&mut self, b: &mut MirBuilder, target_ty: &Ty, span: Span) {
+        let self_local = LocalId::new(1);
+        let hasher_local = LocalId::new(2);
+        match target_ty {
+            Ty::Struct { def, .. } => {
+                let fields: Vec<(usize, Ty)> = if let Some(hs) = self.structs.get(def).copied() {
+                    let subst = self.build_owner_subst(*def, false, target_ty);
+                    hs.fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| (i, self.resolve_ty(&f.ty, &subst, Some(target_ty))))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                for (i, fty) in fields {
+                    self.emit_hash_value(
+                        b,
+                        hasher_local,
+                        Operand::Copy(Place::local(self_local).field(i)),
+                        &fty,
+                        span,
+                    );
+                }
+            }
+            Ty::Enum { def, .. } => {
+                let variants: Vec<(u32, Vec<Ty>)> = if let Some(he) = self.enums.get(def).copied() {
+                    let mut subst = HashMap::new();
+                    if let Ty::Enum { args, .. } = target_ty {
+                        for (gp, a) in he.generics.iter().zip(args.iter()) {
+                            subst.insert(gp.id, a.clone());
+                        }
+                    }
+                    he.cases
+                        .iter()
+                        .map(|v| {
+                            let ptys = v
+                                .payload
+                                .iter()
+                                .map(|pt| self.resolve_ty(pt, &subst, Some(target_ty)))
+                                .collect();
+                            (v.tag, ptys)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let discr = b.new_temp(MirType::i64(), None, span);
+                b.assign(discr, Rvalue::Discriminant(Place::local(self_local)), span);
+                let bb_done = b.new_block();
+                let mut targets = Vec::with_capacity(variants.len());
+                let mut arm_blocks = Vec::with_capacity(variants.len());
+                for (tag, _) in &variants {
+                    let bb = b.new_block();
+                    targets.push((i128::from(*tag), bb));
+                    arm_blocks.push(bb);
+                }
+                b.switch_int(Operand::move_local(discr), targets, bb_done, span);
+                for ((tag, ptys), bb) in variants.into_iter().zip(arm_blocks) {
+                    b.switch_to_block(bb);
+                    self.emit_hasher_mix_u64(
+                        b,
+                        hasher_local,
+                        Operand::Const(MirConst::Int {
+                            value: i128::from(tag),
+                            bits: 64,
+                            signed: false,
+                        }),
+                        span,
+                    );
+                    for (fi, pty) in ptys.iter().enumerate() {
+                        self.emit_hash_value(
+                            b,
+                            hasher_local,
+                            Operand::Copy(Place::local(self_local).variant_payload(tag, fi)),
+                            pty,
+                            span,
+                        );
+                    }
+                    b.goto(bb_done, span);
+                }
+                b.switch_to_block(bb_done);
+            }
+            _ => {}
         }
         b.assign(
             LocalId::RETURN_PLACE,

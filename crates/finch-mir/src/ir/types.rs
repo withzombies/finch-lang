@@ -143,6 +143,8 @@ pub enum MirType {
     Dict(Box<MirType>, Box<MirType>),
     /// Copy-on-Write hash set handle (`Set<T>`).
     Set(Box<MirType>),
+    /// Lazy/concurrent pull-based stream handle (`Stream<T>`).
+    Stream(Box<MirType>),
     /// Fixed-arity heterogeneous tuple `(T0, T1, ...)`.
     Tuple(Vec<MirType>),
     /// Concrete monomorphized value-semantics `struct`.
@@ -259,6 +261,11 @@ impl MirType {
         Self::Set(Box::new(elem))
     }
 
+    /// Constructs `Stream(Box::new(elem))`.
+    pub fn stream(elem: MirType) -> Self {
+        Self::Stream(Box::new(elem))
+    }
+
     /// Returns `true` if values of this type own one or more ARC heap claims
     /// that must be retained on copy and released on overwrite/scope exit.
     pub fn needs_arc(&self, module: &MirModule) -> bool {
@@ -282,6 +289,7 @@ impl MirType {
             | Self::Array(_)
             | Self::Dict(_, _)
             | Self::Set(_)
+            | Self::Stream(_)
             | Self::Class(_)
             | Self::Closure { .. }
             | Self::Existential { .. } => true,
@@ -325,7 +333,7 @@ impl MirType {
             | Self::String
             | Self::FnPtr { .. } => true,
             Self::RawPtr => false,
-            Self::Array(elem) | Self::Set(elem) => elem.is_send(module),
+            Self::Array(elem) | Self::Set(elem) | Self::Stream(elem) => elem.is_send(module),
             Self::Dict(k, v) => k.is_send(module) && v.is_send(module),
             Self::Tuple(elems) => elems.iter().all(|e| e.is_send(module)),
             Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.is_send),
@@ -359,7 +367,8 @@ impl MirType {
             | Self::Float64
             | Self::String
             | Self::FnPtr { .. }
-            | Self::RawPtr => false,
+            | Self::RawPtr
+            | Self::Stream(_) => false,
             Self::Array(elem) | Self::Set(elem) => elem.reaches_cycle(module),
             Self::Dict(k, v) => k.reaches_cycle(module) || v.reaches_cycle(module),
             Self::Tuple(elems) => elems.iter().any(|e| e.reaches_cycle(module)),
@@ -391,7 +400,8 @@ impl MirType {
             | Self::Float64
             | Self::String
             | Self::FnPtr { .. }
-            | Self::RawPtr => false,
+            | Self::RawPtr
+            | Self::Stream(_) => false,
             Self::Array(elem) | Self::Set(elem) => elem.needs_arc(module),
             Self::Dict(k, v) => k.needs_arc(module) || v.needs_arc(module),
             Self::Tuple(elems) => elems.iter().any(|e| e.needs_arc(module)),

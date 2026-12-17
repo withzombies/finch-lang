@@ -66,6 +66,13 @@ pub enum CleanupFrame {
     /// Active `par let` child scope whose `rt_scope_drain` may return a child's
     /// propagated `Result.err(e)` payload to the enclosing `Result<T, E>` function.
     ParScope { scope_local: LocalId },
+    /// Active pull-stream traversal cursor and its owning scope (`for item in stream`).
+    StreamCursor {
+        cursor_local: LocalId,
+        scope_local: LocalId,
+    },
+    /// Active ambient `tasks.Pool` guard whose previous pool handle must be restored.
+    AmbientPool { prev_local: LocalId },
 }
 
 /// Enclosing loop target metadata for `break` and `continue`.
@@ -296,11 +303,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.switch_to_block(bb_err_done);
         self.b.set_cancel_mask(false, span);
         for outer in remaining_outer.iter().rev() {
-            let s = match *outer {
+            match *outer {
                 CleanupFrame::ChildScope { scope_local }
-                | CleanupFrame::ParScope { scope_local } => scope_local,
-            };
-            let _ = self.b.emit_scope_exit_drain(s, span);
+                | CleanupFrame::ParScope { scope_local } => {
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::StreamCursor {
+                    cursor_local,
+                    scope_local,
+                } => {
+                    self.emit_runtime_call(
+                        symbols::RT_STREAM_CURSOR_CLOSE,
+                        vec![Operand::copy_local(cursor_local)],
+                        None,
+                        span,
+                    );
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::AmbientPool { prev_local } => {
+                    self.emit_runtime_call(
+                        symbols::RT_POOL_POP_AMBIENT,
+                        vec![Operand::copy_local(prev_local)],
+                        None,
+                        span,
+                    );
+                }
+            }
         }
         self.b.call(
             MirCallee::runtime("rt_unpack_par_err"),
@@ -400,6 +428,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         span,
                     );
                 }
+                CleanupFrame::StreamCursor {
+                    cursor_local,
+                    scope_local,
+                } => {
+                    self.emit_runtime_call(
+                        symbols::RT_STREAM_CURSOR_CLOSE,
+                        vec![Operand::copy_local(cursor_local)],
+                        None,
+                        span,
+                    );
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::AmbientPool { prev_local } => {
+                    self.emit_runtime_call(
+                        symbols::RT_POOL_POP_AMBIENT,
+                        vec![Operand::copy_local(prev_local)],
+                        None,
+                        span,
+                    );
+                }
             }
         }
     }
@@ -421,6 +469,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 CleanupFrame::ParScope { scope_local } => {
                     let outer = &frames[..idx];
                     self.emit_par_scope_drain(scope_local, true, true, outer, None, span);
+                }
+                CleanupFrame::StreamCursor {
+                    cursor_local,
+                    scope_local,
+                } => {
+                    self.emit_runtime_call(
+                        symbols::RT_STREAM_CURSOR_CLOSE,
+                        vec![Operand::copy_local(cursor_local)],
+                        None,
+                        span,
+                    );
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::AmbientPool { prev_local } => {
+                    self.emit_runtime_call(
+                        symbols::RT_POOL_POP_AMBIENT,
+                        vec![Operand::copy_local(prev_local)],
+                        None,
+                        span,
+                    );
                 }
             }
         }

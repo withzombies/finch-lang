@@ -877,12 +877,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return;
         }
 
-        // Fast path 4: `Stream<T>` (backed by materialized `Array<T>` in MIR).
+        // Fast path 4: `Stream<T>` (real runtime pull cursor via `rt_stream_open_cursor`).
         if let Ty::Opaque { def, args } = &iter_resolved
             && *def == WellKnown::Stream.def_id()
             && let Some(elem_ty) = args.first()
         {
-            self.lower_for_array(pattern, iterable, elem_ty, body, span);
+            self.lower_for_stream(pattern, iterable, elem_ty, body, span);
             return;
         }
 
@@ -1128,6 +1128,146 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.goto(bb_header, span);
 
         self.b.switch_to_block(bb_done);
+        let _ = self.b.emit_scope_exit_drain(loop_scope, span);
+        self.b.goto(bb_after, span);
+
+        self.b.switch_to_block(bb_after);
+    }
+
+    /// Lowers `for pat in stream` using a scope-owned runtime pull cursor
+    /// (`rt_stream_open_cursor` / `rt_stream_cursor_next` / `rt_stream_cursor_close`).
+    fn lower_for_stream(
+        &mut self,
+        pattern: &HirPattern,
+        iterable: &HirExpr,
+        elem_ty: &Ty,
+        body: &HirBlock,
+        span: Span,
+    ) {
+        let stream_op = self.lower_expr(iterable);
+        if !self.is_live() {
+            return;
+        }
+        let elem_mty = self.ctx.lower_ty(elem_ty);
+        let stream_mty = MirType::stream(elem_mty.clone());
+        let stream_tmp = self.b.new_temp(stream_mty, Some("stream_src".into()), span);
+        self.b.assign(stream_tmp, Rvalue::Use(stream_op), span);
+
+        let loop_scope = self
+            .b
+            .new_temp(MirType::RawPtr, Some("stream_scope".into()), span);
+        self.emit_runtime_call(
+            symbols::RT_SCOPE_BEGIN,
+            vec![Operand::Const(MirConst::NullPtr)],
+            Some(Place::local(loop_scope)),
+            span,
+        );
+
+        let cursor_oid = self.ctx.ensure_stream_cursor_opaque();
+        let cursor_local = self.b.new_temp(
+            MirType::OpaqueHandle(cursor_oid),
+            Some("stream_cursor".into()),
+            span,
+        );
+        self.emit_runtime_call(
+            symbols::RT_STREAM_OPEN_CURSOR,
+            vec![
+                Operand::copy_local(stream_tmp),
+                Operand::copy_local(loop_scope),
+            ],
+            Some(Place::local(cursor_local)),
+            span,
+        );
+
+        let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
+        let opt_mty = MirType::Enum(opt_eid);
+
+        let bb_header = self.b.new_block();
+        let bb_check = self.b.new_block();
+        let bb_body = self.b.new_block();
+        let bb_continue = self.b.new_block();
+        let bb_done = self.b.new_block();
+        let bb_after = self.b.new_block();
+
+        let cleanup_depth = self.cleanup_stack.len();
+        self.cleanup_stack.push(CleanupFrame::StreamCursor {
+            cursor_local,
+            scope_local: loop_scope,
+        });
+
+        self.b.goto(bb_header, span);
+        self.b.switch_to_block(bb_header);
+
+        let opt_item = self.b.new_temp(opt_mty, Some("stream_next".into()), span);
+        let cancel_bb = if self.b.func().is_cancellable {
+            Some(self.make_cancel_block(span))
+        } else {
+            None
+        };
+        self.b.call(
+            MirCallee::runtime(symbols::RT_STREAM_CURSOR_NEXT),
+            vec![Operand::copy_local(cursor_local)],
+            Some(Place::local(opt_item)),
+            bb_check,
+            None,
+            cancel_bb,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_check);
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(opt_item)), span);
+        self.b.switch_int(
+            Operand::move_local(discr),
+            vec![(i128::from(OPT_SOME_TAG), bb_body)],
+            bb_done,
+            span,
+        );
+
+        self.b.switch_to_block(bb_body);
+        let item_tmp = self
+            .b
+            .new_temp(elem_mty.clone(), Some("stream_item".into()), span);
+        if elem_mty.is_void() {
+            self.b
+                .assign(item_tmp, Rvalue::Use(Operand::const_void()), span);
+        } else {
+            self.b.assign(
+                item_tmp,
+                Rvalue::Use(Operand::Copy(
+                    Place::local(opt_item).variant_payload(OPT_SOME_TAG, 0),
+                )),
+                span,
+            );
+        }
+
+        self.loop_stack.push(LoopFrame {
+            continue_block: bb_continue,
+            break_block: bb_done,
+            cleanup_depth: cleanup_depth + 1,
+        });
+        self.bind_irrefutable_pattern(pattern, Place::local(item_tmp));
+        let _ = self.lower_block_value(body);
+        if self.is_live() {
+            self.b.goto(bb_continue, body.span);
+        }
+
+        self.loop_stack.pop();
+        self.cleanup_stack.pop();
+
+        self.b.switch_to_block(bb_continue);
+        self.b.poll_check(span);
+        self.b.goto(bb_header, span);
+
+        self.b.switch_to_block(bb_done);
+        self.emit_runtime_call(
+            symbols::RT_STREAM_CURSOR_CLOSE,
+            vec![Operand::copy_local(cursor_local)],
+            None,
+            span,
+        );
         let _ = self.b.emit_scope_exit_drain(loop_scope, span);
         self.b.goto(bb_after, span);
 

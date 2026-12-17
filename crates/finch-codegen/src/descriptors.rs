@@ -398,6 +398,12 @@ impl DescriptorTable {
                     }
                     collect_collection_types(k, arrays, dicts, sets);
                 }
+                MirType::Stream(elem) => {
+                    if !arrays.contains(elem) {
+                        arrays.push((**elem).clone());
+                    }
+                    collect_collection_types(elem, arrays, dicts, sets);
+                }
                 MirType::Tuple(elems) => {
                     for e in elems {
                         collect_collection_types(e, arrays, dicts, sets);
@@ -473,6 +479,58 @@ impl DescriptorTable {
                         && !array_elem_tys.contains(elem_ty)
                     {
                         array_elem_tys.push(elem_ty.clone());
+                    }
+                }
+                if let Some(term) = &block.terminator
+                    && let finch_mir::TerminatorKind::Call {
+                        callee: finch_mir::MirCallee::Runtime(sym),
+                        args,
+                        dest,
+                        ..
+                    } = &term.kind
+                {
+                    let mut push_elem = |ty: &MirType| {
+                        if !array_elem_tys.contains(ty) {
+                            array_elem_tys.push(ty.clone());
+                        }
+                    };
+                    let mut push_set = |ty: &MirType| {
+                        if !set_elem_tys.contains(ty) {
+                            set_elem_tys.push(ty.clone());
+                        }
+                    };
+                    let op_ty = |op: &finch_mir::Operand| -> Option<MirType> {
+                        match op {
+                            finch_mir::Operand::Copy(p) | finch_mir::Operand::Move(p) => {
+                                mir_module.place_ty(func, p)
+                            }
+                            finch_mir::Operand::Const(_) => None,
+                        }
+                    };
+                    match sym.as_str() {
+                        symbols::RT_STREAM_FROM_SET => {
+                            if let Some(MirType::Set(k)) = args.first().and_then(&op_ty) {
+                                push_elem(&k);
+                                push_set(&k);
+                            }
+                        }
+                        symbols::RT_ARRAY_PAR_REDUCE
+                        | symbols::RT_STREAM_PAR_REDUCE
+                        | symbols::RT_TASKS_PAR_RACE => {
+                            if let Some(d) = dest
+                                && let Some(dt) = mir_module.place_ty(func, d)
+                            {
+                                push_elem(&dt);
+                            }
+                        }
+                        symbols::RT_STREAM_WORKLIST if args.len() == 5 => {
+                            if let Some(MirType::Closure { ret, .. }) = args.get(3).and_then(&op_ty)
+                            {
+                                push_set(&ret);
+                                push_elem(&ret);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1369,6 +1427,7 @@ pub fn emit_walk_arc_value<F>(
         | MirType::Array(_)
         | MirType::Dict(_, _)
         | MirType::Set(_)
+        | MirType::Stream(_)
         | MirType::Class(_)
         | MirType::OpaqueHandle(_) => {
             if ty.needs_arc(mir_module) {

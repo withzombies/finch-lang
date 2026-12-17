@@ -1317,8 +1317,8 @@ func main() {
         "expected rt_dict_remove:\n{dump}"
     );
     assert!(
-        dump.contains("rt_scope_drain"),
-        "parMap must drain worker scope:\n{dump}"
+        dump.contains("rt_array_par_map"),
+        "parMap must lower to rt_array_par_map:\n{dump}"
     );
 }
 

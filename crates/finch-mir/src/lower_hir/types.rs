@@ -376,7 +376,11 @@ impl<'pkg> LowerCtx<'pkg> {
                         .first()
                         .map(|t| self.lower_ty(t))
                         .unwrap_or(MirType::Void);
-                    return MirType::array(elem);
+                    return MirType::stream(elem);
+                }
+                WellKnown::Hasher => {
+                    let cid = self.ensure_hasher_class();
+                    return MirType::Class(cid);
                 }
                 WellKnown::Mutex => {
                     let elem = args
@@ -533,6 +537,67 @@ impl<'pkg> LowerCtx<'pkg> {
         );
         self.mutex_box_class.insert(inner_ty, cid);
         cid
+    }
+
+    /// Ensures the 1-field `Hasher { var state: UInt64 }` mutable class backing `WellKnown::Hasher`.
+    pub fn ensure_hasher_class(&mut self) -> ClassId {
+        if let Some(cid) = self.hasher_class {
+            return cid;
+        }
+        let cid = self.module.add_class(
+            "Hasher",
+            vec![FieldDef::mutable("state", MirType::u64())],
+            false,
+            false,
+            false,
+            false,
+            ClassKind::User,
+            Span::DUMMY,
+        );
+        self.hasher_class = Some(cid);
+        cid
+    }
+
+    /// Ensures the 1-field ARC box `ListenerBox { raw: RawPtr }` wrapping a raw `Box<Listener>`
+    /// pointer for `rt_listener_connections_stream` (which expects an ARC `*mut ObjHeader`).
+    pub fn ensure_listener_box_class(&mut self) -> ClassId {
+        if let Some(cid) = self.listener_box_class {
+            return cid;
+        }
+        let cid = self.module.add_class(
+            "ListenerBox",
+            vec![FieldDef::immutable("raw", MirType::RawPtr)],
+            false,
+            false,
+            false,
+            true,
+            ClassKind::User,
+            Span::DUMMY,
+        );
+        self.listener_box_class = Some(cid);
+        cid
+    }
+
+    /// Ensures the task-local ARC-managed `StreamCursor` opaque handle definition.
+    pub fn ensure_stream_cursor_opaque(&mut self) -> OpaqueId {
+        if let Some(oid) = self.stream_cursor_opaque {
+            return oid;
+        }
+        let oid =
+            self.module
+                .add_opaque("StreamCursor".to_string(), true, false, false, false, false);
+        self.stream_cursor_opaque = Some(oid);
+        oid
+    }
+
+    /// Ensures the ARC-managed `Pool` opaque handle definition.
+    pub fn ensure_pool_opaque(&mut self) -> OpaqueId {
+        if let Some(oid) = self.pool_opaque {
+            return oid;
+        }
+        let oid = self.ensure_opaque(WellKnown::Pool.def_id(), &[]);
+        self.pool_opaque = Some(oid);
+        oid
     }
 
     /// Ensures a `ClassKind::ClosureEnv` layout matching `AllocClosure`'s capture types.
@@ -995,7 +1060,12 @@ impl<'pkg> LowerCtx<'pkg> {
             Some(WellKnown::Semaphore) => (false, true, false),
             Some(WellKnown::Service) => (false, true, false),
             Some(WellKnown::Channel) => (false, true, false),
-            Some(WellKnown::Cancellation) => (false, true, false),
+            Some(WellKnown::Cancellation) => (true, true, false),
+            Some(WellKnown::Pool) => (true, true, false),
+            Some(WellKnown::Feeder) => {
+                let elem_send = args.first().is_none_or(|t| self.is_ty_send(t));
+                (true, elem_send, false)
+            }
             Some(WellKnown::Socket) => (false, true, true),
             Some(WellKnown::File | WellKnown::Reader) => (false, false, true),
             Some(WellKnown::Hasher) => (false, false, false),
@@ -1097,9 +1167,10 @@ impl<'pkg> LowerCtx<'pkg> {
             MirType::String | MirType::Array(_) | MirType::Dict(_, _) | MirType::Set(_) => {
                 Operand::Const(MirConst::EmptyBuffer(ty.clone()))
             }
-            MirType::RawPtr | MirType::OpaqueHandle(_) | MirType::FnPtr { .. } => {
-                Operand::Const(MirConst::NullPtr)
-            }
+            MirType::RawPtr
+            | MirType::OpaqueHandle(_)
+            | MirType::Stream(_)
+            | MirType::FnPtr { .. } => Operand::Const(MirConst::NullPtr),
             _ => Operand::Const(MirConst::NullPtr),
         }
     }

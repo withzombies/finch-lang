@@ -268,6 +268,7 @@ pub fn format_type(module: &MirModule, ty: &MirType) -> String {
         MirType::Array(elem) => format!("[{}]", format_type(module, elem)),
         MirType::Dict(k, v) => format!("[{}: {}]", format_type(module, k), format_type(module, v)),
         MirType::Set(elem) => format!("Set<{}>", format_type(module, elem)),
+        MirType::Stream(elem) => format!("Stream<{}>", format_type(module, elem)),
         MirType::Tuple(elems) => {
             let parts: Vec<String> = elems.iter().map(|e| format_type(module, e)).collect();
             format!("({})", parts.join(", "))

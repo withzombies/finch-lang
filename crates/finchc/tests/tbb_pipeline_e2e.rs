@@ -1,0 +1,417 @@
+//! End-to-end native execution tests for the TBB-inspired pool, stream, worklist,
+//! parallel array, `parRace`, `Cancellation`, `Listener.connections()`, `Result.ok/err`,
+//! `Hasher`, and generic `impl<T>` `static func` lowering.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn runtime_lib() -> &'static PathBuf {
+    static RT: OnceLock<PathBuf> = OnceLock::new();
+    RT.get_or_init(|| {
+        let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
+        if let Some(dir) = bin.parent() {
+            let candidate = dir.join("libfinch_rt.a");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        let root = workspace_root();
+        let status = Command::new("cargo")
+            .args(["build", "-p", "finch-rt"])
+            .current_dir(&root)
+            .status()
+            .expect("cargo build -p finch-rt");
+        assert!(status.success(), "cargo build -p finch-rt failed");
+        root.join("target/debug/libfinch_rt.a")
+    })
+}
+
+fn run_finch(name: &str, src: &str) -> (Vec<String>, Duration) {
+    let root = workspace_root();
+    let rt_lib = runtime_lib();
+    let dir = TempDir::new().expect("tempdir");
+    let src_path = dir.path().join(format!("{name}.finch"));
+    let bin_path = dir.path().join(name);
+    fs::write(&src_path, src).expect("write source");
+
+    let build = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+            "--runtime-lib",
+            rt_lib.to_str().unwrap(),
+            "--no-cache",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("run finchc build");
+    assert!(
+        build.status.success(),
+        "finchc build {name} failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let t0 = Instant::now();
+    let out = Command::new(&bin_path).output().expect("run binary");
+    let elapsed = t0.elapsed();
+    assert!(
+        out.status.success(),
+        "{name} exited with {:?} after {elapsed:?}:\nstdout:\n{}\nstderr:\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (lines, elapsed)
+}
+
+#[test]
+fn pool_limit_1_and_4_three_stage_worklist_and_nested_par_let() {
+    let src = r#"
+import streams
+import tasks
+
+func runStage(_ limit: Int) -> Int {
+    let pool = tasks.Pool(limit: limit)
+    assert(pool.limit() == limit)
+    return tasks.withPool(pool) {
+        let wl = streams.worklist(seeds: [1, 1], dedupBy: { x in x }) { item, feeder in
+            let left = item * 2
+            let right = item * 2 + 1
+            if left <= 31 {
+                _ = feeder.push(left)
+            }
+            if right <= 31 {
+                _ = feeder.push(right)
+            }
+            _ = feeder.push(item)
+            par let a = item + 1
+            par let b = item * 2
+            return a + b
+        }
+        let s2 = wl.parMap { x in x * 10 }
+        let s3 = s2.parMap(limit: 4, maxInFlight: 8) { x in x + 1 }
+        var total = 0
+        for v in s3 {
+            total += v
+        }
+        return total
+    }
+}
+
+func main() {
+    let r1 = runStage(1)
+    let r4 = runStage(4)
+    print(r1)
+    print(r1 == r4)
+    // Also exercise tasks.withPool(limit:) shorthand.
+    let r2 = tasks.withPool(limit: 2) {
+        par let x = 19
+        par let y = 23
+        return x + y
+    }
+    print(r2)
+}
+"#;
+    // sum_{i=1..=31} ((3i + 1)*10 + 1) = sum(30i + 11) = 30*(31*32/2) + 31*11 = 14880 + 341 = 15221
+    let (lines, _) = run_finch("pool_worklist", src);
+    assert_eq!(lines, vec!["15221", "true", "42"]);
+}
+
+#[test]
+fn par_map_ordered_vs_unordered_and_early_break() {
+    let src = r#"
+import streams
+import tasks
+
+func main() {
+    let items = [0, 1, 2, 3, 4, 5, 6, 7]
+    let ordered = items.stream().parMapOrdered(limit: 8) { x in
+        tasks.sleep(milliseconds: (7 - x) * 15)
+        return x * 10
+    }.toArray()
+    print(ordered.map { x in "\(x)" }.join(","))
+
+    let arrOrdered = items.parMapOrdered(limit: 8) { x in
+        tasks.sleep(milliseconds: (7 - x) * 10)
+        return x + 1
+    }
+    print(arrOrdered.map { x in "\(x)" }.join(","))
+
+    // Unordered completion order: item 7 finishes first (0ms) vs item 0 (140ms).
+    let unordered = items.stream().parMap(limit: 8) { x in
+        tasks.sleep(milliseconds: (7 - x) * 20)
+        return x
+    }.toArray()
+    var sum = 0
+    for v in unordered {
+        sum += v
+    }
+    print(sum)
+    print(unordered[0] != 0)
+
+    // Early break closes cursor & drains producer promptly.
+    var taken = 0
+    for x in (0..<100000).stream().buffer(capacity: 4) {
+        _ = x
+        taken += 1
+        if taken == 3 {
+            break
+        }
+    }
+    print(taken)
+}
+"#;
+    let (lines, _) = run_finch("par_map_order", src);
+    assert_eq!(
+        lines,
+        vec![
+            "0,10,20,30,40,50,60,70",
+            "1,2,3,4,5,6,7,8",
+            "28",
+            "true",
+            "3"
+        ]
+    );
+}
+
+#[test]
+fn batched_latest_merge_fairness_and_par_reduce() {
+    let src = r#"
+import streams
+import tasks
+
+func main() {
+    // Batched by size.
+    let batches = (0..<7).stream().batched(size: 3).toArray()
+    print(batches.count)
+    print(batches[0].count)
+    print(batches[2].count)
+
+    // Batched with flushAfterMs timeout flushes partial chunks before size is reached.
+    let slowBatchSrc = (0..<4).stream().map { x in
+        tasks.sleep(milliseconds: 35)
+        return x
+    }
+    let timedBatches = slowBatchSrc.batched(size: 100, flushAfterMs: 45).toArray()
+    print(timedBatches.count >= 2)
+
+    // Fair merge: fast stream finishes before slow stream.
+    let slow = [1000, 1001].stream().map { x in
+        tasks.sleep(milliseconds: 120)
+        return x
+    }
+    let fast = [1, 2, 3, 4, 5].stream()
+    var fastFirst = true
+    var seenFast = 0
+    for v in streams.merge(slow, fast) {
+        if v < 100 {
+            seenFast += 1
+        } else if seenFast < 5 {
+            fastFirst = false
+        }
+    }
+    print(fastFirst)
+
+    // Array & Stream parReduce.
+    let nums = (1...100).stream().toArray()
+    let s1 = nums.parReduce(
+        limit: 4,
+        identity: { 0 },
+        fold: { a, b in a + b },
+        merge: { a, b in a + b }
+    )
+    let s2 = (1...100).stream().parReduce(
+        identity: { 0 },
+        fold: { a, b in a + b },
+        merge: { a, b in a + b }
+    )
+    print(s1)
+    print(s2)
+
+    // Set.stream() + parEach.
+    let s = Set.from([10, 20, 30])
+    let acc = Atomic(0)
+    s.stream().parEach(limit: 2) { x in
+        _ = acc.add(x)
+    }
+    print(acc.read())
+}
+"#;
+    let (lines, _) = run_finch("batched_merge_reduce", src);
+    assert_eq!(
+        lines,
+        vec!["3", "3", "1", "true", "true", "5050", "5050", "60"]
+    );
+}
+
+#[test]
+fn par_race_cancellation_listener_connections_result_ok_err_and_hasher() {
+    let src = r#"
+import io
+import streams
+import sync
+import tasks
+
+struct Pair: Hashable, Equatable {
+    let a: Int
+    let b: String
+}
+
+func main() {
+    // 1. parRace cancels slow branch and returns winner immediately.
+    let loserCancelled = Atomic(0)
+    let winner = tasks.parRace(
+        {
+            var i = 0
+            while i < 100 {
+                tasks.sleep(milliseconds: 50)
+                i += 1
+            }
+            return 999
+        },
+        {
+            tasks.sleep(milliseconds: 20)
+            return 7
+        }
+    )
+    print(winner)
+
+    // 2. tasks.withCancellation wakes a sleeping task mid-flight.
+    let token = tasks.Cancellation()
+    assert(!token.isCancelled())
+    let outcome = withScope { scope in
+        _ = scope.spawn {
+            tasks.sleep(milliseconds: 40)
+            token.cancel()
+        }
+        return tasks.withCancellation(token) { () -> Result<Int, String> in
+            tasks.sleep(milliseconds: 5000)
+            return .ok(123)
+        }
+    }
+    print(token.isCancelled())
+    match outcome {
+        case .err(.cancelled) => print("cancelled")
+        case _ => print("unexpected")
+    }
+
+    // 3. Result.ok() and Result.err().
+    let okRes: Result<Int, String> = .ok(42)
+    let errRes: Result<Int, String> = .err("boom")
+    print(okRes.ok().unwrapOr(0))
+    print(okRes.err().unwrapOr("none"))
+    print(errRes.ok().unwrapOr(-1))
+    print(errRes.err().unwrapOr("none"))
+
+    // 4. Hasher + Hashable synthesis + 32-shard distribution.
+    let h1 = Hasher()
+    h1.combine(1)
+    let h2 = Hasher()
+    h2.combine(2)
+    print(h1.finish() != h2.finish())
+    let p1 = Pair(a: 1, b: "alpha")
+    let p2 = Pair(a: 1, b: "beta")
+    let hp1 = Hasher()
+    p1.hash(into: hp1)
+    let hp2 = Hasher()
+    p2.hash(into: hp2)
+    print(hp1.finish() != hp2.finish())
+    var seenBuckets: Set<Int> = Set()
+    for i in 0..<256 {
+        let hi = Hasher()
+        hi.combine(i)
+        seenBuckets = seenBuckets.inserting(hi.finish() & 31)
+    }
+    print(seenBuckets.count == 32)
+
+    // 5. Generic impl<T> static func (ConcurrentSet.from, ConcurrentMap.from, Combinable.of).
+    let cs: sync.ConcurrentSet<Int> = sync.ConcurrentSet.from([1, 2, 3, 4])
+    print(cs.count())
+    let cm: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.from([("a", 10), ("b", 20)])
+    print(cm.count())
+    let comb: tasks.Combinable<Int> = tasks.Combinable.of(0)
+    comb.record { x in x + 5 }
+    print(comb.combine { a, b in a + b })
+
+    // 6. Listener.connections() live TCP socket accept.
+    match io.Listener.bind("127.0.0.1:0") {
+        case let .ok(listener) => {
+            let port = listener.localPort()
+            let addr = "127.0.0.1:\(port)"
+            withScope { scope in
+                _ = scope.spawn {
+                    tasks.sleep(milliseconds: 20)
+                    match io.Socket.connect(addr) {
+                        case let .ok(sock) => {
+                            _ = sock.writeAll("hi")
+                            sock.close()
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                for conn in listener.connections() {
+                    conn.close()
+                    print("accepted")
+                    break
+                }
+            }
+            listener.close()
+        }
+        case .err(_) => print("bind_err")
+    }
+    _ = loserCancelled
+}
+"#;
+    let (lines, elapsed) = run_finch("race_cancel_conn_hash", src);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "parRace/withCancellation did not cancel promptly ({elapsed:?})"
+    );
+    assert_eq!(
+        lines,
+        vec![
+            "7",
+            "true",
+            "cancelled",
+            "42",
+            "none",
+            "-1",
+            "boom",
+            "true",
+            "true",
+            "true",
+            "4",
+            "2",
+            "5",
+            "accepted"
+        ]
+    );
+}

@@ -439,6 +439,168 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[types::I8],
         ),
 
+        // TBB-inspired parallel engine (`finch-rt/src/stream/*`, `scope/{pool,race,cancellation}.rs`, `collections/array_par.rs`)
+        symbols::RT_POOL_NEW => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        symbols::RT_POOL_LIMIT => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_POOL_CURRENT | symbols::RT_POOL_TRY_ACQUIRE_SIBLING => {
+            make(&[], &[PTR_CLIF_TYPE])
+        }
+        symbols::RT_POOL_PUSH_AMBIENT => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_POOL_POP_AMBIENT
+        | symbols::RT_POOL_SIBLING_ENTER
+        | symbols::RT_POOL_RELEASE_SIBLING
+        | symbols::RT_STREAM_CURSOR_CLOSE
+        | symbols::RT_FEEDER_CLOSE
+        | symbols::RT_CANCELLATION_CANCEL => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_POOL_SHOULD_SPAWN_SIBLING | symbols::RT_CANCELLATION_IS_CANCELLED => {
+            make(&[PTR_CLIF_TYPE], &[types::I8])
+        }
+        symbols::RT_CANCELLATION_NEW | symbols::RT_STREAM_EMPTY => make(&[], &[PTR_CLIF_TYPE]),
+        symbols::RT_TASKS_WITH_CANCELLATION_RUN => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
+        symbols::RT_TASKS_PAR_RACE => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
+        ),
+        symbols::RT_STREAM_OPEN_CURSOR
+        | symbols::RT_STREAM_FROM_ARRAY
+        | symbols::RT_STREAM_LATEST
+        | symbols::RT_STREAM_MERGE_ARRAY => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_STREAM_CURSOR_NEXT => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
+        symbols::RT_STREAM_FROM_SET
+        | symbols::RT_STREAM_CHAIN
+        | symbols::RT_STREAM_MERGE_TWO
+        | symbols::RT_LISTENER_CONNECTIONS_STREAM => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_FROM_RANGE => {
+            make(&[types::I64, types::I64, types::I8], &[PTR_CLIF_TYPE])
+        }
+        symbols::RT_STREAM_MAP => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_FILTER => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_ZIP => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_BATCHED => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                PTR_CLIF_TYPE,
+                types::I8,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_BUFFER => make(
+            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_PAR_MAP => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                types::I8,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_STREAM_TO_ARRAY => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE],
+            &[types::I8],
+        ),
+        symbols::RT_STREAM_PAR_EACH | symbols::RT_ARRAY_PAR_EACH => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
+        ),
+        symbols::RT_STREAM_PAR_REDUCE | symbols::RT_ARRAY_PAR_REDUCE => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
+        ),
+        symbols::RT_STREAM_WORKLIST => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_FEEDER_PUSH => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_FEEDER_PUSH_ALL => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
+        symbols::RT_ARRAY_PAR_MAP => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I8,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I8,
+                PTR_CLIF_TYPE,
+            ],
+            &[types::I8],
+        ),
+
         // FFI bridge
         symbols::RT_FFI_CALL => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
         symbols::RT_BUFFER_BORROW_PIN | symbols::RT_BUFFER_BORROW_UNPIN => {

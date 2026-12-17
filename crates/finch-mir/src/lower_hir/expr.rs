@@ -1931,12 +1931,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let owner_ty = if let Some((rop, rty)) = eval_rec {
                     call_args.push(rop);
                     Some(rty)
+                } else if let Some(hf) = self.ctx.functions.get(def_id).copied() {
+                    hf.owner_ty.as_ref().map(|ot| {
+                        let mut call_subst = self.subst.clone();
+                        let resolved_ret = self.resolve_ty(ret_ty);
+                        super::types::unify_pattern(&hf.ret_ty, &resolved_ret, &mut call_subst);
+                        for (p, a) in hf.params.iter().zip(args.iter()) {
+                            let ra = self.resolve_ty(&a.ty);
+                            super::types::unify_pattern(&p.ty, &ra, &mut call_subst);
+                        }
+                        if let Some(imp) = self.ctx.func_owner_impl.get(def_id).copied() {
+                            for (gp, ta) in imp.generics.iter().zip(targs.iter()) {
+                                call_subst.entry(gp.id).or_insert_with(|| ta.clone());
+                            }
+                        }
+                        self.ctx.resolve_ty(ot, &call_subst, self.self_ty.as_ref())
+                    })
                 } else {
-                    self.ctx
-                        .functions
-                        .get(def_id)
-                        .and_then(|f| f.owner_ty.as_ref())
-                        .map(|ot| self.resolve_ty(ot))
+                    None
                 };
                 let expected_param_tys: Vec<Ty> = self
                     .ctx

@@ -77,14 +77,12 @@ pub func parMapFallible<T: Send, U: Send, E: Send>(
 }
 
 /// Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matching elements.
-///
-/// Pending `Array.parMapOrdered` MIR lowering, this delegates to `items.parMap(limit: limit, predicate)`.
 pub func parFilter<T: Send>(
     _ items: [T],
     limit: Int,
     predicate: (T) -> Bool
 ) -> [T] {
-    let flags = items.parMap(limit: limit, predicate)
+    let flags = items.parMapOrdered(limit: limit, predicate)
     var kept: [T] = []
     var idx = 0
     while idx < items.count && idx < flags.count {
@@ -119,6 +117,11 @@ pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
 }
 
 impl<T: Send> Combinable<T> {
+    /// Creates a 32-slot `Combinable<T>` whose stripes lazily start from `initial`.
+    pub static func of(_ initial: T) -> Combinable<T> {
+        makeCombinable(initial)
+    }
+
     /// Selects a stripe via round-robin atomic cursor and updates it with `transform`,
     /// lazily initializing the stripe from `initial`.
     pub func record(_ transform: (T) -> T) {

@@ -195,6 +195,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::StreamParEachMethod
                 | WellKnown::StreamToArrayMethod
                 | WellKnown::StreamsMergeCollection
+                // Hasher
+                | WellKnown::HasherCombineMethod
+                | WellKnown::HasherFinishMethod
+                // TBB-inspired concurrency, pipeline, worklist & Result ergonomics (340..=362)
+                | WellKnown::ResultOkMethod
+                | WellKnown::ResultErrMethod
+                | WellKnown::ArrayStreamMethod
+                | WellKnown::SetStreamMethod
+                | WellKnown::RangeStreamMethod
+                | WellKnown::ClosedRangeStreamMethod
+                | WellKnown::StreamStreamMethod
+                | WellKnown::PoolCtor
+                | WellKnown::PoolLimitMethod
+                | WellKnown::TasksWithPoolLimit
+                | WellKnown::TasksWithPoolHandle
+                | WellKnown::FeederPushMethod
+                | WellKnown::FeederPushAllMethod
+                | WellKnown::FeederCloseMethod
+                | WellKnown::StreamsWorklist
+                | WellKnown::StreamsWorklistDedup
+                | WellKnown::StreamParMapOrderedMethod
+                | WellKnown::ArrayParMapOrderedMethod
+                | WellKnown::ArrayParReduceMethod
+                | WellKnown::StreamParReduceMethod
+                | WellKnown::StreamBatchedMethod
         )
     }
 
@@ -262,6 +287,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::ResultUnwrapOrMethod => {
                 self.lower_result_combinator(eval_rec, args, ret_ty, ResComb::UnwrapOr, span)
             }
+            WellKnown::ResultOkMethod => {
+                self.lower_result_to_optional(eval_rec, true, ret_ty, span)
+            }
+            WellKnown::ResultErrMethod => {
+                self.lower_result_to_optional(eval_rec, false, ret_ty, span)
+            }
+            WellKnown::HasherCombineMethod => self.lower_hasher_combine(eval_rec, args, span),
+            WellKnown::HasherFinishMethod => self.lower_hasher_finish(eval_rec, span),
 
             // ---- Integer checked & saturating arithmetic ----
             WellKnown::IntCheckedAddMethod => {
@@ -410,8 +443,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::ArrayContainsWhereMethod => {
                 self.lower_array_contains(eval_rec, args, true, span)
             }
-            WellKnown::ArrayParMapMethod => self.lower_array_par_map(eval_rec, args, ret_ty, span),
-            WellKnown::ArrayParEachMethod => self.lower_array_par_each(eval_rec, args, span),
+            WellKnown::ArrayParMapMethod => {
+                self.lower_array_par_map_rt(eval_rec, args, false, ret_ty, span)
+            }
+            WellKnown::ArrayParMapOrderedMethod => {
+                self.lower_array_par_map_rt(eval_rec, args, true, ret_ty, span)
+            }
+            WellKnown::ArrayParEachMethod => self.lower_array_par_each_rt(eval_rec, args, span),
+            WellKnown::ArrayParReduceMethod => {
+                self.lower_par_reduce_rt(eval_rec, args, false, ret_ty, span)
+            }
             WellKnown::DictRemovingMethod => {
                 let Some((rec, _)) = eval_rec else {
                     return self.internal_error_operand(
@@ -664,15 +705,44 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_tasks_with_cancellation(args, ret_ty, span)
             }
             WellKnown::TasksParRace => self.lower_tasks_par_race(args, ret_ty, span),
+            WellKnown::PoolCtor => {
+                let limit_op = args
+                    .first()
+                    .map(|a| self.lower_expr(a))
+                    .unwrap_or_else(|| Operand::const_i64(0));
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, Some("pool".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_POOL_NEW,
+                    vec![limit_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::PoolLimitMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return Operand::const_i64(0);
+                };
+                let out = self
+                    .b
+                    .new_temp(MirType::i64(), Some("pool_limit".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_POOL_LIMIT,
+                    vec![rec],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::TasksWithPoolLimit => self.lower_tasks_with_pool(args, true, ret_ty, span),
+            WellKnown::TasksWithPoolHandle => self.lower_tasks_with_pool(args, false, ret_ty, span),
             WellKnown::CancellationCancelMethod => {
                 if let Some((rec, _)) = eval_rec {
-                    let ignored = self.b.new_temp(MirType::i64(), None, span);
-                    self.emit_runtime_call(
-                        symbols::RT_ATOMIC_ADD,
-                        vec![rec, Operand::const_i64(1)],
-                        Some(Place::local(ignored)),
-                        span,
-                    );
+                    self.emit_runtime_call(symbols::RT_CANCELLATION_CANCEL, vec![rec], None, span);
                 }
                 Operand::const_void()
             }
@@ -680,21 +750,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let Some((rec, _)) = eval_rec else {
                     return Operand::const_bool(false);
                 };
-                let count = self.b.new_temp(MirType::i64(), None, span);
+                let out = self
+                    .b
+                    .new_temp(MirType::Bool, Some("is_cancelled".into()), span);
                 self.emit_runtime_call(
-                    symbols::RT_ATOMIC_READ,
+                    symbols::RT_CANCELLATION_IS_CANCELLED,
                     vec![rec],
-                    Some(Place::local(count)),
-                    span,
-                );
-                let out = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    out,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Ne,
-                        lhs: Operand::move_local(count),
-                        rhs: Operand::const_i64(0),
-                    },
+                    Some(Place::local(out)),
                     span,
                 );
                 Operand::move_local(out)
@@ -703,17 +765,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::StreamsChain
             | WellKnown::StreamsZip
             | WellKnown::StreamsMergeCollection
+            | WellKnown::StreamsWorklist
+            | WellKnown::StreamsWorklistDedup
+            | WellKnown::ArrayStreamMethod
+            | WellKnown::SetStreamMethod
+            | WellKnown::RangeStreamMethod
+            | WellKnown::ClosedRangeStreamMethod
+            | WellKnown::StreamStreamMethod
             | WellKnown::StreamBufferMethod
             | WellKnown::StreamLatestMethod
             | WellKnown::ArrayBufferMethod
             | WellKnown::ArrayLatestMethod
-            | WellKnown::StreamToArrayMethod => {
+            | WellKnown::StreamToArrayMethod
+            | WellKnown::StreamMapMethod
+            | WellKnown::StreamFilterMethod
+            | WellKnown::StreamBatchedMethod
+            | WellKnown::StreamParMapMethod
+            | WellKnown::StreamParMapOrderedMethod
+            | WellKnown::StreamParEachMethod
+            | WellKnown::FeederPushMethod
+            | WellKnown::FeederPushAllMethod
+            | WellKnown::FeederCloseMethod => {
                 self.lower_stream_builtin(wk, eval_rec, args, ret_ty, span)
             }
-            WellKnown::StreamMapMethod => self.lower_array_map(eval_rec, args, ret_ty, span),
-            WellKnown::StreamFilterMethod => self.lower_array_filter(eval_rec, args, ret_ty, span),
-            WellKnown::StreamParMapMethod => self.lower_array_par_map(eval_rec, args, ret_ty, span),
-            WellKnown::StreamParEachMethod => self.lower_array_par_each(eval_rec, args, span),
+            WellKnown::StreamParReduceMethod => {
+                self.lower_par_reduce_rt(eval_rec, args, true, ret_ty, span)
+            }
 
             // ---- Extended Numeric Methods (`305..=309`) ----
             WellKnown::IntCheckedDivMethod => {
@@ -1602,9 +1679,42 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 WellKnown::Cancellation => {
                     let out = self.b.new_temp(ret_mty, Some("cancellation".into()), span);
                     self.emit_runtime_call(
-                        symbols::RT_ATOMIC_NEW,
-                        vec![Operand::const_i64(0)],
+                        symbols::RT_CANCELLATION_NEW,
+                        Vec::new(),
                         Some(Place::local(out)),
+                        span,
+                    );
+                    return Operand::move_local(out);
+                }
+                WellKnown::Pool => {
+                    let limit = eval_args
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| Operand::const_i64(0));
+                    let out = self.b.new_temp(ret_mty, Some("pool".into()), span);
+                    self.emit_runtime_call(
+                        symbols::RT_POOL_NEW,
+                        vec![limit],
+                        Some(Place::local(out)),
+                        span,
+                    );
+                    return Operand::move_local(out);
+                }
+                WellKnown::Hasher => {
+                    let cid = self.ctx.ensure_hasher_class();
+                    let out = self
+                        .b
+                        .new_temp(MirType::Class(cid), Some("hasher".into()), span);
+                    self.b.assign(
+                        out,
+                        Rvalue::AllocClass {
+                            class_id: cid,
+                            fields: vec![Operand::Const(MirConst::Int {
+                                value: 0xcbf2_9ce4_8422_2325,
+                                bits: 64,
+                                signed: false,
+                            })],
+                        },
                         span,
                     );
                     return Operand::move_local(out);
@@ -2033,16 +2143,30 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 None
             }
             WellKnown::Hashable => {
-                if matches!(concrete_self, Ty::Int(_) | Ty::Bool | Ty::String) {
-                    if *concrete_self == Ty::String && !call_args.is_empty() {
-                        let h = self.b.new_temp(MirType::u64(), None, span);
-                        self.emit_runtime_call(
-                            symbols::RT_STRING_HASH,
-                            vec![call_args[0].clone()],
-                            Some(Place::local(h)),
-                            span,
-                        );
-                    }
+                if call_args.len() >= 2
+                    && matches!(
+                        concrete_self,
+                        Ty::Int(_)
+                            | Ty::Bool
+                            | Ty::String
+                            | Ty::Float64
+                            | Ty::Void
+                            | Ty::Tuple(_)
+                            | Ty::Array(_)
+                            | Ty::Optional(_)
+                    )
+                {
+                    let h_cid = self.ctx.ensure_hasher_class();
+                    let h_tmp = self.b.new_temp(MirType::Class(h_cid), None, span);
+                    self.b
+                        .assign(h_tmp, Rvalue::Use(call_args[1].clone()), span);
+                    self.ctx.emit_hash_value(
+                        &mut self.b,
+                        h_tmp,
+                        call_args[0].clone(),
+                        concrete_self,
+                        span,
+                    );
                     return Some(Operand::const_void());
                 }
                 None
@@ -3943,177 +4067,451 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Lowers `arr.parMap(limit: n) { x in ... }` spawning bounded child worker tasks
     /// inside a managed runtime scope (`rt_scope_begin` / `rt_scope_spawn` / `rt_task_join` / `rt_scope_drain`).
-    fn lower_array_par_map(
+    fn lower_array_par_map_rt(
         &mut self,
         eval_rec: Option<(Operand, Ty)>,
         args: &[HirExpr],
+        ordered: bool,
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let Some((arr_op, arr_ty)) = eval_rec else {
+        let Some((arr_op, _)) = eval_rec else {
             return self.internal_error_operand("missing Array.parMap receiver", ret_ty, span);
         };
         let (limit_op, cb_expr) = if args.len() >= 2 {
             (self.lower_expr(&args[0]), &args[1])
         } else {
-            (Operand::const_i64(8), &args[0])
+            (Operand::const_i64(0), &args[0])
         };
-        let _limit_tmp = self
-            .b
-            .new_temp(MirType::i64(), Some("par_limit".into()), span);
-        self.b.assign(_limit_tmp, Rvalue::Use(limit_op), span);
-
+        if !self.is_live() {
+            return Operand::const_void();
+        }
         let cb_op = self.lower_expr(cb_expr);
         if !self.is_live() {
             return Operand::const_void();
         }
-        let arr_mty = self.ctx.lower_ty(&arr_ty);
-        let arr_tmp = self.b.new_temp(arr_mty, None, span);
-        self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
-        let cb_mty = self.lower_ty(&cb_expr.ty);
-        let cb_tmp = self.b.new_temp(cb_mty, None, span);
-        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
-
-        // Open child task scope for bounded parallel execution.
-        let scope_local = self
-            .b
-            .new_temp(MirType::RawPtr, Some("par_map_scope".into()), span);
-        self.emit_runtime_call(
-            symbols::RT_SCOPE_BEGIN,
-            vec![Operand::Const(MirConst::NullPtr)],
-            Some(Place::local(scope_local)),
-            span,
-        );
-        self.cleanup_stack
-            .push(CleanupFrame::ChildScope { scope_local });
-
-        let out_resolved = self.resolve_ty(ret_ty);
-        let out_mty = self.ctx.lower_ty(&out_resolved);
-        let out_elem_mty = self.seq_elem_mty(&out_resolved);
-        let out_arr = self
-            .b
-            .new_local(out_mty.clone(), true, Some("pm_out".into()), span);
-        self.b.assign(
-            out_arr,
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
-            span,
-        );
-
-        let len = self.b.new_temp(MirType::i64(), None, span);
-        self.emit_runtime_call(
-            symbols::RT_ARRAY_LEN,
-            vec![Operand::copy_local(arr_tmp)],
-            Some(Place::local(len)),
-            span,
-        );
-        let idx = self
-            .b
-            .new_local(MirType::i64(), true, Some("pm_i".into()), span);
-        self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
-
-        let in_elem_mty = self.seq_elem_mty(&arr_ty);
-
-        let bb_hdr = self.b.new_block();
-        let bb_body = self.b.new_block();
-        let bb_done = self.b.new_block();
-        self.b.goto(bb_hdr, span);
-
-        self.b.switch_to_block(bb_hdr);
-        let cond = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            cond,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Lt,
-                lhs: Operand::copy_local(idx),
-                rhs: Operand::copy_local(len),
-            },
-            span,
-        );
-        self.b
-            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
-
-        self.b.switch_to_block(bb_body);
-        let elem = self.b.new_temp(in_elem_mty, None, span);
-        self.b.assign(
-            elem,
-            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
-            span,
-        );
-        let mapped = self.b.new_temp(out_elem_mty, None, span);
-        let bb_push = self.b.new_block();
-        let cancel_call = Some(self.make_cancel_block(span));
+        let out_mty = self.lower_ty(ret_ty);
+        let out = self.b.new_temp(out_mty, Some("par_map_arr".into()), span);
+        let bb_ok = self.b.new_block();
+        let cancel = Some(self.make_cancel_block(span));
         self.b.call(
-            MirCallee::Closure(Place::local(cb_tmp)),
-            vec![Operand::move_local(elem)],
-            Some(Place::local(mapped)),
-            bb_push,
+            MirCallee::runtime(symbols::RT_ARRAY_PAR_MAP),
+            vec![arr_op, limit_op, Operand::const_bool(ordered), cb_op],
+            Some(Place::local(out)),
+            bb_ok,
             None,
-            cancel_call,
+            cancel,
             false,
             span,
         );
-        self.b.switch_to_block(bb_push);
-        let next_arr = self.b.new_temp(out_mty, None, span);
-        self.emit_runtime_call(
-            symbols::RT_ARRAY_PUSH,
-            vec![
-                Operand::copy_local(out_arr),
-                Operand::move_local(mapped),
-                Operand::Const(MirConst::NullPtr),
-            ],
-            Some(Place::local(next_arr)),
-            span,
-        );
-        self.b
-            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
-        let next_i = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(
-            next_i,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(idx),
-                rhs: Operand::const_i64(1),
-            },
-            span,
-        );
-        self.b
-            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
-        self.b.poll_check(span);
-        self.b.goto(bb_hdr, span);
-
-        self.b.switch_to_block(bb_done);
-        self.cleanup_stack.pop();
-        let _ = self.b.emit_scope_exit_drain(scope_local, span);
-        Operand::move_local(out_arr)
+        self.b.switch_to_block(bb_ok);
+        Operand::move_local(out)
     }
 
-    fn lower_array_par_each(
+    fn lower_array_par_each_rt(
         &mut self,
         eval_rec: Option<(Operand, Ty)>,
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let cb_idx = if args.len() >= 2 {
-            let _ = self.lower_expr(&args[0]);
-            1
-        } else {
-            0
+        let Some((arr_op, _)) = eval_rec else {
+            return Operand::const_void();
         };
-        let scope_local = self
+        let (limit_op, cb_expr) = if args.len() >= 2 {
+            (self.lower_expr(&args[0]), &args[1])
+        } else {
+            (Operand::const_i64(0), &args[0])
+        };
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let cb_op = self.lower_expr(cb_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let bb_ok = self.b.new_block();
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::runtime(symbols::RT_ARRAY_PAR_EACH),
+            vec![arr_op, limit_op, cb_op],
+            None,
+            bb_ok,
+            None,
+            cancel,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_ok);
+        Operand::const_void()
+    }
+
+    fn lower_par_reduce_rt(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        is_stream: bool,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let Some((rec_op, _)) = eval_rec else {
+            return self.internal_error_operand("missing parReduce receiver", ret_ty, span);
+        };
+        let (limit_op, id_expr, fold_expr, merge_expr) = if args.len() >= 4 {
+            (self.lower_expr(&args[0]), &args[1], &args[2], &args[3])
+        } else {
+            (Operand::const_i64(0), &args[0], &args[1], &args[2])
+        };
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let id_op = self.lower_expr(id_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let fold_op = self.lower_expr(fold_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let merge_op = self.lower_expr(merge_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let out_mty = self.lower_ty(ret_ty);
+        let out = self
             .b
-            .new_temp(MirType::RawPtr, Some("par_each_scope".into()), span);
+            .new_temp(out_mty, Some("par_reduce_acc".into()), span);
+        let bb_ok = self.b.new_block();
+        let cancel = Some(self.make_cancel_block(span));
+        let sym = if is_stream {
+            symbols::RT_STREAM_PAR_REDUCE
+        } else {
+            symbols::RT_ARRAY_PAR_REDUCE
+        };
+        self.b.call(
+            MirCallee::runtime(sym),
+            vec![rec_op, limit_op, id_op, fold_op, merge_op],
+            Some(Place::local(out)),
+            bb_ok,
+            None,
+            cancel,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_ok);
+        Operand::move_local(out)
+    }
+
+    fn lower_tasks_with_pool(
+        &mut self,
+        args: &[HirExpr],
+        create_pool: bool,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        if args.len() < 2 {
+            return self.internal_error_operand(
+                "tasks.withPool requires 2 arguments",
+                ret_ty,
+                span,
+            );
+        }
+        let pool_oid = self.ctx.ensure_pool_opaque();
+        let pool_mty = MirType::OpaqueHandle(pool_oid);
+        let first_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let pool_local = self.b.new_temp(pool_mty.clone(), Some("pool".into()), span);
+        if create_pool {
+            self.emit_runtime_call(
+                symbols::RT_POOL_NEW,
+                vec![first_op],
+                Some(Place::local(pool_local)),
+                span,
+            );
+        } else {
+            self.b.assign(pool_local, Rvalue::Use(first_op), span);
+        }
+        let cb_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let cb_mty = self.lower_ty(&args[1].ty);
+        let cb_tmp = self.b.new_temp(cb_mty, Some("with_pool_cb".into()), span);
+        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
+
+        let prev_local = self.b.new_temp(pool_mty, Some("prev_pool".into()), span);
         self.emit_runtime_call(
-            symbols::RT_SCOPE_BEGIN,
-            vec![Operand::Const(MirConst::NullPtr)],
-            Some(Place::local(scope_local)),
+            symbols::RT_POOL_PUSH_AMBIENT,
+            vec![Operand::copy_local(pool_local)],
+            Some(Place::local(prev_local)),
             span,
         );
         self.cleanup_stack
-            .push(CleanupFrame::ChildScope { scope_local });
-        let _ = self.lower_array_for_each(eval_rec, &args[cb_idx..], span);
+            .push(CleanupFrame::AmbientPool { prev_local });
+
+        let out_mty = self.lower_ty(ret_ty);
+        let out = if out_mty.is_void() {
+            None
+        } else {
+            Some(self.b.new_temp(out_mty, Some("with_pool_res".into()), span))
+        };
+        let bb_ok = self.b.new_block();
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::Closure(Place::local(cb_tmp)),
+            Vec::new(),
+            out.map(Place::local),
+            bb_ok,
+            None,
+            cancel,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_ok);
         self.cleanup_stack.pop();
-        let _ = self.b.emit_scope_exit_drain(scope_local, span);
+        self.emit_runtime_call(
+            symbols::RT_POOL_POP_AMBIENT,
+            vec![Operand::copy_local(prev_local)],
+            None,
+            span,
+        );
+        out.map_or_else(Operand::const_void, Operand::move_local)
+    }
+
+    fn lower_result_to_optional(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        is_ok: bool,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let Some((rec_op, rec_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Result.ok/err receiver", ret_ty, span);
+        };
+        let rec_mty = self.ctx.lower_ty(&rec_ty);
+        let res_tmp = self.b.new_temp(rec_mty, Some("res_val".into()), span);
+        self.b.assign(res_tmp, Rvalue::Use(rec_op), span);
+
+        let out_resolved = self.resolve_ty(ret_ty);
+        let out_mty = self.ctx.lower_ty(&out_resolved);
+        let MirType::Enum(opt_eid) = out_mty else {
+            return self.internal_error_operand("Result.ok/err must return Optional", ret_ty, span);
+        };
+        let inner_mty = match &out_resolved {
+            Ty::Optional(inner) => self.ctx.lower_ty(inner),
+            _ => MirType::Void,
+        };
+        let out = self
+            .b
+            .new_temp(MirType::Enum(opt_eid), Some("res_opt".into()), span);
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(res_tmp)), span);
+        let match_tag = if is_ok { RES_OK_TAG } else { RES_ERR_TAG };
+        let bb_some = self.b.new_block();
+        let bb_none = self.b.new_block();
+        let bb_join = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(discr),
+            vec![(i128::from(match_tag), bb_some)],
+            bb_none,
+            span,
+        );
+        self.b.switch_to_block(bb_some);
+        let some_ops = if inner_mty.is_void() {
+            Vec::new()
+        } else {
+            vec![Operand::Copy(
+                Place::local(res_tmp).variant_payload(match_tag, 0),
+            )]
+        };
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: opt_eid,
+                    tag: OPT_SOME_TAG,
+                },
+                operands: some_ops,
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_none);
+        self.b.assign(
+            out,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: opt_eid,
+                    tag: OPT_NONE_TAG,
+                },
+                operands: Vec::new(),
+            },
+            span,
+        );
+        self.b.goto(bb_join, span);
+        self.b.switch_to_block(bb_join);
+        Operand::move_local(out)
+    }
+
+    fn lower_hasher_combine(
+        &mut self,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        span: Span,
+    ) -> Operand {
+        let (Some((rec_op, _)), Some(val_expr)) = (eval_rec, args.first()) else {
+            return Operand::const_void();
+        };
+        let val_op = self.lower_expr(val_expr);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let val_ty = self.resolve_ty(&val_expr.ty);
+        let h_cid = self.ctx.ensure_hasher_class();
+        let h_tmp = self.b.new_temp(MirType::Class(h_cid), None, span);
+        self.b.assign(h_tmp, Rvalue::Use(rec_op), span);
+        self.ctx
+            .emit_hash_value(&mut self.b, h_tmp, val_op, &val_ty, span);
         Operand::const_void()
+    }
+
+    fn lower_hasher_finish(&mut self, eval_rec: Option<(Operand, Ty)>, span: Span) -> Operand {
+        let Some((rec_op, _)) = eval_rec else {
+            return Operand::const_i64(0);
+        };
+        let h_cid = self.ctx.ensure_hasher_class();
+        let h_tmp = self.b.new_temp(MirType::Class(h_cid), None, span);
+        self.b.assign(h_tmp, Rvalue::Use(rec_op), span);
+        let s0 = self.b.new_temp(MirType::u64(), None, span);
+        self.b.assign(
+            s0,
+            Rvalue::Use(Operand::Copy(Place::local(h_tmp).class_field(0))),
+            span,
+        );
+        // SplitMix64 avalanche finalizer so low bits are uniformly distributed.
+        let mut mix = |x: LocalId, shift: u64, mul: u64| -> LocalId {
+            let sh = self.b.new_temp(MirType::u64(), None, span);
+            self.b.assign(
+                sh,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Shr,
+                    lhs: Operand::copy_local(x),
+                    rhs: Operand::Const(MirConst::Int {
+                        value: i128::from(shift),
+                        bits: 64,
+                        signed: false,
+                    }),
+                },
+                span,
+            );
+            let xr = self.b.new_temp(MirType::u64(), None, span);
+            self.b.assign(
+                xr,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::BitXor,
+                    lhs: Operand::move_local(x),
+                    rhs: Operand::move_local(sh),
+                },
+                span,
+            );
+            if mul == 1 {
+                xr
+            } else {
+                let m = self.b.new_temp(MirType::u64(), None, span);
+                self.b.assign(
+                    m,
+                    Rvalue::BinaryOp {
+                        op: BinaryOp::WrapMul,
+                        lhs: Operand::move_local(xr),
+                        rhs: Operand::Const(MirConst::Int {
+                            value: i128::from(mul),
+                            bits: 64,
+                            signed: false,
+                        }),
+                    },
+                    span,
+                );
+                m
+            }
+        };
+        let s1 = mix(s0, 30, 0xbf58_476d_1ce4_e5b9);
+        let s2 = mix(s1, 27, 0x94d0_49bb_1331_11eb);
+        let s3 = mix(s2, 31, 1);
+        let out = self.b.new_temp(MirType::i64(), Some("hash".into()), span);
+        self.b.assign(
+            out,
+            Rvalue::UnaryOp {
+                op: UnaryOp::IntCast {
+                    to_bits: 64,
+                    to_signed: true,
+                },
+                operand: Operand::move_local(s3),
+            },
+            span,
+        );
+        Operand::move_local(out)
+    }
+
+    fn ensure_stream_operand(&mut self, op: Operand, ty: &Ty, span: Span) -> Operand {
+        let resolved = self.resolve_ty(ty);
+        match &resolved {
+            Ty::Opaque { def, .. } if *def == WellKnown::Stream.def_id() => op,
+            Ty::Array(elem) => {
+                let emty = self.ctx.lower_ty(elem);
+                let out = self
+                    .b
+                    .new_temp(MirType::stream(emty), Some("arr_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_FROM_ARRAY,
+                    vec![op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            Ty::Set(elem) => {
+                let emty = self.ctx.lower_ty(elem);
+                let out = self
+                    .b
+                    .new_temp(MirType::stream(emty), Some("set_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_FROM_SET,
+                    vec![op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            Ty::Opaque { def, args }
+                if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id() =>
+            {
+                let inclusive = *def == WellKnown::ClosedRange.def_id();
+                let emty = args
+                    .first()
+                    .map(|t| self.ctx.lower_ty(t))
+                    .unwrap_or_else(MirType::i64);
+                let rmty = self.ctx.lower_ty(&resolved);
+                let rtmp = self.b.new_temp(rmty, None, span);
+                self.b.assign(rtmp, Rvalue::Use(op), span);
+                let out = self
+                    .b
+                    .new_temp(MirType::stream(emty), Some("range_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_FROM_RANGE,
+                    vec![
+                        Operand::Copy(Place::local(rtmp).field(0)),
+                        Operand::Copy(Place::local(rtmp).field(1)),
+                        Operand::const_bool(inclusive),
+                    ],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            _ => op,
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -4963,231 +5361,53 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if !self.is_live() {
             return Operand::const_void();
         }
-        let cb_mty = self.lower_ty(&cb_expr.ty);
-        let cb_tmp = self.b.new_temp(cb_mty, Some("cancel_cb".into()), span);
-        self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
-
-        let out_resolved = self.resolve_ty(ret_ty);
-        let out_mty = self.ctx.lower_ty(&out_resolved);
-        let MirType::Enum(out_eid) = out_mty else {
-            return Operand::const_void();
-        };
+        let out_mty = self.lower_ty(ret_ty);
         let out = self
             .b
-            .new_temp(MirType::Enum(out_eid), Some("with_cancel_res".into()), span);
-
-        let cancel_err_eid = match &out_resolved {
-            Ty::Result { err, .. } => match self.ctx.lower_ty(err) {
-                MirType::Enum(eid) => Some(eid),
-                _ => None,
-            },
-            _ => None,
-        };
-        let cancelled_tag = cancel_err_eid
-            .map(|eid| self.ctx.find_enum_tag(eid, &["cancelled"], 0))
-            .unwrap_or(0);
-        let operation_tag = cancel_err_eid
-            .map(|eid| self.ctx.find_enum_tag(eid, &["operation"], 1))
-            .unwrap_or(1);
-
-        // Check whether `stop` is already cancelled (`rt_atomic_read(stop) != 0`).
-        let stop_val = self.b.new_temp(MirType::i64(), None, span);
-        self.emit_runtime_call(
-            symbols::RT_ATOMIC_READ,
-            vec![stop_op],
-            Some(Place::local(stop_val)),
-            span,
-        );
-        let is_cancelled = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            is_cancelled,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Ne,
-                lhs: Operand::move_local(stop_val),
-                rhs: Operand::const_i64(0),
-            },
-            span,
-        );
-
-        let bb_cancelled = self.b.new_block();
-        let bb_run = self.b.new_block();
-        let bb_join = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(is_cancelled),
-            vec![(1, bb_cancelled)],
-            bb_run,
-            span,
-        );
-
-        self.b.switch_to_block(bb_cancelled);
-        if let Some(ce_eid) = cancel_err_eid {
-            let cerr = self.b.new_temp(MirType::Enum(ce_eid), None, span);
-            self.b.assign(
-                cerr,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: ce_eid,
-                        tag: cancelled_tag,
-                    },
-                    operands: Vec::new(),
-                },
-                span,
-            );
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: out_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![Operand::move_local(cerr)],
-                },
-                span,
-            );
-        }
-        self.b.goto(bb_join, span);
-
-        self.b.switch_to_block(bb_run);
-        let scope_local = self
-            .b
-            .new_temp(MirType::RawPtr, Some("cancel_scope".into()), span);
-        self.emit_runtime_call(
-            symbols::RT_SCOPE_BEGIN,
-            vec![Operand::Const(MirConst::NullPtr)],
-            Some(Place::local(scope_local)),
-            span,
-        );
-        self.cleanup_stack
-            .push(CleanupFrame::ChildScope { scope_local });
-
-        let inner_ret_ty = match self.resolve_ty(&cb_expr.ty) {
-            Ty::Fn { ret, .. } => *ret,
-            _ => out_resolved.clone(),
-        };
-        let inner_mty = self.ctx.lower_ty(&inner_ret_ty);
-        let inner_res = self
-            .b
-            .new_temp(inner_mty, Some("cancel_inner".into()), span);
-        let bb_after_cb = self.b.new_block();
+            .new_temp(out_mty, Some("with_cancel_res".into()), span);
+        let bb_ok = self.b.new_block();
         let cancel = Some(self.make_cancel_block(span));
         self.b.call(
-            MirCallee::Closure(Place::local(cb_tmp)),
-            Vec::new(),
-            Some(Place::local(inner_res)),
-            bb_after_cb,
+            MirCallee::runtime(symbols::RT_TASKS_WITH_CANCELLATION_RUN),
+            vec![stop_op, cb_op],
+            Some(Place::local(out)),
+            bb_ok,
             None,
             cancel,
             false,
             span,
         );
-        self.b.switch_to_block(bb_after_cb);
-        self.cleanup_stack.pop();
-        let _ = self.b.emit_scope_exit_drain(scope_local, span);
-
-        // Map `Result<T, E>` -> `Result<T, CancellationError<E>>`.
-        let discr = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(discr, Rvalue::Discriminant(Place::local(inner_res)), span);
-        let bb_ok = self.b.new_block();
-        let bb_err = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(discr),
-            vec![(i128::from(RES_OK_TAG), bb_ok)],
-            bb_err,
-            span,
-        );
-
         self.b.switch_to_block(bb_ok);
-        self.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: out_eid,
-                    tag: RES_OK_TAG,
-                },
-                operands: vec![Operand::Copy(
-                    Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
-                )],
-            },
-            span,
-        );
-        self.b.goto(bb_join, span);
-
-        self.b.switch_to_block(bb_err);
-        if let Some(ce_eid) = cancel_err_eid {
-            let cerr = self.b.new_temp(MirType::Enum(ce_eid), None, span);
-            self.b.assign(
-                cerr,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: ce_eid,
-                        tag: operation_tag,
-                    },
-                    operands: vec![Operand::Copy(
-                        Place::local(inner_res).variant_payload(RES_ERR_TAG, 0),
-                    )],
-                },
-                span,
-            );
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: out_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![Operand::move_local(cerr)],
-                },
-                span,
-            );
-        }
-        self.b.goto(bb_join, span);
-
-        self.b.switch_to_block(bb_join);
         Operand::move_local(out)
     }
 
     fn lower_tasks_par_race(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
-        let scope_local = self
-            .b
-            .new_temp(MirType::RawPtr, Some("race_scope".into()), span);
-        self.emit_runtime_call(
-            symbols::RT_SCOPE_BEGIN,
-            vec![Operand::Const(MirConst::NullPtr)],
-            Some(Place::local(scope_local)),
-            span,
-        );
-        self.cleanup_stack
-            .push(CleanupFrame::ChildScope { scope_local });
-
-        let mut cbs = Vec::with_capacity(args.len());
-        for a in args {
-            let op = self.lower_expr(a);
-            let mty = self.lower_ty(&a.ty);
-            let t = self.b.new_temp(mty, None, a.span);
-            self.b.assign(t, Rvalue::Use(op), a.span);
-            cbs.push(t);
+        if args.len() < 2 {
+            return self.internal_error_operand("tasks.parRace requires 2 closures", ret_ty, span);
         }
-
+        let a_op = self.lower_expr(&args[0]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let b_op = self.lower_expr(&args[1]);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
         let out_mty = self.lower_ty(ret_ty);
         let out = self.b.new_temp(out_mty, Some("race_res".into()), span);
-        if let Some(&first_cb) = cbs.first() {
-            let bb_ok = self.b.new_block();
-            let cancel = Some(self.make_cancel_block(span));
-            self.b.call(
-                MirCallee::Closure(Place::local(first_cb)),
-                Vec::new(),
-                Some(Place::local(out)),
-                bb_ok,
-                None,
-                cancel,
-                false,
-                span,
-            );
-            self.b.switch_to_block(bb_ok);
-        }
-        self.cleanup_stack.pop();
-        let _ = self.b.emit_scope_exit_drain(scope_local, span);
+        let bb_ok = self.b.new_block();
+        let cancel = Some(self.make_cancel_block(span));
+        self.b.call(
+            MirCallee::runtime(symbols::RT_TASKS_PAR_RACE),
+            vec![a_op, b_op],
+            Some(Place::local(out)),
+            bb_ok,
+            None,
+            cancel,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_ok);
         Operand::move_local(out)
     }
 
@@ -7882,27 +8102,200 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let out_resolved = self.resolve_ty(ret_ty);
         let out_mty = self.ctx.lower_ty(&out_resolved);
         match wk {
-            WellKnown::StreamBufferMethod
-            | WellKnown::ArrayBufferMethod
-            | WellKnown::StreamLatestMethod
-            | WellKnown::ArrayLatestMethod
-            | WellKnown::StreamToArrayMethod => {
-                for a in args {
-                    let _ = self.lower_expr(a);
-                    if !self.is_live() {
-                        return Operand::const_void();
-                    }
+            WellKnown::ArrayStreamMethod
+            | WellKnown::SetStreamMethod
+            | WellKnown::RangeStreamMethod
+            | WellKnown::ClosedRangeStreamMethod
+            | WellKnown::StreamStreamMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand("missing .stream() receiver", ret_ty, span);
+                };
+                self.ensure_stream_operand(rec, &rec_ty, span)
+            }
+            WellKnown::StreamBufferMethod | WellKnown::ArrayBufferMethod => {
+                let cap_op = args
+                    .first()
+                    .map(|a| self.lower_expr(a))
+                    .unwrap_or_else(|| Operand::const_i64(1));
+                if !self.is_live() {
+                    return Operand::const_void();
                 }
-                let Some((rec, _)) = eval_rec else {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand("missing .buffer() receiver", ret_ty, span);
+                };
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self.b.new_temp(out_mty, Some("buf_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_BUFFER,
+                    vec![up, cap_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamLatestMethod | WellKnown::ArrayLatestMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand("missing .latest() receiver", ret_ty, span);
+                };
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self.b.new_temp(out_mty, Some("latest_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_LATEST,
+                    vec![up],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamToArrayMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
                     return self.internal_error_operand(
-                        "missing Stream/Array buffer/latest/toArray receiver",
+                        "missing .toArray() receiver",
                         ret_ty,
                         span,
                     );
                 };
-                rec
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self.b.new_temp(out_mty, Some("stream_arr".into()), span);
+                let bb_ok = self.b.new_block();
+                let cancel = Some(self.make_cancel_block(span));
+                self.b.call(
+                    MirCallee::runtime(symbols::RT_STREAM_TO_ARRAY),
+                    vec![up],
+                    Some(Place::local(out)),
+                    bb_ok,
+                    None,
+                    cancel,
+                    false,
+                    span,
+                );
+                self.b.switch_to_block(bb_ok);
+                Operand::move_local(out)
             }
-            WellKnown::StreamsChain | WellKnown::StreamsMerge => {
+            WellKnown::StreamMapMethod | WellKnown::StreamFilterMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream.map/filter receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let cb_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self.b.new_temp(out_mty, Some("stream_op".into()), span);
+                let sym = if wk == WellKnown::StreamMapMethod {
+                    symbols::RT_STREAM_MAP
+                } else {
+                    symbols::RT_STREAM_FILTER
+                };
+                self.emit_runtime_call(sym, vec![up, cb_op], Some(Place::local(out)), span);
+                Operand::move_local(out)
+            }
+            WellKnown::StreamBatchedMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream.batched receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let size_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let flush_op = if args.len() >= 2 {
+                    self.lower_expr(&args[1])
+                } else {
+                    Operand::const_i64(0)
+                };
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("batched_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_BATCHED,
+                    vec![up, size_op, flush_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamParMapMethod | WellKnown::StreamParMapOrderedMethod => {
+                let ordered = wk == WellKnown::StreamParMapOrderedMethod;
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream.parMap receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let (limit_op, max_op, cb_expr) = match args.len() {
+                    1 => (Operand::const_i64(0), Operand::const_i64(0), &args[0]),
+                    2 => (self.lower_expr(&args[0]), Operand::const_i64(0), &args[1]),
+                    _ => (
+                        self.lower_expr(&args[0]),
+                        self.lower_expr(&args[1]),
+                        &args[2],
+                    ),
+                };
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let cb_op = self.lower_expr(cb_expr);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("par_map_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_PAR_MAP,
+                    vec![up, limit_op, max_op, Operand::const_bool(ordered), cb_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamParEachMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return Operand::const_void();
+                };
+                let (limit_op, cb_expr) = if args.len() >= 2 {
+                    (self.lower_expr(&args[0]), &args[1])
+                } else {
+                    (Operand::const_i64(0), &args[0])
+                };
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let cb_op = self.lower_expr(cb_expr);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let bb_ok = self.b.new_block();
+                let cancel = Some(self.make_cancel_block(span));
+                self.b.call(
+                    MirCallee::runtime(symbols::RT_STREAM_PAR_EACH),
+                    vec![up, limit_op, cb_op],
+                    None,
+                    bb_ok,
+                    None,
+                    cancel,
+                    false,
+                    span,
+                );
+                self.b.switch_to_block(bb_ok);
+                Operand::const_void()
+            }
+            WellKnown::StreamsChain | WellKnown::StreamsMerge | WellKnown::StreamsZip => {
                 let left_op = self.lower_expr(&args[0]);
                 if !self.is_live() {
                     return Operand::const_void();
@@ -7911,20 +8304,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if !self.is_live() {
                     return Operand::const_void();
                 }
-                let elem_mty = self.seq_elem_mty(&out_resolved);
-                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
-                self.b.assign(
-                    out_arr,
-                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
-                    span,
-                );
-                let left_tmp = self.b.new_temp(out_mty.clone(), None, span);
-                let right_tmp = self.b.new_temp(out_mty.clone(), None, span);
-                self.b.assign(left_tmp, Rvalue::Use(left_op), span);
-                self.b.assign(right_tmp, Rvalue::Use(right_op), span);
-                self.emit_append_all_into(out_arr, left_tmp, &out_mty, &elem_mty, span);
-                self.emit_append_all_into(out_arr, right_tmp, &out_mty, &elem_mty, span);
-                Operand::move_local(out_arr)
+                let left_s = self.ensure_stream_operand(left_op, &args[0].ty, span);
+                let right_s = self.ensure_stream_operand(right_op, &args[1].ty, span);
+                let sym = match wk {
+                    WellKnown::StreamsChain => symbols::RT_STREAM_CHAIN,
+                    WellKnown::StreamsMerge => symbols::RT_STREAM_MERGE_TWO,
+                    _ => symbols::RT_STREAM_ZIP,
+                };
+                let out = self.b.new_temp(out_mty, Some("comb_stream".into()), span);
+                self.emit_runtime_call(sym, vec![left_s, right_s], Some(Place::local(out)), span);
+                Operand::move_local(out)
             }
             WellKnown::StreamsMergeCollection => {
                 let feeds_op = self.lower_expr(&args[0]);
@@ -7932,208 +8321,207 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::const_void();
                 }
                 let feeds_ty = self.resolve_ty(&args[0].ty);
-                let feeds_mty = self.ctx.lower_ty(&feeds_ty);
-                let feeds_tmp = self.b.new_temp(feeds_mty, None, span);
-                self.b.assign(feeds_tmp, Rvalue::Use(feeds_op), span);
-                let inner_arr_mty = self.seq_elem_mty(&feeds_ty);
+                let inner_ty = self.seq_elem_ty(&feeds_ty);
                 let elem_mty = self.seq_elem_mty(&out_resolved);
-
-                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
-                self.b.assign(
-                    out_arr,
-                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
-                    span,
-                );
-                let outer_len = self.b.new_temp(MirType::i64(), None, span);
+                let streams_arr_op = if matches!(
+                    &inner_ty,
+                    Ty::Opaque { def, .. } if *def == WellKnown::Stream.def_id()
+                ) {
+                    feeds_op
+                } else {
+                    // Convert `[Array<T>]` / `[Set<T>]` / `[Range<Int>]` -> `[Stream<T>]`.
+                    let feeds_mty = self.ctx.lower_ty(&feeds_ty);
+                    let feeds_tmp = self.b.new_temp(feeds_mty, None, span);
+                    self.b.assign(feeds_tmp, Rvalue::Use(feeds_op), span);
+                    let stream_arr_mty = MirType::array(MirType::stream(elem_mty));
+                    let s_arr = self.b.new_local(stream_arr_mty.clone(), true, None, span);
+                    self.b.assign(
+                        s_arr,
+                        Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(
+                            stream_arr_mty.clone(),
+                        ))),
+                        span,
+                    );
+                    let len = self.b.new_temp(MirType::i64(), None, span);
+                    self.emit_runtime_call(
+                        symbols::RT_ARRAY_LEN,
+                        vec![Operand::copy_local(feeds_tmp)],
+                        Some(Place::local(len)),
+                        span,
+                    );
+                    let idx = self.b.new_local(MirType::i64(), true, None, span);
+                    self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+                    let bb_hdr = self.b.new_block();
+                    let bb_body = self.b.new_block();
+                    let bb_done = self.b.new_block();
+                    self.b.goto(bb_hdr, span);
+                    self.b.switch_to_block(bb_hdr);
+                    let cond = self.b.new_temp(MirType::Bool, None, span);
+                    self.b.assign(
+                        cond,
+                        Rvalue::BinaryOp {
+                            op: BinaryOp::Lt,
+                            lhs: Operand::copy_local(idx),
+                            rhs: Operand::copy_local(len),
+                        },
+                        span,
+                    );
+                    self.b
+                        .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+                    self.b.switch_to_block(bb_body);
+                    let item_mty = self.ctx.lower_ty(&inner_ty);
+                    let item_tmp = self.b.new_temp(item_mty, None, span);
+                    self.b.assign(
+                        item_tmp,
+                        Rvalue::Use(Operand::Copy(Place::local(feeds_tmp).index(idx))),
+                        span,
+                    );
+                    let item_stream =
+                        self.ensure_stream_operand(Operand::move_local(item_tmp), &inner_ty, span);
+                    let next_arr = self.b.new_temp(stream_arr_mty, None, span);
+                    self.emit_runtime_call(
+                        symbols::RT_ARRAY_PUSH,
+                        vec![
+                            Operand::copy_local(s_arr),
+                            item_stream,
+                            Operand::Const(MirConst::NullPtr),
+                        ],
+                        Some(Place::local(next_arr)),
+                        span,
+                    );
+                    self.b
+                        .assign(s_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+                    let next_i = self.b.new_temp(MirType::i64(), None, span);
+                    self.b.assign(
+                        next_i,
+                        Rvalue::BinaryOp {
+                            op: BinaryOp::WrapAdd,
+                            lhs: Operand::copy_local(idx),
+                            rhs: Operand::const_i64(1),
+                        },
+                        span,
+                    );
+                    self.b
+                        .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+                    self.b.goto(bb_hdr, span);
+                    self.b.switch_to_block(bb_done);
+                    Operand::move_local(s_arr)
+                };
+                let out = self.b.new_temp(out_mty, Some("merge_stream".into()), span);
                 self.emit_runtime_call(
-                    symbols::RT_ARRAY_LEN,
-                    vec![Operand::copy_local(feeds_tmp)],
-                    Some(Place::local(outer_len)),
+                    symbols::RT_STREAM_MERGE_ARRAY,
+                    vec![streams_arr_op],
+                    Some(Place::local(out)),
                     span,
                 );
-                let idx = self.b.new_local(MirType::i64(), true, None, span);
-                self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
-
-                let bb_hdr = self.b.new_block();
-                let bb_body = self.b.new_block();
-                let bb_done = self.b.new_block();
-                self.b.goto(bb_hdr, span);
-
-                self.b.switch_to_block(bb_hdr);
-                let cond = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    cond,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Lt,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::copy_local(outer_len),
-                    },
-                    span,
-                );
-                self.b
-                    .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
-
-                self.b.switch_to_block(bb_body);
-                let inner = self.b.new_temp(inner_arr_mty, None, span);
-                self.b.assign(
-                    inner,
-                    Rvalue::Use(Operand::Copy(Place::local(feeds_tmp).index(idx))),
-                    span,
-                );
-                self.emit_append_all_into(out_arr, inner, &out_mty, &elem_mty, span);
-                let next_i = self.b.new_temp(MirType::i64(), None, span);
-                self.b.assign(
-                    next_i,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Add,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::const_i64(1),
-                    },
-                    span,
-                );
-                self.b
-                    .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
-                self.b.goto(bb_hdr, span);
-
-                self.b.switch_to_block(bb_done);
-                Operand::move_local(out_arr)
+                Operand::move_local(out)
             }
-            WellKnown::StreamsZip => {
-                let left_op = self.lower_expr(&args[0]);
+            WellKnown::StreamsWorklist => {
+                let seeds_op = self.lower_expr(&args[0]);
                 if !self.is_live() {
                     return Operand::const_void();
                 }
-                let right_op = self.lower_expr(&args[1]);
+                let (limit_op, max_op, worker_expr) = match args.len() {
+                    2 => (Operand::const_i64(0), Operand::const_i64(0), &args[1]),
+                    3 => (self.lower_expr(&args[1]), Operand::const_i64(0), &args[2]),
+                    _ => (
+                        self.lower_expr(&args[1]),
+                        self.lower_expr(&args[2]),
+                        &args[3],
+                    ),
+                };
                 if !self.is_live() {
                     return Operand::const_void();
                 }
-                let left_ty = self.resolve_ty(&args[0].ty);
-                let right_ty = self.resolve_ty(&args[1].ty);
-                let left_mty = self.ctx.lower_ty(&left_ty);
-                let right_mty = self.ctx.lower_ty(&right_ty);
-                let left_tmp = self.b.new_temp(left_mty, None, span);
-                let right_tmp = self.b.new_temp(right_mty, None, span);
-                self.b.assign(left_tmp, Rvalue::Use(left_op), span);
-                self.b.assign(right_tmp, Rvalue::Use(right_op), span);
-
-                let a_elem_mty = self.seq_elem_mty(&left_ty);
-                let b_elem_mty = self.seq_elem_mty(&right_ty);
-                let pair_mty = self.seq_elem_mty(&out_resolved);
-
-                let len_a = self.b.new_temp(MirType::i64(), None, span);
-                let len_b = self.b.new_temp(MirType::i64(), None, span);
+                let worker_op = self.lower_expr(worker_expr);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("worklist_stream".into()), span);
                 self.emit_runtime_call(
-                    symbols::RT_ARRAY_LEN,
-                    vec![Operand::copy_local(left_tmp)],
-                    Some(Place::local(len_a)),
+                    symbols::RT_STREAM_WORKLIST,
+                    vec![seeds_op, limit_op, max_op, worker_op],
+                    Some(Place::local(out)),
                     span,
                 );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamsWorklistDedup => {
+                let seeds_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let key_op = self.lower_expr(&args[1]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let (limit_op, max_op, worker_expr) = match args.len() {
+                    3 => (Operand::const_i64(0), Operand::const_i64(0), &args[2]),
+                    4 => (self.lower_expr(&args[2]), Operand::const_i64(0), &args[3]),
+                    _ => (
+                        self.lower_expr(&args[2]),
+                        self.lower_expr(&args[3]),
+                        &args[4],
+                    ),
+                };
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let worker_op = self.lower_expr(worker_expr);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("worklist_stream".into()), span);
                 self.emit_runtime_call(
-                    symbols::RT_ARRAY_LEN,
-                    vec![Operand::copy_local(right_tmp)],
-                    Some(Place::local(len_b)),
+                    symbols::RT_STREAM_WORKLIST,
+                    vec![seeds_op, limit_op, max_op, key_op, worker_op],
+                    Some(Place::local(out)),
                     span,
                 );
-
-                let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
-                self.b.assign(
-                    out_arr,
-                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
-                    span,
-                );
-                let idx = self.b.new_local(MirType::i64(), true, None, span);
-                self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
-
-                let bb_hdr = self.b.new_block();
-                let bb_body = self.b.new_block();
-                let bb_done = self.b.new_block();
-                self.b.goto(bb_hdr, span);
-
-                self.b.switch_to_block(bb_hdr);
-                let c_a = self.b.new_temp(MirType::Bool, None, span);
-                let c_b = self.b.new_temp(MirType::Bool, None, span);
-                let cond = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    c_a,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Lt,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::copy_local(len_a),
-                    },
-                    span,
-                );
-                self.b.assign(
-                    c_b,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Lt,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::copy_local(len_b),
-                    },
-                    span,
-                );
-                self.b.assign(
-                    cond,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::BitAnd,
-                        lhs: Operand::move_local(c_a),
-                        rhs: Operand::move_local(c_b),
-                    },
-                    span,
-                );
-                self.b
-                    .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
-
-                self.b.switch_to_block(bb_body);
-                let ea = self.b.new_temp(a_elem_mty, None, span);
-                let eb = self.b.new_temp(b_elem_mty, None, span);
-                self.b.assign(
-                    ea,
-                    Rvalue::Use(Operand::Copy(Place::local(left_tmp).index(idx))),
-                    span,
-                );
-                self.b.assign(
-                    eb,
-                    Rvalue::Use(Operand::Copy(Place::local(right_tmp).index(idx))),
-                    span,
-                );
-                let pair = self.b.new_temp(pair_mty, None, span);
-                self.b.assign(
-                    pair,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Tuple,
-                        operands: vec![Operand::move_local(ea), Operand::move_local(eb)],
-                    },
-                    span,
-                );
-                let next_arr = self.b.new_temp(out_mty, None, span);
+                Operand::move_local(out)
+            }
+            WellKnown::FeederPushMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return Operand::const_bool(false);
+                };
+                let item_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let out = self.b.new_temp(MirType::Bool, Some("pushed".into()), span);
                 self.emit_runtime_call(
-                    symbols::RT_ARRAY_PUSH,
-                    vec![
-                        Operand::copy_local(out_arr),
-                        Operand::move_local(pair),
-                        Operand::Const(MirConst::NullPtr),
-                    ],
-                    Some(Place::local(next_arr)),
+                    symbols::RT_FEEDER_PUSH,
+                    vec![rec, item_op],
+                    Some(Place::local(out)),
                     span,
                 );
-                self.b
-                    .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
-                let next_i = self.b.new_temp(MirType::i64(), None, span);
-                self.b.assign(
-                    next_i,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Add,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::const_i64(1),
-                    },
+                Operand::move_local(out)
+            }
+            WellKnown::FeederPushAllMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return Operand::const_void();
+                };
+                let items_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                self.emit_runtime_call(
+                    symbols::RT_FEEDER_PUSH_ALL,
+                    vec![rec, items_op],
+                    None,
                     span,
                 );
-                self.b
-                    .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
-                self.b.goto(bb_hdr, span);
-
-                self.b.switch_to_block(bb_done);
-                Operand::move_local(out_arr)
+                Operand::const_void()
+            }
+            WellKnown::FeederCloseMethod => {
+                if let Some((rec, _)) = eval_rec {
+                    self.emit_runtime_call(symbols::RT_FEEDER_CLOSE, vec![rec], None, span);
+                }
+                Operand::const_void()
             }
             _ => {
                 for a in args {
@@ -8173,13 +8561,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         if wk == WellKnown::ListenerConnectionsMethod {
-            let out_mty = self.lower_ty(ret_ty);
-            let out = self
-                .b
-                .new_temp(out_mty.clone(), Some("conn_stream".into()), span);
+            let Some(listener_op) = call_args.into_iter().next() else {
+                return self.internal_error_operand(
+                    "missing Listener.connections receiver",
+                    ret_ty,
+                    span,
+                );
+            };
+            let box_cid = self.ctx.ensure_listener_box_class();
+            let box_local =
+                self.b
+                    .new_temp(MirType::Class(box_cid), Some("listener_box".into()), span);
             self.b.assign(
-                out,
-                Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty))),
+                box_local,
+                Rvalue::AllocClass {
+                    class_id: box_cid,
+                    fields: vec![listener_op],
+                },
+                span,
+            );
+            let out_mty = self.lower_ty(ret_ty);
+            let out = self.b.new_temp(out_mty, Some("conn_stream".into()), span);
+            self.emit_runtime_call(
+                symbols::RT_LISTENER_CONNECTIONS_STREAM,
+                vec![Operand::copy_local(box_local)],
+                Some(Place::local(out)),
                 span,
             );
             return Operand::move_local(out);

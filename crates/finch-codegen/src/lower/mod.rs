@@ -131,6 +131,14 @@ pub struct ModuleCodegen<'a> {
     pub descriptors: DescriptorTable,
     pub string_literals: HashMap<String, DataId>,
     pub par_thunk_entries: HashMap<FuncId, ParThunkEntry>,
+    /// Cached `TypeDesc` for the 16-byte `{ fn_ptr, orig_env }` ARC closure wrapper used by TBB thunks.
+    pub tbb_closure_wrap_desc: Option<DataId>,
+    /// Cached `RtUnaryThunk` / `RtBinaryThunk` adapter functions keyed by `(param_tys, ret_ty)`.
+    pub tbb_slot_thunks: HashMap<(Vec<MirType>, MirType), ClifFuncId>,
+    /// Cached `RtBodyThunk` `(ctx) -> u8` adapter for `rt_tasks_with_cancellation_run`.
+    pub tbb_cancel_body_thunk: Option<ClifFuncId>,
+    /// Cached `RtAcceptThunk` `(listener_box, out_sock) -> u8` adapter for `rt_listener_connections_stream`.
+    pub tbb_accept_thunk: Option<ClifFuncId>,
     pub clif_dumps: Vec<(String, String)>,
 }
 
@@ -171,6 +179,10 @@ impl<'a> ModuleCodegen<'a> {
             descriptors: DescriptorTable::default(),
             string_literals: HashMap::new(),
             par_thunk_entries: HashMap::new(),
+            tbb_closure_wrap_desc: None,
+            tbb_slot_thunks: HashMap::new(),
+            tbb_cancel_body_thunk: None,
+            tbb_accept_thunk: None,
             clif_dumps: Vec::new(),
         };
 

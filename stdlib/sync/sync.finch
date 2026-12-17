@@ -201,14 +201,11 @@ func shardMask(_ raw: Int) -> Int {
     raw & 31
 }
 
-/// Computes the 32-way shard index for `key`.
-///
-/// Currently routes to shard `0` via `shardMask(0)` until `Hasher()` / `combine` / `finish`
-/// lowering is enabled in `finch-mir`, at which point this computes `key.hash(into: hasher)`
-/// and masks `hasher.finish()`.
+/// Computes the 32-way shard index for `key` using `Hasher`.
 func shardIndexFor<K: Hashable>(_ key: K) -> Int {
-    _ = key
-    return shardMask(0)
+    let hasher = Hasher()
+    key.hash(into: hasher)
+    return shardMask(hasher.finish())
 }
 
 /// 32-shard hash-striped concurrent set backed by `[Mutex<Set<T>>]`.
@@ -239,6 +236,11 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     /// Creates an empty 32-shard `ConcurrentSet<T>`.
     pub static func new() -> ConcurrentSet<T> {
         makeConcurrentSet()
+    }
+
+    /// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
+    pub static func from(_ items: [T]) -> ConcurrentSet<T> {
+        concurrentSetFrom(items)
     }
 
     /// Atomically inserts `value`, returning `true` iff it was not previously present.
@@ -363,6 +365,11 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
     pub static func new() -> ConcurrentMap<K, V> {
         makeConcurrentMap()
+    }
+
+    /// Creates a 32-shard `ConcurrentMap<K, V>` populated with `entries`.
+    pub static func from(_ entries: [(K, V)]) -> ConcurrentMap<K, V> {
+        concurrentMapFrom(entries)
     }
 
     /// Returns the value associated with `key`, or `nil` if absent.

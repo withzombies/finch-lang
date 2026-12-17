@@ -5482,10 +5482,15 @@ impl<'a> FnChecker<'a> {
                     span,
                 }
             }
-            WellKnown::Cancellation => {
+            WellKnown::Cancellation | WellKnown::Hasher => {
                 if !args.is_empty() {
+                    let cname = if wk == WellKnown::Hasher {
+                        "Hasher"
+                    } else {
+                        "Cancellation"
+                    };
                     self.bag.emit(
-                        Diagnostic::error("`Cancellation()` takes no arguments")
+                        Diagnostic::error(format!("`{cname}()` takes no arguments"))
                             .with_code("E0236")
                             .with_primary_label(span, "expected 0 arguments"),
                     );
@@ -5500,7 +5505,7 @@ impl<'a> FnChecker<'a> {
                         },
                         args: vec![],
                     },
-                    ty: Ty::well_known_opaque(WellKnown::Cancellation, vec![]),
+                    ty: Ty::well_known_opaque(wk, vec![]),
                     span,
                 }
             }
@@ -5960,10 +5965,57 @@ impl<'a> FnChecker<'a> {
                             span,
                         };
                     }
-                    return self.check_resolved_fn_call(
-                        mdef,
+                    let mut sig = sig;
+                    let mut subst = HashMap::new();
+                    let owner_param_ids: Vec<(TypeParamId, String)> = match &sig.owner_ty {
+                        Some(
+                            Ty::Struct { args: oargs, .. }
+                            | Ty::Class { args: oargs, .. }
+                            | Ty::Enum { args: oargs, .. }
+                            | Ty::Opaque { args: oargs, .. },
+                        ) => oargs
+                            .iter()
+                            .filter_map(|t| match t {
+                                Ty::Param { id, name } => Some((*id, name.clone())),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    for ((pid, _), ta) in owner_param_ids.iter().zip(recv_targs.iter()) {
+                        subst.insert(*pid, ta.clone());
+                    }
+                    for (gp, ta) in sig.generics.iter().zip(method_targs.iter()) {
+                        subst.insert(gp.id, ta.clone());
+                    }
+                    for (pid, pname) in owner_param_ids {
+                        if !sig.generics.iter().any(|g| g.id == pid) {
+                            sig.generics.push(crate::hir::HirGenericParam {
+                                id: pid,
+                                name: pname,
+                                bounds: Vec::new(),
+                            });
+                        }
+                    }
+                    let target = if sig.is_external_ffi {
+                        CallTarget::ExternalFfi {
+                            module_id: sig.module_id,
+                            c_symbol: sig.ffi_c_symbol.clone().unwrap_or_default(),
+                            is_blocking: sig.ffi_is_blocking,
+                        }
+                    } else {
+                        CallTarget::Direct {
+                            def_id: mdef,
+                            type_args: vec![],
+                        }
+                    };
+                    return self.check_call_with_sig(
+                        sig,
                         None,
-                        method_targs,
+                        None,
+                        target,
+                        subst,
+                        &[],
                         args,
                         &mapping,
                         expected,
@@ -6961,6 +7013,9 @@ impl<'a> FnChecker<'a> {
                     }
                 }
                 _ => {}
+            }
+            if let Some(ot) = &sig.owner_ty {
+                self.unify_into_subst(ot, rty, &mut subst);
             }
         }
 
