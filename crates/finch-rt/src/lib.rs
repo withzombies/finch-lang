@@ -4,6 +4,7 @@
 
 pub mod arc;
 pub mod batteries;
+pub mod batteries_sys;
 pub mod codec;
 pub mod collections;
 pub mod core_io;

@@ -97,6 +97,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
         MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
     fi
@@ -137,6 +138,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
         MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
     fi
@@ -160,6 +162,7 @@ if cargo kani --version >/dev/null 2>&1; then
     cargo kani -p finch-rt --no-default-features \
         --harness 'kani_proofs::arc::' \
         --harness 'kani_proofs::batteries_crypto_regex::' \
+        --harness 'kani_proofs::batteries_sys::' \
         --harness 'kani_proofs::collections::' \
         --harness 'kani_proofs::codec_and_core_io::' \
         --harness 'kani_proofs::ffi_and_io::' \

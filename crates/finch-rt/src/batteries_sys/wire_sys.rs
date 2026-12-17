@@ -22,97 +22,97 @@ use crate::collections::string::{STRING_TYPE_ID, string_as_bytes};
 
 /// Maximum number of elements/entries accepted in a single wire message
 /// to guard against malformed huge length prefixes.
-pub(crate) const MAX_WIRE_ITEMS: usize = 1 << 20;
+pub const MAX_WIRE_ITEMS: usize = 1 << 20;
 
 /// Wire response status tags.
-pub(crate) const WIRE_ERR: u8 = 0;
-pub(crate) const WIRE_OK: u8 = 1;
+pub const WIRE_ERR: u8 = 0;
+pub const WIRE_OK: u8 = 1;
 
 /// Filesystem error codes returned in `[0u8, err_code_u8, ...utf8_err_msg...]`.
-pub(crate) const FS_ERR_NOT_FOUND: u8 = 1;
-pub(crate) const FS_ERR_PERMISSION_DENIED: u8 = 2;
-pub(crate) const FS_ERR_IS_DIRECTORY: u8 = 3;
-pub(crate) const FS_ERR_ALREADY_EXISTS: u8 = 4;
-pub(crate) const FS_ERR_INVALID_INPUT: u8 = 5;
-pub(crate) const FS_ERR_OTHER: u8 = 6;
+pub const FS_ERR_NOT_FOUND: u8 = 1;
+pub const FS_ERR_PERMISSION_DENIED: u8 = 2;
+pub const FS_ERR_IS_DIRECTORY: u8 = 3;
+pub const FS_ERR_ALREADY_EXISTS: u8 = 4;
+pub const FS_ERR_INVALID_INPUT: u8 = 5;
+pub const FS_ERR_OTHER: u8 = 6;
 
 /// Filesystem entry kinds.
-pub(crate) const FS_KIND_FILE: u8 = 1;
+pub const FS_KIND_FILE: u8 = 1;
 #[cfg_attr(any(miri, kani), allow(dead_code))]
-pub(crate) const FS_KIND_DIR: u8 = 2;
+pub const FS_KIND_DIR: u8 = 2;
 #[cfg_attr(any(miri, kani), allow(dead_code))]
-pub(crate) const FS_KIND_SYMLINK: u8 = 3;
+pub const FS_KIND_SYMLINK: u8 = 3;
 #[cfg_attr(any(miri, kani), allow(dead_code))]
-pub(crate) const FS_KIND_OTHER: u8 = 4;
+pub const FS_KIND_OTHER: u8 = 4;
 
 /// Watch event kinds.
-pub(crate) const WATCH_KIND_CREATED: u8 = 1;
-pub(crate) const WATCH_KIND_MODIFIED: u8 = 2;
-pub(crate) const WATCH_KIND_REMOVED: u8 = 3;
-pub(crate) const WATCH_KIND_RENAMED: u8 = 4;
-pub(crate) const WATCH_KIND_ATTRIB: u8 = 5;
+pub const WATCH_KIND_CREATED: u8 = 1;
+pub const WATCH_KIND_MODIFIED: u8 = 2;
+pub const WATCH_KIND_REMOVED: u8 = 3;
+pub const WATCH_KIND_RENAMED: u8 = 4;
+pub const WATCH_KIND_ATTRIB: u8 = 5;
 
 /// SQLite value TLV tags.
-pub(crate) const SQL_TAG_NULL: u8 = 0;
-pub(crate) const SQL_TAG_INT: u8 = 1;
-pub(crate) const SQL_TAG_FLOAT: u8 = 2;
-pub(crate) const SQL_TAG_TEXT: u8 = 3;
-pub(crate) const SQL_TAG_BLOB: u8 = 4;
+pub const SQL_TAG_NULL: u8 = 0;
+pub const SQL_TAG_INT: u8 = 1;
+pub const SQL_TAG_FLOAT: u8 = 2;
+pub const SQL_TAG_TEXT: u8 = 3;
+pub const SQL_TAG_BLOB: u8 = 4;
 
 /// HTTP version preference / negotiated codes.
-pub(crate) const HTTP_VER_AUTO: u8 = 0;
-pub(crate) const HTTP_VER_1_1: u8 = 1;
-pub(crate) const HTTP_VER_2: u8 = 2;
-pub(crate) const HTTP_VER_3: u8 = 3;
+pub const HTTP_VER_AUTO: u8 = 0;
+pub const HTTP_VER_1_1: u8 = 1;
+pub const HTTP_VER_2: u8 = 2;
+pub const HTTP_VER_3: u8 = 3;
 
 /// Big-endian binary wire writer.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct WireWriter {
+pub struct WireWriter {
     buf: Vec<u8>,
 }
 
 impl WireWriter {
     /// Creates an empty writer with preallocated capacity.
     #[inline]
-    pub(crate) fn with_capacity(cap: usize) -> Self {
+    pub fn with_capacity(cap: usize) -> Self {
         Self {
             buf: Vec::with_capacity(cap),
         }
     }
 
     #[inline]
-    pub(crate) fn push_u8(&mut self, v: u8) {
+    pub fn push_u8(&mut self, v: u8) {
         self.buf.push(v);
     }
 
     #[inline]
-    pub(crate) fn push_u16_be(&mut self, v: u16) {
+    pub fn push_u16_be(&mut self, v: u16) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
     #[inline]
-    pub(crate) fn push_u32_be(&mut self, v: u32) {
+    pub fn push_u32_be(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
     #[inline]
-    pub(crate) fn push_u64_be(&mut self, v: u64) {
+    pub fn push_u64_be(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
     #[inline]
-    pub(crate) fn push_i64_be(&mut self, v: i64) {
+    pub fn push_i64_be(&mut self, v: i64) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
     #[inline]
-    pub(crate) fn push_bytes(&mut self, bytes: &[u8]) {
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
     /// Appends a `u32` big-endian length prefix followed by `bytes`.
     /// Returns `Err` if `bytes.len() > u32::MAX`.
-    pub(crate) fn push_len_prefixed_bytes(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+    pub fn push_len_prefixed_bytes(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         let len = u32::try_from(bytes.len()).map_err(|_| "wire payload exceeds u32 length")?;
         self.push_u32_be(len);
         self.push_bytes(bytes);
@@ -120,35 +120,35 @@ impl WireWriter {
     }
 
     /// Appends a `u32` big-endian length prefix followed by UTF-8 string bytes.
-    pub(crate) fn push_len_prefixed_str(&mut self, s: &str) -> Result<(), &'static str> {
+    pub fn push_len_prefixed_str(&mut self, s: &str) -> Result<(), &'static str> {
         self.push_len_prefixed_bytes(s.as_bytes())
     }
 
     #[inline]
-    pub(crate) fn into_vec(self) -> Vec<u8> {
+    pub fn into_vec(self) -> Vec<u8> {
         self.buf
     }
 }
 
 /// Bounds-checked big-endian binary wire reader.
 #[derive(Debug, Clone)]
-pub(crate) struct WireReader<'a> {
+pub struct WireReader<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> WireReader<'a> {
     #[inline]
-    pub(crate) const fn new(data: &'a [u8]) -> Self {
+    pub const fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
 
     #[inline]
-    pub(crate) const fn remaining(&self) -> usize {
+    pub const fn remaining(&self) -> usize {
         self.data.len().saturating_sub(self.pos)
     }
 
-    pub(crate) fn read_exact(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
+    pub fn read_exact(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
         let end = self
             .pos
             .checked_add(len)
@@ -161,7 +161,7 @@ impl<'a> WireReader<'a> {
         Ok(slice)
     }
 
-    pub(crate) fn read_u8(&mut self) -> Result<u8, &'static str> {
+    pub fn read_u8(&mut self) -> Result<u8, &'static str> {
         let bytes = self.read_exact(1)?;
         bytes
             .first()
@@ -169,37 +169,37 @@ impl<'a> WireReader<'a> {
             .ok_or("unexpected end of wire buffer")
     }
 
-    pub(crate) fn read_u32_be(&mut self) -> Result<u32, &'static str> {
+    pub fn read_u32_be(&mut self) -> Result<u32, &'static str> {
         let bytes = self.read_exact(4)?;
         let arr: [u8; 4] = bytes.try_into().map_err(|_| "invalid u32 wire slice")?;
         Ok(u32::from_be_bytes(arr))
     }
 
-    pub(crate) fn read_u64_be(&mut self) -> Result<u64, &'static str> {
+    pub fn read_u64_be(&mut self) -> Result<u64, &'static str> {
         let bytes = self.read_exact(8)?;
         let arr: [u8; 8] = bytes.try_into().map_err(|_| "invalid u64 wire slice")?;
         Ok(u64::from_be_bytes(arr))
     }
 
-    pub(crate) fn read_i64_be(&mut self) -> Result<i64, &'static str> {
+    pub fn read_i64_be(&mut self) -> Result<i64, &'static str> {
         let bytes = self.read_exact(8)?;
         let arr: [u8; 8] = bytes.try_into().map_err(|_| "invalid i64 wire slice")?;
         Ok(i64::from_be_bytes(arr))
     }
 
-    pub(crate) fn read_len_prefixed_bytes(&mut self) -> Result<&'a [u8], &'static str> {
+    pub fn read_len_prefixed_bytes(&mut self) -> Result<&'a [u8], &'static str> {
         let len = self.read_u32_be()? as usize;
         self.read_exact(len)
     }
 
-    pub(crate) fn read_len_prefixed_str(&mut self) -> Result<&'a str, &'static str> {
+    pub fn read_len_prefixed_str(&mut self) -> Result<&'a str, &'static str> {
         let bytes = self.read_len_prefixed_bytes()?;
         core::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 in wire string")
     }
 }
 
 /// Builds an Ok wire buffer `[1u8, ...payload...]`.
-pub(crate) fn encode_ok_wire(payload: &[u8]) -> Vec<u8> {
+pub fn encode_ok_wire(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len().saturating_add(1));
     out.push(WIRE_OK);
     out.extend_from_slice(payload);
@@ -207,7 +207,7 @@ pub(crate) fn encode_ok_wire(payload: &[u8]) -> Vec<u8> {
 }
 
 /// Builds an Err wire buffer `[0u8, err_code_u8, ...utf8_err_msg...]`.
-pub(crate) fn encode_err_wire(err_code: u8, msg: &str) -> Vec<u8> {
+pub fn encode_err_wire(err_code: u8, msg: &str) -> Vec<u8> {
     let msg_bytes = msg.as_bytes();
     let mut out = Vec::with_capacity(msg_bytes.len().saturating_add(2));
     out.push(WIRE_ERR);
@@ -222,7 +222,7 @@ pub(crate) fn encode_err_wire(err_code: u8, msg: &str) -> Vec<u8> {
 
 /// Allocates a new RC=1 Finch `[UInt8]` (`BufferHeader`, `elem_size = 1`)
 /// containing exact `bytes`. Returns `EMPTY_OBJ_HANDLE` (`null`) when empty.
-pub(crate) fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
+pub fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
     if bytes.is_empty() {
         return EMPTY_OBJ_HANDLE;
     }
@@ -240,13 +240,13 @@ pub(crate) fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
 }
 
 /// Allocates an Ok `[UInt8]` wire response `[1u8, ...payload...]`.
-pub(crate) fn alloc_ok_wire(payload: &[u8]) -> *mut ObjHeader {
+pub fn alloc_ok_wire(payload: &[u8]) -> *mut ObjHeader {
     let wire = encode_ok_wire(payload);
     alloc_u8_array_handle(&wire)
 }
 
 /// Allocates an Err `[UInt8]` wire response `[0u8, err_code_u8, ...utf8_msg...]`.
-pub(crate) fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
+pub fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
     let wire = encode_err_wire(err_code, msg);
     alloc_u8_array_handle(&wire)
 }
@@ -260,7 +260,7 @@ pub(crate) fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
 /// If `handle` is non-null, it must point to a valid, live Finch `String` or
 /// `Array<UInt8>` `BufferHeader`.
 // KANI: proof_batt_sys_u8_array_and_string_handles
-pub(crate) unsafe fn read_bytes_handle(handle: *const ObjHeader) -> Vec<u8> {
+pub unsafe fn read_bytes_handle(handle: *const ObjHeader) -> Vec<u8> {
     if handle.is_null() {
         return Vec::new();
     }
@@ -299,7 +299,7 @@ pub(crate) unsafe fn read_bytes_handle(handle: *const ObjHeader) -> Vec<u8> {
 /// If `handle` is non-null, it must point to a valid, live Finch `String` or
 /// `Array<UInt8>` `BufferHeader`.
 // KANI: proof_batt_sys_u8_array_and_string_handles
-pub(crate) unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<String, &'static str> {
+pub unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<String, &'static str> {
     // SAFETY: Forwarded from caller contract.
     // KANI: proof_batt_sys_u8_array_and_string_handles
     let bytes = unsafe { read_bytes_handle(handle) };
@@ -311,7 +311,7 @@ pub(crate) unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<Stri
 // ---------------------------------------------------------------------------
 
 /// Maps a `std::io::ErrorKind` + optional raw OS errno into the wire `err_code_u8`.
-pub(crate) const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) -> u8 {
+pub const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) -> u8 {
     if let Some(code) = raw_os_error
         && code == libc::EISDIR
     {
@@ -329,7 +329,7 @@ pub(crate) const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option
 
 /// Encodes an absent-path (`ENOENT`) `metadata` response:
 /// `[1u8, 0u8 /* exists=0 */, 0u8 /* kind=0 */, 0..0]` (27 bytes total).
-pub(crate) const fn encode_fs_metadata_absent() -> [u8; 27] {
+pub const fn encode_fs_metadata_absent() -> [u8; 27] {
     let mut out = [0u8; 27];
     out[0] = WIRE_OK;
     out
@@ -337,7 +337,7 @@ pub(crate) const fn encode_fs_metadata_absent() -> [u8; 27] {
 
 /// Encodes an existing-path `metadata` response:
 /// `[1u8, 1u8, kind_u8, size_u64_be, unix_mode_u32_be, mtime_sec_i64_be, mtime_nsec_u32_be]` (27 bytes).
-pub(crate) fn encode_fs_metadata_present(
+pub fn encode_fs_metadata_present(
     kind: u8,
     size: u64,
     unix_mode: u32,
@@ -360,7 +360,7 @@ pub(crate) fn encode_fs_metadata_present(
 }
 
 /// Encodes a sorted directory listing into `[1u8, count_u32_be, ...(kind_u8, name_len_u32_be, name_utf8)...]`.
-pub(crate) fn encode_fs_list_dir(entries: &[(u8, String)]) -> Result<Vec<u8>, &'static str> {
+pub fn encode_fs_list_dir(entries: &[(u8, String)]) -> Result<Vec<u8>, &'static str> {
     let count = u32::try_from(entries.len()).map_err(|_| "directory entry count exceeds u32")?;
     let mut w = WireWriter::with_capacity(entries.len().saturating_mul(16).saturating_add(5));
     w.push_u8(WIRE_OK);
@@ -373,7 +373,7 @@ pub(crate) fn encode_fs_list_dir(entries: &[(u8, String)]) -> Result<Vec<u8>, &'
 }
 
 /// Formats 16 random bytes as 32 lowercase hexadecimal ASCII characters.
-pub(crate) fn format_hex_128(bytes: [u8; 16]) -> String {
+pub fn format_hex_128(bytes: [u8; 16]) -> String {
     const HEX: [u8; 16] = *b"0123456789abcdef";
     let mut out = String::with_capacity(32);
     for b in bytes {
@@ -384,7 +384,7 @@ pub(crate) fn format_hex_128(bytes: [u8; 16]) -> String {
 }
 
 /// Rejects path strings containing interior NUL bytes.
-pub(crate) fn validate_no_nul(s: &str) -> Result<&str, &'static str> {
+pub fn validate_no_nul(s: &str) -> Result<&str, &'static str> {
     if s.as_bytes().contains(&0) {
         Err("path contains NUL byte")
     } else {
@@ -393,7 +393,7 @@ pub(crate) fn validate_no_nul(s: &str) -> Result<&str, &'static str> {
 }
 
 /// Rejects empty path strings or strings containing NUL bytes.
-pub(crate) fn validate_non_empty_path(s: &str) -> Result<&str, &'static str> {
+pub fn validate_non_empty_path(s: &str) -> Result<&str, &'static str> {
     if s.is_empty() {
         return Err("path must not be empty");
     }
@@ -406,14 +406,14 @@ pub(crate) fn validate_non_empty_path(s: &str) -> Result<&str, &'static str> {
 
 /// One watch event emitted by `rt_batt_watch_poll`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WatchEventRecord {
-    pub(crate) kind: u8,
-    pub(crate) raw_fflags: u32,
-    pub(crate) path: String,
+pub struct WatchEventRecord {
+    pub kind: u8,
+    pub raw_fflags: u32,
+    pub path: String,
 }
 
 /// Parses `paths_wire`: `count_u32_be` + `(len_u32_be, path_utf8)*`.
-pub(crate) fn parse_watch_paths_wire(wire: &[u8]) -> Result<Vec<String>, &'static str> {
+pub fn parse_watch_paths_wire(wire: &[u8]) -> Result<Vec<String>, &'static str> {
     if wire.is_empty() {
         return Ok(Vec::new());
     }
@@ -435,9 +435,7 @@ pub(crate) fn parse_watch_paths_wire(wire: &[u8]) -> Result<Vec<String>, &'stati
 }
 
 /// Encodes watch events into `[1u8, event_count_u32_be, ...(kind_u8, raw_fflags_u32_be, path_len_u32_be, path_utf8)...]`.
-pub(crate) fn encode_watch_events_wire(
-    events: &[WatchEventRecord],
-) -> Result<Vec<u8>, &'static str> {
+pub fn encode_watch_events_wire(events: &[WatchEventRecord]) -> Result<Vec<u8>, &'static str> {
     let count = u32::try_from(events.len()).map_err(|_| "watch event count exceeds u32")?;
     let mut w = WireWriter::with_capacity(events.len().saturating_mul(32).saturating_add(5));
     w.push_u8(WIRE_OK);
@@ -455,7 +453,7 @@ pub(crate) fn encode_watch_events_wire(
 // ---------------------------------------------------------------------------
 
 /// Encodes a UTC timestamp as 12 big-endian bytes: `[epoch_sec_i64_be (8B), subsec_nanos_u32_be (4B)]`.
-pub(crate) fn encode_utc_timestamp(epoch_sec: i64, subsec_nanos: u32) -> [u8; 12] {
+pub fn encode_utc_timestamp(epoch_sec: i64, subsec_nanos: u32) -> [u8; 12] {
     let mut out = [0u8; 12];
     out[0..8].copy_from_slice(&epoch_sec.to_be_bytes());
     out[8..12].copy_from_slice(&subsec_nanos.to_be_bytes());
@@ -466,7 +464,7 @@ pub(crate) fn encode_utc_timestamp(epoch_sec: i64, subsec_nanos: u32) -> [u8; 12
 ///
 /// Rejects empty strings, leading `/`, `..` or `.` segments, NUL bytes, backslashes,
 /// control characters, trailing `/`, empty segments (`//`), and names > 255 bytes.
-pub(crate) fn validate_tz_name(tz_name: &str) -> Result<&str, &'static str> {
+pub fn validate_tz_name(tz_name: &str) -> Result<&str, &'static str> {
     if tz_name.is_empty() || tz_name.len() > 255 {
         return Err("invalid timezone name length");
     }
@@ -488,7 +486,7 @@ pub(crate) fn validate_tz_name(tz_name: &str) -> Result<&str, &'static str> {
 
 /// Extracts a validated IANA timezone name from a `/etc/localtime` symlink target
 /// (e.g. `"/var/db/timezone/zoneinfo/America/New_York"` -> `Some("America/New_York")`).
-pub(crate) fn extract_zoneinfo_tz(link_target: &str) -> Option<&str> {
+pub fn extract_zoneinfo_tz(link_target: &str) -> Option<&str> {
     const MARKER: &str = "zoneinfo/";
     let idx = link_target.rfind(MARKER)?;
     let candidate = link_target.get(idx.saturating_add(MARKER.len())..)?;
@@ -501,7 +499,7 @@ pub(crate) fn extract_zoneinfo_tz(link_target: &str) -> Option<&str> {
 
 /// Decoded SQLite bind parameter or result cell value.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SqlValue {
+pub enum SqlValue {
     Null,
     Int(i64),
     Float(f64),
@@ -511,7 +509,7 @@ pub(crate) enum SqlValue {
 
 /// Parses `params_wire` (`param_count_u32_be` followed by tagged values).
 /// Empty `wire` is accepted as zero parameters.
-pub(crate) fn parse_sql_params_wire(wire: &[u8]) -> Result<Vec<SqlValue>, &'static str> {
+pub fn parse_sql_params_wire(wire: &[u8]) -> Result<Vec<SqlValue>, &'static str> {
     if wire.is_empty() {
         return Ok(Vec::new());
     }
@@ -541,7 +539,7 @@ pub(crate) fn parse_sql_params_wire(wire: &[u8]) -> Result<Vec<SqlValue>, &'stat
 
 /// Encodes a slice of `SqlValue` bind parameters into `params_wire`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn encode_sql_params_wire(params: &[SqlValue]) -> Result<Vec<u8>, &'static str> {
+pub fn encode_sql_params_wire(params: &[SqlValue]) -> Result<Vec<u8>, &'static str> {
     let count = u32::try_from(params.len()).map_err(|_| "sql parameter count exceeds u32")?;
     let mut w = WireWriter::with_capacity(params.len().saturating_mul(12).saturating_add(4));
     w.push_u32_be(count);
@@ -580,7 +578,7 @@ fn encode_sql_value(w: &mut WireWriter, val: &SqlValue) -> Result<(), &'static s
 
 /// Encodes a successful SQLite query response:
 /// `[1u8, changes_i64_be, last_insert_rowid_i64_be, col_count_u32_be, ...(col_name_len_u32_be, col_name_utf8)..., row_count_u32_be, ...(for each row*col: tag_u8 + encoded_val)...]`.
-pub(crate) fn encode_sql_result_wire(
+pub fn encode_sql_result_wire(
     changes: i64,
     last_insert_rowid: i64,
     col_names: &[String],
@@ -614,16 +612,16 @@ pub(crate) fn encode_sql_result_wire(
 
 /// Parsed HTTP exchange request specification from `req_wire`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HttpRequestSpec {
-    pub(crate) version_pref: u8,
-    pub(crate) follow_redirects: bool,
-    pub(crate) timeout_ms: i64,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
+pub struct HttpRequestSpec {
+    pub version_pref: u8,
+    pub follow_redirects: bool,
+    pub timeout_ms: i64,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 /// Validates an HTTP method token (non-empty RFC 9110 tchar token, no CR/LF/NUL/spaces).
-pub(crate) fn validate_http_method(method: &str) -> Result<&str, &'static str> {
+pub fn validate_http_method(method: &str) -> Result<&str, &'static str> {
     if method.is_empty() || method.len() > 64 {
         return Err("invalid HTTP method length");
     }
@@ -654,7 +652,7 @@ pub(crate) fn validate_http_method(method: &str) -> Result<&str, &'static str> {
 }
 
 /// Validates an HTTP URL string (non-empty, http:// or https://, no NUL/CR/LF).
-pub(crate) fn validate_http_url(url: &str) -> Result<&str, &'static str> {
+pub fn validate_http_url(url: &str) -> Result<&str, &'static str> {
     if url.is_empty() {
         return Err("HTTP URL must not be empty");
     }
@@ -668,7 +666,7 @@ pub(crate) fn validate_http_url(url: &str) -> Result<&str, &'static str> {
 }
 
 /// Validates a single HTTP header `(name, value)` pair against CRLF / NUL injection.
-pub(crate) fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static str> {
+pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("HTTP header name must not be empty");
     }
@@ -687,7 +685,7 @@ pub(crate) fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &
 /// Parses `req_wire`:
 /// `version_pref_u8 (0=auto, 1=h1.1, 2=h2, 3=h3)` + `follow_redirects_u8` + `timeout_ms_i64_be`
 /// + `header_count_u32_be` + `(k_len_u32_be, k, v_len_u32_be, v)*` + `body_len_u32_be` + `body_bytes`.
-pub(crate) fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static str> {
+pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static str> {
     let mut r = WireReader::new(wire);
     let version_pref = r.read_u8()?;
     if version_pref > HTTP_VER_3 {
@@ -725,7 +723,7 @@ pub(crate) fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'
 
 /// Parses a raw HTTP response header line (`"Name: Value\r\n"`) into `(name, value)`.
 /// Returns `None` for status lines (`"HTTP/1.1 200 OK\r\n"`), empty lines, or non-header lines.
-pub(crate) fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
+pub fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
     let text = core::str::from_utf8(raw).ok()?;
     let trimmed = text.trim_end_matches(['\r', '\n']);
     if trimmed.is_empty() || trimmed.starts_with("HTTP/") {
@@ -741,7 +739,7 @@ pub(crate) fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
 
 /// Encodes a successful HTTP exchange response:
 /// `[1u8, status_u16_be, negotiated_ver_u8 (1=h1, 2=h2, 3=h3), resp_hdr_count_u32_be, ...(k_len_u32_be, k, v_len_u32_be, v)..., resp_body_len_u32_be, resp_body_bytes]`.
-pub(crate) fn encode_http_response_wire(
+pub fn encode_http_response_wire(
     status: u16,
     negotiated_ver: u8,
     headers: &[(String, String)],

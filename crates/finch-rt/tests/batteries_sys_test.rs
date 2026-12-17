@@ -8,16 +8,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-// NOTE for @w1-integrator:
-// While Wave 1C is developed on its disjoint branch before `pub mod batteries_sys;`
-// is wired into `crates/finch-rt/src/lib.rs`, we mount `src/batteries_sys/mod.rs`
-// directly via `#[path]`. Once `src/lib.rs` exports `pub mod batteries_sys;`,
-// replace the 3 lines below with `use finch_rt::batteries_sys;` to avoid duplicate
-// `#[no_mangle]` symbols!
-#[allow(unused_imports)]
-use finch_rt::{arc, collections};
-#[path = "../src/batteries_sys/mod.rs"]
-mod batteries_sys;
+use finch_rt::batteries_sys;
 
 use finch_abi::{EMPTY_OBJ_HANDLE, ObjHeader};
 use finch_rt::arc::header::rt_rc_dec;
@@ -1080,22 +1071,7 @@ fn native_http_exchange_real_libcurl_local_server() {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "kani-check")]
-#[allow(dead_code)]
-pub(crate) mod kani {
-    #[inline]
-    pub fn any<T: Default>() -> T {
-        T::default()
-    }
-    #[inline]
-    pub fn assume(_cond: bool) {}
-}
-
-#[cfg(feature = "kani-check")]
-#[path = "../src/kani_proofs/batteries_sys.rs"]
-mod batteries_sys_proofs;
-
-#[cfg(feature = "kani-check")]
 #[test]
 fn batteries_sys_kani_proofs_smoke_pass() {
-    batteries_sys_proofs::run_smoke_proofs();
+    finch_rt::kani_proofs::batteries_sys::run_smoke_proofs();
 }

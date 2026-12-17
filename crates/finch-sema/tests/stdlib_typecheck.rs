@@ -740,7 +740,8 @@ func main() {}
         "unknown module `Tiny`",
     );
 
-    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER.
+    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER. The nine Wave 1
+    //    pure-Finch modules expose real APIs; the remaining slots are still placeholders.
     let all_new_imports = r#"
 import toml
 import asn1
@@ -766,16 +767,16 @@ import postgres
 
 func main() {
     let _ = (
-        toml._placeholder(),
-        asn1._placeholder(),
-        encoding._placeholder(),
-        bytes._placeholder(),
-        mem._placeholder(),
-        iter._placeholder(),
-        bignum._placeholder(),
+        toml.parse("a = 1"),
+        asn1.ObjectIdentifier.parse("1.3.101.112"),
+        encoding.encodeHex([1, 2]),
+        bytes.calcSize(">H"),
+        mem.constantTimeEq([1], [1]),
+        iter.chunked([1, 2, 3], size: 2),
+        bignum.BigInt.parse("-12345678901234567890"),
         datetime._placeholder(),
-        log._placeholder(),
-        trace._placeholder(),
+        log.Level.parse("info"),
+        trace.SpanId.parseHex("00f067aa0ba902b7"),
         fs._placeholder(),
         tempfile._placeholder(),
         watch._placeholder(),

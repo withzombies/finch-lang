@@ -378,7 +378,7 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
 
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
-pub(super) fn run_smoke_proofs() {
+pub fn run_smoke_proofs() {
     proof_batt_sys_u8_array_and_string_handles();
     proof_batt_sys_fs_op_validation_and_metadata();
     proof_batt_sys_watch_wire_and_diff();
