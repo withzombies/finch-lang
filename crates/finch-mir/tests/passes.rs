@@ -1,0 +1,919 @@
+use finch_abi::symbols;
+use finch_diagnostics::Span;
+use finch_mir::{
+    AggregateKind, BinaryOp, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
+    HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
+    format_function, run_arc_elaboration, run_cursor_sroa, run_function_pipeline,
+    run_handoff_lowering, run_module_pipeline, verify_function, verify_module,
+};
+
+// ---------------------------------------------------------------------------
+// Pass 1: Cursor SROA (`Range` and `Array` cursors + escaping negative check)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cursor_sroa_scalarizes_array_cursor_loop_preserving_poll_and_snapshot_arc() {
+    let mut m = MirModule::new("sroa_array");
+    let arr_int = MirType::array(MirType::i64());
+    let array_cursor_cid = m.add_class(
+        "ArrayCursor<Int>",
+        vec![
+            FieldDef::immutable("snapshot", arr_int.clone()),
+            FieldDef::mutable("index", MirType::i64()),
+            FieldDef::immutable("len", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::ArrayCursor {
+            elem_ty: MirType::i64(),
+        },
+        Span::DUMMY,
+    );
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "sum_array",
+        vec![(Some("input".into()), arr_int.clone(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+
+    // Unused traversal scope that should be elided because ArrayCursor ignores it.
+    let loop_scope = b.new_temp(MirType::RawPtr, Some("loop_scope".into()), Span::DUMMY);
+    let bb_init = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_SCOPE_BEGIN),
+        vec![],
+        Some(Place::local(loop_scope)),
+        bb_init,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_init);
+    let arr_len = b.new_temp(MirType::i64(), Some("arr_len".into()), Span::DUMMY);
+    let bb_alloc = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_ARRAY_LEN),
+        vec![Operand::copy_local(LocalId::new(1))],
+        Some(Place::local(arr_len)),
+        bb_alloc,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_alloc);
+    let cursor = b.new_local(
+        MirType::Class(array_cursor_cid),
+        false,
+        Some("cur".into()),
+        Span::DUMMY,
+    );
+    b.assign(
+        cursor,
+        Rvalue::AllocClass {
+            class_id: array_cursor_cid,
+            fields: vec![
+                Operand::copy_local(LocalId::new(1)),
+                Operand::const_i64(0),
+                Operand::move_local(arr_len),
+            ],
+        },
+        Span::DUMMY,
+    );
+
+    let total = b.new_local(MirType::i64(), true, Some("total".into()), Span::DUMMY);
+    b.assign(total, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
+
+    let bb_header = b.new_block();
+    let bb_body = b.new_block();
+    let bb_done = b.new_block();
+    b.goto(bb_header, Span::DUMMY);
+
+    // Header: if cursor->index < cursor->len goto bb_body else bb_done
+    b.switch_to_block(bb_header);
+    let has_next = b.new_temp(MirType::Bool, Some("has_next".into()), Span::DUMMY);
+    b.assign(
+        has_next,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Lt,
+            lhs: Operand::Copy(Place::local(cursor).class_field(1)),
+            rhs: Operand::Copy(Place::local(cursor).class_field(2)),
+        },
+        Span::DUMMY,
+    );
+    b.switch_int(
+        Operand::move_local(has_next),
+        vec![(1, bb_body)],
+        bb_done,
+        Span::DUMMY,
+    );
+
+    // Body: item = cursor->snapshot[cursor->index]; index += 1; total += item; PollCheck; goto header
+    b.switch_to_block(bb_body);
+    let idx_val = b.new_temp(MirType::i64(), Some("idx".into()), Span::DUMMY);
+    b.assign(
+        idx_val,
+        Rvalue::Use(Operand::Copy(Place::local(cursor).class_field(1))),
+        Span::DUMMY,
+    );
+    let item = b.new_temp(MirType::i64(), Some("item".into()), Span::DUMMY);
+    b.assign(
+        item,
+        Rvalue::Use(Operand::Copy(
+            Place::local(cursor).class_field(0).index(idx_val),
+        )),
+        Span::DUMMY,
+    );
+    b.assign(
+        Place::local(cursor).class_field(1),
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::move_local(idx_val),
+            rhs: Operand::const_i64(1),
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        total,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(total),
+            rhs: Operand::move_local(item),
+        },
+        Span::DUMMY,
+    );
+    b.poll_check(Span::DUMMY);
+    b.goto(bb_header, Span::DUMMY);
+
+    // Done: drain unused scope, return total
+    b.switch_to_block(bb_done);
+    let _ = b.emit_scope_exit_drain(loop_scope, Span::DUMMY);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(total)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut func = b.finish();
+    let stats = run_function_pipeline(&m, &mut func).expect("SROA + ARC pipeline must verify");
+    assert_eq!(stats.cursor_sroa.cursors_replaced, 1);
+    assert_eq!(stats.cursor_sroa.scopes_elided, 1);
+
+    let dump = format_function(&m, &func);
+    // Zero heap cursor allocation, zero traversal scope calls, PollCheck preserved!
+    assert!(
+        !dump.contains("AllocClass ArrayCursor"),
+        "ArrayCursor heap allocation must be eliminated:\n{dump}"
+    );
+    assert!(
+        !dump.contains("rt_scope_begin") && !dump.contains("rt_scope_drain"),
+        "unused traversal scope must be elided:\n{dump}"
+    );
+    assert!(
+        dump.contains("PollCheck;"),
+        "back-edge PollCheck must be preserved:\n{dump}"
+    );
+    // Snapshot ARC ownership preserved (`RcDec` on exit)!
+    assert!(
+        dump.contains("RcDec("),
+        "Array snapshot must still be released on exit:\n{dump}"
+    );
+}
+
+#[test]
+fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
+    let mut m = MirModule::new("sroa_range");
+    let range_cid = m.add_class(
+        "RangeCursor",
+        vec![
+            FieldDef::mutable("index", MirType::i64()),
+            FieldDef::immutable("bound", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::RangeCursor { inclusive: false },
+        Span::DUMMY,
+    );
+
+    // 1. Non-escaping RangeCursor -> scalarized!
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "sum_range",
+        vec![(Some("n".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    let cur = b.new_local(
+        MirType::Class(range_cid),
+        false,
+        Some("r".into()),
+        Span::DUMMY,
+    );
+    b.assign(
+        cur,
+        Rvalue::AllocClass {
+            class_id: range_cid,
+            fields: vec![Operand::const_i64(0), Operand::copy_local(LocalId::new(1))],
+        },
+        Span::DUMMY,
+    );
+    let acc = b.new_local(MirType::i64(), true, Some("acc".into()), Span::DUMMY);
+    b.assign(acc, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
+
+    let bb_hdr = b.new_block();
+    let bb_body = b.new_block();
+    let bb_exit = b.new_block();
+    b.goto(bb_hdr, Span::DUMMY);
+
+    b.switch_to_block(bb_hdr);
+    let cmp = b.new_temp(MirType::Bool, None, Span::DUMMY);
+    b.assign(
+        cmp,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Lt,
+            lhs: Operand::Copy(Place::local(cur).class_field(0)),
+            rhs: Operand::Copy(Place::local(cur).class_field(1)),
+        },
+        Span::DUMMY,
+    );
+    b.switch_int(
+        Operand::move_local(cmp),
+        vec![(1, bb_body)],
+        bb_exit,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_body);
+    b.assign(
+        acc,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(acc),
+            rhs: Operand::Copy(Place::local(cur).class_field(0)),
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        Place::local(cur).class_field(0),
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::Copy(Place::local(cur).class_field(0)),
+            rhs: Operand::const_i64(1),
+        },
+        Span::DUMMY,
+    );
+    b.poll_check(Span::DUMMY);
+    b.goto(bb_hdr, Span::DUMMY);
+
+    b.switch_to_block(bb_exit);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(acc)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut range_fn = b.finish();
+    let s = run_function_pipeline(&m, &mut range_fn).expect("scalarized range loop verifies");
+    assert_eq!(s.cursor_sroa.cursors_replaced, 1);
+    let dump = format_function(&m, &range_fn);
+    assert!(!dump.contains("AllocClass"));
+    assert!(dump.contains("PollCheck;"));
+
+    // 2. Escaping RangeCursor (returned from function!) -> MUST NOT scalarize!
+    let mut b_esc = MirBuilder::new_function(
+        FuncId::new(1),
+        "make_range_cursor",
+        vec![(Some("n".into()), MirType::i64(), Span::DUMMY)],
+        MirType::Class(range_cid),
+        Span::DUMMY,
+    );
+    let esc_cur = b_esc.new_local(
+        MirType::Class(range_cid),
+        false,
+        Some("cur".into()),
+        Span::DUMMY,
+    );
+    b_esc.assign(
+        esc_cur,
+        Rvalue::AllocClass {
+            class_id: range_cid,
+            fields: vec![Operand::const_i64(0), Operand::copy_local(LocalId::new(1))],
+        },
+        Span::DUMMY,
+    );
+    b_esc.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(esc_cur)),
+        Span::DUMMY,
+    );
+    b_esc.ret(Span::DUMMY);
+
+    let mut esc_fn = b_esc.finish();
+    let s_esc = run_cursor_sroa(&m, &mut esc_fn);
+    assert_eq!(s_esc.cursors_replaced, 0);
+    assert!(format_function(&m, &esc_fn).contains("AllocClass RangeCursor"));
+    verify_function(&m, &esc_fn).expect("escaping cursor remains valid");
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: ARC Elaboration (last-use Move, DropFlags, Strict Replacement Order)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn arc_elaborate_last_use_move_vs_retained_copy() {
+    let m = MirModule::new("arc_decorate");
+
+    // Case A: `name` has NO further uses -> Copy(_1) promoted to Move(_1), zero RcInc/RcDec!
+    let mut b_last = MirBuilder::new_function(
+        FuncId::new(0),
+        "decorate_last_use",
+        vec![(Some("name".into()), MirType::String, Span::DUMMY)],
+        MirType::String,
+        Span::DUMMY,
+    );
+    let prefix = b_last.new_temp(MirType::String, Some("prefix".into()), Span::DUMMY);
+    b_last.assign(
+        prefix,
+        Rvalue::Use(Operand::const_str("Hello, ")),
+        Span::DUMMY,
+    );
+    let bb_ok = b_last.new_block();
+    let bb_err = b_last.new_block();
+    let bb_cancel = b_last.new_block();
+    b_last.call(
+        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        vec![
+            Operand::move_local(prefix),
+            Operand::copy_local(LocalId::new(1)),
+        ],
+        Some(Place::local(LocalId::RETURN_PLACE)),
+        bb_ok,
+        Some(bb_err),
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    b_last.switch_to_block(bb_ok);
+    b_last.ret(Span::DUMMY);
+    b_last.switch_to_block(bb_err);
+    b_last.propagate_error(None, Span::DUMMY);
+    b_last.switch_to_block(bb_cancel);
+    b_last.propagate_cancel(Span::DUMMY);
+
+    let mut fn_last = b_last.finish();
+    let stats_last = run_arc_elaboration(&m, &mut fn_last);
+    verify_function(&m, &fn_last).expect("last-use promoted decorate must verify");
+    assert_eq!(stats_last.copies_promoted_to_moves, 1);
+    assert_eq!(stats_last.rc_incs_inserted, 0);
+    assert_eq!(stats_last.rc_decs_inserted, 0);
+
+    // Case B: `name` IS read again on `ok` -> RcInc inserted, RcDec emitted on err/cancel!
+    let mut b_live = MirBuilder::new_function(
+        FuncId::new(1),
+        "decorate_and_log",
+        vec![(Some("name".into()), MirType::String, Span::DUMMY)],
+        MirType::String,
+        Span::DUMMY,
+    );
+    let prefix2 = b_live.new_temp(MirType::String, Some("prefix".into()), Span::DUMMY);
+    b_live.assign(
+        prefix2,
+        Rvalue::Use(Operand::const_str("Hello, ")),
+        Span::DUMMY,
+    );
+    let bb_ok2 = b_live.new_block();
+    let bb_logged = b_live.new_block();
+    let bb_err2 = b_live.new_block();
+    let bb_cancel2 = b_live.new_block();
+    b_live.call(
+        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        vec![
+            Operand::move_local(prefix2),
+            Operand::copy_local(LocalId::new(1)),
+        ],
+        Some(Place::local(LocalId::RETURN_PLACE)),
+        bb_ok2,
+        Some(bb_err2),
+        Some(bb_cancel2),
+        false,
+        Span::DUMMY,
+    );
+    b_live.switch_to_block(bb_ok2);
+    b_live.call(
+        MirCallee::runtime(symbols::RT_PRINT_STR),
+        vec![Operand::copy_local(LocalId::new(1))],
+        None,
+        bb_logged,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b_live.switch_to_block(bb_logged);
+    b_live.ret(Span::DUMMY);
+    b_live.switch_to_block(bb_err2);
+    b_live.propagate_error(None, Span::DUMMY);
+    b_live.switch_to_block(bb_cancel2);
+    b_live.propagate_cancel(Span::DUMMY);
+
+    let mut fn_live = b_live.finish();
+    let stats_live = run_arc_elaboration(&m, &mut fn_live);
+    verify_function(&m, &fn_live).expect("retained-copy decorate must verify");
+    assert_eq!(stats_live.rc_incs_inserted, 1);
+    assert!(stats_live.rc_decs_inserted >= 2);
+    let dump = format_function(&m, &fn_live);
+    assert!(dump.contains("RcInc(_1);"));
+    assert!(dump.contains("RcDec(_1, cyclic=false);"));
+}
+
+#[test]
+fn arc_elaborate_materializes_drop_flag_on_conditional_init_and_verifies() {
+    let m = MirModule::new("drop_flag_test");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "maybe_alloc",
+        vec![(Some("cond".into()), MirType::Bool, Span::DUMMY)],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    let msg = b.new_local(MirType::String, false, Some("msg".into()), Span::DUMMY);
+    let bb_then = b.new_block();
+    let bb_join = b.new_block();
+    b.switch_int(
+        Operand::copy_local(LocalId::new(1)),
+        vec![(1, bb_then)],
+        bb_join,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb_then);
+    b.assign(msg, Rvalue::Use(Operand::const_str("hello")), Span::DUMMY);
+    b.goto(bb_join, Span::DUMMY);
+    b.switch_to_block(bb_join);
+    b.ret(Span::DUMMY);
+
+    let mut func = b.finish();
+    let stats = run_arc_elaboration(&m, &mut func);
+    assert_eq!(stats.drop_flags_materialized, 1);
+    verify_function(&m, &func).expect("drop-flag guarded conditional cleanup must verify cleanly");
+
+    let dump = format_function(&m, &func);
+    assert!(dump.contains("// drop_flag(_2)"));
+    assert!(dump.contains("RcDec(_2, cyclic=false);"));
+}
+
+#[test]
+fn arc_elaborate_enforces_strict_replacement_ordering_for_screen_token_example() {
+    let mut m = MirModule::new("replacement_order");
+    let token_cid = m.add_class(
+        "Token",
+        vec![FieldDef::immutable("id", MirType::i64())],
+        true,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let opt_token_eid = m.add_enum(
+        "Optional<Token>",
+        vec![
+            EnumVariantDef::new(0, "none", vec![]),
+            EnumVariantDef::new(1, "some", vec![MirType::Class(token_cid)]),
+        ],
+        false,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    let state_sid = m.add_struct(
+        "ScreenState",
+        vec![
+            FieldDef::immutable("version", MirType::i64()),
+            FieldDef::immutable("token", MirType::Enum(opt_token_eid)),
+        ],
+        false,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    let screen_cid = m.add_class(
+        "Screen",
+        vec![
+            FieldDef::mutable("state", MirType::Struct(state_sid)),
+            FieldDef::mutable("observed", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "replace_screen_state",
+        vec![(
+            Some("screen".into()),
+            MirType::Class(screen_cid),
+            Span::DUMMY,
+        )],
+        MirType::Void,
+        Span::DUMMY,
+    );
+
+    // screen->state = ScreenState { version: 2, token: Optional<Token>.none }
+    let none_tok = b.new_temp(
+        MirType::Enum(opt_token_eid),
+        Some("none".into()),
+        Span::DUMMY,
+    );
+    b.assign(
+        none_tok,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Enum {
+                enum_id: opt_token_eid,
+                tag: 0,
+            },
+            operands: vec![],
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        Place::local(LocalId::new(1)).class_field(0),
+        Rvalue::Aggregate {
+            kind: AggregateKind::Struct(state_sid),
+            operands: vec![Operand::const_i64(2), Operand::move_local(none_tok)],
+        },
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut func = b.finish();
+    let stats = run_arc_elaboration(&m, &mut func);
+    assert_eq!(stats.replacements_ordered, 1);
+    verify_function(&m, &func).expect("strict replacement ordering must pass formal verifier");
+
+    // Verify exact statement sequence in bb0:
+    // 1. _replace_new = ScreenState { 2, Move(_none) }
+    // 2. _replace_old = Copy(_1->0)
+    // 3. _1->0 = Move(_replace_new)
+    // 4. RcDec(_replace_old, cyclic=false)
+    let dump = format_function(&m, &func);
+    let pos_new = dump.find("= ScreenState {").unwrap();
+    let pos_stash = dump.find("= Copy(_1->0);").unwrap();
+    let pos_write = dump.find("_1->0 = Move(").unwrap();
+    let pos_dec = dump.find("RcDec(_4, cyclic=false);").unwrap();
+    assert!(pos_new < pos_stash && pos_stash < pos_write && pos_write < pos_dec);
+}
+
+#[test]
+fn arc_elaborate_self_assignment_retains_new_before_releasing_old() {
+    let m = MirModule::new("self_assign");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "self_assign_string",
+        vec![],
+        MirType::String,
+        Span::DUMMY,
+    );
+    let s = b.new_local(MirType::String, true, Some("s".into()), Span::DUMMY);
+    b.assign(s, Rvalue::Use(Operand::const_str("finch")), Span::DUMMY);
+    // Self-assignment `s = Copy(s)` must retain before replacing and releasing old!
+    b.assign(s, Rvalue::Use(Operand::copy_local(s)), Span::DUMMY);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(s)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut func = b.finish();
+    let stats = run_arc_elaboration(&m, &mut func);
+    assert_eq!(stats.replacements_ordered, 1);
+    assert_eq!(stats.rc_incs_inserted, 1);
+    verify_function(&m, &func).expect("self-assignment replacement order must verify cleanly");
+
+    let dump = format_function(&m, &func);
+    let pos_inc = dump.find("RcInc(_1);").expect("retain before copy");
+    let pos_old = dump.find("= Move(_1);").expect("stash displaced old");
+    let pos_write = dump.find("_1 = Move(_2);").expect("install new");
+    let pos_dec = dump.find("RcDec(_3, cyclic=false);").expect("release old");
+    assert!(pos_inc < pos_old && pos_old < pos_write && pos_write < pos_dec);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 3: Pre-send Handoff Barriers (`book/handoff.md`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
+    let mut m = MirModule::new("handoff_ring");
+    let node_cid = m.add_class(
+        "Node",
+        vec![FieldDef::immutable("name", MirType::String)],
+        false,
+        true,
+        true,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let chan_oid = m.add_opaque("Channel<Node>", true, true, false, false, false);
+
+    // Mirrors `submit(out: Channel<sending Node>, name: String)` from `book/handoff.md`!
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "submit",
+        vec![
+            (
+                Some("out".into()),
+                MirType::OpaqueHandle(chan_oid),
+                Span::DUMMY,
+            ),
+            (Some("name".into()), MirType::String, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+
+    let a = b.new_local(
+        MirType::Class(node_cid),
+        false,
+        Some("a".into()),
+        Span::DUMMY,
+    );
+    let b_alias = b.new_local(
+        MirType::Class(node_cid),
+        false,
+        Some("b".into()),
+        Span::DUMMY,
+    );
+
+    b.assign(
+        a,
+        Rvalue::AllocClass {
+            class_id: node_cid,
+            fields: vec![Operand::copy_local(LocalId::new(2))],
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        b_alias,
+        Rvalue::AllocClass {
+            class_id: node_cid,
+            fields: vec![Operand::copy_local(LocalId::new(2))],
+        },
+        Span::DUMMY,
+    );
+
+    let send_bb = b.current_block();
+    b.register_handoff_site(
+        send_bb,
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![b_alias],
+                relies_on_drain: false,
+            }],
+        },
+    );
+
+    let bb_ok = b.new_block();
+    let bb_printed = b.new_block();
+    let bb_err = b.new_block();
+    let bb_cancel = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![Operand::copy_local(LocalId::new(1)), Operand::move_local(a)],
+        None,
+        bb_ok,
+        Some(bb_err),
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+
+    // ok: print(name), return
+    b.switch_to_block(bb_ok);
+    b.call(
+        MirCallee::runtime(symbols::RT_PRINT_STR),
+        vec![Operand::copy_local(LocalId::new(2))],
+        None,
+        bb_printed,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb_printed);
+    b.ret(Span::DUMMY);
+
+    b.switch_to_block(bb_err);
+    b.propagate_error(None, Span::DUMMY);
+
+    b.switch_to_block(bb_cancel);
+    b.propagate_cancel(Span::DUMMY);
+
+    let fid = m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("full pipeline on cyclic ring send must verify");
+
+    assert_eq!(stats.handoff.sites_lowered, 1);
+    assert_eq!(stats.handoff.aliases_retired, 1);
+    assert_eq!(stats.handoff.flushes_inserted, 1);
+    assert_eq!(stats.handoff.make_shared_leaves_inserted, 1);
+
+    let dump = format_function(&m, m.function(fid).unwrap());
+    // Exact barrier ordering in bb0:
+    // Move(a) -> RcDec(b, cyclic=true) -> StorageDead(b) -> FlushSuspects -> MakeSharedLeaves -> rt_channel_send!
+    let pos_msg = dump.find("= Move(_3);").expect("private outgoing slot");
+    let pos_dec_b = dump
+        .find("RcDec(_4, cyclic=true);")
+        .expect("retire alias b");
+    let pos_dead_b = dump.find("StorageDead(_4);").expect("StorageDead(b)");
+    let pos_flush = dump.find("FlushSuspects;").expect("FlushSuspects");
+    let pos_leaves = dump.find("MakeSharedLeaves(").expect("MakeSharedLeaves");
+    let pos_send = dump
+        .find("call runtime::rt_channel_send")
+        .expect("rt_channel_send");
+    assert!(
+        pos_msg < pos_dec_b
+            && pos_dec_b < pos_dead_b
+            && pos_dead_b < pos_flush
+            && pos_flush < pos_leaves
+            && pos_leaves < pos_send,
+        "barrier order violated:\n{dump}"
+    );
+}
+
+#[test]
+fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy() {
+    let mut m = MirModule::new("handoff_variants");
+    let chan_oid = m.add_opaque("Channel", false, true, false, false, false);
+
+    // 1. Acyclic byte buffer (`String`), `relies_on_drain = false` -> NO FlushSuspects, NO MakeSharedLeaves!
+    let mut b1 = MirBuilder::new_function(
+        FuncId::new(0),
+        "send_direct_string",
+        vec![
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(chan_oid),
+                Span::DUMMY,
+            ),
+            (Some("buf".into()), MirType::String, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b1.register_handoff_site(
+        b1.current_block(),
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        },
+    );
+    let bb_ok1 = b1.new_block();
+    b1.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(LocalId::new(2)),
+        ],
+        None,
+        bb_ok1,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b1.switch_to_block(bb_ok1);
+    b1.ret(Span::DUMMY);
+
+    let mut f1 = b1.finish();
+    let s1 = run_handoff_lowering(&m, &mut f1);
+    verify_function(&m, &f1).expect("acyclic direct send verifies");
+    assert_eq!(s1.flushes_inserted, 0);
+    assert_eq!(s1.make_shared_leaves_inserted, 0);
+    assert_eq!(s1.make_shared_inserted, 0);
+
+    // 2. Acyclic byte buffer relying on dead ring drain (`relies_on_drain = true`) -> MUST emit FlushSuspects!
+    let mut b2 = MirBuilder::new_function(
+        FuncId::new(1),
+        "send_ring_owned_string",
+        vec![
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(chan_oid),
+                Span::DUMMY,
+            ),
+            (Some("buf".into()), MirType::String, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b2.register_handoff_site(
+        b2.current_block(),
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: true,
+            }],
+        },
+    );
+    let bb_ok2 = b2.new_block();
+    b2.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(LocalId::new(2)),
+        ],
+        None,
+        bb_ok2,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b2.switch_to_block(bb_ok2);
+    b2.ret(Span::DUMMY);
+
+    let mut f2 = b2.finish();
+    let s2 = run_handoff_lowering(&m, &mut f2);
+    verify_function(&m, &f2).expect("ring-owned buffer send verifies");
+    assert_eq!(s2.flushes_inserted, 1);
+
+    // 3. Shared copy (`ShareCopy`) of `[String]` into child -> emits MakeShared, NO FlushSuspects!
+    let mut b3 = MirBuilder::new_function(
+        FuncId::new(2),
+        "copy_strings_to_child",
+        vec![
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(chan_oid),
+                Span::DUMMY,
+            ),
+            (
+                Some("items".into()),
+                MirType::array(MirType::String),
+                Span::DUMMY,
+            ),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b3.register_handoff_site(
+        b3.current_block(),
+        HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::ShareCopy,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        },
+    );
+    let bb_ok3 = b3.new_block();
+    b3.call(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::copy_local(LocalId::new(2)),
+        ],
+        None,
+        bb_ok3,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b3.switch_to_block(bb_ok3);
+    b3.rc_dec(LocalId::new(2), false, Span::DUMMY);
+    b3.ret(Span::DUMMY);
+
+    let mut f3 = b3.finish();
+    let s3 = run_handoff_lowering(&m, &mut f3);
+    verify_function(&m, &f3).expect("share copy verifies");
+    assert_eq!(s3.flushes_inserted, 0);
+    assert_eq!(s3.make_shared_inserted, 1);
+    assert!(format_function(&m, &f3).contains("MakeShared(_2);"));
+    let _ = verify_module(&m);
+}

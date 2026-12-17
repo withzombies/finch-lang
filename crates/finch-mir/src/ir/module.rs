@@ -1,0 +1,277 @@
+//! Top-level MIR compilation unit (`MirModule`) holding concrete nominal
+//! layouts, static witness tables, and MIR functions.
+
+use finch_abi::TypeFlags;
+use finch_diagnostics::Span;
+
+use crate::ir::func::MirFunction;
+use crate::ir::layout::{
+    ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
+};
+use crate::ir::place::{Place, Projection};
+use crate::ir::types::{
+    ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
+};
+
+/// A self-contained MIR compilation unit ready for optimization passes,
+/// verification, pretty-printing, and Cranelift code generation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MirModule {
+    /// Module or package name.
+    pub name: String,
+    /// Concrete monomorphized `struct` layout definitions.
+    pub structs: Vec<StructDef>,
+    /// Concrete monomorphized `enum` layout definitions.
+    pub enums: Vec<EnumDef>,
+    /// Concrete monomorphized `class` layout definitions.
+    pub classes: Vec<ClassDef>,
+    /// Opaque runtime / FFI handle definitions.
+    pub opaques: Vec<OpaqueDef>,
+    /// Static trait witness tables for `any Trait` dynamic dispatch.
+    pub witness_tables: Vec<WitnessTableDef>,
+    /// Compiled MIR functions in this module.
+    pub functions: Vec<MirFunction>,
+    /// Optional entry point function (`finch_main`).
+    pub entry_fn: Option<FuncId>,
+}
+
+impl MirModule {
+    /// Creates an empty `MirModule`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Registers a concrete `struct` definition and returns its [`StructId`].
+    pub fn add_struct(
+        &mut self,
+        name: impl Into<String>,
+        fields: Vec<FieldDef>,
+        is_send: bool,
+        can_cycle: bool,
+        reaches_cycle: bool,
+        span: Span,
+    ) -> StructId {
+        let id = StructId::new(self.structs.len() as u32);
+        self.structs.push(StructDef {
+            id,
+            name: name.into(),
+            fields,
+            is_send,
+            can_cycle,
+            reaches_cycle,
+            has_drop: false,
+            span,
+        });
+        id
+    }
+
+    /// Registers a concrete `enum` definition and returns its [`EnumId`].
+    pub fn add_enum(
+        &mut self,
+        name: impl Into<String>,
+        variants: Vec<EnumVariantDef>,
+        is_send: bool,
+        can_cycle: bool,
+        reaches_cycle: bool,
+        span: Span,
+    ) -> EnumId {
+        let id = EnumId::new(self.enums.len() as u32);
+        self.enums.push(EnumDef {
+            id,
+            name: name.into(),
+            variants,
+            is_send,
+            can_cycle,
+            reaches_cycle,
+            has_drop: false,
+            span,
+        });
+        id
+    }
+
+    /// Registers a concrete `class` definition and returns its [`ClassId`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_class(
+        &mut self,
+        name: impl Into<String>,
+        fields: Vec<FieldDef>,
+        has_drop: bool,
+        can_cycle: bool,
+        reaches_cycle: bool,
+        is_send: bool,
+        kind: ClassKind,
+        span: Span,
+    ) -> ClassId {
+        let id = ClassId::new(self.classes.len() as u32);
+        self.classes.push(ClassDef {
+            id,
+            name: name.into(),
+            fields,
+            has_drop,
+            drop_fn: None,
+            can_cycle,
+            reaches_cycle,
+            is_send,
+            kind,
+            span,
+        });
+        id
+    }
+
+    /// Registers an opaque handle type and returns its [`OpaqueId`].
+    pub fn add_opaque(
+        &mut self,
+        name: impl Into<String>,
+        needs_arc: bool,
+        is_send: bool,
+        can_cycle: bool,
+        reaches_cycle: bool,
+        has_drop: bool,
+    ) -> OpaqueId {
+        let id = OpaqueId::new(self.opaques.len() as u32);
+        self.opaques.push(OpaqueDef {
+            id,
+            name: name.into(),
+            needs_arc,
+            is_send,
+            can_cycle,
+            reaches_cycle,
+            has_drop,
+        });
+        id
+    }
+
+    /// Registers a static trait witness table and returns its [`WitnessTableId`].
+    pub fn add_witness_table(
+        &mut self,
+        name: impl Into<String>,
+        trait_id: TraitId,
+        concrete_ty: MirType,
+        methods: Vec<FuncId>,
+        type_flags: TypeFlags,
+    ) -> WitnessTableId {
+        let id = WitnessTableId::new(self.witness_tables.len() as u32);
+        self.witness_tables.push(WitnessTableDef {
+            id,
+            name: name.into(),
+            trait_id,
+            concrete_ty,
+            methods,
+            type_flags,
+        });
+        id
+    }
+
+    /// Allocates the next [`FuncId`] and inserts `func` (updating `func.id` to match).
+    pub fn add_function(&mut self, mut func: MirFunction) -> FuncId {
+        let id = FuncId::new(self.functions.len() as u32);
+        func.id = id;
+        self.functions.push(func);
+        id
+    }
+
+    /// Returns the next [`FuncId`] that will be assigned by [`Self::add_function`].
+    pub fn next_func_id(&self) -> FuncId {
+        FuncId::new(self.functions.len() as u32)
+    }
+
+    /// Looks up a struct definition by ID.
+    pub fn struct_def(&self, id: StructId) -> Option<&StructDef> {
+        self.structs.get(id.index())
+    }
+
+    /// Looks up an enum definition by ID.
+    pub fn enum_def(&self, id: EnumId) -> Option<&EnumDef> {
+        self.enums.get(id.index())
+    }
+
+    /// Looks up a class definition by ID.
+    pub fn class_def(&self, id: ClassId) -> Option<&ClassDef> {
+        self.classes.get(id.index())
+    }
+
+    /// Looks up an opaque handle definition by ID.
+    pub fn opaque_def(&self, id: OpaqueId) -> Option<&OpaqueDef> {
+        self.opaques.get(id.index())
+    }
+
+    /// Looks up a static witness table by ID.
+    pub fn witness_table(&self, id: WitnessTableId) -> Option<&WitnessTableDef> {
+        self.witness_tables.get(id.index())
+    }
+
+    /// Looks up a function by ID.
+    pub fn function(&self, id: FuncId) -> Option<&MirFunction> {
+        self.functions.get(id.index())
+    }
+
+    /// Looks up a mutable function by ID.
+    pub fn function_mut(&mut self, id: FuncId) -> Option<&mut MirFunction> {
+        self.functions.get_mut(id.index())
+    }
+
+    /// Finds a function by symbol name.
+    pub fn find_function_by_symbol(&self, symbol: &str) -> Option<&MirFunction> {
+        self.functions.iter().find(|f| f.symbol == symbol)
+    }
+
+    /// Resolves the concrete [`MirType`] of a projected [`Place`] inside `func`.
+    pub fn place_ty(&self, func: &MirFunction, place: &Place) -> Option<MirType> {
+        let mut ty = func.local_decl(place.local)?.ty.clone();
+        for proj in &place.projections {
+            ty = match proj {
+                Projection::Field(idx) => match ty {
+                    MirType::Tuple(elems) => elems.get(*idx)?.clone(),
+                    MirType::Struct(sid) => self.struct_def(sid)?.fields.get(*idx)?.ty.clone(),
+                    _ => return None,
+                },
+                Projection::ClassField(idx) => match ty {
+                    MirType::Class(cid) => self.class_def(cid)?.fields.get(*idx)?.ty.clone(),
+                    _ => return None,
+                },
+                Projection::VariantPayload { tag, field } => match ty {
+                    MirType::Enum(eid) => self
+                        .enum_def(eid)?
+                        .variant_by_tag(*tag)?
+                        .fields
+                        .get(*field)?
+                        .clone(),
+                    _ => return None,
+                },
+                Projection::Index(_) => match ty {
+                    MirType::Array(elem) => *elem,
+                    _ => return None,
+                },
+                Projection::DerefBox => match ty {
+                    MirType::Class(cid) => self.class_def(cid)?.fields.first()?.ty.clone(),
+                    MirType::OpaqueHandle(_) | MirType::RawPtr => ty,
+                    _ => return None,
+                },
+            };
+        }
+        Some(ty)
+    }
+
+    /// Returns `true` if `place` refers to a `weak var` class property.
+    pub fn place_is_weak(&self, func: &MirFunction, place: &Place) -> bool {
+        if place.projections.is_empty() {
+            return func.local_decl(place.local).is_some_and(|d| d.is_weak);
+        }
+        let Some(parent) = place.parent() else {
+            return false;
+        };
+        let Some(parent_ty) = self.place_ty(func, &parent) else {
+            return false;
+        };
+        match (parent_ty, place.projections.last()) {
+            (MirType::Class(cid), Some(Projection::ClassField(idx))) => self
+                .class_def(cid)
+                .and_then(|def| def.fields.get(*idx))
+                .is_some_and(|f| f.is_weak),
+            _ => false,
+        }
+    }
+}
