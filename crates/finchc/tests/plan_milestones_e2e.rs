@@ -504,10 +504,10 @@ func main() {
     )
     .unwrap();
 
-    // Verify `.meta` cache records invalidation for `geometry`!
+    // Verify `.meta` cache records invalidation for `geometry` on the host target!
     let checked = check(&CheckArgs {
         path: Some(pkg_dir.clone()),
-        target: Some("aarch64-apple-darwin".to_string()),
+        target: None,
         no_cache: false,
     })
     .expect("recheck updated client");
