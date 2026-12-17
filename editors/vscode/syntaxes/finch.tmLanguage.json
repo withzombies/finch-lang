@@ -1,0 +1,655 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Finch",
+  "scopeName": "source.finch",
+  "fileTypes": [
+    "finch"
+  ],
+  "uuid": "9B2E6C14-7F3D-48A1-A5E2-3C8D1F4A7B90",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#prelude"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#argument-labels"
+    },
+    {
+      "include": "#enum-cases"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.finch",
+          "match": "///(?!/).*$",
+          "captures": {
+            "0": {
+              "patterns": [
+                {
+                  "include": "#comment-todo"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.finch",
+          "match": "//.*$",
+          "captures": {
+            "0": {
+              "patterns": [
+                {
+                  "include": "#comment-todo"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.finch",
+      "begin": "/\\*",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.begin.finch"
+        }
+      },
+      "end": "\\*/",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#block-comment"
+        },
+        {
+          "include": "#comment-todo"
+        }
+      ]
+    },
+    "comment-todo": {
+      "name": "keyword.other.todo.finch",
+      "match": "\\b(?:TODO|FIXME|NOTE|XXX)\\b"
+    },
+    "directives": {
+      "patterns": [
+        {
+          "name": "meta.preprocessor.conditional.finch",
+          "begin": "^(\\s*)(#(?:if|elseif))\\b",
+          "beginCaptures": {
+            "2": {
+              "name": "keyword.control.directive.conditional.finch"
+            }
+          },
+          "end": "$",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "name": "support.function.directive.finch",
+              "match": "\\b(?:os|arch)\\b"
+            },
+            {
+              "name": "constant.language.platform.finch",
+              "match": "\\b(?:macOS|Linux|arm64|x86_64)\\b"
+            },
+            {
+              "include": "#operators"
+            },
+            {
+              "include": "#punctuation"
+            }
+          ]
+        },
+        {
+          "name": "keyword.control.directive.conditional.finch",
+          "match": "^\\s*#(?:else|endif)\\b"
+        },
+        {
+          "name": "storage.modifier.attribute.finch",
+          "match": "@Test\\b"
+        },
+        {
+          "name": "support.function.macro.finch",
+          "match": "#expect\\b"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.raw.finch",
+          "begin": "##\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"\"\"##",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#raw-escape-2"
+            },
+            {
+              "include": "#raw-interpolation-2"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.raw.finch",
+          "begin": "#\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"\"\"#",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#raw-escape-1"
+            },
+            {
+              "include": "#raw-interpolation-1"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.finch",
+          "begin": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"\"\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escape"
+            },
+            {
+              "include": "#string-interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.finch",
+          "begin": "##\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"##|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#raw-escape-2"
+            },
+            {
+              "include": "#raw-interpolation-2"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.finch",
+          "begin": "#\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"#|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#raw-escape-1"
+            },
+            {
+              "include": "#raw-interpolation-1"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.finch",
+          "begin": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escape"
+            },
+            {
+              "include": "#string-interpolation"
+            }
+          ]
+        }
+      ]
+    },
+    "string-escape": {
+      "name": "constant.character.escape.finch",
+      "match": "\\\\(?:[\"'\\\\nrt0]|u\\{[0-9a-fA-F]{1,8}\\})"
+    },
+    "raw-escape-1": {
+      "name": "constant.character.escape.finch",
+      "match": "\\\\#(?:[\"'\\\\nrt0]|u\\{[0-9a-fA-F]{1,8}\\})"
+    },
+    "raw-escape-2": {
+      "name": "constant.character.escape.finch",
+      "match": "\\\\##(?:[\"'\\\\nrt0]|u\\{[0-9a-fA-F]{1,8}\\})"
+    },
+    "interpolation-parens": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.begin.finch"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#interpolation-parens"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "string-interpolation": {
+      "name": "meta.embedded.line.finch",
+      "contentName": "source.finch",
+      "begin": "\\\\\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.finch"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#interpolation-parens"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "raw-interpolation-1": {
+      "name": "meta.embedded.line.finch",
+      "contentName": "source.finch",
+      "begin": "\\\\#\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.finch"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#interpolation-parens"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "raw-interpolation-2": {
+      "name": "meta.embedded.line.finch",
+      "contentName": "source.finch",
+      "begin": "\\\\##\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.finch"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#interpolation-parens"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.finch",
+          "match": "\\b0[xX]_*[0-9a-fA-F][0-9a-fA-F_]*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.finch",
+          "match": "\\b0[bB]_*[01][01_]*\\b"
+        },
+        {
+          "name": "constant.numeric.octal.finch",
+          "match": "\\b0[oO]_*[0-7][0-7_]*\\b"
+        },
+        {
+          "name": "constant.numeric.float.finch",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?_*[0-9][0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.finch",
+          "match": "\\b[0-9][0-9_]*[eE][+-]?_*[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.finch",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<!\\.)\\b(func)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.function.finch"
+            },
+            "2": {
+              "name": "entity.name.function.finch"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)\\b(struct|class|enum|trait|typealias|associatedtype)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.type.finch"
+            },
+            "2": {
+              "name": "entity.name.type.finch"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.import.finch",
+          "match": "(?<!\\.)\\bimport\\b(?!:)"
+        },
+        {
+          "name": "storage.modifier.finch",
+          "match": "(?<!\\.)\\b(?:pub|static|weak|par|sending|any)\\b(?!:)"
+        },
+        {
+          "name": "keyword.declaration.finch",
+          "match": "(?<!\\.)\\b(?:func|init|struct|class|enum|case|trait|impl|associatedtype|typealias|where|let|var)\\b(?!:)"
+        },
+        {
+          "name": "keyword.control.conditional.finch",
+          "match": "(?<!\\.)\\b(?:if|else|guard|match)\\b(?!:)"
+        },
+        {
+          "name": "keyword.control.loop.finch",
+          "match": "(?<!\\.)\\b(?:while|for|in)\\b(?!:)"
+        },
+        {
+          "name": "keyword.control.flow.finch",
+          "match": "(?<!\\.)\\b(?:return|break|continue)\\b(?!:)"
+        },
+        {
+          "name": "variable.language.self.finch",
+          "match": "(?<!\\.)\\bself\\b(?!:)"
+        },
+        {
+          "name": "support.type.self.finch",
+          "match": "(?<!\\.)\\bSelf\\b(?!:)"
+        },
+        {
+          "name": "constant.language.boolean.finch",
+          "match": "(?<!\\.)\\b(?:true|false)\\b(?!:)"
+        },
+        {
+          "name": "constant.language.nil.finch",
+          "match": "(?<!\\.)\\bnil\\b(?!:)"
+        }
+      ]
+    },
+    "prelude": {
+      "name": "support.function.builtin.finch",
+      "match": "(?<!\\.)\\b(?:print|assert|precondition|scoped|withScope)\\b(?!:)"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.builtin.finch",
+          "match": "\\b(?:Int|Int8|Int16|Int32|Int64|UInt|UInt8|UInt16|UInt32|UInt64|Float32|Float64|Bool|String|Void|Never|Optional|Result|Field|Array|Dictionary|Map|Set|Range|ClosedRange|Scope|Atomic|Mutex|Semaphore|Service|Cancellation|File|Reader|Socket|Listener|Hasher|Ordering|NormalizationForm|ServiceError|StartupError|TimeoutError|CancellationError|IOError|EncodeError|DecodeError|JsonError)\\b"
+        },
+        {
+          "name": "support.type.trait.finch",
+          "match": "\\b(?:Send|Drop|Cursor|Iterable|Encode|Encoder|Decode|Decoder|RecordDecoder|Debug|Display|Equatable|Hashable|Comparable|Default)\\b"
+        },
+        {
+          "name": "entity.name.type.finch",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "argument-labels": {
+      "match": "(?<!\\.)\\b([a-z][A-Za-z0-9_]*)(?=:(?!:))",
+      "captures": {
+        "1": {
+          "name": "variable.parameter.label.finch"
+        }
+      }
+    },
+    "enum-cases": {
+      "match": "(?<![A-Za-z0-9_)\\]\"?!.])(\\.[a-z][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": {
+          "name": "constant.other.enum.finch"
+        }
+      }
+    },
+    "calls": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.finch"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.range.finch",
+          "match": "\\.\\.\\.|\\.\\.<"
+        },
+        {
+          "name": "keyword.operator.arrow.finch",
+          "match": "->|=>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.wrapping.finch",
+          "match": "&[+\\-*]"
+        },
+        {
+          "name": "keyword.operator.optional.finch",
+          "match": "\\?\\.|\\?\\?"
+        },
+        {
+          "name": "keyword.operator.assignment.compound.finch",
+          "match": "[+\\-*/%]="
+        },
+        {
+          "name": "keyword.operator.comparison.finch",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.logical.finch",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.bitwise.finch",
+          "match": "<<|>>"
+        },
+        {
+          "name": "keyword.operator.finch",
+          "match": "[?!+\\-*%<>&|^~=]|/(?![/*])"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.braces.begin.finch",
+          "match": "\\{"
+        },
+        {
+          "name": "punctuation.section.braces.end.finch",
+          "match": "\\}"
+        },
+        {
+          "name": "punctuation.section.parens.begin.finch",
+          "match": "\\("
+        },
+        {
+          "name": "punctuation.section.parens.end.finch",
+          "match": "\\)"
+        },
+        {
+          "name": "punctuation.section.brackets.begin.finch",
+          "match": "\\["
+        },
+        {
+          "name": "punctuation.section.brackets.end.finch",
+          "match": "\\]"
+        },
+        {
+          "name": "punctuation.separator.comma.finch",
+          "match": ","
+        },
+        {
+          "name": "punctuation.separator.colon.finch",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.terminator.statement.finch",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.accessor.dot.finch",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}
