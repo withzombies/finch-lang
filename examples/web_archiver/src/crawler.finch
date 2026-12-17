@@ -20,12 +20,31 @@ struct FrontierItem: Equatable, Debug {
 /// Task-local mutable frontier state owned exclusively by a `Service<FrontierState>` actor.
 class FrontierState {
     var visited: [String: Bool]
+    var acceptedLocalPaths: [String: String]
     var nextWave: [FrontierItem]
     var pagesScheduled: Int
     let maxPages: Int
+    let webRoot: String
 }
 
 impl FrontierState {
+    func recordAcceptedPath(_ u: String, localPath lp: String) {
+        self.acceptedLocalPaths[u] = lp
+        if !u.contains("?") {
+            if u.hasSuffix("/") {
+                let idxUrl = u + "index.html"
+                if !self.acceptedLocalPaths.containsKey(idxUrl) {
+                    self.acceptedLocalPaths[idxUrl] = lp
+                }
+            } else if u.hasSuffix("/index.html") {
+                let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
+                if !self.acceptedLocalPaths.containsKey(dirUrl) {
+                    self.acceptedLocalPaths[dirUrl] = lp
+                }
+            }
+        }
+    }
+
     func enqueue(_ item: FrontierItem) -> Bool {
         let key = urlDedupKey(item.url)
         if self.visited.containsKey(key) {
@@ -38,18 +57,21 @@ impl FrontierState {
         if !item.isAsset {
             self.pagesScheduled += 1
         }
+        let lp = if let parsed = resultOk(http.Url.parse(item.url)) {
+            localPathForUrl(parsed, webRoot: self.webRoot, isHtml: !item.isAsset)
+        } else {
+            "_assets/unknown.bin"
+        }
+        self.recordAcceptedPath(item.url, localPath: lp)
         self.nextWave = self.nextWave.appending(item)
         return true
     }
 
-    func enqueueMany(_ items: [FrontierItem]) -> Int {
-        var added = 0
+    func enqueueAndResolvePaths(_ items: [FrontierItem]) -> [String: String] {
         for item in items {
-            if self.enqueue(item) {
-                added += 1
-            }
+            let _ = self.enqueue(item)
         }
-        return added
+        return self.acceptedLocalPaths
     }
 
     func drainWave() -> [FrontierItem] {
@@ -66,16 +88,23 @@ struct FrontierActor {
 }
 
 impl FrontierActor {
-    static func start(in scope: Scope, maxPages: Int) -> Result<FrontierActor, sync.StartupError<Never>> {
+    static func start(
+        in scope: Scope,
+        maxPages: Int,
+        webRoot: String
+    ) -> Result<FrontierActor, sync.StartupError<Never>> {
         let owner = sync.Service<FrontierState>()
         scope.serve(owner) {
             let emptyVisited: [String: Bool] = [:]
+            let emptyPaths: [String: String] = [:]
             let emptyWave: [FrontierItem] = []
             return .ok(FrontierState(
                 visited: emptyVisited,
+                acceptedLocalPaths: emptyPaths,
                 nextWave: emptyWave,
                 pagesScheduled: 0,
-                maxPages: maxPages
+                maxPages: maxPages,
+                webRoot: webRoot
             ))
         }?
         return .ok(FrontierActor(owner: owner))
@@ -86,9 +115,10 @@ impl FrontierActor {
         return res.unwrapOr(false)
     }
 
-    func enqueueMany(_ items: [FrontierItem]) -> Int {
-        let res = self.owner.call { state in state.enqueueMany(items) }
-        return res.unwrapOr(0)
+    func enqueueAndResolvePaths(_ items: [FrontierItem]) -> [String: String] {
+        let empty: [String: String] = [:]
+        let res = self.owner.call { state in state.enqueueAndResolvePaths(items) }
+        return res.unwrapOr(empty)
     }
 
     func drainWave() -> [FrontierItem] {
@@ -101,10 +131,12 @@ impl FrontierActor {
 struct FetchedResource: Equatable, Debug {
     let entry: ArchivedEntry
     let isHtml: Bool
-    let isCss: Bool
-    let bodyBytes: [UInt8]
-    let bodyText: String
-    let resolvedUrl: String
+    let writeError: String?
+}
+
+func elapsedSince(_ startMs: Int) -> Int {
+    let now = nowEpochMillis()
+    return if now >= startMs { now - startMs } else { 0 }
 }
 
 /// Final report returned by `Archiver.crawl`.
@@ -168,8 +200,12 @@ func joinPath(_ dir: String, _ rel: String) -> String {
     return "\(cleanDir)/\(cleanRel)"
 }
 
-struct CrawlContext<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter> {
+struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter> {
     let client: http.Client<T>
+    let filesystem: FS
+    let seenDirs: Mutex<[String: Bool]>
+    let outDir: String
+    let gzip: Bool
     let logger: log.Logger<S>
     let tracer: trace.Tracer<E, trace.AlwaysOnSampler>
     let frontier: FrontierActor
@@ -220,16 +256,17 @@ func appendSameOrigin(
     return out
 }
 
-func discoverReferences<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
-    ctx: CrawlContext<T, S, E>,
+func discoverReferences<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
     item: FrontierItem,
     bodyText: String,
     isHtml: Bool,
     isCss: Bool,
     isTocJs: Bool
-) {
+) -> [String: String] {
     guard let baseUrl = resultOk(http.Url.parse(item.url)) else {
-        return
+        let empty: [String: String] = [:]
+        return empty
     }
     let nextDepth = item.depth + 1
     var toQueue: [FrontierItem] = []
@@ -252,9 +289,14 @@ func discoverReferences<T: http.HttpTransport & Send, S: log.LogSink, E: trace.S
         toQueue = appendSameOrigin(tocLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: toQueue)
     }
 
-    if !toQueue.isEmpty {
-        let _ = ctx.frontier.enqueueMany(toQueue)
+    if isHtml || isCss {
+        return ctx.frontier.enqueueAndResolvePaths(toQueue)
     }
+    if !toQueue.isEmpty {
+        let _ = ctx.frontier.enqueueAndResolvePaths(toQueue)
+    }
+    let empty: [String: String] = [:]
+    return empty
 }
 
 func classifyIsHtml(_ item: FrontierItem, contentType: String) -> Bool {
@@ -270,20 +312,120 @@ func classifyIsHtml(_ item: FrontierItem, contentType: String) -> Bool {
     return !item.url.contains(".css") && !item.url.contains(".js") && !item.url.contains(".png") && !item.url.contains(".svg") && !item.url.contains(".ico")
 }
 
-func failedResource(_ item: FrontierItem, elapsed: Int, archivedAt: String) -> FetchedResource {
-    let entry = ArchivedEntry(
+func failedResource(_ item: FrontierItem, netMs: Int, archivedAt: String) -> ArchivedEntry {
+    ArchivedEntry(
         url: item.url, localPath: "", status: 0, httpVersion: "ERROR", contentType: "",
-        depth: item.depth, bytes: 0, sha256: "", latencyMs: elapsed,
+        depth: item.depth, bytes: 0, sha256: "", latencyMs: netMs,
+        netMs: netMs, cpuMs: 0, diskMs: 0,
         archivedAt: archivedAt, gzipped: false, ok: false
     )
-    let emptyBytes: [UInt8] = []
-    return FetchedResource(entry: entry, isHtml: false, isCss: false, bodyBytes: emptyBytes, bodyText: "", resolvedUrl: item.url)
 }
 
-func fetchResource<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
-    ctx: CrawlContext<T, S, E>,
-    item: FrontierItem
-) -> FetchedResource {
+func ensureParentDir<FS: fs.FileSystem & Send>(
+    filesystem: FS,
+    seenDirs: Mutex<[String: Bool]>,
+    fullPath: String
+) -> Result<Void, String> {
+    let parent = parentDir(fullPath)
+    if parent.isEmpty || seenDirs.read().containsKey(parent) {
+        return .ok(())
+    }
+    filesystem.createDirAll(parent).mapError { e in "failed to create dir '\(parent)': \(e)" }?
+    let _ = seenDirs.update { seen in
+        var next = seen
+        next[parent] = true
+        return next
+    }
+    return .ok(())
+}
+
+struct PreparedPayload {
+    let payloadBytes: [UInt8]
+    let gzBytes: [UInt8]?
+    let digest: String
+    let cpuMs: Int
+}
+
+struct ResourceKind {
+    let localPath: String
+    let isHtml: Bool
+    let isCss: Bool
+    let isTocJs: Bool
+}
+
+func rewriteTextBytes(
+    url: String,
+    kind: ResourceKind,
+    bodyText: String,
+    fallback: [UInt8],
+    urlToLocal: [String: String],
+    rx: CrawlRegexes
+) -> [UInt8] {
+    guard let baseUrl = resultOk(http.Url.parse(url)) else {
+        return fallback
+    }
+    if kind.isHtml {
+        return rewriteHtmlLinks(bodyText, base: baseUrl, currentLocalPath: kind.localPath, urlToLocal: urlToLocal, rx: rx).utf8.toArray()
+    }
+    return rewriteCssUrls(bodyText, base: baseUrl, currentLocalPath: kind.localPath, urlToLocal: urlToLocal, rx: rx).utf8.toArray()
+}
+
+func preparePayload<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
+    item: FrontierItem,
+    resp: http.Response,
+    kind: ResourceKind
+) -> Result<PreparedPayload, String> {
+    let cpuStart = nowEpochMillis()
+    let isText = kind.isHtml || kind.isCss || kind.isTocJs
+    let bodyText = if isText { resp.text().unwrapOr("") } else { "" }
+    var urlToLocal: [String: String] = [:]
+    if isText {
+        urlToLocal = discoverReferences(ctx: ctx, item: item, bodyText: bodyText, isHtml: kind.isHtml, isCss: kind.isCss, isTocJs: kind.isTocJs)
+    }
+    let payloadBytes = if kind.isHtml || kind.isCss {
+        rewriteTextBytes(
+            url: item.url, kind: kind,
+            bodyText: bodyText, fallback: resp.body, urlToLocal: urlToLocal, rx: ctx.rx
+        )
+    } else {
+        resp.body
+    }
+    let digest = hash.sha256Hex(payloadBytes)
+    let gzBytes: [UInt8]? = if ctx.gzip {
+        .some(compress.gzip(payloadBytes).mapError { e in "gzip failed for '\(kind.localPath)': \(e)" }?)
+    } else {
+        nil
+    }
+    return .ok(PreparedPayload(payloadBytes: payloadBytes, gzBytes: gzBytes, digest: digest, cpuMs: elapsedSince(cpuStart)))
+}
+
+func writePayloadToDisk<FS: fs.FileSystem & Send>(
+    filesystem: FS,
+    seenDirs: Mutex<[String: Bool]>,
+    outDir: String,
+    localPath: String,
+    payloadBytes: [UInt8],
+    gzBytes: [UInt8]?
+) -> Result<Int, String> {
+    let diskStart = nowEpochMillis()
+    let fullPath = joinPath(outDir, localPath)
+    ensureParentDir(filesystem: filesystem, seenDirs: seenDirs, fullPath: fullPath)?
+    filesystem.writeBytes(fullPath, payloadBytes).mapError { e in "failed to write '\(fullPath)': \(e)" }?
+    if let gz = gzBytes {
+        let gzPath = fullPath + ".gz"
+        filesystem.writeBytes(gzPath, gz).mapError { e in "failed to write '\(gzPath)': \(e)" }?
+    }
+    return .ok(elapsedSince(diskStart))
+}
+
+/// Linear 3-stage pipeline executed on each worker green thread:
+/// Stage 1 (Network) -> Stage 2 (CPU: decode, discover, rewrite, hash, gzip) -> Stage 3 (Storage).
+func archiveOne<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
+    item: FrontierItem,
+    firstErr: Mutex<String?>
+) -> (ArchivedEntry, Bool) {
     let label = "get " + shortSpanLabel(item.url)
     return ctx.tracer.withSpan(name: label, parent: .some(ctx.parent)) { span in
         let startMs = nowEpochMillis()
@@ -296,13 +438,10 @@ func fetchResource<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanEx
         span.addAttr(trace.TraceAttr.int("crawl.depth", item.depth))
         span.addAttr(trace.TraceAttr.str("traceparent", traceparent))
 
+        // Stage 1 — Network: HTTP/TLS exchange (reusing thread-local CURL* keep-alive handle).
         let result = ctx.client.send(req)
-        let endMs = nowEpochMillis()
-        let elapsed = if endMs >= startMs { endMs - startMs } else { 0 }
+        let netMs = elapsedSince(startMs)
         let archivedAt = datetime.Instant.now().toRfc3339()
-
-        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
-        span.addAttr(trace.TraceAttr.int("duration_ms", elapsed))
 
         match result {
             case let .ok(resp) => {
@@ -311,8 +450,6 @@ func fetchResource<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanEx
                 let html = classifyIsHtml(item, contentType: contentType)
                 let css = !html && isCssResource(contentType, url: item.url)
                 let tocJs = !html && !css && isTocScriptUrl(item.url)
-                let digest = hash.sha256Hex(resp.body)
-                let bodyText = if html || css || tocJs { resp.text().unwrapOr("") } else { "" }
                 let localPath = if let parsed = resultOk(http.Url.parse(item.url)) {
                     localPathForUrl(parsed, webRoot: ctx.webRoot, isHtml: html)
                 } else {
@@ -323,44 +460,104 @@ func fetchResource<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanEx
                 span.addAttr(trace.TraceAttr.str("http.protocol", proto))
                 if ok { span.setStatus(.ok) } else { span.setStatus(.error("HTTP \(resp.status)")) }
 
-                if ok && (html || css || tocJs) {
-                    discoverReferences(ctx: ctx, item: item, bodyText: bodyText, isHtml: html, isCss: css, isTocJs: tocJs)
+                if !ok || localPath.isEmpty {
+                    let totalMs = elapsedSince(startMs)
+                    span.addAttr(trace.TraceAttr.int("start_ms", startMs))
+                    span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
+                    ctx.logger.warn("saved \(shortSpanLabel(item.url))", attrs: [
+                        log.Attr.int("status", resp.status),
+                        log.Attr.str("proto", proto),
+                        log.Attr.str("bytes", formatBytes(resp.body.count)),
+                        log.Attr.str("net", "\(netMs)ms"),
+                        log.Attr.str("cpu", "0ms"),
+                        log.Attr.str("disk", "0ms"),
+                    ])
+                    return (ArchivedEntry(
+                        url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
+                        contentType: contentType, depth: item.depth, bytes: resp.body.count,
+                        sha256: "", latencyMs: totalMs, netMs: netMs, cpuMs: 0, diskMs: 0,
+                        archivedAt: archivedAt, gzipped: false, ok: false
+                    ), html)
                 }
 
-                let lvl: log.Level = if ok { .info } else { .warn }
-                ctx.logger.log(lvl, "fetched \(shortSpanLabel(item.url))", attrs: [
-                    log.Attr.int("depth", item.depth),
-                    log.Attr.int("status", resp.status),
-                    log.Attr.str("proto", proto),
-                    log.Attr.int("bytes", resp.body.count),
-                    log.Attr.str("sha256", digest.prefix(12)),
-                    log.Attr.int("ms", elapsed),
-                ])
+                // Stage 2 — CPU: decode UTF-8, discover & enqueue links, rewrite, SHA-256, optional gzip.
+                let kind = ResourceKind(localPath: localPath, isHtml: html, isCss: css, isTocJs: tocJs)
+                let prepResult = preparePayload(ctx: ctx, item: item, resp: resp, kind: kind)
+                match prepResult {
+                    case let .err(msg) => {
+                        let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }
+                        let totalMs = elapsedSince(startMs)
+                        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
+                        span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
+                        return (ArchivedEntry(
+                            url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
+                            contentType: contentType, depth: item.depth, bytes: resp.body.count,
+                            sha256: "", latencyMs: totalMs, netMs: netMs, cpuMs: elapsedSince(startMs + netMs), diskMs: 0,
+                            archivedAt: archivedAt, gzipped: false, ok: false
+                        ), html)
+                    }
+                    case let .ok(prepared) => {
+                        // Stage 3 — Storage: create parent dir and write payload (+ optional .gz) immediately.
+                        var diskMs = 0
+                        var savedOk = true
+                        var wroteGzip = prepared.gzBytes != nil
+                        match writePayloadToDisk(
+                            filesystem: ctx.filesystem, seenDirs: ctx.seenDirs, outDir: ctx.outDir,
+                            localPath: localPath, payloadBytes: prepared.payloadBytes, gzBytes: prepared.gzBytes
+                        ) {
+                            case let .ok(ms) => { diskMs = ms }
+                            case let .err(msg) => {
+                                savedOk = false
+                                wroteGzip = false
+                                let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }
+                            }
+                        }
 
-                let entry = ArchivedEntry(
-                    url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
-                    contentType: contentType, depth: item.depth, bytes: resp.body.count,
-                    sha256: digest, latencyMs: elapsed, archivedAt: archivedAt, gzipped: false, ok: ok
-                )
-                return FetchedResource(entry: entry, isHtml: html, isCss: css, bodyBytes: resp.body, bodyText: bodyText, resolvedUrl: item.url)
+                        let totalMs = elapsedSince(startMs)
+                        span.addAttr(trace.TraceAttr.int("start_ms", startMs))
+                        span.addAttr(trace.TraceAttr.int("duration_ms", totalMs))
+
+                        let lvl: log.Level = if savedOk { .info } else { .warn }
+                        ctx.logger.log(lvl, "saved \(localPath)", attrs: [
+                            log.Attr.int("status", resp.status),
+                            log.Attr.str("proto", proto),
+                            log.Attr.str("bytes", formatBytes(prepared.payloadBytes.count)),
+                            log.Attr.str("net", "\(netMs)ms"),
+                            log.Attr.str("cpu", "\(prepared.cpuMs)ms"),
+                            log.Attr.str("disk", "\(diskMs)ms"),
+                        ])
+
+                        let entry = ArchivedEntry(
+                            url: item.url, localPath: localPath, status: resp.status, httpVersion: proto,
+                            contentType: contentType, depth: item.depth, bytes: prepared.payloadBytes.count,
+                            sha256: prepared.digest, latencyMs: totalMs,
+                            netMs: netMs, cpuMs: prepared.cpuMs, diskMs: diskMs,
+                            archivedAt: archivedAt, gzipped: wroteGzip, ok: savedOk
+                        )
+                        return (entry, html)
+                    }
+                }
             }
             case let .err(err) => {
                 let errMsg = "\(err)"
+                span.addAttr(trace.TraceAttr.int("start_ms", startMs))
+                span.addAttr(trace.TraceAttr.int("duration_ms", netMs))
                 span.setStatus(.error(errMsg))
                 ctx.logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
                     log.Attr.int("depth", item.depth),
                     log.Attr.str("error", errMsg),
-                    log.Attr.int("ms", elapsed),
+                    log.Attr.str("net", "\(netMs)ms"),
                 ])
-                return failedResource(item, elapsed: elapsed, archivedAt: archivedAt)
+                return (failedResource(item, netMs: netMs, archivedAt: archivedAt), false)
             }
         }
     }
 }
 
-func runTrackedFetch<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
-    ctx: CrawlContext<T, S, E>,
+func runTrackedArchive<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
+    ctx: CrawlContext<T, FS, S, E>,
     item: FrontierItem,
+    firstErr: Mutex<String?>,
     activeFetches: sync.Atomic<Int>,
     peakInFlight: Mutex<Int>
 ) -> FetchedResource {
@@ -368,15 +565,17 @@ func runTrackedFetch<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Span
     if active > peakInFlight.read() {
         let _ = peakInFlight.update { old in if active > old { active } else { old } }
     }
-    return scoped {
-        fetchResource(ctx: ctx, item: item)
+    let (entry, isHtml) = scoped {
+        archiveOne(ctx: ctx, item: item, firstErr: firstErr)
     } onExit: {
         let _ = activeFetches.add(-1)
     }
+    return FetchedResource(entry: entry, isHtml: isHtml, writeError: nil)
 }
 
-func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
+func runStreamingCrawl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
+    filesystem: FS,
     logger: log.Logger<S>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
     plan: CrawlPlan
@@ -407,14 +606,20 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
         let activeFetches = sync.Atomic(0)
         let peakInFlight = Mutex(0)
         let maybeSem: sync.Semaphore? = if config.concurrency > 0 { .some(sync.Semaphore(config.concurrency)) } else { nil }
+        let emptyDirs: [String: Bool] = [:]
+        let seenDirs = Mutex(emptyDirs)
+        let noErr: String? = nil
+        let firstErr = Mutex(noErr)
         var startErr: String? = nil
 
         let _: Void = withScope { actorScope in
-            match FrontierActor.start(in: actorScope, maxPages: config.maxPages) {
+            match FrontierActor.start(in: actorScope, maxPages: config.maxPages, webRoot: plan.webRoot) {
                 case let .err(e) => { startErr = .some("failed to start frontier actor: \(e)") }
                 case let .ok(frontier) => {
                     let ctx = CrawlContext(
-                        client: client, logger: logger, tracer: tracer, frontier: frontier,
+                        client: client, filesystem: filesystem, seenDirs: seenDirs,
+                        outDir: config.outDir, gzip: config.gzip,
+                        logger: logger, tracer: tracer, frontier: frontier,
                         parent: rootCtx, seedUrl: plan.seedUrl, webRoot: plan.webRoot, maxDepth: config.maxDepth, rx: plan.rx
                     )
                     let _ = frontier.enqueue(FrontierItem(url: plan.canonicalSeed, depth: 0, isAsset: false))
@@ -436,7 +641,7 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
                                         workerScope.spawn {
                                             let _: Void = scoped {
                                                 let res = sem.withPermit {
-                                                    runTrackedFetch(ctx: ctx, item: item, activeFetches: activeFetches, peakInFlight: peakInFlight)
+                                                    runTrackedArchive(ctx: ctx, item: item, firstErr: firstErr, activeFetches: activeFetches, peakInFlight: peakInFlight)
                                                 }
                                                 let _ = collected.update { list in list.appending(res) }
                                                 return ()
@@ -446,7 +651,7 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
                                     case nil => {
                                         workerScope.spawn {
                                             let _: Void = scoped {
-                                                let res = runTrackedFetch(ctx: ctx, item: item, activeFetches: activeFetches, peakInFlight: peakInFlight)
+                                                let res = runTrackedArchive(ctx: ctx, item: item, firstErr: firstErr, activeFetches: activeFetches, peakInFlight: peakInFlight)
                                                 let _ = collected.update { list in list.appending(res) }
                                                 return ()
                                             } onExit: { let _ = inFlight.add(-1) }
@@ -471,128 +676,21 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
             root.setStatus(.error(msg))
             return .err(msg)
         }
+        if let msg = firstErr.read() {
+            root.setStatus(.error(msg))
+            return .err(msg)
+        }
         root.setStatus(.ok)
         return .ok(CrawlOutput(fetched: collected.read(), peakConcurrency: peak))
     }
 }
 
-func buildUrlLookup(_ fetched: [FetchedResource]) -> [String: String] {
-    var urlToLocal: [String: String] = [:]
-    for item in fetched {
-        if item.entry.ok && !item.entry.localPath.isEmpty {
-            let u = item.resolvedUrl
-            let lp = item.entry.localPath
-            urlToLocal[u] = lp
-            if !u.contains("?") {
-                if u.hasSuffix("/") {
-                    let idxUrl = u + "index.html"
-                    if !urlToLocal.containsKey(idxUrl) { urlToLocal[idxUrl] = lp }
-                } else if u.hasSuffix("/index.html") {
-                    let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
-                    if !urlToLocal.containsKey(dirUrl) { urlToLocal[dirUrl] = lp }
-                }
-            }
-        }
-    }
-    return urlToLocal
-}
-
-func rewritePayload(_ item: FetchedResource, urlToLocal: [String: String], rx: CrawlRegexes) -> [UInt8] {
-    guard let baseUrl = resultOk(http.Url.parse(item.resolvedUrl)) else {
-        return item.bodyBytes
-    }
-    if item.isHtml {
-        return rewriteHtmlLinks(item.bodyText, base: baseUrl, currentLocalPath: item.entry.localPath, urlToLocal: urlToLocal, rx: rx).utf8.toArray()
-    }
-    if item.isCss {
-        return rewriteCssUrls(item.bodyText, base: baseUrl, currentLocalPath: item.entry.localPath, urlToLocal: urlToLocal, rx: rx).utf8.toArray()
-    }
-    return item.bodyBytes
-}
-
-struct PersistedFile {
-    let entry: ArchivedEntry
-    let isHtml: Bool
-}
-
-func writeSingleResource<FS: fs.FileSystem & Send>(
-    filesystem: FS,
-    item: FetchedResource,
-    outDir: String,
-    gzip: Bool,
-    urlToLocal: [String: String],
-    rx: CrawlRegexes
-) -> Result<PersistedFile, String> {
-    let entry = item.entry
-    if !entry.ok || entry.localPath.isEmpty {
-        return .ok(PersistedFile(entry: entry, isHtml: item.isHtml))
-    }
-    let fullPath = joinPath(outDir, entry.localPath)
-    let payloadBytes = rewritePayload(item, urlToLocal: urlToLocal, rx: rx)
-    filesystem.atomicWriteBytes(fullPath, payloadBytes).mapError { e in "failed to write '\(fullPath)': \(e)" }?
-
-    var wroteGzip = false
-    if gzip {
-        let gzBytes = compress.gzip(payloadBytes).mapError { e in "gzip failed for '\(entry.localPath)': \(e)" }?
-        let gzPath = fullPath + ".gz"
-        filesystem.atomicWriteBytes(gzPath, gzBytes).mapError { e in "failed to write '\(gzPath)': \(e)" }?
-        wroteGzip = true
-    }
-    return .ok(PersistedFile(entry: entry.copy(bytes: payloadBytes.count, gzipped: wroteGzip, ok: true), isHtml: item.isHtml))
-}
-
-func writeAllParallel<FS: fs.FileSystem & Send>(
-    filesystem: FS,
-    fetched: [FetchedResource],
-    outDir: String,
-    gzip: Bool,
-    urlToLocal: [String: String],
-    rx: CrawlRegexes
-) -> Result<[PersistedFile], String> {
-    var seenDirs: [String: Bool] = [:]
-    for item in fetched {
-        if item.entry.ok && !item.entry.localPath.isEmpty {
-            let parent = parentDir(joinPath(outDir, item.entry.localPath))
-            if !parent.isEmpty && !seenDirs.containsKey(parent) {
-                seenDirs[parent] = true
-                filesystem.createDirAll(parent).mapError { e in "failed to create dir '\(parent)': \(e)" }?
-            }
-        }
-    }
-
-    let emptyFiles: [PersistedFile] = []
-    let written = Mutex(emptyFiles)
-    let noErr: String? = nil
-    let firstErr = Mutex(noErr)
-
-    let _: Void = withScope { persistScope in
-        for item in fetched {
-            persistScope.spawn {
-                match writeSingleResource(filesystem: filesystem, item: item, outDir: outDir, gzip: gzip, urlToLocal: urlToLocal, rx: rx) {
-                    case let .ok(pf) => {
-                        let _ = written.update { list in list.appending(pf) }
-                    }
-                    case let .err(msg) => {
-                        let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }
-                    }
-                }
-            }
-        }
-        return ()
-    }
-
-    if let err = firstErr.read() {
-        return .err(err)
-    }
-    return .ok(written.read())
-}
-
-/// Generic concurrent website archiver parameterized over pluggable HTTP, filesystem,
-/// and SQL traits so production runs hit the live internet while tests run 100% offline.
-pub struct Archiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor> {
+/// Generic concurrent website archiver holding only `Send` I/O boundaries (`HttpTransport`
+/// and `FileSystem`) so worker green threads run cleanly without `Send` workarounds.
+/// The single-connection `ManifestStore<DB>` is passed only at the end to `recordManifest`.
+pub struct Archiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send> {
     pub let client: http.Client<T>
     pub let filesystem: FS
-    pub let store: ManifestStore<DB>
 }
 
 /// Grouped run options passed to `runArchiver`.
@@ -629,11 +727,11 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
         rx: rx,
         startMs: nowEpochMillis()
     )
-    let crawl = runStreamingCrawl(client: client, logger: logger, tracer: tracer, plan: plan)?
-    return persistArchive(filesystem: filesystem, store: store, plan: plan, crawl: crawl, logger: logger)
+    let crawl = runStreamingCrawl(client: client, filesystem: filesystem, logger: logger, tracer: tracer, plan: plan)?
+    return recordManifest(filesystem: filesystem, store: store, plan: plan, crawl: crawl, logger: logger)
 }
 
-func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink>(
+func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink>(
     filesystem: FS,
     store: ManifestStore<DB>,
     plan: CrawlPlan,
@@ -641,16 +739,6 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
     logger: log.Logger<S>
 ) -> Result<ArchiveReport, String> {
     let config = plan.config
-    let urlToLocal = buildUrlLookup(crawl.fetched)
-    let persisted = writeAllParallel(
-        filesystem: filesystem,
-        fetched: crawl.fetched,
-        outDir: config.outDir,
-        gzip: config.gzip,
-        urlToLocal: urlToLocal,
-        rx: plan.rx
-    )?
-
     var finalEntries: [ArchivedEntry] = []
     var pagesSaved = 0
     var assetsSaved = 0
@@ -658,13 +746,16 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
     var deduplicatedCount = 0
     var totalBytes = 0
 
-    for pf in persisted {
-        let entry = pf.entry
+    for item in crawl.fetched {
+        if let err = item.writeError {
+            return .err(err)
+        }
+        let entry = item.entry
         finalEntries = finalEntries.appending(entry)
         if !entry.ok || entry.localPath.isEmpty {
             continue
         }
-        if pf.isHtml { pagesSaved += 1 } else { assetsSaved += 1 }
+        if item.isHtml { pagesSaved += 1 } else { assetsSaved += 1 }
         if !entry.sha256.isEmpty {
             if seenDigests.containsKey(entry.sha256) { deduplicatedCount += 1 } else { seenDigests[entry.sha256] = true }
         }

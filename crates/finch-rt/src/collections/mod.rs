@@ -24,9 +24,10 @@ pub use set::{
 pub use string::{
     NormalizationForm, StringGraphemeCursor, rt_string_byte_len, rt_string_bytes_ptr,
     rt_string_cluster_count, rt_string_cmp, rt_string_concat, rt_string_eq, rt_string_from_bool,
-    rt_string_from_i64, rt_string_from_utf8, rt_string_hash, rt_string_next_cluster,
-    rt_string_normalize, rt_string_prefix, rt_string_slice_utf8, rt_string_suffix, siphash_1_3,
-    string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_scalar_count,
+    rt_string_from_i64, rt_string_from_utf8, rt_string_from_utf8_array,
+    rt_string_from_utf8_lossy_array, rt_string_hash, rt_string_next_cluster, rt_string_normalize,
+    rt_string_prefix, rt_string_slice_utf8, rt_string_suffix, siphash_1_3, string_as_bytes,
+    string_as_str, string_from_str, string_from_utf8, string_scalar_count,
 };
 
 /// Pins a CoW buffer against in-place mutation, relocation, or lazy demotion

@@ -169,6 +169,7 @@ pub unsafe extern "C" fn header_write_cb(
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
+    use std::cell::RefCell;
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
 
@@ -222,6 +223,7 @@ mod os_impl {
     unsafe extern "C" {
         fn curl_global_init(flags: c_long) -> c_int;
         fn curl_easy_init() -> *mut CurlEasy;
+        fn curl_easy_reset(curl: *mut CurlEasy);
         fn curl_easy_cleanup(curl: *mut CurlEasy);
         fn curl_easy_setopt(curl: *mut CurlEasy, option: c_int, ...) -> c_int;
         fn curl_easy_perform(curl: *mut CurlEasy) -> c_int;
@@ -253,6 +255,67 @@ mod os_impl {
                     curl_easy_cleanup(self.0);
                 }
                 self.0 = core::ptr::null_mut();
+            }
+        }
+    }
+
+    thread_local! {
+        static THREAD_CURL_HANDLE: RefCell<Option<CurlEasyGuard>> = const { RefCell::new(None) };
+    }
+
+    /// Borrows the current OS thread's pooled `CURL*` easy handle and resets it
+    /// via `curl_easy_reset` before returning it to `THREAD_CURL_HANDLE` on drop
+    /// so libcurl retains its DNS cache, TLS session cache, and live HTTP/1.1 /
+    /// HTTP/2 connections without retaining any dangling stack pointers.
+    struct PooledCurlHandle(Option<CurlEasyGuard>);
+
+    impl PooledCurlHandle {
+        fn acquire() -> Result<Self, (u8, String)> {
+            let cached = THREAD_CURL_HANDLE
+                .try_with(|slot| slot.borrow_mut().take())
+                .ok()
+                .flatten();
+            let guard = match cached {
+                Some(g) => g,
+                None => {
+                    // SAFETY: `curl_easy_init` allocates a new easy handle or returns null on OOM.
+                    // KANI: proof_batt_sys_http_wire_and_headers
+                    let raw = unsafe { curl_easy_init() };
+                    if raw.is_null() {
+                        return Err((FS_ERR_OTHER, "curl_easy_init failed".to_owned()));
+                    }
+                    CurlEasyGuard(raw)
+                }
+            };
+            // SAFETY: `guard.0` is a live, non-null easy handle owned exclusively by this guard.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            unsafe {
+                curl_easy_reset(guard.0);
+            }
+            Ok(Self(Some(guard)))
+        }
+
+        fn as_ptr(&self) -> *mut CurlEasy {
+            self.0.as_ref().map_or(core::ptr::null_mut(), |g| g.0)
+        }
+    }
+
+    impl Drop for PooledCurlHandle {
+        fn drop(&mut self) {
+            if let Some(guard) = self.0.take() {
+                if !guard.0.is_null() {
+                    // SAFETY: `guard.0` is a live easy handle; `curl_easy_reset` clears all
+                    // request-scoped option pointers (`WRITEDATA`, `HEADERDATA`, `HTTPHEADER`,
+                    // `POSTFIELDS`, etc.) while keeping the connection pool, DNS cache, and
+                    // TLS session cache intact.
+                    // KANI: proof_batt_sys_http_wire_and_headers
+                    unsafe {
+                        curl_easy_reset(guard.0);
+                    }
+                }
+                let _ = THREAD_CURL_HANDLE.try_with(|slot| {
+                    *slot.borrow_mut() = Some(guard);
+                });
             }
         }
     }
@@ -294,14 +357,6 @@ mod os_impl {
     ) -> Result<Vec<u8>, (u8, String)> {
         ensure_curl_global_init();
 
-        // SAFETY: `curl_easy_init` allocates a new easy handle or returns null on OOM.
-        // KANI: proof_batt_sys_http_wire_and_headers
-        let raw_curl = unsafe { curl_easy_init() };
-        if raw_curl.is_null() {
-            return Err((FS_ERR_OTHER, "curl_easy_init failed".to_owned()));
-        }
-        let curl = CurlEasyGuard(raw_curl);
-
         let c_url = CString::new(url)
             .map_err(|_| (FS_ERR_INVALID_INPUT, "HTTP URL contains NUL".to_owned()))?;
         let c_method = CString::new(method)
@@ -341,65 +396,70 @@ mod os_impl {
         let write_fn: CurlWriteFn = body_write_cb;
         let header_fn: CurlWriteFn = header_write_cb;
 
+        // Acquired after `c_url`, `c_method`, `slist`, `body_acc`, and `header_acc` so
+        // `PooledCurlHandle::drop` calls `curl_easy_reset` before any pointed-to buffer drops.
+        let pooled_curl = PooledCurlHandle::acquire()?;
+        let curl_ptr = pooled_curl.as_ptr();
+
         // SAFETY: Every `curl_easy_setopt` call passes the exact C type expected by libcurl
         // for the corresponding `CURLOPT_*` constant; all pointed-to buffers outlive `perform`.
         // KANI: proof_batt_sys_http_wire_and_headers
         unsafe {
-            let mut rc = curl_easy_setopt(curl.0, CURLOPT_URL, c_url.as_ptr());
+            let mut rc = curl_easy_setopt(curl_ptr, CURLOPT_URL, c_url.as_ptr());
             if rc == CURLE_OK {
-                rc = curl_easy_setopt(curl.0, CURLOPT_NOSIGNAL, 1 as c_long);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_NOSIGNAL, 1 as c_long);
             }
             if rc == CURLE_OK {
                 let follow: c_long = if spec.follow_redirects { 1 } else { 0 };
-                rc = curl_easy_setopt(curl.0, CURLOPT_FOLLOWLOCATION, follow);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_FOLLOWLOCATION, follow);
             }
             if rc == CURLE_OK && spec.timeout_ms > 0 {
                 let timeout_l = c_long::try_from(spec.timeout_ms).unwrap_or(c_long::MAX);
-                rc = curl_easy_setopt(curl.0, CURLOPT_TIMEOUT_MS, timeout_l);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_TIMEOUT_MS, timeout_l);
             }
             if rc == CURLE_OK {
                 let ver_l = map_http_version_pref(spec.version_pref) as c_long;
-                rc = curl_easy_setopt(curl.0, CURLOPT_HTTP_VERSION, ver_l);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_HTTP_VERSION, ver_l);
             }
             if rc == CURLE_OK && !slist.0.is_null() {
-                rc = curl_easy_setopt(curl.0, CURLOPT_HTTPHEADER, slist.0);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_HTTPHEADER, slist.0);
             }
             if rc == CURLE_OK {
                 if method.eq_ignore_ascii_case("HEAD") {
-                    rc = curl_easy_setopt(curl.0, CURLOPT_NOBODY, 1 as c_long);
+                    rc = curl_easy_setopt(curl_ptr, CURLOPT_NOBODY, 1 as c_long);
                 } else {
                     if !spec.body.is_empty() {
                         rc = curl_easy_setopt(
-                            curl.0,
+                            curl_ptr,
                             CURLOPT_POSTFIELDS,
                             spec.body.as_ptr().cast::<c_void>(),
                         );
                         if rc == CURLE_OK {
                             let body_len = i64::try_from(spec.body.len()).unwrap_or(i64::MAX);
-                            rc = curl_easy_setopt(curl.0, CURLOPT_POSTFIELDSIZE_LARGE, body_len);
+                            rc = curl_easy_setopt(curl_ptr, CURLOPT_POSTFIELDSIZE_LARGE, body_len);
                         }
                     }
                     if rc == CURLE_OK && !method.eq_ignore_ascii_case("GET") {
-                        rc = curl_easy_setopt(curl.0, CURLOPT_CUSTOMREQUEST, c_method.as_ptr());
+                        rc = curl_easy_setopt(curl_ptr, CURLOPT_CUSTOMREQUEST, c_method.as_ptr());
                     }
                 }
             }
             if rc == CURLE_OK {
-                rc = curl_easy_setopt(curl.0, CURLOPT_WRITEFUNCTION, write_fn);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_WRITEFUNCTION, write_fn);
             }
             if rc == CURLE_OK {
                 rc = curl_easy_setopt(
-                    curl.0,
+                    curl_ptr,
                     CURLOPT_WRITEDATA,
                     core::ptr::addr_of_mut!(body_acc).cast::<c_void>(),
                 );
             }
             if rc == CURLE_OK {
-                rc = curl_easy_setopt(curl.0, CURLOPT_HEADERFUNCTION, header_fn);
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_HEADERFUNCTION, header_fn);
             }
             if rc == CURLE_OK {
                 rc = curl_easy_setopt(
-                    curl.0,
+                    curl_ptr,
                     CURLOPT_HEADERDATA,
                     core::ptr::addr_of_mut!(header_acc).cast::<c_void>(),
                 );
@@ -408,7 +468,7 @@ mod os_impl {
                 return Err((curl_rc_to_u8(rc), curl_error_message(rc)));
             }
 
-            let perf_rc = curl_easy_perform(curl.0);
+            let perf_rc = curl_easy_perform(curl_ptr);
             if perf_rc != CURLE_OK {
                 if body_acc.overflowed {
                     return Err((
@@ -421,16 +481,18 @@ mod os_impl {
 
             let mut status_long: c_long = 0;
             let _ = curl_easy_getinfo(
-                curl.0,
+                curl_ptr,
                 CURLINFO_RESPONSE_CODE,
                 core::ptr::addr_of_mut!(status_long),
             );
             let mut ver_long: c_long = CURL_HTTP_VERSION_1_1 as c_long;
             let _ = curl_easy_getinfo(
-                curl.0,
+                curl_ptr,
                 CURLINFO_HTTP_VERSION,
                 core::ptr::addr_of_mut!(ver_long),
             );
+
+            drop(pooled_curl);
 
             let status = clamp_http_status(status_long);
             let negotiated = map_curl_negotiated_version(ver_long);

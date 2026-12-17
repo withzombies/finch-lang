@@ -105,6 +105,8 @@ pub const RT_BUFFER_BORROW_UNPIN: &str = "rt_buffer_borrow_unpin";
 // ---------------------------------------------------------------------------
 
 pub const RT_STRING_FROM_UTF8: &str = "rt_string_from_utf8";
+pub const RT_STRING_FROM_UTF8_ARRAY: &str = "rt_string_from_utf8_array";
+pub const RT_STRING_FROM_UTF8_LOSSY_ARRAY: &str = "rt_string_from_utf8_lossy_array";
 pub const RT_STRING_BYTE_LEN: &str = "rt_string_byte_len";
 pub const RT_STRING_BYTES_PTR: &str = "rt_string_bytes_ptr";
 pub const RT_STRING_CONCAT: &str = "rt_string_concat";
@@ -507,6 +509,18 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_STRING_SLICE_UTF8,
+        category: SymbolCategory::String,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STRING_FROM_UTF8_ARRAY,
+        category: SymbolCategory::String,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STRING_FROM_UTF8_LOSSY_ARRAY,
         category: SymbolCategory::String,
         may_park: false,
         may_trap: true,

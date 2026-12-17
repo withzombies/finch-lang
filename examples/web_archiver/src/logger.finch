@@ -197,6 +197,39 @@ pub func printArchiveReport(
     print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
     print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
     print("  audit_logs:     \(auditCount) records captured (redacted fanout)")
+
+    var totalNetMs = 0
+    var totalCpuMs = 0
+    var totalDiskMs = 0
+    var timedCount = 0
+    for entry in report.entries {
+        if entry.ok {
+            totalNetMs += entry.netMs
+            totalCpuMs += entry.cpuMs
+            totalDiskMs += entry.diskMs
+            timedCount += 1
+        }
+    }
+    let totalStageMs = totalNetMs + totalCpuMs + totalDiskMs
+    let stageDenom = if totalStageMs > 0 { totalStageMs } else { 1 }
+    let fileDenom = if timedCount > 0 { timedCount } else { 1 }
+    let netPct = (totalNetMs * 100) / stageDenom
+    let cpuPct = (totalCpuMs * 100) / stageDenom
+    let diskPct = (totalDiskMs * 100) / stageDenom
+    let bottleneck = if totalNetMs >= totalCpuMs && totalNetMs >= totalDiskMs {
+        "NETWORK-LIMITED"
+    } else if totalCpuMs >= totalDiskMs {
+        "CPU-LIMITED"
+    } else {
+        "STORAGE-LIMITED"
+    }
+    print("")
+    print("Pipeline Stage Breakdown (task-ms summed across all green threads)")
+    print("--------------------------------------------------------------------------------")
+    print("  network (HTTP/TLS):   \(padLeft("\(totalNetMs)ms", width: 8)) (\(padLeft("\(netPct)", width: 2))%)  avg=\(totalNetMs / fileDenom)ms")
+    print("  cpu (parse/hash/gz):  \(padLeft("\(totalCpuMs)ms", width: 8)) (\(padLeft("\(cpuPct)", width: 2))%)  avg=\(totalCpuMs / fileDenom)ms")
+    print("  storage (disk I/O):   \(padLeft("\(totalDiskMs)ms", width: 8)) (\(padLeft("\(diskPct)", width: 2))%)  avg=\(totalDiskMs / fileDenom)ms")
+    print("  bottleneck:           \(bottleneck)")
     print("")
     print(renderSpanWaterfall(spans, width: 42, useUnicode: true))
 }

@@ -5667,6 +5667,71 @@ impl<'a> FnChecker<'a> {
             });
         }
 
+        // 1c. `String.fromUtf8(_ bytes: [UInt8]) -> String?`
+        // 1d. `String.fromUtf8Lossy(_ bytes: [UInt8]) -> String`
+        if type_name == "String" && (member.name == "fromUtf8" || member.name == "fromUtf8Lossy") {
+            let is_lossy = member.name == "fromUtf8Lossy";
+            let label_sig = if is_lossy {
+                "String.fromUtf8Lossy(_:)"
+            } else {
+                "String.fromUtf8(_:)"
+            };
+            if args.len() != 1 || arg_labels[0].is_some() {
+                self.bag.emit(
+                    Diagnostic::error(format!(
+                        "`{label_sig}` expects one unlabeled `[UInt8]` argument"
+                    ))
+                    .with_code("E0236")
+                    .with_primary_label(
+                        span,
+                        format!(
+                            "expected `{}(bytes)`",
+                            if is_lossy {
+                                "String.fromUtf8Lossy"
+                            } else {
+                                "String.fromUtf8"
+                            }
+                        ),
+                    ),
+                );
+                return Some(HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                });
+            }
+            let u8_arr_ty = Ty::array(Ty::Int(IntKind::UInt8));
+            let ha = self.check_expr(&args[0].value, Some(&u8_arr_ty));
+            if ha.ty != Ty::Error && ha.ty != u8_arr_ty {
+                self.bag.emit(
+                    Diagnostic::error(format!(
+                        "`{label_sig}` expects `[UInt8]`, found `{}`",
+                        self.ctx.display_ty(&ha.ty)
+                    ))
+                    .with_code("E0371")
+                    .with_primary_label(arg_spans[0], "expected `[UInt8]`"),
+                );
+            }
+            let (wk, ret_ty) = if is_lossy {
+                (WellKnown::StringFromUtf8LossyMethod, Ty::String)
+            } else {
+                (WellKnown::StringFromUtf8Method, Ty::optional(Ty::String))
+            };
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: None,
+                    target: CallTarget::Direct {
+                        def_id: wk.def_id(),
+                        type_args: vec![],
+                    },
+                    args: vec![ha],
+                },
+                ty: ret_ty,
+                span,
+            });
+        }
+
         // 2. Resolve primitive / container type for built-in static trait methods (`defaultValue`, `decode`)
         let target_ty = match type_name {
             "Bool" => Ty::Bool,

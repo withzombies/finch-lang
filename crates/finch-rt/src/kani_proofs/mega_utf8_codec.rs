@@ -18,9 +18,10 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 use crate::arc::header::rt_rc_dec;
 use crate::codec::rt_codec_json_quote;
+use crate::collections::array::{array_elem_ops_copy, rt_array_push};
 use crate::collections::string::{
-    NormalizationForm, rt_string_eq, rt_string_slice_utf8, siphash_1_3, string_as_bytes,
-    string_from_str, string_from_utf8,
+    NormalizationForm, rt_string_eq, rt_string_from_utf8_array, rt_string_from_utf8_lossy_array,
+    rt_string_slice_utf8, siphash_1_3, string_as_bytes, string_from_str, string_from_utf8,
 };
 
 // ---------------------------------------------------------------------------
@@ -541,6 +542,77 @@ pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
     }
     // SAFETY: Releases owned `handle`.
     unsafe { rt_rc_dec(handle.cast()) };
+}
+
+/// 7b. Real runtime `rt_string_from_utf8_array` and `rt_string_from_utf8_lossy_array`
+///     match `core::str::from_utf8` and `String::from_utf8_lossy` across null/empty,
+///     null out-pointer, and symbolic 0..=3-byte arrays without leaking.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_utf8_real_rt_string_from_utf8_array_soundness() {
+    // Null out-pointer is rejected safely.
+    // SAFETY: Null handle and null out-pointer are explicitly guarded.
+    check(!unsafe { rt_string_from_utf8_array(EMPTY_BUFFER_HANDLE, core::ptr::null_mut()) });
+
+    // Null/empty array decodes to empty string.
+    let mut out: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+    // SAFETY: Null handle and valid `&mut out`.
+    check(unsafe { rt_string_from_utf8_array(EMPTY_BUFFER_HANDLE, &mut out) });
+    check(out.is_null());
+    // SAFETY: Null handle is guarded.
+    let lossy_empty = unsafe { rt_string_from_utf8_lossy_array(EMPTY_BUFFER_HANDLE) };
+    check(lossy_empty.is_null());
+
+    let len = any_usize_range(0, 3);
+    let b0 = any_u8();
+    let b1 = any_u8();
+    let b2 = any_u8();
+    let raw = [b0, b1, b2];
+    let slice = &raw[..len];
+
+    let ops = array_elem_ops_copy::<u8>();
+    let mut arr = EMPTY_BUFFER_HANDLE;
+    let mut i = 0;
+    while i < len {
+        // SAFETY: `raw[i]` matches `u8` layout in `ops`.
+        arr = unsafe { rt_array_push(arr, core::ptr::addr_of!(raw[i]), &ops) };
+        i += 1;
+    }
+
+    let mut strict_out: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+    // SAFETY: `arr` is null or a live `Array<UInt8>` buffer and `&mut strict_out` is writable.
+    let ok = unsafe { rt_string_from_utf8_array(arr, &mut strict_out) };
+    match core::str::from_utf8(slice) {
+        Ok(expected) => {
+            check(ok);
+            // SAFETY: `strict_out` is null (empty) or a live Finch `String`.
+            let got = unsafe { string_as_bytes(strict_out) };
+            check(got == expected.as_bytes());
+            if !strict_out.is_null() {
+                // SAFETY: Releases owned `strict_out` handle.
+                unsafe { rt_rc_dec(strict_out.cast()) };
+            }
+        }
+        Err(_) => {
+            check(!ok);
+            check(strict_out.is_null());
+        }
+    }
+
+    // SAFETY: `arr` is null or a live `Array<UInt8>` buffer.
+    let lossy_out = unsafe { rt_string_from_utf8_lossy_array(arr) };
+    let expected_lossy = String::from_utf8_lossy(slice);
+    // SAFETY: `lossy_out` is null (empty) or a live Finch `String`.
+    let got_lossy = unsafe { string_as_bytes(lossy_out) };
+    check(got_lossy == expected_lossy.as_bytes());
+    if !lossy_out.is_null() {
+        // SAFETY: Releases owned `lossy_out` handle.
+        unsafe { rt_rc_dec(lossy_out.cast()) };
+    }
+
+    if !arr.is_null() {
+        // SAFETY: Releases owned `arr` handle.
+        unsafe { rt_rc_dec(arr.cast()) };
+    }
 }
 
 /// 8. Exact UTF-8 byte equality (`rt_string_eq`) never normalizes implicitly:

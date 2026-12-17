@@ -1010,6 +1010,33 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
+        symbols::RT_STRING_FROM_UTF8_ARRAY if lowered_args.len() == 1 => {
+            let bytes_ptr =
+                fl.expect_scalar(lowered_args[0].0, "rt_string_from_utf8_array bytes", span)?;
+            let (_, out_handle_addr) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
+            let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero, out_handle_addr, 0);
+
+            let fref = fl.runtime_func_ref(fb, symbols::RT_STRING_FROM_UTF8_ARRAY)?;
+            let call_inst = fb.ins().call(fref, &[bytes_ptr, out_handle_addr]);
+            let ok_i8 = fb.inst_results(call_inst)[0];
+            let str_layout = fl.type_layout(&MirType::String);
+            write_optional_enum_dest(
+                fl,
+                fb,
+                dest,
+                dest_ty,
+                dest_layout,
+                ok_i8,
+                out_handle_addr,
+                &str_layout,
+                span,
+            )?;
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
         "rt_string_byte_offset_of" if lowered_args.len() == 2 => {
             let s_ptr = fl.expect_scalar(lowered_args[0].0, "byte_offset str", span)?;
             let needle_ptr = fl.expect_scalar(lowered_args[1].0, "byte_offset needle", span)?;

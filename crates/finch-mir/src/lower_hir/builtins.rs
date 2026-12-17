@@ -183,6 +183,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::IntClampedToMethod
                 | WellKnown::Float64ToBitsMethod
                 | WellKnown::Float64FromBitsMethod
+                | WellKnown::StringFromUtf8Method
+                | WellKnown::StringFromUtf8LossyMethod
                 | WellKnown::Float64IsNaNMethod
                 | WellKnown::Float64IsInfiniteMethod
                 | WellKnown::Float64IsFiniteMethod
@@ -347,6 +349,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         Operand::Copy(Place::local(range_tmp).field(0)),
                         Operand::Copy(Place::local(range_tmp).field(1)),
                     ],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+
+            WellKnown::StringFromUtf8Method => {
+                let bytes_op = self.lower_expr(&args[0]);
+                let out_mty = self.lower_ty(ret_ty);
+                let out = self.b.new_temp(out_mty, Some("utf8_str".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STRING_FROM_UTF8_ARRAY,
+                    vec![bytes_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StringFromUtf8LossyMethod => {
+                let bytes_op = self.lower_expr(&args[0]);
+                let out = self
+                    .b
+                    .new_temp(MirType::String, Some("utf8_lossy".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STRING_FROM_UTF8_LOSSY_ARRAY,
+                    vec![bytes_op],
                     Some(Place::local(out)),
                     span,
                 );

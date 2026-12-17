@@ -32,7 +32,7 @@ examples/web_archiver/
     ├── url_rewrite.finch   # URL resolution, same-origin + --no-parent filter, regex extraction & rewriting
     ├── logger.finch        # ArchiverLogFormatter, FanoutSink + RedactingSink, span waterfall
     ├── manifest.finch      # ArchivedEntry, ArchiveManifest, ManifestStore<DB: SqlExecutor>
-    ├── crawler.finch       # Service<FrontierState> actor, streaming green-thread fan-out, Archiver<T, FS, DB>
+    ├── crawler.finch       # Service<FrontierState> actor, linear 3-stage pipeline, Archiver<T, FS>
     ├── main.finch          # Live CLI entrypoint wiring NativeHttpTransport + OsFs + SqliteDb
     └── archiver_test.finch # Offline deterministic @Test suite using mocks & MemFs
 ```
@@ -206,7 +206,7 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 # }
 ```
 
-> **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver` keeps the `ManifestStore<DB>` strictly on the parent green thread. Only the `Send` HTTP client, logger, tracer, and `Service<FrontierState>` actor handle cross into spawned worker tasks.
+> **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver<T, FS>` holds only `Send` fields (`HttpTransport` and `FileSystem`) and passes `ManifestStore<DB>` only at the end to `recordManifest`. Only `Send` handles cross into spawned worker tasks.
 
 ---
 
@@ -419,15 +419,17 @@ Each concurrent HTTP request creates a child span linked to `root.context`, atta
 
 ---
 
-## 7. Atomic Writes, Gzip, SHA-256 & SQLite/JSON Manifests
+## 7. Linear 3-Stage Pipeline: Network → CPU → Storage
 
-After all concurrent fetches complete (so the complete `url → localPath` lookup map is known), `runArchiver` delegates to `persistArchive`, which pre-creates unique parent directories once and fans out per-file rewriting, compression, and disk writes **in parallel** across green threads inside `withScope`:
+Each spawned green thread runs one straightforward top-to-bottom function (`archiveOne`) that streams every resource directly to `--out` as soon as it arrives — keeping **zero** response bodies buffered in memory across the crawl:
 
-1. Rewrites HTML links and CSS `url(...)` references to relative local paths using the crawl's pre-compiled `CrawlRegexes` bundle.
-2. Saves each file atomically with `filesystem.atomicWriteBytes` (temp file + fsync + rename on `OsFs`).
-3. When `--gzip` is set, writes a sibling `.gz` file via `compress.gzip` on the same worker green thread.
-4. Collects `hash.sha256Hex` digests and tracks unique vs duplicate payloads on the parent green thread.
-5. Inserts every row into `ManifestStore<DB>` (opened via `sqlite.open(dbPath)`) and writes a machine-readable `manifest.json` using `json.encode` on each flat `ArchivedEntry`.
+1. **Stage 1 — Network (`netMs`):** `client.send(req)` fetches the URL over a pooled thread-local libcurl handle (reusing DNS cache, TLS 1.3 sessions, and live HTTP/2 connections).
+2. **Stage 2 — CPU (`cpuMs`):** decodes UTF-8 via native `String.fromUtf8`, submits discovered links to `frontier.enqueueAndResolvePaths` (which records deterministic `localPathForUrl` mappings immediately), rewrites HTML links and CSS `url(...)` references, computes `hash.sha256Hex`, and (when `--gzip` is set) compresses a sibling `.gz` buffer via `compress.gzip`.
+3. **Stage 3 — Storage (`diskMs`):** creates the parent directory once and writes the file (plus optional `.gz`) with `filesystem.writeBytes` (avoiding per-file `fsync` serialization for bulk crawled assets).
+
+Every saved file logs `saved <localPath> status=200 proto=HTTP/2 bytes=... net=...ms cpu=...ms disk=...ms`, and the final **Archive Summary** sums task-milliseconds per stage so you can immediately see whether a run is `NETWORK-LIMITED`, `CPU-LIMITED`, or `STORAGE-LIMITED`.
+
+Once the worker scope drains, `recordManifest` inserts every `ArchivedEntry` (including `netMs`, `cpuMs`, `diskMs`) into `ManifestStore<DB>` and writes `manifest.json` atomically with `filesystem.atomicWriteString`.
 
 ```finch
 import compress

@@ -289,6 +289,8 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[PTR_CLIF_TYPE, types::I64, types::I64, PTR_CLIF_TYPE],
             &[types::I8],
         ),
+        symbols::RT_STRING_FROM_UTF8_ARRAY => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_STRING_FROM_UTF8_LOSSY_ARRAY => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_NORMALIZE => make(&[PTR_CLIF_TYPE, types::I8], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_FROM_I64 => make(&[types::I64], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_FROM_BOOL => make(&[types::I8], &[PTR_CLIF_TYPE]),

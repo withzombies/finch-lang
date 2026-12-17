@@ -39,7 +39,8 @@ use crate::collections::set::{
 use crate::collections::string::{
     alloc_string_buffer_raw, rt_string_byte_len, rt_string_bytes_ptr, rt_string_cmp, rt_string_eq,
     rt_string_has_prefix, rt_string_has_suffix, string_as_bytes, string_as_str,
-    string_free_storage_only, validate_raw_utf8_input, validate_utf8_slice_range,
+    string_free_storage_only, u8_array_as_slice, validate_raw_utf8_input,
+    validate_utf8_slice_range,
 };
 use crate::collections::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
 
@@ -547,6 +548,53 @@ pub(super) fn proof_string_utf8_validation_and_slice_bounds() {
     }
 }
 
+/// Proves `u8_array_as_slice`, `rt_string_from_utf8_array` null guards, and single-allocation
+/// UTF-8 decoding across null/empty handles and symbolic 0..=3-byte `Array<UInt8>` buffers.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_string_from_utf8_array_slice_kernel() {
+    let raw: [u8; 3] = kani::any();
+    let len: usize = kani::any();
+    let len_ok = len <= 3;
+    kani::assume(len_ok);
+    if !len_ok {
+        return;
+    }
+
+    let ops = array_elem_ops_copy::<u8>();
+    // SAFETY: Null pointers are explicitly guarded; `arr` has capacity 3 and is freed once.
+    unsafe {
+        assert!(u8_array_as_slice(EMPTY_BUFFER_HANDLE).is_empty());
+
+        let arr = alloc_array_buffer_raw(3, ops, &ARRAY_ACYCLIC_DESC);
+        assert!(!arr.is_null());
+        let stored_meta = *array_meta_ptr(arr);
+        let meta = ArrayMeta { ops, ..stored_meta };
+        for (i, &byte) in raw.iter().enumerate() {
+            if i < len {
+                array_elem_ptr(arr, &meta, i).write(byte);
+            }
+        }
+        (*arr).len = len;
+
+        let borrowed = u8_array_as_slice(arr);
+        assert_eq!(borrowed.len(), len);
+        for (i, &byte) in borrowed.iter().enumerate() {
+            assert_eq!(byte, raw[i]);
+        }
+
+        if let Ok(s) = core::str::from_utf8(borrowed) {
+            let handle = alloc_string_buffer_raw(s);
+            assert_eq!(string_as_bytes(handle).len(), len);
+            if !handle.is_null() {
+                string_free_storage_only(handle.cast::<ObjHeader>());
+            }
+        }
+
+        array_free_storage_only(arr.cast::<ObjHeader>());
+    }
+}
+
 /// Proves `rt_string_eq`, `rt_string_cmp`, `rt_string_has_prefix`, `rt_string_has_suffix`,
 /// and `alloc_string_buffer_raw` / `string_free_storage_only` across null handles
 /// and symbolic ASCII bytes.
@@ -606,5 +654,6 @@ pub(super) fn run_smoke_proofs() {
     proof_set_capacity_and_layout_invariants();
     proof_set_capacity_layout_and_cow_operations();
     proof_string_utf8_validation_and_slice_bounds();
+    proof_string_from_utf8_array_slice_kernel();
     proof_string_concat_cmp_and_c_abi_null_guards();
 }

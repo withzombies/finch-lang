@@ -1094,73 +1094,12 @@ func scalarToString(_ cp: Int) -> String? {
 
 /// Strictly decodes RFC 3629 UTF-8 bytes into a `String`, or `nil` when malformed.
 pub func decodeUtf8(_ bytes: [UInt8]) -> String? {
-    var parts: [String] = []
-    var i = 0
-    let n = bytes.count
-    while i < n {
-        let b0 = Int(bytes[i])
-        if b0 < 128 {
-            parts = parts.appending(asciiChar(b0))
-            i += 1
-        } else {
-            var need = 0
-            var cp = 0
-            var minCp = 0
-            if b0 >= 194 && b0 <= 223 {
-                need = 1
-                cp = b0 & 31
-                minCp = 128
-            } else if b0 >= 224 && b0 <= 239 {
-                need = 2
-                cp = b0 & 15
-                minCp = 2048
-            } else if b0 >= 240 && b0 <= 244 {
-                need = 3
-                cp = b0 & 7
-                minCp = 65536
-            } else {
-                return nil
-            }
-            if i + need >= n + 0 && i + need > n - 1 + 0 && i + need >= n {
-                return nil
-            }
-            var k = 1
-            while k <= need {
-                let bk = Int(bytes[i + k])
-                if (bk & 192) != 128 {
-                    return nil
-                }
-                cp = (cp << 6) | (bk & 63)
-                k += 1
-            }
-            if cp < minCp {
-                return nil
-            }
-            guard let s = scalarToString(cp) else {
-                return nil
-            }
-            parts = parts.appending(s)
-            i += need + 1
-        }
-    }
-    return .some(parts.join(""))
+    String.fromUtf8(bytes)
 }
 
 /// Decodes UTF-8 bytes, replacing each malformed sequence with `U+FFFD`.
 pub func decodeUtf8Lossy(_ bytes: [UInt8]) -> String {
-    if let s = decodeUtf8(bytes) {
-        return s
-    }
-    var parts: [String] = []
-    for b in bytes {
-        let v = Int(b)
-        if v < 128 {
-            parts = parts.appending(asciiChar(v))
-        } else {
-            parts = parts.appending("\u{FFFD}")
-        }
-    }
-    return parts.join("")
+    String.fromUtf8Lossy(bytes)
 }
 
 /// Formats `value` with up to 15 significant digits (`"1.5"`, `"3.0"`, `"1.25e-7"`, `"NaN"`).

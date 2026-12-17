@@ -716,6 +716,95 @@ pub unsafe extern "C" fn rt_string_slice_utf8(
     true
 }
 
+/// Borrows the contiguous byte slice of a Finch `Array<UInt8>` `BufferHeader`
+/// (returning `&[]` for null or empty buffers).
+///
+/// # Safety
+/// `bytes_buf` must be null or a valid, live Finch `Array<UInt8>` `BufferHeader`
+/// whose storage is not mutated for the lifetime `'a`.
+#[inline]
+// KANI: proof_string_from_utf8_array_slice_kernel
+pub(crate) unsafe fn u8_array_as_slice<'a>(bytes_buf: *const BufferHeader) -> &'a [u8] {
+    if bytes_buf.is_null() {
+        return &[];
+    }
+    // SAFETY: Caller guarantees `bytes_buf` is a live `Array<UInt8>` buffer.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    let len = unsafe { crate::collections::array::rt_array_len(bytes_buf) };
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: Caller guarantees `bytes_buf` is a live `Array<UInt8>` buffer.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    let ptr = unsafe { crate::collections::array::rt_array_data_ptr(bytes_buf) };
+    if ptr.is_null() {
+        return &[];
+    }
+    // SAFETY: `ptr` points to `len` initialized `u8` elements in `bytes_buf`.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    unsafe { core::slice::from_raw_parts(ptr, len) }
+}
+
+/// Strictly validates and decodes a Finch `Array<UInt8>` into a newly owned
+/// `String` handle using a single allocation (`core::str::from_utf8`).
+///
+/// Returns `true` and writes the owned handle to `*out_handle` when valid
+/// (null or empty arrays yield `EMPTY_BUFFER_HANDLE` and return `true`).
+/// Returns `false` and writes `EMPTY_BUFFER_HANDLE` when `bytes_buf` contains
+/// invalid UTF-8 (overlong encodings, surrogates, scalars above `U+10FFFF`, or
+/// truncated sequences).
+///
+/// # Safety
+/// - `bytes_buf` must be null or a valid, live Finch `Array<UInt8>` `BufferHeader`.
+/// - `out_handle` must be a valid, non-null writable pointer.
+#[unsafe(no_mangle)]
+// KANI: proof_string_from_utf8_array_slice_kernel
+pub unsafe extern "C" fn rt_string_from_utf8_array(
+    bytes_buf: *const BufferHeader,
+    out_handle: *mut *mut BufferHeader,
+) -> bool {
+    if out_handle.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `bytes_buf` is null or a live `Array<UInt8>` buffer.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    let bytes = unsafe { u8_array_as_slice(bytes_buf) };
+    let Ok(s) = core::str::from_utf8(bytes) else {
+        // SAFETY: Caller guarantees `out_handle` is non-null and writable.
+        // KANI: proof_string_from_utf8_array_slice_kernel
+        unsafe {
+            *out_handle = EMPTY_BUFFER_HANDLE;
+        }
+        return false;
+    };
+    let result = string_from_str(s);
+    // SAFETY: Caller guarantees `out_handle` is non-null and writable.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    unsafe {
+        *out_handle = result;
+    }
+    true
+}
+
+/// Decodes a Finch `Array<UInt8>` into a newly owned `String` handle, replacing
+/// each invalid UTF-8 sequence with `U+FFFD` (`String::from_utf8_lossy`).
+///
+/// Null or empty arrays yield `EMPTY_BUFFER_HANDLE`.
+///
+/// # Safety
+/// `bytes_buf` must be null or a valid, live Finch `Array<UInt8>` `BufferHeader`.
+#[unsafe(no_mangle)]
+// KANI: proof_string_from_utf8_array_slice_kernel
+pub unsafe extern "C" fn rt_string_from_utf8_lossy_array(
+    bytes_buf: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `bytes_buf` is null or a live `Array<UInt8>` buffer.
+    // KANI: proof_string_from_utf8_array_slice_kernel
+    let bytes = unsafe { u8_array_as_slice(bytes_buf) };
+    let cow = String::from_utf8_lossy(bytes);
+    string_from_str(&cow)
+}
+
 /// Normalizes `handle` using the specified Unicode [`NormalizationForm`] tag
 /// (`0 = NFC`, `1 = NFD`, `2 = NFKC`, `3 = NFKD`) and returns a newly owned
 /// Finch `String` handle (`guide/src/strings-and-collections.md#exact-byte-equality-and-explicit-normalization`).

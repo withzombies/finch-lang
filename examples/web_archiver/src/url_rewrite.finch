@@ -446,11 +446,11 @@ pub func rewriteCssUrls(
     if matches.isEmpty {
         return css
     }
-    var out = ""
+    var parts: [String] = []
     var cursor = 0
     for m in matches {
         if m.start > cursor {
-            out = out + (css.slice(utf8: cursor..<m.start) ?? "")
+            parts = parts.appending(css.slice(utf8: cursor..<m.start) ?? "")
         }
         var replacement = m.text
         if let caps = re.captures(m.text) {
@@ -466,13 +466,13 @@ pub func rewriteCssUrls(
                 }
             }
         }
-        out = out + replacement
+        parts = parts.appending(replacement)
         cursor = m.end
     }
     if cursor < css.utf8.count {
-        out = out + (css.slice(utf8: cursor..<css.utf8.count) ?? "")
+        parts = parts.appending(css.slice(utf8: cursor..<css.utf8.count) ?? "")
     }
-    return out
+    return parts.join("")
 }
 
 /// Extracts `href="...html"` chapter links embedded inside mdBook `toc*.js` scripts.
@@ -691,11 +691,11 @@ pub func rewriteHtmlLinks(
     if matches.isEmpty {
         return html
     }
-    var out = ""
+    var parts: [String] = []
     var cursor = 0
     for m in matches {
         if m.start > cursor {
-            out = out + (html.slice(utf8: cursor..<m.start) ?? "")
+            parts = parts.appending(html.slice(utf8: cursor..<m.start) ?? "")
         }
         var tag = m.text
         let lowerTag = tag.lowercased()
@@ -714,11 +714,11 @@ pub func rewriteHtmlLinks(
                 }
             }
         }
-        out = out + tag
+        parts = parts.appending(tag)
         cursor = m.end
     }
     if cursor < html.utf8.count {
-        out = out + (html.slice(utf8: cursor..<html.utf8.count) ?? "")
+        parts = parts.appending(html.slice(utf8: cursor..<html.utf8.count) ?? "")
     }
-    return out
+    return parts.join("")
 }

@@ -30,7 +30,8 @@ use finch_rt::collections::{
     rt_dict_insert, rt_dict_len, rt_dict_new, rt_dict_remove, rt_set_contains, rt_set_insert,
     rt_set_len, rt_set_new, rt_set_remove, rt_string_byte_len, rt_string_bytes_ptr,
     rt_string_cluster_count, rt_string_cmp, rt_string_concat, rt_string_eq, rt_string_from_bool,
-    rt_string_from_i64, rt_string_from_utf8, rt_string_hash, rt_string_normalize, rt_string_prefix,
+    rt_string_from_i64, rt_string_from_utf8, rt_string_from_utf8_array,
+    rt_string_from_utf8_lossy_array, rt_string_hash, rt_string_normalize, rt_string_prefix,
     rt_string_slice_utf8, rt_string_suffix, string_as_str, string_from_str,
 };
 use finch_rt::core_io::{
@@ -78,7 +79,7 @@ fn read_exact_buf(sock: &Socket, buf: &mut [u8]) {
 
 #[test]
 fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
-    let exported: [(&str, usize); 108] = [
+    let exported: [(&str, usize); 110] = [
         // Core (7)
         (symbols::RT_PRINT_I64, rt_print_i64 as *const () as usize),
         (symbols::RT_PRINT_U64, rt_print_u64 as *const () as usize),
@@ -238,6 +239,14 @@ fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_STRING_SLICE_UTF8,
             rt_string_slice_utf8 as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_FROM_UTF8_ARRAY,
+            rt_string_from_utf8_array as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_FROM_UTF8_LOSSY_ARRAY,
+            rt_string_from_utf8_lossy_array as *const () as usize,
         ),
         (
             symbols::RT_STRING_NORMALIZE,

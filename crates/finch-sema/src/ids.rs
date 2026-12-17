@@ -444,6 +444,8 @@ pub enum WellKnown {
     Float64IsSignNegativeMethod = 332,
     SocketWriteBytesMethod = 333,
     FileWriteBytesMethod = 334,
+    StringFromUtf8Method = 335,
+    StringFromUtf8LossyMethod = 336,
 }
 
 impl WellKnown {
@@ -707,6 +709,8 @@ impl WellKnown {
             332 => Some(Self::Float64IsSignNegativeMethod),
             333 => Some(Self::SocketWriteBytesMethod),
             334 => Some(Self::FileWriteBytesMethod),
+            335 => Some(Self::StringFromUtf8Method),
+            336 => Some(Self::StringFromUtf8LossyMethod),
             _ => None,
         }
     }

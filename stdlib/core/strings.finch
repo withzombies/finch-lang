@@ -28,6 +28,16 @@ func digitValue(_ byte: UInt8) -> Int? {
     return nil
 }
 
+/// Strictly validates and decodes UTF-8 `bytes` into a `String`, returning `nil` for malformed input.
+pub func fromUtf8(_ bytes: [UInt8]) -> String? {
+    String.fromUtf8(bytes)
+}
+
+/// Decodes UTF-8 `bytes` into a `String`, replacing each invalid sequence with `U+FFFD`.
+pub func fromUtf8Lossy(_ bytes: [UInt8]) -> String {
+    String.fromUtf8Lossy(bytes)
+}
+
 /// Parses a signed base-10 integer from `text`, rejecting whitespace and invalid digits.
 pub func parseInt(_ text: String) -> Result<Int, ParseIntError> {
     parseInt(text, radix: 10)
@@ -540,4 +550,39 @@ func stringsLexicographicalOrderingAndSortedArray() {
     let unsorted = ["pear", "apple", "orange", "banana"]
     let sorted = unsorted.sorted()
     #expect(sorted.join(",") == "apple,banana,orange,pear")
+}
+
+@Test
+func stringsFromUtf8AndLossyDecoding() {
+    let empty: [UInt8] = []
+    #expect(String.fromUtf8(empty) == .some(""))
+    #expect(String.fromUtf8Lossy(empty) == "")
+    #expect(fromUtf8(empty) == .some(""))
+    #expect(fromUtf8Lossy(empty) == "")
+
+    let hello = "Hello, caf\u{00E9} \u{1F980}!"
+    let helloBytes = hello.utf8.toArray()
+    #expect(String.fromUtf8(helloBytes) == .some(hello))
+    #expect(String.fromUtf8Lossy(helloBytes) == hello)
+    #expect(fromUtf8(helloBytes) == .some(hello))
+    #expect(fromUtf8Lossy(helloBytes) == hello)
+
+    // Overlong encoding of '/'
+    let overlong: [UInt8] = [0xC0, 0xAF]
+    #expect(String.fromUtf8(overlong).isNone)
+    #expect(fromUtf8(overlong).isNone)
+    // UTF-16 surrogate U+D800
+    let surrogate: [UInt8] = [0xED, 0xA0, 0x80]
+    #expect(String.fromUtf8(surrogate).isNone)
+    // Above U+10FFFF
+    let tooHigh: [UInt8] = [0xF4, 0x90, 0x80, 0x80]
+    #expect(String.fromUtf8(tooHigh).isNone)
+    // Truncated 3-byte sequence
+    let truncated: [UInt8] = [0xE2, 0x82]
+    #expect(String.fromUtf8(truncated).isNone)
+
+    let bad: [UInt8] = [0x68, 0xFF, 0x69]
+    #expect(String.fromUtf8(bad).isNone)
+    #expect(String.fromUtf8Lossy(bad) == "h\u{FFFD}i")
+    #expect(fromUtf8Lossy(bad) == "h\u{FFFD}i")
 }

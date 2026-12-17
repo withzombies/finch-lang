@@ -572,7 +572,7 @@ fn mega_sched_arm64_all_26_harnesses() {
 
 #[test]
 fn mega_utf8_codec_all_26_harnesses() {
-    let harnesses: [(&str, fn()); 26] = [
+    let harnesses: [(&str, fn()); 27] = [
         (
             "proof_utf8_byte_classification_exhaustive_partition",
             mega_utf8_codec::proof_utf8_byte_classification_exhaustive_partition,
@@ -600,6 +600,10 @@ fn mega_utf8_codec_all_26_harnesses() {
         (
             "proof_utf8_real_rt_string_slice_utf8_soundness",
             mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness,
+        ),
+        (
+            "proof_utf8_real_rt_string_from_utf8_array_soundness",
+            mega_utf8_codec::proof_utf8_real_rt_string_from_utf8_array_soundness,
         ),
         (
             "proof_utf8_exact_byte_equality_non_normalizing",
