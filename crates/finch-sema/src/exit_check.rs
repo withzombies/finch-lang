@@ -1093,7 +1093,7 @@ fn check_ast_exit_expr(
         }
         ExprKind::Call { callee, args, .. } => {
             if let ExprKind::Ident(id) = &callee.kind {
-                // Look up called function in `mid` or prelude and check its `ExitEffectSummary`!
+                // Look up called function in `mid`, prelude, or imported stdlib modules and check its `ExitEffectSummary`!
                 let fdef = ctx
                     .modules
                     .get(&mid)
@@ -1104,6 +1104,24 @@ fn check_ast_exit_expr(
                             .get(&ModuleId::PRELUDE)
                             .and_then(|m| m.funcs_by_base.get(&id.name))
                             .and_then(|v| v.first().copied())
+                    })
+                    .or_else(|| {
+                        let imports = ctx.modules.get(&mid).map(|m| m.imports.as_slice())?;
+                        for &imp_mid in imports {
+                            if imp_mid == mid {
+                                continue;
+                            }
+                            if let Some(imp_scope) = ctx.modules.get(&imp_mid)
+                                && imp_scope.package_id == crate::ids::PackageId::STD
+                                && let Some(defs) = imp_scope.funcs_by_base.get(&id.name)
+                                && let Some(&d) = defs
+                                    .iter()
+                                    .find(|&&d| ctx.funcs.get(&d).is_some_and(|f| f.vis.is_pub()))
+                            {
+                                return Some(d);
+                            }
+                        }
+                        None
                     });
                 if let Some(d) = fdef
                     && let Some(sum) = summaries.get(&d)

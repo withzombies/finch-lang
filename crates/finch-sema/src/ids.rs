@@ -99,6 +99,16 @@ impl ModuleId {
     pub const STD_TINY: Self = Self(5);
     /// Reserved module ID for standard library `io`.
     pub const STD_IO: Self = Self(6);
+    /// Reserved module ID for standard library `time`.
+    pub const STD_TIME: Self = Self(7);
+    /// Reserved module ID for standard library `math`.
+    pub const STD_MATH: Self = Self(8);
+    /// Reserved module ID for standard library `strings`.
+    pub const STD_STRINGS: Self = Self(9);
+    /// Reserved module ID for standard library `collections`.
+    pub const STD_COLLECTIONS: Self = Self(10);
+    /// Reserved module ID for standard library `codec`.
+    pub const STD_CODEC: Self = Self(11);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 16;
 }

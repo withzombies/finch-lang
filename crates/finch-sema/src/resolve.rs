@@ -13,11 +13,42 @@ use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
 /// called unqualified without an import (`book/prelude.md#lookup-and-diagnostics`).
 pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
-        "merge" | "chain" | "zip" => Some(("streams", "streams")),
-        "withTimeout" | "withCancellation" | "parRace" | "sleep" | "yieldNow" => {
-            Some(("tasks", "tasks"))
+        "merge"
+        | "chain"
+        | "zip"
+        | "takeStream"
+        | "dropStream"
+        | "foldStream"
+        | "countStream"
+        | "anyStream"
+        | "allStream"
+        | "collectFallibleStream" => Some(("streams", "streams")),
+        "withTimeout" | "withCancellation" | "parRace" | "sleep" | "yieldNow"
+        | "retryWithPolicy" | "parMapFallible" | "parFilter" => Some(("tasks", "tasks")),
+        "withLocks"
+        | "makeBoundedQueue"
+        | "boundedQueueTryPush"
+        | "boundedQueueTryPop"
+        | "boundedQueueSnapshot"
+        | "startActorCell"
+        | "actorCellGet"
+        | "actorCellReplace" => Some(("sync", "sync")),
+        "withFile" | "withListener" | "withConnection" | "sendAndReceiveLine"
+        | "isAbsolutePath" | "joinPath" | "fileName" | "fileStem" | "fileExtension"
+        | "parentDir" | "normalizePath" => Some(("io", "io")),
+        "gcd" | "lcm" | "checkedPow" | "checkedClamp" | "divEuclid" | "remEuclid"
+        | "isPowerOfTwo" | "nextPowerOfTwo" | "midpoint" | "sumInts" | "productInts" => {
+            Some(("math", "math"))
         }
-        "withLocks" => Some(("sync", "sync")),
+        "parseInt" | "formatInt" | "padLeft" | "padRight" | "trimPrefix" | "trimSuffix"
+        | "splitOnce" | "repeatString" | "commonPrefix" | "isAscii" | "isAsciiDigits"
+        | "countOccurrences" | "reverseClusters" => Some(("strings", "strings")),
+        "emptyQueue" | "queueFrom" | "emptyStack" | "stackFrom" | "emptyCounter"
+        | "counterFrom" | "emptyMultiMap" | "chunked" | "windowed" | "partitioned" | "deduped"
+        | "zipArrays" | "binarySearch" | "groupBy" | "invertMap" | "frequencies" | "zipOptions"
+        | "zipResults" | "collectResults" | "partitionResults" | "flattenOption" | "minByKey"
+        | "maxByKey" | "isSorted" | "hashCombine" => Some(("collections", "collections")),
+        "roundTripJson" | "roundTripTiny" | "applyField" => Some(("codec", "codec")),
         "encode" | "decode" | "decodeInt" | "quote" => Some(("Json", "Json")),
         _ => None,
     }
@@ -324,9 +355,69 @@ pub fn resolve_unqualified_call(
         return FreeCallResolution::Error;
     }
 
+    // Check imported standard library modules (`PackageId::STD`) for public functions.
+    let mut std_matches: Vec<(String, DefId, Vec<usize>)> = Vec::new();
+    let mut std_candidates: Vec<DefId> = Vec::new();
+    if let Some(imports) = ctx.modules.get(&mid).map(|m| m.imports.clone()) {
+        for imp_mid in imports {
+            if imp_mid == mid || imp_mid == ModuleId::PRELUDE {
+                continue;
+            }
+            let Some(imp_scope) = ctx.modules.get(&imp_mid) else {
+                continue;
+            };
+            if imp_scope.package_id != PackageId::STD {
+                continue;
+            }
+            if let Some(defs) = imp_scope.funcs_by_base.get(base_name) {
+                for &d in defs {
+                    let sig = &ctx.funcs[&d];
+                    if !sig.vis.is_pub() {
+                        continue;
+                    }
+                    if !std_candidates.contains(&d) {
+                        std_candidates.push(d);
+                    }
+                    if let Some(mapping) = match_call_labels(sig, arg_labels)
+                        && !std_matches.iter().any(|(_, existing, _)| *existing == d)
+                    {
+                        std_matches.push((imp_scope.name.clone(), d, mapping));
+                    }
+                }
+            }
+        }
+    }
+
+    if std_matches.len() == 1 {
+        let (_, def_id, param_mapping) = std_matches.remove(0);
+        return FreeCallResolution::Resolved {
+            def_id,
+            param_mapping,
+        };
+    }
+
+    if std_matches.len() > 1 {
+        let quals: Vec<String> = std_matches
+            .iter()
+            .map(|(m, _, _)| format!("`{m}.{base_name}`"))
+            .collect();
+        bag.emit(
+            Diagnostic::error(format!(
+                "ambiguous call to `{}`: matches multiple imported standard modules ({})",
+                CallableKey::new(base_name, arg_labels.to_vec()),
+                quals.join(", ")
+            ))
+            .with_code("E0231")
+            .with_primary_label(call_span, "multiple imported stdlib declarations match")
+            .with_help(format!("qualify the call as {}", quals.join(" or "))),
+        );
+        return FreeCallResolution::Error;
+    }
+
     // No label match found — check if candidates with the same base name exist.
     let mut all_cands = local_candidates;
     all_cands.extend(prelude_candidates);
+    all_cands.extend(std_candidates);
     if !all_cands.is_empty() {
         emit_label_mismatch(
             ctx, base_name, arg_labels, call_span, arg_spans, &all_cands, bag,

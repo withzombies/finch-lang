@@ -32,8 +32,8 @@ pub fn derive_type_facts_and_check_module_state(
     let mut nodes: Vec<DefId> = Vec::new();
     nodes.extend(ctx.structs.keys().copied());
     nodes.extend(ctx.classes.keys().copied());
-    for (&eid, einfo) in &ctx.enums {
-        if einfo.package_id != crate::ids::PackageId::STD {
+    for &eid in ctx.enums.keys() {
+        if eid.raw() >= WellKnown::FIRST_USER_DEF {
             nodes.push(eid);
         }
     }

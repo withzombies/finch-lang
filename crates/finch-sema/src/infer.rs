@@ -53,9 +53,6 @@ pub fn check_all_bodies(
         let Some(scope) = ctx.modules.get(&mid).cloned() else {
             continue;
         };
-        if scope.package_id == PackageId::STD {
-            continue;
-        }
 
         // Check module lets
         let mut module_lets = Vec::new();
@@ -321,12 +318,15 @@ pub fn check_all_bodies(
             });
         }
 
-        // Free functions
+        // Free functions (skip compiler-seeded WellKnown intrinsics without Finch bodies)
         let mut functions = Vec::new();
         let mut fn_ids: Vec<DefId> = scope.funcs_by_base.values().flatten().copied().collect();
         fn_ids.sort();
         let mut seen_fns = HashSet::new();
         for fdef in fn_ids {
+            if fdef.raw() < WellKnown::FIRST_USER_DEF {
+                continue;
+            }
             if seen_fns.insert(fdef) {
                 let hf = check_function_body(ctx, fdef, None, &[], bag);
                 functions.push(hf);
@@ -378,11 +378,13 @@ fn eval_all_module_lets_and_defaults(ctx: &mut SemaContext, bag: &mut Diagnostic
         eval_module_let_const(ctx, ml_id, &mut visiting, bag);
     }
 
-    // 2. Evaluate default arguments on all user functions/methods/inits (must be constant expressions!).
+    // 2. Evaluate default arguments on all Finch-sourced functions/methods/inits (must be constant expressions!).
     let f_ids: Vec<DefId> = ctx
         .funcs
         .values()
-        .filter(|f| f.package_id != PackageId::STD && f.kind != FuncKind::SynthesizedCopy)
+        .filter(|f| {
+            f.def_id.raw() >= WellKnown::FIRST_USER_DEF && f.kind != FuncKind::SynthesizedCopy
+        })
         .map(|f| f.def_id)
         .collect();
     for f_id in f_ids {
@@ -2381,6 +2383,47 @@ impl<'a> FnChecker<'a> {
                         span,
                     };
                 }
+                // Fall back to a unique public function from an imported standard library module.
+                let std_fn_refs: Vec<DefId> = self
+                    .ctx
+                    .modules
+                    .get(&self.module_id)
+                    .map(|m| m.imports.clone())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|&imp_mid| imp_mid != self.module_id && imp_mid != ModuleId::PRELUDE)
+                    .flat_map(|imp_mid| {
+                        self.ctx
+                            .modules
+                            .get(&imp_mid)
+                            .filter(|s| s.package_id == PackageId::STD)
+                            .and_then(|s| s.funcs_by_base.get(&ident.name))
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .filter(|d| self.ctx.funcs.get(d).is_some_and(|f| f.vis.is_pub()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                if std_fn_refs.len() == 1 {
+                    let fdef = std_fn_refs[0];
+                    let sig = &self.ctx.funcs[&fdef];
+                    let fn_ty = Ty::Fn {
+                        params: sig.params.iter().map(|p| p.ty.clone()).collect(),
+                        ret: Box::new(sig.ret_ty.clone()),
+                        param_sending: sig.params.iter().map(|p| p.is_sending).collect(),
+                        ret_sending: sig.ret_sending,
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::FuncRef {
+                            def_id: fdef,
+                            receiver: None,
+                            type_args: vec![],
+                        },
+                        ty: fn_ty,
+                        span,
+                    };
+                }
                 self.bag.emit(
                     Diagnostic::error(format!("cannot find value `{}` in this scope", ident.name))
                         .with_code("E0337")
@@ -2980,50 +3023,84 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_field_access(&mut self, receiver: &Expr, field: &ast::Ident, span: Span) -> HirExpr {
-        // Check if receiver is a module qualifier (`scores.value`) or enum qualifier (`Lookup.absent`)!
+        // Check if receiver is a module qualifier (`scores.value`, `math.abs`) or enum qualifier (`Lookup.absent`)!
         if let ExprKind::Ident(ident) = &receiver.kind {
-            // Module-qualified module `let`
-            if let Some(tmid) = self
-                .ctx
-                .modules
-                .get(&self.module_id)
-                .and_then(|m| m.imported_names.get(&ident.name).copied())
-                && let Some(&ml_id) = self
+            if self.lookup_local(&ident.name).is_none()
+                && let Some(tmid) = self
+                    .ctx
+                    .modules
+                    .get(&self.module_id)
+                    .and_then(|m| m.imported_names.get(&ident.name).copied())
+            {
+                // Module-qualified module `let`
+                if let Some(&ml_id) = self
                     .ctx
                     .modules
                     .get(&tmid)
                     .and_then(|m| m.values.get(&field.name))
-            {
-                let info = &self.ctx.module_lets[&ml_id];
-                if tmid != self.module_id && !info.vis.is_pub() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "binding `{}.{}` is private",
-                            ident.name, field.name
-                        ))
-                        .with_code("E0339")
-                        .with_primary_label(field.span, "private module binding"),
-                    );
+                {
+                    let info = &self.ctx.module_lets[&ml_id];
+                    if tmid != self.module_id && !info.vis.is_pub() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "binding `{}.{}` is private",
+                                ident.name, field.name
+                            ))
+                            .with_code("E0339")
+                            .with_primary_label(field.span, "private module binding"),
+                        );
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::ModuleLet(ml_id),
+                        ty: info.ty.clone(),
+                        span,
+                    };
                 }
-                return HirExpr {
-                    kind: HirExprKind::ModuleLet(ml_id),
-                    ty: info.ty.clone(),
-                    span,
-                };
+                // Module-qualified bare function value reference (`math.abs`, `strings.isAscii`)
+                if let Some(defs) = self
+                    .ctx
+                    .modules
+                    .get(&tmid)
+                    .and_then(|m| m.funcs_by_base.get(&field.name))
+                    && defs.len() == 1
+                {
+                    let fdef = defs[0];
+                    let sig = &self.ctx.funcs[&fdef];
+                    if tmid != self.module_id && !sig.vis.is_pub() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "function `{}.{}` is private to module `{}`",
+                                ident.name, field.name, ident.name
+                            ))
+                            .with_code("E0234")
+                            .with_primary_label(field.span, "private function"),
+                        );
+                        return HirExpr {
+                            kind: HirExprKind::Error,
+                            ty: Ty::Error,
+                            span,
+                        };
+                    }
+                    let fn_ty = Ty::Fn {
+                        params: sig.params.iter().map(|p| p.ty.clone()).collect(),
+                        ret: Box::new(sig.ret_ty.clone()),
+                        param_sending: sig.params.iter().map(|p| p.is_sending).collect(),
+                        ret_sending: sig.ret_sending,
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::FuncRef {
+                            def_id: fdef,
+                            receiver: None,
+                            type_args: vec![],
+                        },
+                        ty: fn_ty,
+                        span,
+                    };
+                }
             }
             // Enum unit case `EnumName.caseName`
             if self.lookup_local(&ident.name).is_none()
-                && let Some(&tdef) = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .and_then(|m| m.types.get(&ident.name))
-                    .or_else(|| {
-                        self.ctx
-                            .modules
-                            .get(&ModuleId::PRELUDE)
-                            .and_then(|m| m.types.get(&ident.name))
-                    })
+                && let Some(tdef) = self.lookup_type_def_unqualified(&ident.name)
                 && let Some(einfo) = self.ctx.enums.get(&tdef)
                 && let Some(c) = einfo.cases.iter().find(|c| c.name == field.name)
             {
@@ -3035,6 +3112,134 @@ impl<'a> FnChecker<'a> {
                     kind: HirExprKind::EnumUnit {
                         enum_def: tdef,
                         tag: c.tag,
+                    },
+                    ty,
+                    span,
+                };
+            }
+        }
+
+        // Module-qualified enum unit case `mod.EnumName.caseName`
+        if let ExprKind::FieldAccess {
+            receiver: mod_rec,
+            field: ty_ident,
+        } = &receiver.kind
+            && let ExprKind::Ident(mod_ident) = &mod_rec.kind
+            && self.lookup_local(&mod_ident.name).is_none()
+            && let Some(tmid) = self
+                .ctx
+                .modules
+                .get(&self.module_id)
+                .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+            && let Some(&tdef) = self
+                .ctx
+                .modules
+                .get(&tmid)
+                .and_then(|m| m.types.get(&ty_ident.name))
+            && let Some(einfo) = self.ctx.enums.get(&tdef)
+            && let Some(c) = einfo.cases.iter().find(|c| c.name == field.name)
+        {
+            if tmid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
+                self.bag.emit(
+                    Diagnostic::error(format!(
+                        "type `{}.{}` is private",
+                        mod_ident.name, ty_ident.name
+                    ))
+                    .with_code("E0216")
+                    .with_primary_label(ty_ident.span, "private type"),
+                );
+                return HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                };
+            }
+            let ty = Ty::Enum {
+                def: tdef,
+                args: vec![],
+            };
+            return HirExpr {
+                kind: HirExprKind::EnumUnit {
+                    enum_def: tdef,
+                    tag: c.tag,
+                },
+                ty,
+                span,
+            };
+        }
+
+        // Generic enum unit case `EnumName<T...>.caseName` or `mod.EnumName<T...>.caseName`
+        if let ExprKind::TypeApply { target, type_args } = &receiver.kind {
+            let resolved_enum = match &target.kind {
+                ExprKind::Ident(ty_ident) if self.lookup_local(&ty_ident.name).is_none() => self
+                    .lookup_type_def_unqualified(&ty_ident.name)
+                    .map(|d| (d, true)),
+                ExprKind::FieldAccess {
+                    receiver: mod_rec,
+                    field: ty_ident,
+                } => {
+                    if let ExprKind::Ident(mod_ident) = &mod_rec.kind
+                        && self.lookup_local(&mod_ident.name).is_none()
+                        && let Some(tmid) = self
+                            .ctx
+                            .modules
+                            .get(&self.module_id)
+                            .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                        && let Some(&tdef) = self
+                            .ctx
+                            .modules
+                            .get(&tmid)
+                            .and_then(|m| m.types.get(&ty_ident.name))
+                    {
+                        let visible = tmid == self.module_id || self.ctx.defs[&tdef].vis.is_pub();
+                        Some((tdef, visible))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((tdef, visible)) = resolved_enum
+                && let Some(einfo) = self.ctx.enums.get(&tdef)
+                && let Some(tag) = einfo
+                    .cases
+                    .iter()
+                    .find(|c| c.name == field.name)
+                    .map(|c| c.tag)
+            {
+                if !visible {
+                    self.bag.emit(
+                        Diagnostic::error(format!("type `{}` is private", self.ctx.def_name(tdef)))
+                            .with_code("E0216")
+                            .with_primary_label(target.span, "private type"),
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let args: Vec<Ty> = type_args
+                    .iter()
+                    .map(|te| {
+                        resolve_type_expr(
+                            self.ctx,
+                            self.module_id,
+                            te,
+                            &self.tp_scope,
+                            &self.tp_bounds,
+                            self.self_ty.as_ref(),
+                            self.in_trait,
+                            self.bag,
+                        )
+                        .0
+                    })
+                    .collect();
+                let ty = Ty::Enum { def: tdef, args };
+                return HirExpr {
+                    kind: HirExprKind::EnumUnit {
+                        enum_def: tdef,
+                        tag,
                     },
                     ty,
                     span,
@@ -4002,6 +4207,30 @@ impl<'a> FnChecker<'a> {
             {
                 cands.extend(defs.iter().copied());
             }
+            if let Some(imports) = self
+                .ctx
+                .modules
+                .get(&self.module_id)
+                .map(|m| m.imports.clone())
+            {
+                for imp_mid in imports {
+                    if imp_mid == self.module_id || imp_mid == ModuleId::PRELUDE {
+                        continue;
+                    }
+                    if let Some(imp_scope) = self.ctx.modules.get(&imp_mid)
+                        && imp_scope.package_id == PackageId::STD
+                        && let Some(defs) = imp_scope.funcs_by_base.get(&name.name)
+                    {
+                        for &d in defs {
+                            if self.ctx.funcs.get(&d).is_some_and(|f| f.vis.is_pub())
+                                && !cands.contains(&d)
+                            {
+                                cands.push(d);
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(fdef) = resolve_selector_in_list(self.ctx, &cands, &label_opts) {
                 let sig = self.ctx.funcs[&fdef].clone();
                 let raw_fn_ty = Ty::func(
@@ -4172,7 +4401,8 @@ impl<'a> FnChecker<'a> {
                 };
             }
 
-            // C2. Static method or enum constructor on a module-qualified type `geometry.Interval.create(...)`!
+            // C2. Static method or enum constructor on a module-qualified type `geometry.Interval.create(...)`
+            // or generic module-qualified type `collections.Either<Int, String>.left(1)`!
             if let ExprKind::FieldAccess {
                 receiver: mod_rec,
                 field: ty_ident,
@@ -4190,9 +4420,85 @@ impl<'a> FnChecker<'a> {
                     .get(&target_mid)
                     .and_then(|m| m.types.get(&ty_ident.name))
             {
+                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "type `{}.{}` is private",
+                            mod_ident.name, ty_ident.name
+                        ))
+                        .with_code("E0216")
+                        .with_primary_label(ty_ident.span, "private type"),
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
                 return self.check_static_or_enum_call(
                     tdef,
                     &[],
+                    field,
+                    &explicit_type_args,
+                    args,
+                    &arg_labels,
+                    &arg_spans,
+                    expected,
+                    span,
+                );
+            }
+            if let ExprKind::TypeApply { target, type_args } = &receiver.kind
+                && let ExprKind::FieldAccess {
+                    receiver: mod_rec,
+                    field: ty_ident,
+                } = &target.kind
+                && let ExprKind::Ident(mod_ident) = &mod_rec.kind
+                && self.lookup_local(&mod_ident.name).is_none()
+                && let Some(target_mid) = self
+                    .ctx
+                    .modules
+                    .get(&self.module_id)
+                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(&tdef) = self
+                    .ctx
+                    .modules
+                    .get(&target_mid)
+                    .and_then(|m| m.types.get(&ty_ident.name))
+            {
+                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "type `{}.{}` is private",
+                            mod_ident.name, ty_ident.name
+                        ))
+                        .with_code("E0216")
+                        .with_primary_label(ty_ident.span, "private type"),
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let recv_targs: Vec<Ty> = type_args
+                    .iter()
+                    .map(|te| {
+                        resolve_type_expr(
+                            self.ctx,
+                            self.module_id,
+                            te,
+                            &self.tp_scope,
+                            &self.tp_bounds,
+                            self.self_ty.as_ref(),
+                            self.in_trait,
+                            self.bag,
+                        )
+                        .0
+                    })
+                    .collect();
+                return self.check_static_or_enum_call(
+                    tdef,
+                    &recv_targs,
                     field,
                     &explicit_type_args,
                     args,
@@ -4327,9 +4633,25 @@ impl<'a> FnChecker<'a> {
                 );
             }
 
-            // C5. Unimported stdlib module call (`streams.merge(...)` without `import streams`)!
-            if let ExprKind::Ident(mod_ident) = &receiver.kind
+            // C5. Unimported stdlib module call (`streams.merge(...)` or `time.Duration.seconds(5)` without `import`)!
+            let unimported_std_mod = match &receiver.kind {
+                ExprKind::Ident(mod_ident) => Some(mod_ident),
+                ExprKind::FieldAccess {
+                    receiver: mod_rec, ..
+                } => match &mod_rec.kind {
+                    ExprKind::Ident(mod_ident) => Some(mod_ident),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(mod_ident) = unimported_std_mod
                 && self.lookup_local(&mod_ident.name).is_none()
+                && self
+                    .ctx
+                    .modules
+                    .get(&self.module_id)
+                    .and_then(|m| m.values.get(&mod_ident.name))
+                    .is_none()
                 && crate::module_loader::stdlib_module_id(&mod_ident.name).is_some()
                 && !self
                     .ctx
@@ -4548,6 +4870,9 @@ impl<'a> FnChecker<'a> {
             if let Some(m) = self.ctx.modules.get_mut(&self.module_id) {
                 m.consulted_prelude.insert(name.to_string());
             }
+            return Some(id);
+        }
+        if let Ok(Some(id)) = self.ctx.lookup_imported_std_type(self.module_id, name) {
             return Some(id);
         }
         None

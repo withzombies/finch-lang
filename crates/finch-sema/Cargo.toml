@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Semantic analysis, type and trait checking, synthesis, isolation, and .meta summaries for Finch."
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-diagnostics.workspace = true
