@@ -26,6 +26,89 @@
 
     .navy code.hljs {
         background: #202b42;
+        color: #e4e8f0;
+    }
+
+    /* Finch-palette syntax highlighting for the default light and navy themes.
+       Leaves rust, coal, and ayu on their stock mdBook highlight palettes. */
+    .light .hljs-comment {
+        color: #5c6578;
+        font-style: italic;
+    }
+    .light .hljs-doctag {
+        color: color-mix(in srgb, var(--finch-pine) 85%, var(--finch-ink));
+        font-weight: 600;
+    }
+    .light .hljs-keyword,
+    .light .hljs-selector-tag {
+        color: color-mix(in srgb, var(--finch-berry) 85%, var(--finch-ink));
+        font-weight: 600;
+    }
+    .light .hljs-type {
+        color: color-mix(in srgb, var(--finch-pine) 85%, var(--finch-ink));
+    }
+    .light .hljs-title,
+    .light .hljs-built_in,
+    .light .hljs-section {
+        color: #1b43b5;
+    }
+    .light .hljs-string {
+        color: #0a7350;
+    }
+    .light .hljs-subst {
+        color: var(--finch-ink);
+    }
+    .light .hljs-number,
+    .light .hljs-literal,
+    .light .hljs-meta {
+        color: color-mix(in srgb, var(--finch-coral) 72%, var(--finch-ink));
+    }
+    .light .hljs-attr {
+        color: #8f4112;
+    }
+    .light .hljs-symbol {
+        color: #7c2d96;
+    }
+
+    .navy .hljs-comment {
+        color: #8b9bb8;
+        font-style: italic;
+    }
+    .navy .hljs-doctag {
+        color: color-mix(in srgb, var(--finch-jade) 72%, var(--finch-white));
+        font-weight: 600;
+    }
+    .navy .hljs-keyword,
+    .navy .hljs-selector-tag {
+        color: color-mix(in srgb, var(--finch-berry) 62%, var(--finch-white));
+        font-weight: 600;
+    }
+    .navy .hljs-type {
+        color: color-mix(in srgb, var(--finch-jade) 72%, var(--finch-white));
+    }
+    .navy .hljs-title,
+    .navy .hljs-built_in,
+    .navy .hljs-section {
+        color: #7cc4fa;
+    }
+    .navy .hljs-string {
+        color: #86e1b8;
+    }
+    .navy .hljs-subst {
+        color: #e4e8f0;
+    }
+    .navy .hljs-number,
+    .navy .hljs-literal {
+        color: color-mix(in srgb, var(--finch-tangerine) 88%, var(--finch-white));
+    }
+    .navy .hljs-meta {
+        color: color-mix(in srgb, var(--finch-coral) 78%, var(--finch-white));
+    }
+    .navy .hljs-attr {
+        color: #f6c177;
+    }
+    .navy .hljs-symbol {
+        color: #c4b5fd;
     }
 }
 

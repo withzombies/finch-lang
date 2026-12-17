@@ -10,3 +10,4 @@ create-missing = false
 
 [output.html]
 additional-css = ["assets/finch/palette/finch.css", "theme/finch.css"]
+additional-js = ["theme/finch-highlight.js"]
