@@ -9,3 +9,7 @@ pub mod collections;
 pub mod core_io;
 
 pub use finch_abi::{ABI_VERSION, CallStatus, ObjHeader, SupportedTarget, TypeDesc};
+
+pub mod ffi;
+pub mod io;
+pub mod sched;

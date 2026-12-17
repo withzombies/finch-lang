@@ -1,0 +1,391 @@
+//! Bounded OS thread pool for declared blocking FFI and disk/file operations
+//! (`book/workers.md`, `book/ffi.md#blocking-calls-and-callbacks`).
+//!
+//! Key safety & ownership invariants:
+//! - Bounded worker thread count and bounded pending queue capacity (no unbounded thread explosion).
+//! - Every queued job owns its input buffers/closures inside an `Arc` state record until native
+//!   execution actually completes, even if the waiting green thread cancels early!
+//! - A job cancelled *before* dispatch is skipped and destroyed exactly once without running.
+//! - A job cancelled *after* dispatch runs to completion on the pool worker, which then drops the
+//!   owned inputs and any unclaimed result exactly once.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+
+use crate::sched::park::{WakeDecision, WakeReason};
+use crate::sched::poller_kqueue::EnqueueCallback;
+use crate::sched::task::Task;
+
+const JOB_QUEUED: u8 = 0;
+const JOB_RUNNING: u8 = 1;
+const JOB_COMPLETED: u8 = 2;
+const JOB_CANCELLED_BEFORE_START: u8 = 3;
+
+/// Errors returned when submitting or awaiting a blocking pool job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockingError {
+    /// Bounded queue is full or pool is shutting down.
+    QueueFull,
+    /// Pool has shut down.
+    ShutDown,
+    /// Calling task was cancelled while waiting for the blocking job.
+    Cancelled,
+}
+
+struct JobWaiter {
+    task: Arc<Task>,
+    wait_gen: u64,
+    on_enqueue: EnqueueCallback,
+}
+
+struct JobCompletion<T> {
+    result: Option<T>,
+    done: bool,
+    waiter: Option<JobWaiter>,
+}
+
+/// Shared handle to an in-flight or queued blocking job.
+pub struct BlockingJobHandle<T: Send + 'static> {
+    state: AtomicU8,
+    completion: Mutex<JobCompletion<T>>,
+    cv: Condvar,
+}
+
+impl<T: Send + 'static> BlockingJobHandle<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: AtomicU8::new(JOB_QUEUED),
+            completion: Mutex::new(JobCompletion {
+                result: None,
+                done: false,
+                waiter: None,
+            }),
+            cv: Condvar::new(),
+        })
+    }
+
+    /// Attempts to cancel the job *before* a pool worker dispatches it.
+    ///
+    /// Returns `true` if cancelled before start (the native closure will NOT execute);
+    /// returns `false` if the pool worker already began running or finished it.
+    pub fn try_cancel_before_start(&self) -> bool {
+        self.state
+            .compare_exchange(
+                JOB_QUEUED,
+                JOB_CANCELLED_BEFORE_START,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Returns `true` if the job finished running on a pool worker.
+    pub fn is_completed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == JOB_COMPLETED
+    }
+
+    /// Registers a green-thread waiter to be woken when the job finishes.
+    ///
+    /// Returns `true` if the job already completed (caller should NOT park).
+    pub fn register_task_waiter(
+        &self,
+        task: Arc<Task>,
+        wait_gen: u64,
+        on_enqueue: EnqueueCallback,
+    ) -> bool {
+        let mut comp = self.completion.lock().expect("job completion poisoned");
+        if comp.done {
+            return true;
+        }
+        comp.waiter = Some(JobWaiter {
+            task,
+            wait_gen,
+            on_enqueue,
+        });
+        false
+    }
+
+    /// Clears a previously registered green-thread waiter (e.g. on cancellation).
+    pub fn clear_task_waiter(&self) {
+        let mut comp = self.completion.lock().expect("job completion poisoned");
+        comp.waiter = None;
+    }
+
+    /// Takes the produced result if completed; returns `None` if not yet finished or already taken.
+    pub fn take_result(&self) -> Option<T> {
+        self.completion
+            .lock()
+            .expect("job completion poisoned")
+            .result
+            .take()
+    }
+
+    /// Blocks an OS thread until the job completes and takes its result.
+    pub fn wait_blocking(&self) -> Option<T> {
+        let mut comp = self.completion.lock().expect("job completion poisoned");
+        while !comp.done {
+            comp = self.cv.wait(comp).expect("job completion poisoned");
+        }
+        comp.result.take()
+    }
+
+    fn finish(&self, value: Option<T>) {
+        self.state.store(JOB_COMPLETED, Ordering::Release);
+        let waiter = {
+            let mut comp = self.completion.lock().expect("job completion poisoned");
+            comp.result = value;
+            comp.done = true;
+            self.cv.notify_all();
+            comp.waiter.take()
+        };
+        if let Some(w) = waiter {
+            let decision = w.task.park.wake(w.wait_gen, WakeReason::Ready);
+            if decision == WakeDecision::EnqueueOnce {
+                (w.on_enqueue)(w.task);
+            }
+        }
+    }
+}
+
+type BoxedJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct PoolQueue {
+    jobs: VecDeque<BoxedJob>,
+    shutdown: bool,
+    max_queue: usize,
+}
+
+/// Bounded thread pool for blocking foreign calls and filesystem operations.
+pub struct BlockingPool {
+    queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+    max_threads: usize,
+    active_jobs: Arc<AtomicUsize>,
+    completed_jobs: Arc<AtomicUsize>,
+    skipped_cancelled_jobs: Arc<AtomicUsize>,
+}
+
+impl BlockingPool {
+    /// Creates a bounded blocking pool with `max_threads` OS workers and `max_queue` capacity.
+    pub fn new(max_threads: usize, max_queue: usize) -> Self {
+        let max_threads = max_threads.max(1);
+        let max_queue = max_queue.max(1);
+        let queue = Arc::new((
+            Mutex::new(PoolQueue {
+                jobs: VecDeque::with_capacity(max_queue.min(64)),
+                shutdown: false,
+                max_queue,
+            }),
+            Condvar::new(),
+        ));
+        let active_jobs = Arc::new(AtomicUsize::new(0));
+        let completed_jobs = Arc::new(AtomicUsize::new(0));
+        let skipped_cancelled_jobs = Arc::new(AtomicUsize::new(0));
+
+        Self {
+            queue,
+            workers: Mutex::new(Vec::new()),
+            max_threads,
+            active_jobs,
+            completed_jobs,
+            skipped_cancelled_jobs,
+        }
+    }
+
+    /// Submits an owned blocking closure to the bounded pool.
+    ///
+    /// Lazily spawns OS worker threads up to `max_threads`. Returns `Err(BlockingError::QueueFull)`
+    /// if the pending queue is saturated, or `Err(BlockingError::ShutDown)` after shutdown.
+    pub fn submit<T, F>(&self, job: F) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let handle = BlockingJobHandle::<T>::new();
+        let handle_for_worker = Arc::clone(&handle);
+        let active_counter = Arc::clone(&self.active_jobs);
+        let completed_counter = Arc::clone(&self.completed_jobs);
+        let skipped_counter = Arc::clone(&self.skipped_cancelled_jobs);
+
+        let boxed: BoxedJob = Box::new(move || {
+            // Atomically claim Queued -> Running. If cancelled before start, drop `job` once
+            // without running it!
+            if handle_for_worker
+                .state
+                .compare_exchange(JOB_QUEUED, JOB_RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                skipped_counter.fetch_add(1, Ordering::Relaxed);
+                drop(job);
+                handle_for_worker.finish(None);
+                return;
+            }
+
+            active_counter.fetch_add(1, Ordering::AcqRel);
+            let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            active_counter.fetch_sub(1, Ordering::AcqRel);
+            completed_counter.fetch_add(1, Ordering::Relaxed);
+
+            match output {
+                Ok(val) => handle_for_worker.finish(Some(val)),
+                Err(_) => handle_for_worker.finish(None),
+            }
+        });
+
+        let should_spawn = {
+            let (lock, cv) = &*self.queue;
+            let mut q = lock.lock().expect("blocking pool queue poisoned");
+            if q.shutdown {
+                return Err(BlockingError::ShutDown);
+            }
+            if q.jobs.len() >= q.max_queue {
+                return Err(BlockingError::QueueFull);
+            }
+            q.jobs.push_back(boxed);
+            cv.notify_one();
+            q.jobs.len()
+        };
+
+        if should_spawn > 0 {
+            self.maybe_spawn_worker();
+        }
+
+        Ok(handle)
+    }
+
+    fn maybe_spawn_worker(&self) {
+        let mut workers = self.workers.lock().expect("blocking pool workers poisoned");
+        if workers.len() >= self.max_threads {
+            return;
+        }
+        let idx = workers.len();
+        let queue = Arc::clone(&self.queue);
+        let builder = thread::Builder::new().name(format!("finch-blocking-{idx}"));
+        if let Ok(handle) = builder.spawn(move || {
+            let (lock, cv) = &*queue;
+            loop {
+                let next_job = {
+                    let mut q = lock.lock().expect("blocking pool queue poisoned");
+                    while q.jobs.is_empty() && !q.shutdown {
+                        q = cv.wait(q).expect("blocking pool queue poisoned");
+                    }
+                    if let Some(job) = q.jobs.pop_front() {
+                        Some(job)
+                    } else if q.shutdown {
+                        None
+                    } else {
+                        continue;
+                    }
+                };
+                match next_job {
+                    Some(job) => job(),
+                    None => break,
+                }
+            }
+        }) {
+            workers.push(handle);
+        }
+    }
+
+    /// Number of jobs currently executing on pool threads.
+    pub fn active_jobs(&self) -> usize {
+        self.active_jobs.load(Ordering::Acquire)
+    }
+
+    /// Total number of jobs executed to completion.
+    pub fn completed_jobs(&self) -> usize {
+        self.completed_jobs.load(Ordering::Acquire)
+    }
+
+    /// Total number of queued jobs cancelled before dispatch and skipped cleanly.
+    pub fn skipped_cancelled_jobs(&self) -> usize {
+        self.skipped_cancelled_jobs.load(Ordering::Acquire)
+    }
+
+    /// Shuts down the pool and joins all spawned blocking OS threads.
+    pub fn shutdown(&self) {
+        {
+            let (lock, cv) = &*self.queue;
+            let mut q = lock.lock().expect("blocking pool queue poisoned");
+            q.shutdown = true;
+            cv.notify_all();
+        }
+        let handles: Vec<_> = {
+            let mut workers = self.workers.lock().expect("blocking pool workers poisoned");
+            std::mem::take(&mut *workers)
+        };
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for BlockingPool {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn cancels_queued_job_before_dispatch_and_retains_running_job_inputs() {
+        let pool = BlockingPool::new(1, 4);
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let dropped_flag = Arc::new(AtomicUsize::new(0));
+
+        struct DropWitness(Arc<AtomicUsize>);
+        impl Drop for DropWitness {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        // First job occupies the single pool worker.
+        let e1 = Arc::clone(&entered);
+        let r1 = Arc::clone(&release);
+        let w1 = DropWitness(Arc::clone(&dropped_flag));
+        let h1 = pool
+            .submit(move || {
+                let _owned = w1;
+                e1.wait();
+                r1.wait();
+                42i32
+            })
+            .unwrap();
+        entered.wait();
+
+        // Second job sits queued while worker is busy -> cancel it before dispatch!
+        let skipped_ran = Arc::new(AtomicUsize::new(0));
+        let sr = Arc::clone(&skipped_ran);
+        let w2 = DropWitness(Arc::clone(&dropped_flag));
+        let h2 = pool
+            .submit(move || {
+                let _owned = w2;
+                sr.fetch_add(1, Ordering::AcqRel);
+                99i32
+            })
+            .unwrap();
+        assert!(h2.try_cancel_before_start());
+
+        // Attempting to cancel already-running h1 returns false; owned witness stays live!
+        assert!(!h1.try_cancel_before_start());
+        assert_eq!(dropped_flag.load(Ordering::Acquire), 0);
+
+        // Release job 1 and drain pool.
+        release.wait();
+        assert_eq!(h1.wait_blocking(), Some(42));
+        assert_eq!(h2.wait_blocking(), None);
+        pool.shutdown();
+
+        assert_eq!(skipped_ran.load(Ordering::Acquire), 0);
+        assert_eq!(pool.skipped_cancelled_jobs(), 1);
+        assert_eq!(dropped_flag.load(Ordering::Acquire), 2);
+    }
+}

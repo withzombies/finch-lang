@@ -1,0 +1,295 @@
+//! Green-thread `Task` control block, identity, completion slot, and invariants.
+//!
+//! Each `Task` owns:
+//! - A globally unique `TaskId`
+//! - Its `GuardedStack` (reclaimed ONLY on the worker's scheduler stack after exit)
+//! - Its saved `CpuContext` (accessed exclusively by its currently executing worker)
+//! - Its `ParkStateMachine` (generation-counted wait & cancellation state)
+//! - Its worker affinity (`UNPINNED` while stealable before first start, pinned to
+//!   its starting worker once its stack is active — keeping stack migration off!)
+//! - Runtime invariant detectors asserting at most one executing worker at a time
+//!   and exactly one terminal outcome.
+
+use core::cell::UnsafeCell;
+use core::ffi::c_void;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+use crate::sched::context_aarch64::{CpuContext, TaskEntryFn};
+use crate::sched::park::ParkStateMachine;
+use crate::sched::stack::GuardedStack;
+
+/// Sentinel worker index meaning the task has never started and may be stolen by any worker.
+pub const UNPINNED_WORKER: usize = usize::MAX;
+
+static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Globally unique non-zero identifier for a green thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskId(pub u64);
+
+impl TaskId {
+    /// Allocates a fresh unique non-zero `TaskId`.
+    pub fn next() -> Self {
+        let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+        debug_assert!(id != 0, "TaskId wrapped around u64::MAX");
+        Self(id)
+    }
+}
+
+/// Terminal outcome of a completed green thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskTerminal {
+    /// Task closure returned normally.
+    Completed,
+    /// Task closure panicked (caught before crossing a context switch).
+    Panicked(String),
+}
+
+struct CompletionSlot {
+    terminal: Option<TaskTerminal>,
+}
+
+/// Heap-allocated green thread control block.
+pub struct Task {
+    /// Unique task identifier.
+    pub id: TaskId,
+    /// Generation-counted parking and cancellation state machine.
+    pub park: ParkStateMachine,
+    /// Worker index once started (`UNPINNED_WORKER` while unstarted and stealable).
+    pinned_worker: AtomicUsize,
+    /// Monotonic dispatch epoch incremented each time a worker begins running this task.
+    dispatch_epoch: AtomicU64,
+    /// Epoch flagged by `sysmon` when this task exceeds its cooperative fairness quantum.
+    yield_requested_epoch: AtomicU64,
+    /// Concurrent execution guard: must never exceed `1`.
+    executing_workers: AtomicUsize,
+    /// Terminal publication guard: must equal `1` upon completion.
+    terminal_count: AtomicUsize,
+    /// Saved AArch64 CPU context (only mutated while exclusively owned by one worker).
+    context: UnsafeCell<CpuContext>,
+    /// Owned guarded stack (taken and dropped ONLY on the scheduler stack on completion).
+    stack: UnsafeCell<Option<GuardedStack>>,
+    /// Entry closure (taken once by the task trampoline on first start).
+    entry: UnsafeCell<Option<Box<dyn FnOnce() + Send + 'static>>>,
+    /// Synchronized completion notification for joiners and root shutdown.
+    completion: Mutex<CompletionSlot>,
+    completion_cv: Condvar,
+}
+
+// SAFETY: `Task` synchronizes all cross-thread state via atomics, `ParkStateMachine`,
+// and `completion` mutex. The `UnsafeCell` fields (`context`, `stack`, `entry`) are
+// exclusively accessed by the single worker that owns execution (enforced by
+// `ParkStateMachine::claim_runnable` and checked by `executing_workers`).
+unsafe impl Send for Task {}
+// SAFETY: Same synchronization invariant as `Send`: `UnsafeCell` fields are never
+// concurrently accessed from two threads.
+unsafe impl Sync for Task {}
+
+impl Task {
+    /// Allocates a fresh stealable green thread with its own 64 KiB guarded stack.
+    pub fn new(
+        entry: Box<dyn FnOnce() + Send + 'static>,
+        trampoline_entry: TaskEntryFn,
+    ) -> std::io::Result<Arc<Self>> {
+        let stack = GuardedStack::allocate_default()?;
+        let task = Arc::new(Self {
+            id: TaskId::next(),
+            park: ParkStateMachine::new_runnable(),
+            pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
+            dispatch_epoch: AtomicU64::new(0),
+            yield_requested_epoch: AtomicU64::new(0),
+            executing_workers: AtomicUsize::new(0),
+            terminal_count: AtomicUsize::new(0),
+            context: UnsafeCell::new(CpuContext::default()),
+            stack: UnsafeCell::new(Some(stack)),
+            entry: UnsafeCell::new(Some(entry)),
+            completion: Mutex::new(CompletionSlot { terminal: None }),
+            completion_cv: Condvar::new(),
+        });
+
+        let task_raw = Arc::as_ptr(&task) as *mut c_void;
+        // SAFETY: `task` was just created and has not been published to any queue yet;
+        // we hold exclusive access to `stack` and `context`.
+        unsafe {
+            let stack_ref = (*task.stack.get())
+                .as_ref()
+                .expect("fresh task must own a stack");
+            *task.context.get() = CpuContext::init_for_task(stack_ref, trampoline_entry, task_raw);
+        }
+
+        Ok(task)
+    }
+
+    /// Returns `Some(worker_idx)` if this task's stack is already active and pinned,
+    /// or `None` if it has never started and is eligible for stealing.
+    pub fn pinned_worker(&self) -> Option<usize> {
+        let idx = self.pinned_worker.load(Ordering::Acquire);
+        if idx == UNPINNED_WORKER {
+            None
+        } else {
+            Some(idx)
+        }
+    }
+
+    /// Pins this task to `worker_idx` if it was not already pinned, returning the
+    /// final pinned worker index.
+    pub fn pin_to_worker(&self, worker_idx: usize) -> usize {
+        match self.pinned_worker.compare_exchange(
+            UNPINNED_WORKER,
+            worker_idx,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => worker_idx,
+            Err(existing) => existing,
+        }
+    }
+
+    /// Marks the beginning of exclusive execution on a worker, returning the fresh dispatch epoch.
+    ///
+    /// Panics if another worker is concurrently executing this task.
+    pub fn begin_execution(&self) -> u64 {
+        let prev = self.executing_workers.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(
+            prev, 0,
+            "invariant violation: task {:?} entered execution on two workers simultaneously",
+            self.id
+        );
+        self.dispatch_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Marks the end of exclusive execution on the worker's scheduler stack.
+    pub fn end_execution(&self) {
+        let prev = self.executing_workers.fetch_sub(1, Ordering::AcqRel);
+        assert_eq!(
+            prev, 1,
+            "invariant violation: task {:?} exited execution without active owner",
+            self.id
+        );
+    }
+
+    /// Returns the current dispatch epoch.
+    pub fn dispatch_epoch(&self) -> u64 {
+        self.dispatch_epoch.load(Ordering::Acquire)
+    }
+
+    /// Called by `sysmon` to cooperatively ask `self` to yield on `expected_epoch`.
+    pub fn request_yield_for_epoch(&self, expected_epoch: u64) {
+        if self.dispatch_epoch.load(Ordering::Acquire) == expected_epoch {
+            self.yield_requested_epoch
+                .store(expected_epoch, Ordering::Release);
+        }
+    }
+
+    /// Returns `true` if `sysmon` requested a fairness yield for the *current* dispatch epoch.
+    pub fn is_yield_requested(&self) -> bool {
+        let epoch = self.dispatch_epoch.load(Ordering::Acquire);
+        epoch != 0 && self.yield_requested_epoch.load(Ordering::Acquire) == epoch
+    }
+
+    /// Clears a consumed fairness yield request for the current epoch.
+    pub fn clear_yield_request(&self) {
+        self.yield_requested_epoch.store(0, Ordering::Release);
+    }
+
+    /// Returns a raw pointer to the task's `CpuContext`.
+    ///
+    /// # Safety
+    /// Caller must be the single executing worker owning this task.
+    pub unsafe fn context_ptr(&self) -> *mut CpuContext {
+        self.context.get()
+    }
+
+    /// Takes the initial task closure once from the task trampoline.
+    ///
+    /// # Safety
+    /// Must be called exactly once by the executing task trampoline on first launch.
+    pub unsafe fn take_entry(&self) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        // SAFETY: Caller guarantees exclusive execution on the task's first start.
+        unsafe { (*self.entry.get()).take() }
+    }
+
+    /// Reclaims and drops the task's `GuardedStack` (`munmap`).
+    ///
+    /// # Safety
+    /// MUST ONLY be called from the worker's scheduler stack after the task has
+    /// permanently switched out and will never resume again.
+    pub unsafe fn reclaim_stack_on_scheduler(&self) {
+        // SAFETY: Task has completed and switched back onto the scheduler stack;
+        // no thread will ever access this stack again.
+        let _stack = unsafe { (*self.stack.get()).take() };
+    }
+
+    /// Publishes the task's single terminal outcome and wakes any OS-thread joiners.
+    pub fn publish_terminal(&self, outcome: TaskTerminal) {
+        let prev = self.terminal_count.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(
+            prev, 0,
+            "invariant violation: task {:?} published terminal outcome more than once",
+            self.id
+        );
+        let mut slot = self.completion.lock().expect("completion lock poisoned");
+        slot.terminal = Some(outcome);
+        self.completion_cv.notify_all();
+    }
+
+    /// Returns how many times a terminal outcome was published (`0` or `1`).
+    pub fn terminal_count(&self) -> usize {
+        self.terminal_count.load(Ordering::Acquire)
+    }
+
+    /// Blocks an external OS thread until this task finishes and returns its terminal outcome.
+    pub fn wait_blocking(&self) -> TaskTerminal {
+        let mut slot = self.completion.lock().expect("completion lock poisoned");
+        while slot.terminal.is_none() {
+            slot = self
+                .completion_cv
+                .wait(slot)
+                .expect("completion lock poisoned");
+        }
+        slot.terminal.clone().expect("terminal set")
+    }
+
+    /// Returns the terminal outcome if the task has already completed.
+    pub fn try_terminal(&self) -> Option<TaskTerminal> {
+        self.completion
+            .lock()
+            .expect("completion lock poisoned")
+            .terminal
+            .clone()
+    }
+}
+
+/// Join handle returned by `Runtime::spawn` for observing task completion & cancellation.
+#[derive(Clone)]
+pub struct TaskHandle {
+    task: Arc<Task>,
+}
+
+impl TaskHandle {
+    /// Creates a handle wrapping `task`.
+    pub fn new(task: Arc<Task>) -> Self {
+        Self { task }
+    }
+
+    /// Returns the underlying task's unique `TaskId`.
+    pub fn id(&self) -> TaskId {
+        self.task.id
+    }
+
+    /// Returns a reference to the underlying `Arc<Task>`.
+    pub fn task(&self) -> &Arc<Task> {
+        &self.task
+    }
+
+    /// Blocks the calling OS thread until this task finishes.
+    pub fn join_blocking(&self) -> TaskTerminal {
+        self.task.wait_blocking()
+    }
+
+    /// Returns how many terminal outcomes were published for this task (`1` after completion).
+    pub fn terminal_count(&self) -> usize {
+        self.task.terminal_count()
+    }
+}
