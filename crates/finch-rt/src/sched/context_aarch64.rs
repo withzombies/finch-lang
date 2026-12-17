@@ -313,7 +313,7 @@ mod tests {
             nested_level_1(fixture);
             context_switch((*fixture).task_ctx.get(), (*fixture).sched_ctx.get());
         }
-        unreachable!("scheduler never resumes completed task");
+        std::process::abort();
     }
 
     #[test]

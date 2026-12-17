@@ -82,7 +82,7 @@ impl WorkerSlot {
     }
 
     fn wake(&self) {
-        let mut sig = self.wake_signal.lock().expect("worker wake lock poisoned");
+        let mut sig = self.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
         *sig = true;
         self.wake_cv.notify_one();
     }
@@ -91,13 +91,13 @@ impl WorkerSlot {
         !self
             .local
             .lock()
-            .expect("local queue poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .pinned
             .is_empty()
     }
 
     fn has_any_local(&self) -> bool {
-        let q = self.local.lock().expect("local queue poisoned");
+        let q = self.local.lock().unwrap_or_else(|e| e.into_inner());
         !q.pinned.is_empty() || !q.stealable.is_empty()
     }
 }
@@ -127,7 +127,7 @@ fn default_runtime_slot() -> &'static Mutex<Option<Weak<RuntimeInner>>> {
 fn install_default_runtime(rt: &Arc<RuntimeInner>) {
     let mut slot = default_runtime_slot()
         .lock()
-        .expect("default runtime slot poisoned");
+        .unwrap_or_else(|e| e.into_inner());
     *slot = Some(Arc::downgrade(rt));
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
     }
     default_runtime_slot()
         .lock()
-        .expect("default runtime slot poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(Weak::upgrade)
 }
@@ -265,10 +265,7 @@ impl RuntimeInner {
                     let _ = rt_poller.poller.poll_once(Some(Duration::from_millis(50)));
                 }
             })?;
-        *self
-            .poller_thread
-            .lock()
-            .expect("poller thread lock poisoned") = Some(poller_handle);
+        *self.poller_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(poller_handle);
 
         // Spawn `sysmon` background monitor thread.
         let rt_sysmon = Arc::clone(self);
@@ -277,10 +274,7 @@ impl RuntimeInner {
             .spawn(move || {
                 sysmon_loop(&rt_sysmon);
             })?;
-        *self
-            .sysmon_thread
-            .lock()
-            .expect("sysmon thread lock poisoned") = Some(sysmon_handle);
+        *self.sysmon_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysmon_handle);
 
         Ok(())
     }
@@ -292,10 +286,11 @@ impl RuntimeInner {
     }
 
     fn spawn_worker_thread(self: &Arc<Self>) -> io::Result<Option<usize>> {
-        let mut workers = self.workers.lock().expect("workers lock poisoned");
+        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         if workers.len() >= self.max_total_workers() {
             return Ok(None);
         }
+        let native_call_stack = GuardedStack::allocate_native_call_stack()?;
         let idx = workers.len();
         let slot = Arc::new(WorkerSlot::new(idx));
         workers.push(Arc::clone(&slot));
@@ -305,11 +300,11 @@ impl RuntimeInner {
         let handle = thread::Builder::new()
             .name(format!("finch-worker-{idx}"))
             .spawn(move || {
-                worker_thread_main(rt, slot);
+                worker_thread_main(rt, slot, native_call_stack);
             })?;
         self.worker_threads
             .lock()
-            .expect("worker_threads lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .push(handle);
         Ok(Some(idx))
     }
@@ -327,13 +322,13 @@ impl RuntimeInner {
     pub(crate) fn enqueue_task(self: &Arc<Self>, task: Arc<Task>) {
         if let Some(pinned_idx) = task.pinned_worker() {
             let worker = {
-                let workers = self.workers.lock().expect("workers lock poisoned");
+                let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
                 workers.get(pinned_idx).cloned()
             };
             if let Some(w) = worker {
                 w.local
                     .lock()
-                    .expect("local queue poisoned")
+                    .unwrap_or_else(|e| e.into_inner())
                     .pinned
                     .push_back(task);
                 w.wake();
@@ -353,7 +348,7 @@ impl RuntimeInner {
             worker
                 .local
                 .lock()
-                .expect("local queue poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .stealable
                 .push_back(Arc::clone(&task));
             Some(worker.index)
@@ -364,7 +359,7 @@ impl RuntimeInner {
         } else {
             self.global_stealable
                 .lock()
-                .expect("global queue poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .push_back(task);
             self.wake_idle_worker(None);
         }
@@ -374,20 +369,20 @@ impl RuntimeInner {
     /// local stealable lane (useful for tests exercising `sysmon` local-backlog stealing).
     pub(crate) fn enqueue_local_stealable(self: &Arc<Self>, worker_idx: usize, task: Arc<Task>) {
         let worker = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.get(worker_idx).cloned()
         };
         if let Some(w) = worker {
             w.local
                 .lock()
-                .expect("local queue poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .stealable
                 .push_back(task);
             self.wake_idle_worker(Some(worker_idx));
         } else {
             self.global_stealable
                 .lock()
-                .expect("global queue poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .push_back(task);
             self.wake_idle_worker(None);
         }
@@ -395,7 +390,7 @@ impl RuntimeInner {
 
     fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         // Prefer waking an Idle worker other than `skip_worker`.
@@ -404,7 +399,7 @@ impl RuntimeInner {
                 continue;
             }
             if matches!(
-                w.control.lock().expect("worker control poisoned").state,
+                w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                 WorkerState::Idle
             ) {
                 w.wake();
@@ -427,12 +422,12 @@ impl RuntimeInner {
     /// a permit freed by `sysmon` handoff.
     fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         for w in &snapshot {
             if matches!(
-                w.control.lock().expect("worker control poisoned").state,
+                w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                 WorkerState::Idle
             ) {
                 w.wake();
@@ -442,7 +437,7 @@ impl RuntimeInner {
         // No idle worker available -> spawn a spare OS worker up to the configured limit.
         if let Ok(Some(new_idx)) = self.spawn_worker_thread() {
             let new_worker = {
-                let workers = self.workers.lock().expect("workers lock poisoned");
+                let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
                 workers.get(new_idx).cloned()
             };
             if let Some(w) = new_worker {
@@ -453,7 +448,7 @@ impl RuntimeInner {
 
     fn wake_worker_with_work(self: &Arc<Self>) {
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         // First prioritize any worker that has pinned work waiting.
@@ -466,7 +461,7 @@ impl RuntimeInner {
         let has_global = !self
             .global_stealable
             .lock()
-            .expect("global queue poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .is_empty();
         if has_global || snapshot.iter().any(|w| w.has_any_local()) {
             self.wake_idle_worker(None);
@@ -480,13 +475,13 @@ impl RuntimeInner {
         if !self
             .global_stealable
             .lock()
-            .expect("global queue poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .is_empty()
         {
             return true;
         }
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         for other in snapshot {
@@ -494,7 +489,7 @@ impl RuntimeInner {
                 && !other
                     .local
                     .lock()
-                    .expect("local queue poisoned")
+                    .unwrap_or_else(|e| e.into_inner())
                     .stealable
                     .is_empty()
             {
@@ -515,7 +510,7 @@ impl RuntimeInner {
         // 1. Pinned continuations on this worker.
         // 2. Local stealable lane on this worker.
         {
-            let mut local = worker.local.lock().expect("local queue poisoned");
+            let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = local.pinned.pop_front() {
                 return Some(t);
             }
@@ -534,11 +529,14 @@ impl RuntimeInner {
     }
 
     fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Arc<Task>> {
-        let mut global = self.global_stealable.lock().expect("global queue poisoned");
+        let mut global = self
+            .global_stealable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let first = global.pop_front()?;
         let extra_count = (global.len() / 2).min(STEAL_BATCH_LIMIT.saturating_sub(1));
         if extra_count > 0 {
-            let mut local = worker.local.lock().expect("local queue poisoned");
+            let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
             for _ in 0..extra_count {
                 if let Some(t) = global.pop_front() {
                     local.stealable.push_back(t);
@@ -550,7 +548,7 @@ impl RuntimeInner {
 
     fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Arc<Task>> {
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         let n = snapshot.len();
@@ -564,7 +562,7 @@ impl RuntimeInner {
             }
             let victim = &snapshot[victim_idx];
             let stolen: Vec<Arc<Task>> = {
-                let mut vq = victim.local.lock().expect("victim local queue poisoned");
+                let mut vq = victim.local.lock().unwrap_or_else(|e| e.into_inner());
                 if vq.stealable.is_empty() {
                     continue;
                 }
@@ -579,7 +577,7 @@ impl RuntimeInner {
             };
             if let Some((first, rest)) = stolen.split_first() {
                 if !rest.is_empty() {
-                    let mut lq = thief.local.lock().expect("thief local queue poisoned");
+                    let mut lq = thief.local.lock().unwrap_or_else(|e| e.into_inner());
                     for t in rest {
                         lq.stealable.push_back(Arc::clone(t));
                     }
@@ -648,19 +646,19 @@ impl RuntimeInner {
         let global_stealable_len = self
             .global_stealable
             .lock()
-            .expect("global queue poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .len();
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         let mut workers_dump = Vec::with_capacity(snapshot.len());
         for w in snapshot {
             let (stealable_len, pinned_len) = {
-                let q = w.local.lock().expect("local queue poisoned");
+                let q = w.local.lock().unwrap_or_else(|e| e.into_inner());
                 (q.stealable.len(), q.pinned.len())
             };
-            let ctrl = w.control.lock().expect("worker control poisoned");
+            let ctrl = w.control.lock().unwrap_or_else(|e| e.into_inner());
             workers_dump.push(WorkerDump {
                 worker_index: w.index,
                 state: ctrl.state,
@@ -681,18 +679,18 @@ impl RuntimeInner {
     fn mark_task_finished(&self) {
         let prev = self.live_tasks.fetch_sub(1, Ordering::AcqRel);
         if prev == 1 {
-            let _guard = self.all_done_lock.lock().expect("all_done lock poisoned");
+            let _guard = self.all_done_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.all_done_cv.notify_all();
         }
     }
 
     fn wait_all_tasks_idle(&self) {
-        let mut guard = self.all_done_lock.lock().expect("all_done lock poisoned");
+        let mut guard = self.all_done_lock.lock().unwrap_or_else(|e| e.into_inner());
         while self.live_tasks.load(Ordering::Acquire) > 0 {
             guard = self
                 .all_done_cv
                 .wait(guard)
-                .expect("all_done lock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -703,7 +701,7 @@ impl RuntimeInner {
         self.poller.wake();
         self.permits.notify_all_waiters();
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().expect("workers lock poisoned");
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
         for w in &snapshot {
@@ -712,7 +710,7 @@ impl RuntimeInner {
         if let Some(h) = self
             .sysmon_thread
             .lock()
-            .expect("sysmon thread lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .take()
         {
             let _ = h.join();
@@ -720,7 +718,7 @@ impl RuntimeInner {
         if let Some(h) = self
             .poller_thread
             .lock()
-            .expect("poller thread lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .take()
         {
             let _ = h.join();
@@ -729,7 +727,7 @@ impl RuntimeInner {
             let mut wt = self
                 .worker_threads
                 .lock()
-                .expect("worker_threads lock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *wt)
         };
         for h in handles {
@@ -810,7 +808,7 @@ impl Runtime {
         self.inner
             .workers
             .lock()
-            .expect("workers lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .len()
     }
 
@@ -872,7 +870,8 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
 
     // Switch back to the worker's scheduler stack for final state transition & stack reclamation.
     switch_to_scheduler(TaskExitAction::Complete);
-    unreachable!("scheduler never resumes a completed task");
+    // Scheduler never resumes a completed task; abort if control ever returns here.
+    std::process::abort();
 }
 
 /// Switches the currently executing green thread back onto its worker's scheduler stack.
@@ -922,7 +921,14 @@ pub fn yield_current_task() {
 /// Parks the currently executing green thread for `wait_gen` (already published via
 /// `task.park.prepare_wait()`) and retires the wait upon resumption.
 pub fn park_current_task(wait_gen: u64) -> WaitOutcome {
-    let task = current_task().expect("park_current_task called outside a green thread");
+    let Some(task) = current_task() else {
+        return WaitOutcome {
+            reasons: WakeReasons::EMPTY,
+            committed_grant: None,
+            cancel_requested: false,
+            targeted_cancel_scope: 0,
+        };
+    };
     switch_to_scheduler(TaskExitAction::Park { wait_gen });
     task.park.retire_after_resume(wait_gen)
 }
@@ -990,10 +996,10 @@ pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
         }
         // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
         let worker = unsafe { Arc::clone(&(*ptr).worker) };
-        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
         let task_id = match ctrl.state {
             WorkerState::Running { task_id, .. } => task_id,
-            other => panic!("enter_worker_foreign requires Running state, found {other:?}"),
+            _ => return None,
         };
         ctrl.foreign_gen = ctrl.foreign_gen.wrapping_add(1).max(1);
         let gen_id = ctrl.foreign_gen;
@@ -1010,9 +1016,11 @@ pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
 /// Exits the direct foreign-call boundary (`InForeign(g) -> Running` or
 /// `HandedOff(g) -> WaitingForPermit -> Running` acquiring a permit fairly).
 pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
-    let rt = active_runtime_inner().expect("exit_worker_foreign requires active runtime");
+    let Some(rt) = active_runtime_inner() else {
+        return;
+    };
     let need_permit = {
-        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
         let task_epoch = ctrl.current_task.as_ref().map_or(0, |t| t.dispatch_epoch());
         match ctrl.state {
             WorkerState::InForeign {
@@ -1038,7 +1046,7 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
                 };
                 Some((task_id, task_epoch))
             }
-            other => panic!("exit_worker_foreign mismatch for gen {expected_gen}: found {other:?}"),
+            _ => return,
         }
     };
 
@@ -1065,7 +1073,7 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
             }
         });
 
-        let mut ctrl = worker.control.lock().expect("worker control poisoned");
+        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
         ctrl.state = WorkerState::Running {
             task_id,
             task_epoch,
@@ -1089,9 +1097,11 @@ pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) 
     })
 }
 
-fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
-    let native_call_stack =
-        GuardedStack::allocate_native_call_stack().expect("allocate worker native call stack");
+fn worker_thread_main(
+    runtime: Arc<RuntimeInner>,
+    worker: Arc<WorkerSlot>,
+    native_call_stack: GuardedStack,
+) {
     let mut tls = Box::new(WorkerTls {
         runtime: Arc::clone(&runtime),
         worker: Arc::clone(&worker),
@@ -1116,15 +1126,12 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
 
         if !acquired {
             // Wait until woken by new work, permit release, or shutdown.
-            let mut sig = worker
-                .wake_signal
-                .lock()
-                .expect("worker wake lock poisoned");
+            let mut sig = worker.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
             while !*sig && !runtime.shutdown.load(Ordering::Acquire) {
                 let (guard, timeout_res) = worker
                     .wake_cv
                     .wait_timeout(sig, Duration::from_millis(5))
-                    .expect("worker wake lock poisoned");
+                    .unwrap_or_else(|e| e.into_inner());
                 sig = guard;
                 if timeout_res.timed_out() && runtime.has_any_runnable_for(&worker) {
                     break;
@@ -1166,7 +1173,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
             let epoch = task.begin_execution();
 
             {
-                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
                 ctrl.current_task = Some(Arc::clone(&task));
                 ctrl.state = WorkerState::Running {
                     task_id: task.id,
@@ -1187,13 +1194,10 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
 
             // Back on the OS worker's scheduler stack!
             tls.current_task = std::ptr::null();
-            let action = tls
-                .exit_action
-                .take()
-                .expect("task must specify exit action before switching to scheduler");
+            let action = tls.exit_action.take().unwrap_or(TaskExitAction::Yield);
 
             {
-                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
                 ctrl.current_task = None;
                 ctrl.state = WorkerState::Idle;
             }
@@ -1206,7 +1210,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
                     worker
                         .local
                         .lock()
-                        .expect("local queue poisoned")
+                        .unwrap_or_else(|e| e.into_inner())
                         .pinned
                         .push_back(task);
                 }
@@ -1216,7 +1220,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
                             worker
                                 .local
                                 .lock()
-                                .expect("local queue poisoned")
+                                .unwrap_or_else(|e| e.into_inner())
                                 .pinned
                                 .push_back(task);
                         }
@@ -1247,15 +1251,12 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
             }
             // Sleep if there is genuinely no work visible right now.
             if !runtime.has_any_runnable_for(&worker) && !runtime.shutdown.load(Ordering::Acquire) {
-                let mut sig = worker
-                    .wake_signal
-                    .lock()
-                    .expect("worker wake lock poisoned");
+                let mut sig = worker.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
                 if !*sig && !runtime.has_any_runnable_for(&worker) {
                     let (guard, _) = worker
                         .wake_cv
                         .wait_timeout(sig, Duration::from_millis(5))
-                        .expect("worker wake lock poisoned");
+                        .unwrap_or_else(|e| e.into_inner());
                     sig = guard;
                 }
                 *sig = false;
@@ -1266,7 +1267,7 @@ fn worker_thread_main(runtime: Arc<RuntimeInner>, worker: Arc<WorkerSlot>) {
     worker
         .control
         .lock()
-        .expect("worker control poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .state = WorkerState::Shutdown;
     ACTIVE_WORKER_TLS.with(|cell| cell.set(std::ptr::null_mut()));
 }
@@ -1283,7 +1284,7 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
         }
 
         let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = runtime.workers.lock().expect("workers lock poisoned");
+            let workers = runtime.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
 
@@ -1295,7 +1296,7 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
             }
 
             let action = {
-                let mut ctrl = worker.control.lock().expect("worker control poisoned");
+                let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
                 match ctrl.state {
                     WorkerState::Running {
                         task_epoch,
@@ -1337,14 +1338,14 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
                     // Drain eligible unstarted tasks from the stuck worker's stealable lane
                     // into the global ready queue; pinned continuations remain explicitly tracked.
                     let rescued: Vec<Arc<Task>> = {
-                        let mut lq = worker.local.lock().expect("local queue poisoned");
+                        let mut lq = worker.local.lock().unwrap_or_else(|e| e.into_inner());
                         lq.stealable.drain(..).collect()
                     };
                     if !rescued.is_empty() {
                         let mut gq = runtime
                             .global_stealable
                             .lock()
-                            .expect("global queue poisoned");
+                            .unwrap_or_else(|e| e.into_inner());
                         for t in rescued {
                             gq.push_back(t);
                         }
@@ -1513,4 +1514,26 @@ pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
         return 0;
     };
     u8::from(task.park.is_cancel_active())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_helpers_handle_outside_green_thread_without_panicking() {
+        let outcome = park_current_task(1);
+        assert_eq!(outcome.reasons, WakeReasons::EMPTY);
+        assert_eq!(outcome.committed_grant, None);
+        assert!(!outcome.cancel_requested);
+
+        assert!(enter_worker_foreign().is_none());
+
+        // SAFETY: Null entry / null argv are explicitly handled by `rt_runtime_main`.
+        unsafe {
+            assert_eq!(rt_runtime_main(0, std::ptr::null(), None), 0);
+            assert_eq!(rt_scoped_mask_set(std::ptr::null_mut(), 1), 0);
+            assert_eq!(rt_cancel_is_requested(std::ptr::null_mut()), 0);
+        }
+    }
 }

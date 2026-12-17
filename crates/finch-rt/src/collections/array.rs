@@ -135,21 +135,17 @@ struct ArrayMeta {
 const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
 const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
 
-fn compute_array_layout(cap: usize, ops: ElemOps) -> (usize, Layout) {
+fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
     assert!(
         ops.elem_align != 0 && ops.elem_align.is_power_of_two(),
         "array element alignment must be a non-zero power of two"
     );
     let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.elem_align);
     let data_offset = aligned_payload_offset(ARRAY_PREFIX_SIZE, ops.elem_align);
-    let elem_bytes = cap
-        .checked_mul(ops.elem_size)
-        .expect("array capacity byte size overflow");
-    let total_size = data_offset
-        .checked_add(elem_bytes)
-        .expect("array allocation size overflow");
-    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid array layout");
-    (data_offset, layout)
+    let elem_bytes = cap.checked_mul(ops.elem_size)?;
+    let total_size = data_offset.checked_add(elem_bytes)?;
+    let layout = Layout::from_size_align(total_size, alloc_align).ok()?;
+    Some((data_offset, layout))
 }
 
 /// # Safety
@@ -202,8 +198,10 @@ pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     let bh = buf.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Array` buffer with initialized `ArrayMeta`.
     let meta = unsafe { *array_meta_ptr(bh) };
-    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
-        .expect("corrupted array layout metadata");
+    let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
+        eprintln!("finch runtime trap: corrupted array layout metadata");
+        std::process::abort();
+    };
     record_deallocation();
     // SAFETY: `bh` was allocated with `layout` via the global allocator.
     unsafe {
@@ -308,7 +306,10 @@ pub(crate) unsafe fn with_aligned_temp<R>(
         let mut buf = StackBuf([core::mem::MaybeUninit::uninit(); 128]);
         f(buf.0.as_mut_ptr().cast::<u8>())
     } else {
-        let layout = Layout::from_size_align(size, align).expect("invalid temp slot layout");
+        let Ok(layout) = Layout::from_size_align(size, align) else {
+            eprintln!("finch runtime trap: invalid temp slot layout");
+            std::process::abort();
+        };
         // SAFETY: `size > 0` and `align` is a valid power of two.
         let raw = unsafe { alloc(layout) };
         if raw.is_null() {
@@ -337,7 +338,10 @@ fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut
         return EMPTY_BUFFER_HANDLE;
     }
     ensure_array_free_hooks_registered();
-    let (data_offset, layout) = compute_array_layout(cap, ops);
+    let Some((data_offset, layout)) = compute_array_layout(cap, ops) else {
+        eprintln!("finch runtime trap: array allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() >= ARRAY_PREFIX_SIZE > 0`.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {

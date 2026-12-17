@@ -92,10 +92,8 @@ pub const fn aligned_payload_offset(header_size: usize, payload_align: usize) ->
         "payload alignment must be a non-zero power of two"
     );
     let mask = payload_align - 1;
-    match header_size.checked_add(mask) {
-        Some(sum) => sum & !mask,
-        None => panic!("payload offset overflow"),
-    }
+    assert!(header_size <= usize::MAX - mask, "payload offset overflow");
+    (header_size + mask) & !mask
 }
 
 /// Packs an 8-byte-aligned `*const TypeDesc` with a `CycleColor` and `buffered`

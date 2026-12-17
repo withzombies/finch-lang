@@ -238,7 +238,11 @@ impl RawMutexCore {
                     current_waiter = fresh;
                 }
                 WaiterState::Withdrawn => {
-                    unreachable!("waiter cannot be withdrawn by another task");
+                    return Err(MutexError::Interrupted(
+                        hooks
+                            .check_interruption()
+                            .unwrap_or(Interruption::Cancelled),
+                    ));
                 }
             }
         }

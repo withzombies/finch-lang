@@ -21,6 +21,14 @@ rust-version = "1.95"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+
 [workspace.dependencies]
 # Internal workspace crates
 finch-abi = { path = "crates/finch-abi" }

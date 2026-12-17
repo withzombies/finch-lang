@@ -137,7 +137,7 @@ fn capacity_for_entries(entries: usize) -> usize {
     min_buckets.max(MIN_DICT_CAP).next_power_of_two()
 }
 
-fn compute_dict_layout(cap: usize, ops: DictOps) -> (usize, usize, usize, Layout) {
+fn compute_dict_layout(cap: usize, ops: DictOps) -> Option<(usize, usize, usize, Layout)> {
     assert!(cap.is_power_of_two() && cap >= MIN_DICT_CAP);
     assert!(ops.key.elem_align != 0 && ops.key.elem_align.is_power_of_two());
     assert!(ops.val.elem_align != 0 && ops.val.elem_align.is_power_of_two());
@@ -147,26 +147,16 @@ fn compute_dict_layout(cap: usize, ops: DictOps) -> (usize, usize, usize, Layout
         .max(ops.val.elem_align);
 
     let states_offset = DICT_PREFIX_SIZE;
-    let after_states = states_offset
-        .checked_add(cap)
-        .expect("dict states layout overflow");
+    let after_states = states_offset.checked_add(cap)?;
     let keys_offset = aligned_payload_offset(after_states, ops.key.elem_align);
-    let keys_bytes = cap
-        .checked_mul(ops.key.elem_size)
-        .expect("dict keys byte size overflow");
-    let after_keys = keys_offset
-        .checked_add(keys_bytes)
-        .expect("dict keys layout overflow");
+    let keys_bytes = cap.checked_mul(ops.key.elem_size)?;
+    let after_keys = keys_offset.checked_add(keys_bytes)?;
     let vals_offset = aligned_payload_offset(after_keys, ops.val.elem_align);
-    let vals_bytes = cap
-        .checked_mul(ops.val.elem_size)
-        .expect("dict vals byte size overflow");
-    let total_size = vals_offset
-        .checked_add(vals_bytes)
-        .expect("dict total allocation overflow");
+    let vals_bytes = cap.checked_mul(ops.val.elem_size)?;
+    let total_size = vals_offset.checked_add(vals_bytes)?;
 
-    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid dict layout");
-    (states_offset, keys_offset, vals_offset, layout)
+    let layout = Layout::from_size_align(total_size, alloc_align).ok()?;
+    Some((states_offset, keys_offset, vals_offset, layout))
 }
 
 /// # Safety
@@ -216,8 +206,10 @@ unsafe fn dict_free_storage_only(obj: *mut ObjHeader) {
     let bh = obj.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Dict` buffer with initialized `DictMeta`.
     let meta = unsafe { *dict_meta_ptr(bh) };
-    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
-        .expect("corrupted dict layout metadata");
+    let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
+        eprintln!("finch runtime trap: corrupted dict layout metadata");
+        std::process::abort();
+    };
     record_deallocation();
     // SAFETY: `bh` was allocated with `layout` via the global allocator.
     unsafe {
@@ -312,7 +304,11 @@ fn ensure_dict_free_hook_registered() {
 
 fn alloc_dict_buffer(cap: usize, ops: DictOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
     ensure_dict_free_hook_registered();
-    let (states_offset, keys_offset, vals_offset, layout) = compute_dict_layout(cap, ops);
+    let Some((states_offset, keys_offset, vals_offset, layout)) = compute_dict_layout(cap, ops)
+    else {
+        eprintln!("finch runtime trap: dict allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() > 0` and alignment is a valid power of two.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {

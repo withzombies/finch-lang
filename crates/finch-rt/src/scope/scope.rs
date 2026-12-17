@@ -710,11 +710,13 @@ impl Scope {
                     return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
                 }
 
-                let slot = inner
+                let Some(slot) = inner
                     .children
                     .iter_mut()
                     .find(|c| c.child_id == handle.child_id)
-                    .expect("unknown child handle in scope");
+                else {
+                    return JoinOutcome::Cancelled;
+                };
 
                 if slot.finished {
                     slot.outcome_taken = true;

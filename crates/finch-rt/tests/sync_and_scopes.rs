@@ -3,6 +3,13 @@
 //! invariants from `book/tasks.md`, `book/parallel.md`, `book/scoped.md`,
 //! `book/state.md`, `book/sync.md`, `book/handoff.md`, and `book/plan.md`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;

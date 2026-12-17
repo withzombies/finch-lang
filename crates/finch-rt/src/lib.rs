@@ -12,5 +12,6 @@ pub mod sched;
 pub mod sched_bridge;
 pub mod scope;
 pub mod sync;
+mod trap;
 
 pub use finch_abi::{ABI_VERSION, CallStatus, ObjHeader, SupportedTarget, TypeDesc};

@@ -163,7 +163,7 @@ struct MailboxEntry<State> {
     /// Runs `work(&mut state)` on the owner task, then publishes the reply to
     /// the typed `ReplySlot<R>` under `ServiceInner.lock` (dropping any late
     /// reply outside the lock) and returns any caller waiter to wake.
-    job: Option<OwnerJob<State>>,
+    job: OwnerJob<State>,
 }
 
 struct CapacityWaiter {
@@ -428,7 +428,7 @@ impl<State: 'static> Service<State> {
                         }
                     }
 
-                    if let Some(mut entry) = next_entry {
+                    if let Some(entry) = next_entry {
                         if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled() {
                             // Scope/service closed before dispatch: close this
                             // entry as `.closed` (0 invocations).
@@ -443,7 +443,7 @@ impl<State: 'static> Service<State> {
                         entry.slot.mark_dispatched();
                         st.in_flight = Some(Arc::clone(&entry.slot));
                         let cap_wake = st.capacity_waiters.pop_front().map(|cw| cw.waiter);
-                        let job = entry.job.take().expect("mailbox entry must carry job");
+                        let job = entry.job;
                         NextAction::Run(job, cap_wake)
                     } else if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled()
                     {
@@ -629,7 +629,10 @@ impl<State: 'static> Service<State> {
                     let entry_id = st.next_entry_id;
                     st.next_entry_id += 1;
 
-                    let work_fn = pending_work.take().expect("work still present");
+                    let Some(work_fn) = pending_work.take() else {
+                        drop(st);
+                        return Err(ServiceCallError::Service(ServiceError::Unavailable));
+                    };
                     let slot_for_job = Arc::clone(&slot);
                     let inner_for_job = Arc::clone(&self.inner);
                     let job: OwnerJob<State> = Box::new(move |state: &mut State| {
@@ -648,7 +651,7 @@ impl<State: 'static> Service<State> {
                     st.queue.push_back(MailboxEntry {
                         entry_id,
                         slot: slot_ctrl,
-                        job: Some(job),
+                        job,
                     });
                     let owner_wake = st.owner_waiter.take();
                     drop(st);
@@ -693,8 +696,10 @@ impl<State: 'static> Service<State> {
                 let mut slot_st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 match &mut slot_st.outcome {
                     ReplySlotOutcome::Replied(opt) => {
-                        let reply = opt.take().expect("reply present once");
-                        return Ok(reply);
+                        if let Some(reply) = opt.take() {
+                            return Ok(reply);
+                        }
+                        return Err(ServiceCallError::Service(ServiceError::OutcomeUnknown));
                     }
                     ReplySlotOutcome::Closed => {
                         return Err(ServiceCallError::Service(ServiceError::Closed));

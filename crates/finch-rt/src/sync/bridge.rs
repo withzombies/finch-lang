@@ -536,14 +536,15 @@ impl TimerWheel {
                         }
                         Some(Reverse(top)) if top.deadline_ns <= now => {
                             let mut ready = Vec::new();
-                            while let Some(Reverse(entry)) = st.heap.peek() {
-                                if entry.deadline_ns <= now {
-                                    let Reverse(entry) = st.heap.pop().unwrap();
-                                    if let Some(cb) = st.callbacks.remove(&entry.id) {
-                                        ready.push(cb);
-                                    }
-                                } else {
-                                    break;
+                            while st
+                                .heap
+                                .peek()
+                                .is_some_and(|Reverse(entry)| entry.deadline_ns <= now)
+                            {
+                                if let Some(Reverse(entry)) = st.heap.pop()
+                                    && let Some(cb) = st.callbacks.remove(&entry.id)
+                                {
+                                    ready.push(cb);
                                 }
                             }
                             break ready;
@@ -644,7 +645,10 @@ impl SchedulerHooks for DefaultSchedulerHooks {
                 let _cleanup = CleanupTask(child_id);
                 work(child_id);
             });
-        spawn_result.expect("failed to spawn OS thread for Finch child task");
+        if let Err(err) = spawn_result {
+            eprintln!("finch runtime fatal: failed to spawn OS thread for Finch child task: {err}");
+            std::process::abort();
+        }
         child_id
     }
 

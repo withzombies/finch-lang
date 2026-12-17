@@ -145,16 +145,18 @@ fn last_errno() -> i32 {
 
 static NEXT_WAITER_ID: AtomicU64 = AtomicU64::new(1);
 
+struct OsDirWaiter {
+    done: Mutex<Option<WakeReason>>,
+    cv: Condvar,
+}
+
 enum DirWaiterNotify {
     GreenTask {
         task: Arc<Task>,
         wait_gen: u64,
         on_enqueue: EnqueueCallback,
     },
-    OsThread {
-        done: Mutex<Option<WakeReason>>,
-        cv: Condvar,
-    },
+    OsThread(Arc<OsDirWaiter>),
 }
 
 struct DirWaiter {
@@ -175,11 +177,11 @@ impl DirWaiter {
                     on_enqueue(Arc::clone(task));
                 }
             }
-            DirWaiterNotify::OsThread { done, cv } => {
-                let mut slot = done.lock().expect("os dir waiter poisoned");
+            DirWaiterNotify::OsThread(os) => {
+                let mut slot = os.done.lock().unwrap_or_else(|e| e.into_inner());
                 if slot.is_none() {
                     *slot = Some(reason);
-                    cv.notify_one();
+                    os.cv.notify_one();
                 }
             }
         }
@@ -210,7 +212,7 @@ struct DirectionTurnGuard<'a> {
 impl Drop for DirectionTurnGuard<'_> {
     fn drop(&mut self) {
         let next = {
-            let mut q = self.dir.lock().expect("direction queue poisoned");
+            let mut q = self.dir.lock().unwrap_or_else(|e| e.into_inner());
             if q.active == Some(self.waiter_id) {
                 if q.closed {
                     q.active = None;
@@ -250,7 +252,7 @@ fn acquire_direction_turn<'a>(
 
     // Attempt immediate acquisition under lock.
     {
-        let mut q = dir.lock().expect("direction queue poisoned");
+        let mut q = dir.lock().unwrap_or_else(|e| e.into_inner());
         if q.closed {
             return Err(IoError::Closed);
         }
@@ -276,7 +278,7 @@ fn acquire_direction_turn<'a>(
         });
 
         let immediate = {
-            let mut q = dir.lock().expect("direction queue poisoned");
+            let mut q = dir.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
                 Some(Err(IoError::Closed))
             } else if q.active.is_none() {
@@ -318,7 +320,7 @@ fn acquire_direction_turn<'a>(
 
         if got_grant {
             // Check whether socket closed right after grant.
-            let closed = dir.lock().expect("direction queue poisoned").closed;
+            let closed = dir.lock().unwrap_or_else(|e| e.into_inner()).closed;
             if closed {
                 let guard = DirectionTurnGuard {
                     dir,
@@ -336,15 +338,16 @@ fn acquire_direction_turn<'a>(
         Err(IoError::Closed)
     } else {
         // Fallback for non-green OS threads calling Socket operations directly.
+        let os_waiter = Arc::new(OsDirWaiter {
+            done: Mutex::new(None),
+            cv: Condvar::new(),
+        });
         let waiter = Arc::new(DirWaiter {
             id: my_id,
-            notify: DirWaiterNotify::OsThread {
-                done: Mutex::new(None),
-                cv: Condvar::new(),
-            },
+            notify: DirWaiterNotify::OsThread(Arc::clone(&os_waiter)),
         });
         {
-            let mut q = dir.lock().expect("direction queue poisoned");
+            let mut q = dir.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
                 return Err(IoError::Closed);
             }
@@ -358,12 +361,9 @@ fn acquire_direction_turn<'a>(
             q.queue.push_back(Arc::clone(&waiter));
         }
 
-        let DirWaiterNotify::OsThread { done, cv } = &waiter.notify else {
-            unreachable!();
-        };
-        let mut slot = done.lock().expect("os dir waiter poisoned");
+        let mut slot = os_waiter.done.lock().unwrap_or_else(|e| e.into_inner());
         while slot.is_none() {
-            slot = cv.wait(slot).expect("os dir waiter poisoned");
+            slot = os_waiter.cv.wait(slot).unwrap_or_else(|e| e.into_inner());
         }
         match *slot {
             Some(WakeReason::Grant { .. }) => Ok(DirectionTurnGuard {
@@ -381,7 +381,7 @@ fn finish_cancelled_turn_wait<'a>(
     had_grant: bool,
 ) -> Result<DirectionTurnGuard<'a>, IoError> {
     let next_to_wake = {
-        let mut q = dir.lock().expect("direction queue poisoned");
+        let mut q = dir.lock().unwrap_or_else(|e| e.into_inner());
         if q.active == Some(my_id) || had_grant {
             // Turn was committed to us; pass it cleanly to the next live waiter!
             if q.active == Some(my_id) {
@@ -443,12 +443,12 @@ impl SocketInner {
 
         // Wake all queued read & write waiters with `Closed`.
         let queued_readers: Vec<_> = {
-            let mut q = self.read_dir.lock().expect("read_dir poisoned");
+            let mut q = self.read_dir.lock().unwrap_or_else(|e| e.into_inner());
             q.closed = true;
             q.queue.drain(..).collect()
         };
         let queued_writers: Vec<_> = {
-            let mut q = self.write_dir.lock().expect("write_dir poisoned");
+            let mut q = self.write_dir.lock().unwrap_or_else(|e| e.into_inner());
             q.closed = true;
             q.queue.drain(..).collect()
         };
@@ -463,7 +463,7 @@ impl SocketInner {
         // `arm_waiter` or non-blocking syscall can ever race `kevent(EV_ADD)` against a
         // closed/recycled FD. Drop `fd.write()` before calling `poller.close_token` to keep
         // lock order strictly `fd -> slots` (deadlock-free).
-        let raw_fd = self.fd.write().expect("socket fd rwlock poisoned").take();
+        let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
 
         // Deregister from `kqueue` and wake any active parked read/write waiters while `raw_fd`
         // is still open (not yet recycled by the kernel).
@@ -498,7 +498,7 @@ impl SocketInner {
 
             // Hold read guard on `fd` ONLY across the brief non-blocking syscall!
             let attempt = {
-                let fd_guard = self.fd.read().expect("socket fd rwlock poisoned");
+                let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
                 let Some(raw_fd) = *fd_guard else {
                     return Err(IoError::Closed);
                 };
@@ -517,7 +517,7 @@ impl SocketInner {
                         // retry (strictly released BEFORE `park_current_task`) so `close_once()`
                         // cannot recycle the OS FD while `kevent(EV_ADD)` is in flight.
                         let pre_park_result = {
-                            let fd_guard = self.fd.read().expect("socket fd rwlock poisoned");
+                            let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
                             let Some(raw_fd) = *fd_guard else {
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
                                 return Err(IoError::Closed);
@@ -582,7 +582,7 @@ impl SocketInner {
                     } else {
                         // External OS-thread fallback: poll briefly with `libc::poll`.
                         let raw_fd = {
-                            let fd_guard = self.fd.read().expect("socket fd rwlock poisoned");
+                            let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
                             let Some(raw_fd) = *fd_guard else {
                                 return Err(IoError::Closed);
                             };
@@ -893,7 +893,7 @@ impl ListenerInner {
             return;
         }
         let queued: Vec<_> = {
-            let mut q = self.accept_dir.lock().expect("accept_dir poisoned");
+            let mut q = self.accept_dir.lock().unwrap_or_else(|e| e.into_inner());
             q.closed = true;
             q.queue.drain(..).collect()
         };
@@ -902,7 +902,7 @@ impl ListenerInner {
         }
         // Take `raw_fd` under `fd.write()` first (then release lock) so no concurrent
         // `arm_waiter` or `accept` syscall can race `kevent(EV_ADD)` against a closed/reused FD.
-        let raw_fd = self.fd.write().expect("listener fd rwlock poisoned").take();
+        let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((poller, token, _)) = &self.poller {
             poller.close_token(*token);
         }
@@ -1066,7 +1066,7 @@ impl Listener {
             }
 
             let attempt = {
-                let fd_guard = self.inner.fd.read().expect("listener fd rwlock poisoned");
+                let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
                 let Some(raw_fd) = *fd_guard else {
                     return Err(IoError::Closed);
                 };
@@ -1095,8 +1095,7 @@ impl Listener {
                         // Hold `self.inner.fd.read()` across `arm_waiter` and pre-park retry
                         // (dropped before `park_current_task`) to prevent FD-reuse `kevent` races.
                         let retry = {
-                            let fd_guard =
-                                self.inner.fd.read().expect("listener fd rwlock poisoned");
+                            let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
                             let Some(raw_fd) = *fd_guard else {
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
                                 return Err(IoError::Closed);

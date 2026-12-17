@@ -231,7 +231,10 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                     self.register_green_task(task, &rt_for_reg);
                 },
             );
-            spawn_res.expect("failed to spawn Finch green-thread child task");
+            if let Err(err) = spawn_res {
+                eprintln!("finch runtime fatal: failed to spawn green-thread child task: {err}");
+                std::process::abort();
+            }
             child_sync_id
         } else {
             default_scheduler_hooks().spawn_child_task(work)
@@ -262,7 +265,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         }
 
         let Some((sync_id, task, slot)) = self.current_green_context() else {
-            panic!("park_waiter called with green WaiterHandle outside a green thread");
+            return default_scheduler_hooks().park_waiter(waiter, respect_cancel);
         };
         debug_assert_eq!(
             sync_id, waiter.task_id,

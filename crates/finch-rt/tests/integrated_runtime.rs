@@ -2,6 +2,13 @@
 //! `core_io`, `ffi`, `io`, `sched`, `sched_bridge`, `scope`, and `sync` together
 //! on real macOS arm64 M:N green threads.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::net::{Ipv4Addr, SocketAddrV4};
