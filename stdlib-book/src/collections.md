@@ -1,0 +1,203 @@
+# Collections & Containers
+
+Finch's built-in collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); mutating methods return a replacement value and mutate the underlying buffer in place whenever the reference count is unique (and unpinned).
+
+---
+
+## Ordering Guarantees
+
+Finch makes collection ordering explicit:
+
+| Collection | Iteration Order | Notes |
+| :--- | :--- | :--- |
+| `Array<T>` (`[T]`) | Index order (`0..<count`) | Preserves exact insertion/index order. |
+| `Dictionary<K, V>` (`[K: V]`) | **Unordered** | Hash-table order; never rely on iteration order. |
+| `Set<T>` | **Unordered** | Hash-table order; sort with `.toArray().sorted()` when determinism is needed. |
+| `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
+
+---
+
+## `Array<T>` (`[T]`)
+
+Ordered, dynamically sized, copy-on-write sequence.
+
+- **Construction**: `[1, 2, 3]`, empty typed literal `let xs: [Int] = []`, or `Array<Int>()`.
+- **`Send`**: `Send` when `T: Send`.
+- **Traits**: `Iterable` (yields `T`), `Default` (`[]`), and conditionally `Equatable`, `Hashable`, `Debug`, `Encode`, `Decode` when `T` conforms.
+
+### Properties & Indexing
+
+| Member | Type | Description |
+| :--- | :--- | :--- |
+| `count` | `Int` | Number of elements. |
+| `isEmpty` | `Bool` | `true` when `count == 0`. |
+| `first` | `T?` | First element, or `nil` if empty. |
+| `last` | `T?` | Last element, or `nil` if empty. |
+| `xs[i]` | `T` | Bounds-checked subscript (traps if out of bounds). |
+
+### Element Access & CoW Updates
+
+| Method | Signature | Description |
+| :--- | :--- | :--- |
+| `get` | `func get(_ index: Int) -> T?` | Checked access returning `nil` when `index` is out of bounds. |
+| `slice` | `func slice(_ range: Range<Int>) -> [T]` | Returns a new array containing elements in `range`. |
+| `appending` | `func appending(_ value: T) -> [T]` | Returns an array with `value` appended at the end. |
+| `appending` | `func appending(contentsOf other: [T]) -> [T]` | Returns an array with all elements of `other` appended. |
+| `inserting` | `func inserting(_ value: T, at index: Int) -> [T]` | Inserts `value` at `index`. |
+| `replacing` | `func replacing(at index: Int, with value: T) -> [T]` | Replaces the element at `index` with `value`. |
+| `removing` | `func removing(at index: Int) -> [T]` | Removes the element at `index`. |
+| `removingFirst` | `func removingFirst() -> [T]` | Removes the first element. |
+| `removingLast` | `func removingLast() -> [T]` | Removes the last element. |
+
+### Searching, Transforming & Sorting
+
+All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`, `reduce`, `forEach`, `contains(where:)`, `first(where:)`, `allSatisfy`, `sorted(by:)`) are **non-escaping** and run on the current task, so they can freely read and mutate local `var` bindings.
+
+| Method | Signature | Description |
+| :--- | :--- | :--- |
+| `contains` | `func contains(_ value: T) -> Bool` | Linear membership check (requires `T: Equatable`). |
+| `contains` | `func contains(where predicate: (T) -> Bool) -> Bool` | `true` if any element satisfies `predicate`. |
+| `first` | `func first(where predicate: (T) -> Bool) -> T?` | First element matching `predicate`, or `nil`. |
+| `allSatisfy` | `func allSatisfy(_ predicate: (T) -> Bool) -> Bool` | `true` if every element satisfies `predicate` (`true` on empty array). |
+| `forEach` | `func forEach(_ body: (T) -> Void)` | Invokes `body` for each element in index order. |
+| `map` | `func map<U>(_ transform: (T) -> U) -> [U]` | Maps each element to `U` in index order. |
+| `filter` | `func filter(_ predicate: (T) -> Bool) -> [T]` | Retains elements matching `predicate` in order. |
+| `compactMap` | `func compactMap<U>(_ transform: (T) -> U?) -> [U]` | Maps and keeps only non-`nil` results. |
+| `flatMap` | `func flatMap<U>(_ transform: (T) -> [U]) -> [U]` | Maps each element to an array and concatenates results. |
+| `reduce` | `func reduce<Acc>(_ initial: Acc, _ combine: (Acc, T) -> Acc) -> Acc` | Left-folds elements starting from `initial`. |
+| `enumerated` | `func enumerated() -> [(Int, T)]` | Pairs each element with its zero-based index. |
+| `reversed` | `func reversed() -> [T]` | Returns a new array in reverse order. |
+| `sorted` | `func sorted() -> [T]` | Returns a sorted array (requires `T: Comparable`). |
+| `sorted` | `func sorted(by areInIncreasingOrder: (T, T) -> Bool) -> [T]` | Sorts using a custom strict weak ordering predicate. |
+| `join` | `func join(_ separator: String) -> String` | Joins `[String]` elements separated by `separator`. |
+
+### Parallel Operations & Streaming Bridges
+
+| Method | Signature | `onExit` Safe | Description |
+| :--- | :--- | :---: | :--- |
+| `parMap` | `func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently across green threads (bounded by `limit` when `limit > 0`). Requires `T: Send` and shareable captures; results are collected in **completion order**. |
+| `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Runs `body` concurrently for every element, draining all workers before returning. |
+| `cursor` | `func cursor() -> Iter` / `func cursor(in scope: Scope) -> Iter` | Yes | Obtains a task-local pull cursor over elements. |
+| `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Wraps the array as a bounded buffered [`Stream<T>`](streams.md#buffering-and-backpressure). |
+| `latest` | `func latest() -> Stream<T>` | No (spawns) | Wraps the array as a latest-snapshot [`Stream<T>`](streams.md#buffering-and-backpressure). |
+
+```finch
+let scores = [12, 5, 29, 8]
+let top = scores
+    .filter { n in n >= 10 }
+    .sorted()
+    .map { n in n * 2 }
+assert(top == [24, 58])
+
+let doubled = scores.parMap(limit: 4) { n in n * 2 }
+assert(doubled.count == 4)
+```
+
+---
+
+## `Dictionary<K, V>` / `Map<K, V>` (`[K: V]`)
+
+Copy-on-write hash map with `Hashable` keys. `Map<K, V>` is a prelude `typealias` for `Dictionary<K, V>`.
+
+- **Construction**: `["ada": 1, "grace": 2]`, empty literal `[:]`, or `Map<String, Int>()` / `Dictionary<String, Int>()`.
+- **`Send`**: `Send` when `K: Send` and `V: Send`.
+- **Traits**: `Iterable` (yields `(K, V)` unordered), `Default` (`[:]`), conditionally `Equatable` and `Debug` when `K` and `V` conform, and conditionally `Encode`/`Decode` when `K == String` and `V` conforms.
+
+### Subscript Lookup & `[K: V?]` Distinction
+
+Reading `dict[key]` returns `V?`:
+
+- For `[String: Int]`, a missing key returns `nil` and a present key returns `.some(value)`.
+- For `[String: Int?]` (optional values), `dict[key]` returns `Int??`:
+  - `.none` means **the key is absent**.
+  - `.some(nil)` means **the key is present and mapped to `nil`**.
+  - `.some(.some(42))` means **the key is present and mapped to `42`**.
+- Writing `dict[key] = value` expects `V` (never `V?` as a deletion sentinel). Use `dict.removing(key)` to delete an entry.
+
+### Properties & Methods
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `count` | `var count: Int` | Number of key-value entries. |
+| `isEmpty` | `var isEmpty: Bool` | `true` when `count == 0`. |
+| `containsKey` | `func containsKey(_ key: K) -> Bool` | `true` if `key` exists in the map. |
+| `get` | `func get(_ key: K, default fallback: V) -> V` | Returns the stored value for `key`, or `fallback` if absent. |
+| `inserting` | `func inserting(_ value: V, forKey key: K) -> [K: V]` | Returns a map with `key` mapped to `value`. |
+| `removing` | `func removing(_ key: K) -> [K: V]` | Returns a map without `key`. |
+| `merging` | `func merging(_ other: [K: V]) -> [K: V]` | Returns a map combining entries, with `other` overwriting duplicate keys. |
+| `mapValues` | `func mapValues<U>(_ transform: (V) -> U) -> [K: U]` | Transforms every value while keeping keys intact. |
+| `filter` | `func filter(_ predicate: (K, V) -> Bool) -> [K: V]` | Retains entries satisfying `predicate`. |
+| `keys` | `func keys() -> [K]` | Returns all keys in an array (unordered). |
+| `values` | `func values() -> [V]` | Returns all values in an array (unordered). |
+
+```finch
+var counts: Map<String, Int> = ["a": 1, "b": 2]
+counts = counts.inserting(3, forKey: "c")
+assert(counts.get("missing", default: 0) == 0)
+let doubled = counts.mapValues { n in n * 2 }
+assert(doubled["b"] == 4)
+```
+
+---
+
+## `Set<T>`
+
+Unordered copy-on-write hash set of unique `Hashable` elements.
+
+- **Construction**: `Set<Int>()` (empty) or `Set.from([1, 2, 2, 3])`. Passing arguments directly to `Set(...)` is a compile-time error; always use `Set.from(_:)`.
+- **`Send`**: `Send` when `T: Send`.
+- **Traits**: `Iterable` (yields `T` unordered), `Default` (`Set<T>()`), conditionally `Equatable`, `Hashable`, `Debug` when `T` conforms.
+
+### Properties & Methods
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `count` | `var count: Int` | Number of unique elements. |
+| `isEmpty` | `var isEmpty: Bool` | `true` when `count == 0`. |
+| `contains` | `func contains(_ value: T) -> Bool` | O(1) average membership test. |
+| `inserting` | `func inserting(_ value: T) -> Set<T>` | Returns a set containing `value`. |
+| `removing` | `func removing(_ value: T) -> Set<T>` | Returns a set without `value`. |
+| `union` | `func union(_ other: Set<T>) -> Set<T>` | Elements in `self` or `other`. |
+| `intersection` | `func intersection(_ other: Set<T>) -> Set<T>` | Elements in both `self` and `other`. |
+| `subtracting` | `func subtracting(_ other: Set<T>) -> Set<T>` | Elements in `self` not in `other`. |
+| `symmetricDifference` | `func symmetricDifference(_ other: Set<T>) -> Set<T>` | Elements in exactly one of `self` or `other`. |
+| `isSubset` | `func isSubset(of other: Set<T>) -> Bool` | `true` if every element of `self` is in `other`. |
+| `isSuperset` | `func isSuperset(of other: Set<T>) -> Bool` | `true` if `self` contains every element of `other`. |
+| `isDisjoint` | `func isDisjoint(with other: Set<T>) -> Bool` | `true` if `self` and `other` share no elements. |
+| `toArray` | `func toArray() -> [T]` | Copies elements into an array (unordered). |
+
+---
+
+## Pure-Finch Algorithms & Containers (`stdlib/core/collections.finch` & `stdlib/core/queues_and_bags.finch`)
+
+### Collection Algorithms (`stdlib/core/collections.finch`)
+
+| Function | Signature | Description |
+| :--- | :--- | :--- |
+| `chunked` | `pub func chunked<T>(_ items: [T], size: Int) -> [[T]]` | Splits `items` into contiguous sub-arrays of length `size` (final chunk may be shorter). |
+| `windowed` | `pub func windowed<T>(_ items: [T], size: Int) -> [[T]]` | Sliding windows of length `size` across `items`. |
+| `partitioned` | `pub func partitioned<T>(_ items: [T], by predicate: (T) -> Bool) -> ([T], [T])` | Splits `items` into `(matching, nonMatching)` preserving relative order. |
+| `deduped` | `pub func deduped<T: Equatable>(_ items: [T]) -> [T]` | Removes duplicate elements while preserving first-seen order. |
+| `zipArrays` | `pub func zipArrays<A, B>(_ lhs: [A], _ rhs: [B]) -> [(A, B)]` | Pairs elements from `lhs` and `rhs` up to the shorter length. |
+| `binarySearch` | `pub func binarySearch(_ sorted: [Int], target: Int) -> Int?` | Binary searches a sorted `[Int]`, returning the matching index or `nil`. |
+| `binarySearch` | `pub func binarySearch<T>(_ sorted: [T], target: T, by compare: (T, T) -> Ordering) -> Int?` | Generic binary search using a caller-supplied comparator returning `Ordering`. |
+| `groupBy` | `pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]>` | Groups elements into buckets keyed by `key(item)`. |
+| `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`. |
+| `frequencies` | `pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int>` | Counts occurrences of each unique element in `items`. |
+
+### Pure-Finch Value Containers (`stdlib/core/queues_and_bags.finch`)
+
+All four containers are immutable value `struct`s (`Send` when their type parameters are `Send`):
+
+- **`Queue<T>`** (conforms to `Iterable` with `QueueCursor<T>`):
+  - Methods: `isEmpty() -> Bool`, `count() -> Int`.
+  - Functions: `emptyQueue<T>() -> Queue<T>`, `queueFrom<T>(_ items: [T]) -> Queue<T>`, `queuePeek<T>(_ queue: Queue<T>) -> T?`, `queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T>`, `queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?)`, `queueToArray<T>(_ queue: Queue<T>) -> [T]`.
+- **`Stack<T>`** (conforms to `Iterable` with `StackCursor<T>`):
+  - Methods: `isEmpty() -> Bool`, `count() -> Int`.
+  - Functions: `emptyStack<T>() -> Stack<T>`, `stackFrom<T>(_ items: [T]) -> Stack<T>`, `stackPush<T>(_ stack: Stack<T>, _ item: T) -> Stack<T>`, `stackPop<T>(_ stack: Stack<T>) -> (Stack<T>, T?)`, `stackPeek<T>(_ stack: Stack<T>) -> T?`, `stackToArray<T>(_ stack: Stack<T>) -> [T]`.
+- **`Counter<T: Hashable>`**:
+  - Methods: `isEmpty() -> Bool`, `uniqueCount() -> Int`, `total() -> Int`.
+  - Functions: `emptyCounter<T: Hashable>() -> Counter<T>`, `counterFrom<T: Hashable>(_ items: [T]) -> Counter<T>`, `counterIncrement<T: Hashable>(_ counter: Counter<T>, _ item: T, by delta: Int) -> Counter<T>`, `counterCount<T: Hashable>(_ counter: Counter<T>, for item: T) -> Int`, `counterKeys<T: Hashable>(_ counter: Counter<T>) -> [T]`, `counterMerging<T: Hashable>(_ lhs: Counter<T>, _ rhs: Counter<T>) -> Counter<T>`, `counterRemoving<T: Hashable>(_ counter: Counter<T>, _ item: T) -> Counter<T>`.
+- **`MultiMap<K: Hashable, V>`**:
+  - Methods: `isEmpty() -> Bool`, `keyCount() -> Int`, `totalCount() -> Int`.
+  - Functions: `emptyMultiMap<K: Hashable, V>() -> MultiMap<K, V>`, `multiMapInserting<K: Hashable, V>(_ map: MultiMap<K, V>, _ value: V, forKey key: K) -> MultiMap<K, V>`, `multiMapValues<K: Hashable, V>(_ map: MultiMap<K, V>, forKey key: K) -> [V]`, `multiMapContainsKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> Bool`, `multiMapRemovingKey<K: Hashable, V>(_ map: MultiMap<K, V>, _ key: K) -> MultiMap<K, V>`.
