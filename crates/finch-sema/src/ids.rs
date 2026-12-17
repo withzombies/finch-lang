@@ -156,6 +156,8 @@ impl ModuleId {
     pub const STD_MYSQL: Self = Self(34);
     /// Reserved module ID for standard library `tls`.
     pub const STD_TLS: Self = Self(35);
+    /// Reserved module ID for standard library `process`.
+    pub const STD_PROCESS: Self = Self(36);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }

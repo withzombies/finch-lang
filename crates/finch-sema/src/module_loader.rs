@@ -208,6 +208,7 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("sql", ModuleId::STD_SQL),
     ("mysql", ModuleId::STD_MYSQL),
     ("tls", ModuleId::STD_TLS),
+    ("process", ModuleId::STD_PROCESS),
 ];
 
 /// Maps well-known standard library module names to reserved [`ModuleId`]s.
@@ -247,6 +248,7 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "sql" => Some(ModuleId::STD_SQL),
         "mysql" => Some(ModuleId::STD_MYSQL),
         "tls" => Some(ModuleId::STD_TLS),
+        "process" => Some(ModuleId::STD_PROCESS),
         _ => None,
     }
 }
@@ -412,6 +414,10 @@ pub fn embedded_stdlib_sources(
         "stdlib/tls/tls.finch",
         include_str!("../../../stdlib/tls/tls.finch"),
     )];
+    const PROCESS_FILES: &[(&str, &str)] = &[(
+        "stdlib/process/process.finch",
+        include_str!("../../../stdlib/process/process.finch"),
+    )];
 
     match mid {
         ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
@@ -447,6 +453,7 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_SQL => Some(("sql", SQL_FILES)),
         ModuleId::STD_MYSQL => Some(("mysql", MYSQL_FILES)),
         ModuleId::STD_TLS => Some(("tls", TLS_FILES)),
+        ModuleId::STD_PROCESS => Some(("process", PROCESS_FILES)),
         _ => None,
     }
 }

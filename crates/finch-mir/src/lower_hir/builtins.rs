@@ -8259,6 +8259,10 @@ fn battery_runtime_symbol(name: &str) -> Option<&'static str> {
         "__rt_tls_io" => Some("rt_batt_tls_io"),
         "__rt_tls_free" => Some("rt_batt_tls_free"),
         "__rt_tls_self_signed_cert" => Some("rt_batt_tls_self_signed_cert"),
+        "__rt_process_run" => Some("rt_batt_process_run"),
+        "__rt_process_spawn" => Some("rt_batt_process_spawn"),
+        "__rt_process_child_io" => Some("rt_batt_process_child_io"),
+        "__rt_process_env_op" => Some("rt_batt_process_env_op"),
         _ => None,
     }
 }

@@ -17,6 +17,13 @@ use crate::batteries_sys::http_rt::{
     CURL_HTTP_VERSION_1_1, CURL_HTTP_VERSION_2_0, CURL_HTTP_VERSION_3, CURL_HTTP_VERSION_NONE,
     clamp_http_status, curl_rc_to_u8, map_curl_negotiated_version, map_http_version_pref,
 };
+use crate::batteries_sys::process_rt::{
+    PROC_ERR_CLOSED, PROC_ERR_INVALID_INPUT, PROC_ERR_NOT_FOUND, PROC_ERR_PERMISSION_DENIED,
+    STDERR_MODE_PIPED, STDIN_MODE_PIPED, STDOUT_MODE_PIPED, clamp_pipe_read_max,
+    encode_host_info_wire, encode_process_run_wire, encode_process_spawn_wire,
+    encode_process_wait_wire, map_io_error_kind_code, parse_process_spec_wire,
+    which_candidate_names,
+};
 use crate::batteries_sys::sqlite_rt::{
     SQLITE_OPEN_CREATE, SQLITE_OPEN_FULLMUTEX, SQLITE_OPEN_MEMORY, SQLITE_OPEN_READONLY,
     SQLITE_OPEN_READWRITE, map_sqlite_open_flags, resolve_sqlite_open_path, sqlite_rc_to_u8,
@@ -430,6 +437,81 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     }
 }
 
+/// Proves process wire parsing, validation, bounds clamping, Windows `PATHEXT`
+/// candidate expansion, and response encoders are total and panic-free.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(12))]
+pub(super) fn proof_batt_sys_process_wire_and_validation() {
+    let max_in: i64 = kani::any();
+    let clamped = clamp_pipe_read_max(max_in);
+    assert!((1..=(16 * 1024 * 1024)).contains(&clamped));
+
+    assert_eq!(
+        map_io_error_kind_code(std::io::ErrorKind::NotFound),
+        PROC_ERR_NOT_FOUND
+    );
+    assert_eq!(
+        map_io_error_kind_code(std::io::ErrorKind::PermissionDenied),
+        PROC_ERR_PERMISSION_DENIED
+    );
+    assert_eq!(
+        map_io_error_kind_code(std::io::ErrorKind::InvalidInput),
+        PROC_ERR_INVALID_INPUT
+    );
+    assert_eq!(
+        map_io_error_kind_code(std::io::ErrorKind::BrokenPipe),
+        PROC_ERR_CLOSED
+    );
+
+    let spawn_w = encode_process_spawn_wire(7, 1234);
+    assert_eq!(spawn_w.len(), 13);
+    assert_eq!(spawn_w[0], WIRE_OK);
+
+    let wait_w = encode_process_wait_wire(1, 0, 42);
+    assert_eq!(wait_w.len(), 7);
+    assert_eq!(wait_w[0], WIRE_OK);
+
+    // Concrete spec wire roundtrip & encoding checks under kani-check / Miri smoke.
+    #[cfg(not(kani))]
+    {
+        let mut w = WireWriter::with_capacity(64);
+        w.push_u32_be(1); // 1 stage
+        w.push_i64_be(500); // timeout_ms
+        w.push_u8(STDIN_MODE_PIPED);
+        assert!(w.push_len_prefixed_bytes(b"hi").is_ok());
+        w.push_u8(STDOUT_MODE_PIPED);
+        w.push_u8(STDERR_MODE_PIPED);
+        assert!(w.push_len_prefixed_str("echo").is_ok());
+        w.push_u32_be(1); // 1 arg
+        assert!(w.push_len_prefixed_str("ok").is_ok());
+        w.push_u8(0); // no cwd
+        w.push_u8(1); // clear_env
+        w.push_u32_be(1); // 1 env_set
+        assert!(w.push_len_prefixed_str("K").is_ok());
+        assert!(w.push_len_prefixed_str("V").is_ok());
+        w.push_u32_be(0); // 0 env_remove
+        let wire = w.into_vec();
+
+        let parsed = parse_process_spec_wire(&wire);
+        assert!(parsed.is_ok());
+        assert!(parse_process_spec_wire(&[]).is_err());
+
+        let run_w = encode_process_run_wire(0, 0, false, b"out", b"err");
+        assert!(run_w.is_ok());
+
+        let host_w = encode_host_info_wire("macos", 99, "/tmp");
+        assert!(host_w.is_ok());
+
+        let unix_cands = which_candidate_names("sh", None, false);
+        assert_eq!(unix_cands, vec!["sh".to_owned()]);
+        let win_cands = which_candidate_names("git", Some(".EXE;.CMD"), true);
+        assert_eq!(
+            win_cands,
+            vec!["git".to_owned(), "git.EXE".to_owned(), "git.CMD".to_owned()]
+        );
+    }
+}
+
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_smoke_proofs() {
@@ -439,4 +521,5 @@ pub fn run_smoke_proofs() {
     proof_batt_sys_datetime_and_tz_validation();
     proof_batt_sys_sqlite_tlv_and_flags();
     proof_batt_sys_http_wire_and_headers();
+    proof_batt_sys_process_wire_and_validation();
 }

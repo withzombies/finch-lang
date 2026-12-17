@@ -61,7 +61,7 @@ pub const FINCH_KEYWORDS: [&str; 35] = [
 ];
 
 /// Standard library module names importable with `import <name>`.
-pub const STDLIB_MODULES: [&str; 34] = [
+pub const STDLIB_MODULES: [&str; 35] = [
     "io",
     "tasks",
     "sync",
@@ -96,6 +96,7 @@ pub const STDLIB_MODULES: [&str; 34] = [
     "sql",
     "mysql",
     "tls",
+    "process",
 ];
 
 /// Converts a [`Span`] inside `snap` into an LSP [`Location`], if the span belongs
