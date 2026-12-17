@@ -34,8 +34,8 @@ language and runtime support becomes available.
 
 ## Printing and checks
 
-The following signatures describe the intended calls. The display
-trait is a proposal for sharing the rules of string interpolation.
+The following prelude signatures are implemented on macOS arm64. `Display`
+is shared by `print` and string interpolation `\(value)`.
 
 ```finch
 pub func print<T: Display>(_ value: T)
@@ -96,6 +96,112 @@ Here the handler runs on the calling task. Its metrics child drains
 before the span ends. The child never captures the task-local span.
 Returning the scope or using the span in that child must fail checking.
 
+## Core prelude traits and types
+
+**Decision.** Implemented on macOS arm64. Alongside the five prelude
+functions, the prelude exports the core value traits, helper types, and
+collection alias available in every file without an import.
+
+```finch
+pub trait Display {
+    func description() -> String
+}
+
+pub trait Equatable {
+    func equals(_ other: Self) -> Bool
+}
+
+pub trait Hashable: Equatable {
+    func hash(into hasher: Hasher)
+}
+
+pub enum Ordering {
+    case less
+    case equal
+    case greater
+}
+
+pub trait Comparable: Equatable {
+    func compare(to other: Self) -> Ordering
+}
+
+pub trait Default {
+    static func defaultValue() -> Self
+}
+
+pub typealias Map<K, V> = Dictionary<K, V>
+```
+
+| Declaration | Role |
+| --- | --- |
+| `Display` | Human-readable formatting via `description() -> String` (used by `print` and `\(value)`). |
+| `Debug` | Diagnostic formatting via `debugDescription() -> String` ([synthesizable](reflection.md)). |
+| `Equatable` | Structural equality via `equals(_ other: Self) -> Bool` (backs `==` / `!=`; synthesizable). |
+| `Hashable: Equatable` | Hashing via `hash(into hasher: Hasher)` (synthesizable; equal values must hash equally). |
+| `Hasher` | Task-local (non-`Send`) SipHash-1-3 accumulator with `combine<T: Hashable>(_ value: T)` and `finish() -> Int`. |
+| `Comparable: Equatable` | Total ordering via `compare(to other: Self) -> Ordering` (`Ordering`: `.less`, `.equal`, `.greater`). |
+| `Default` | Zero/empty value construction via `static func defaultValue() -> Self` (built in for `Int`, `Bool`, `String`, `Array<T>`, `Dictionary<K, V>` / `Map<K, V>`, `Set<T>`, and `Optional<T>`). |
+| `Map<K, V>` | Transparent `typealias` for `Dictionary<K, V>` (preserving `Dictionary`'s nominal identity). |
+
+`Hasher` is a task-local reference handle rather than a value struct so
+`Hashable.hash(into:)` can keep value `self` immutable under Finch's
+[read-only struct receiver rule](construction.md) while feeding each field
+into `hasher.combine(...)`. The runtime keys hash tables with SipHash-1-3.
+
+The prelude also provides `Optional<T>`, `Result<T, E>`, `Never`,
+`Field<T>`, `Send`, `Drop`, `Cursor`, `Iterable`, `Encode`, `Encoder`,
+`Decode`, `Decoder`, `RecordDecoder`, `EncodeError`, and `DecodeError`.
+
+```finch
+pub struct CounterTag: Equatable, Hashable {
+    pub let name: String
+    pub let priority: Int
+}
+
+impl Default for CounterTag {
+    static func defaultValue() -> CounterTag {
+        CounterTag(name: "", priority: 0)
+    }
+}
+
+impl Display for CounterTag {
+    func description() -> String {
+        "\(self.name)#\(self.priority)"
+    }
+}
+
+impl Comparable for CounterTag {
+    func compare(to other: CounterTag) -> Ordering {
+        if self.priority < other.priority { return .less }
+        if self.priority > other.priority { return .greater }
+        return self.name.compare(to: other.name)
+    }
+}
+
+func defaultOrValue<T: Default>(_ optionalValue: T?) -> T {
+    guard let value = optionalValue else { return T.defaultValue() }
+    return value
+}
+
+let tag: CounterTag = defaultOrValue(nil)
+let high = CounterTag(name: "beta", priority: 2)
+let isLess = match tag.compare(to: high) {
+    case .less => true
+    case .equal | .greater => false
+}
+print(tag.description())
+print(isLess)
+```
+
+Expect `#0` then `true`.
+
+**Reject** implementing `Hashable` or `Comparable` on a type that does not
+also implement supertrait `Equatable` (diagnostic: missing supertrait
+`Equatable`). **Reject** passing a custom struct without `Default` to
+`defaultOrValue` (diagnostic: does not satisfy required bound `Default`).
+Also **reject** sending a `Hasher` across tasks because `Hasher` is
+task-local and not `Send`.
+
 ## Where other names come from
 
 The examples use the following module names provisionally. The package
@@ -125,9 +231,8 @@ for event in streams.merge(local.events(), remote.events()) {
 
 A label such as `acquire:`, `onExit:` or `when:` belongs to its call.
 It has no import of its own. An enum case such as `.ok` comes from the
-expected type. The function list leaves the separate inventory of
-prelude types and traits open. Domain types and example helpers are
-assumed in scope where a snippet omits their definitions.
+expected type. Domain types and example helpers are assumed in scope where
+a snippet omits their definitions.
 
 ## Lookup and diagnostics
 

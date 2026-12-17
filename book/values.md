@@ -78,19 +78,53 @@ func usable(item: Lookup<Int>) -> Int? {
 ```
 
 `match` evaluates its subject once. The first matching arm produces the
-result. Arms must agree on a type. Initially support case constructors,
-nested payload patterns, boolean literals, bindings, and `_`. Check coverage
-recursively. For open domains such as integers require a binding or wildcard.
-Reject unreachable arms. Avoid wildcards for closed enums when a new case
-should prompt a review.
+result. Arms must agree on a type. On macOS arm64, `match` supports case
+constructors, nested payload patterns, boolean/integer/string/nil literals,
+bindings, `_`, `|` or-patterns, arm guards (`if cond`), and multi-statement
+block `{ ... }` arm bodies. Check coverage recursively. For open domains
+such as integers require a binding or wildcard. Reject unreachable arms.
+Avoid wildcards for closed enums when a new case should prompt a review.
+
+```finch
+func classify(_ code: Int) -> String {
+    return match code {
+        case 0 => {
+            let tag = "ok"
+            tag
+        }
+        case 1 | 2 => "retry"
+        case n if n < 0 => "invalid"
+        case _ => "unknown"
+    }
+}
+```
+
+Expect `classify(0)` to return `"ok"`, `classify(2)` to return `"retry"`,
+and `classify(-3)` to return `"invalid"`. Use `|` to combine alternative
+patterns in a single arm (`,` separates tuple pattern elements or, optionally,
+adjacent arms). A block body `{ ... }` evaluates its statements in order and
+yields its final expression.
 
 **Reject** a match on `Lookup<Int>` with only `.found` and `.absent`.
 Report the missing pattern `.stale(_, _)`. A later addition of
 `.forbidden` should make `usable` fail to compile until it handles that case.
+Also **reject** an arm whose body type disagrees with the other arms, or an
+arm placed after a wildcard `_` (unreachable match arm).
+
+When no surrounding type annotation fixes a generic enum's type arguments,
+write an explicit generic specialization before the dot:
+
+```finch
+let direct = Result<Int, Never>.ok(42)
+```
+
+Expect `direct` to have type `Result<Int, Never>`. **Reject** `let direct = .ok(42)`
+with no contextual type, because the compiler cannot infer the error type.
 
 ## Never has no cases
 
-**Decision.** The standard library declares `Never` as an empty enum.
+**Decision.** Implemented on macOS arm64. The standard library declares
+`Never` as an empty enum.
 
 ```finch
 pub enum Never {}
@@ -108,7 +142,39 @@ let missing: Result<Int, Void> = .err(())
 `answer` can only hold a success. `missing` can report a failure
 without explaining why. **Reject** `Never()` because the enum has no
 constructor. Also reject `.err(())` for `Result<Int, Never>` because
-`()` has type `Void`.
+`()` has type `Void`, and reject returning normally from a function declared
+`-> Never`.
+
+### Transitive uninhabited exhaustiveness
+
+The exhaustiveness checker tracks uninhabited types transitively across
+enums and tuples. A variant whose payload is `Never`—or any type whose own
+cases are all uninhabited—cannot be constructed at runtime. An exhaustive
+`match` omits uninhabited variants directly, including `Result<T, Never>.err`
+and [`StartupError<Never>.initialization`](state.md#when-the-factory-cannot-fail):
+
+```finch
+func unwrapInfallible(_ outcome: Result<Int, Never>) -> Int {
+    return match outcome {
+        case let .ok(value) => value
+    }
+}
+
+func startupServiceError(_ failure: StartupError<Never>) -> ServiceError {
+    return match failure {
+        case let .service(err) => err
+    }
+}
+```
+
+Expect `unwrapInfallible(Result<Int, Never>.ok(42))` to return `42` and
+`startupServiceError(.service(.closed))` to return `.closed`. Both
+matches are exhaustive with a single arm because `.err(Never)` and
+`.initialization(Never)` have no runtime values.
+
+**Reject** adding `case .err(_) => 0` to `unwrapInfallible` or
+`case .initialization(_) => .closed` to `startupServiceError`: the checker
+diagnoses each as an unreachable match arm (`E0310`).
 
 The ordinary [sharing rules](markers.md) derive `Send` for `Never`.
 This lets an [infallible service factory](state.md#when-the-factory-cannot-fail)
@@ -119,14 +185,19 @@ use the same generic signature as a fallible one.
 ```finch
 func display(_ score: Int?) -> String {
     guard let score else { return "No score" }
+    guard score >= 0 else { return "Invalid score" }
     return format(score)
 }
 ```
 
-The guard evaluates its input once. In the failure block the original
-`score: Int?` is still in scope. The block must exit the enclosing
-scope, for example by returning from the function or continuing a loop.
-**Reject** a failure block that only logs and falls through.
+The guard evaluates its input once. `guard` accepts boolean conditions
+(`guard cond else { ... }`), optional bindings (`guard let score else`),
+and comma-separated chains (`guard let score, score >= 0 else { ... }`).
+In the failure block of `guard let`, the original `score: Int?` is still in
+scope. The `else` block must exit the enclosing scope, for example by
+returning from the function or continuing a loop. **Reject** a failure
+block that only logs and falls through, and **reject** a non-`Bool`
+expression in a boolean `guard` condition.
 
 On success, `score` now names an immutable `Int`. The original optional
 cannot be named through `score` for the rest of this scope. The checker
@@ -143,18 +214,31 @@ and a failed query are different cases in the [error design](errors.md).
 ## Bind only inside a branch
 
 ```finch
-func showScore(_ score: Int?) {
-    if let score {
-        print(score)
+func showScore(_ primary: Int?, _ fallback: Int?) -> String {
+    if let primary {
+        return "Primary: \(primary)"
+    } else if let fallback {
+        return "Fallback: \(fallback)"
+    } else if primary == nil {
+        return "Empty"
+    } else {
+        return "Unreachable"
     }
 }
 ```
 
-Inside the branch, `score` is an `Int`. After the branch, the original
-`Int?` is visible again. Use `guard let` when the remaining code needs
-the unwrapped binding. Use `case let` in a `match` when the shape of an
-enum matters, as in `case let .found(value)` above. The binding belongs
-to the matching arm and never leaks into the next arm.
+Inside each `if let` or `else if let` branch, the bound name holds the
+unwrapped `Int`. After the branch—and inside later `else if` or `else`
+clauses—the original `Int?` is visible again. Expect `showScore(.some(9), nil)`
+to return `"Primary: 9"` and `showScore(nil, .some(4))` to return
+`"Fallback: 4"`. **Reject** using `fallback` as an `Int` inside the
+subsequent `else` branch because its unwrapped binding is scoped strictly
+to the `else if let` block.
+
+Use `guard let` when the remaining code needs the unwrapped binding. Use
+`case let` in a `match` when the shape of an enum matters, as in
+`case let .found(value)` above. The binding belongs to the matching arm
+and never leaks into the next arm.
 
 ## Optional chaining
 
@@ -185,8 +269,28 @@ present receiver. [Dictionary lookup](everyday.md#dictionary-writes-and-removal)
 still adds its own layer for key presence.
 
 **Reject** `let name: String = user?.nickname` because the chain can
-yield `nil`. The expression `user!` force-unwraps the receiver and
-traps on absence. Neither operation handles a failed query. See the
+yield `nil`.
+
+Prefix `!x` and postfix `x!` are disambiguated by whitespace (implemented
+on macOS arm64):
+
+- Prefix `!x` negates a `Bool` expression (for example, `!user.active`).
+- Postfix `x!` with **no leading whitespace** before `!` force-unwraps an
+  optional `T?` and traps on `nil` (for example, `user!.nickname`).
+
+```finch
+func activeNick(_ user: User?, _ active: Bool) -> String {
+    if !active { return "Inactive" }
+    return user!.nickname ?? "Guest"
+}
+```
+
+Expect `activeNick(nil, false)` to return `"Inactive"` and
+`activeNick(.some(User(nickname: .some("Ada"))), true)` to return `"Ada"`.
+**Reject** `user !` with a space before `!` as a postfix force-unwrap:
+whitespace prevents `!` from attaching as a postfix operator. Also
+**reject** prefix `!42` (requires `Bool`) and postfix `active!` (requires
+an optional `T?`). Neither `!` nor `?.` handles a failed query. See the
 [punctuation rules](errors.md#where-question-marks-collide) for a
 fallible query returning an optional.
 

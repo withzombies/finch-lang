@@ -125,6 +125,43 @@ labels and result match. **Reject** constructing a value through
 `any Decode`. An erased receiver supplies no concrete result type
 for this call.
 
+## Supertraits and bounded generic synthesis
+
+**Decision.** Implemented on macOS arm64. A trait can require one or more
+supertraits, as in the [core prelude traits](prelude.md#core-prelude-traits-and-types)
+`trait Hashable: Equatable` and `trait Comparable: Equatable`. Any
+conformance to the subtrait must also conform to every supertrait.
+
+Compiler synthesis (`: Encode`, `: Decode`, `: Debug`, `: Equatable`,
+`: Hashable`) also supports generic structs and enums when their generic
+parameters carry the required trait bounds directly on the declaration:
+
+```finch
+struct Pair<T: Equatable>: Equatable {
+    let first: T
+    let second: T
+}
+
+enum Either<L: Debug, R: Debug>: Debug {
+    case left(L)
+    case right(R)
+}
+
+func check(_ a: Pair<Int>, _ b: Pair<Int>, _ e: Either<Int, String>) -> Bool {
+    print(e.debugDescription())
+    return a == b
+}
+```
+
+Expect `check(Pair(first: 1, second: 2), Pair(first: 1, second: 2), Either<Int, String>.left(7))`
+to print `Either.left(7)` and return `true`. Synthesis validates every
+stored field and enum payload against the declaration's generic bounds.
+
+**Reject** `struct Unbounded<T>: Equatable { let value: T }` because `T`
+does not declare the `Equatable` bound required to synthesize equality for
+stored field `value`. Also **reject** implementing `Comparable` for a type
+that lacks `Equatable` (missing supertrait `Equatable`).
+
 ## Where the concrete type lives
 
 | Form | What the compiler knows |
@@ -292,7 +329,28 @@ no `Scored` implementation for `Int`. Neither cursor needs to implement
 Only the module declaring a type can write `impl Type` for it. The
 block can live in any file in that module. This covers initializers,
 static methods and instance methods, even on types with public fields.
-An alias leaves ownership unchanged. See [validated construction](construction.md#protecting-a-validated-value).
+See [validated construction](construction.md#protecting-a-validated-value).
+
+Declare a transparent type alias with `typealias Name<T> = Target` (for
+example, the prelude's `pub typealias Map<K, V> = Dictionary<K, V>` or a
+module-local `typealias Span = geometry.Interval`). An alias introduces no
+new nominal identity and leaves module and package ownership unchanged:
+
+```finch
+// Module `app` importing `geometry`
+import geometry
+
+typealias Span = geometry.Interval
+
+func widthOf(_ span: Span) -> Int {
+    span.high - span.low
+}
+```
+
+Expect `widthOf` to accept any `geometry.Interval` directly because `Span`
+and `geometry.Interval` are the same type. **Reject** writing `impl Span { ... }`
+in module `app`: the alias preserves `geometry.Interval`'s defining module,
+so only module `geometry` may write inherent `impl` blocks for it.
 
 The following package rule applies to `impl Trait for Type` only.
 For the first package system, accept only concrete implementations.
@@ -301,7 +359,7 @@ implementation. Reject duplicates across the resolved dependency graph.
 If both belong to dependencies, introduce a local wrapper type.
 An [ordinary struct](conformance.md#a-foreign-trait-and-a-foreign-type)
 is sufficient. Its package owns the wrapper even if a dependency owns
-the field type. A type alias preserves the original owner. Keep imports
+the field type. A `typealias` preserves the original owner. Keep imports
 acyclic and reject specialization.
 
 Conditional conformances are useful for collections. Before adding them,

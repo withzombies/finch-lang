@@ -38,8 +38,12 @@ Both functions return strings here. A binary package could return
 
 ## The standard library contract
 
-This first experiment covers records and integers, enough to encode
-nested points. These are the complete requirements for the experiment.
+Implemented on macOS arm64 for records, integers, strings, booleans, and
+optionals. `beginRecord(_:)`, `field(_:value:)`, `endRecord()`, and
+`integer(_:)` are required on every `Encoder`; `string(_:)`, `boolean(_:)`,
+and `null()` carry default bodies so a minimal record-and-integer format
+can omit them while full formats such as `Json` and `Tiny` override all
+seven.
 
 ```finch
 pub trait Encode {
@@ -51,6 +55,10 @@ pub trait Encoder {
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError>
     func endRecord() -> Result<Void, EncodeError>
     func integer(_ value: Int) -> Result<Void, EncodeError>
+
+    func string(_ value: String) -> Result<Void, EncodeError> { ... }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { ... }
+    func null() -> Result<Void, EncodeError> { ... }
 }
 
 impl Encode for Int {
@@ -60,27 +68,57 @@ impl Encode for Int {
 }
 ```
 
+Standard library `Encode` conformances are implemented for `Int`, `String`,
+`Bool`, and `Optional<T>` (encoding `.none` via `encoder.null()` and
+`.some(v)` via `v.encode(to:)`). The standard library also reserves
+well-known enum variant hook identities (`beginEnum` and `endEnum`) for
+ABI stability; full enum payload encoding remains an open extension.
+
 The [generated implementation for Point](reflection.md#start-with-compiler-synthesis)
 calls `beginRecord`, `field` twice, then `endRecord`. Each field invokes
 its value's `encode(to:)` with the same encoder. The standard library's
-`Int` conformance ends that recursion at `integer`. A nested point starts
-a new record. All calls use named generic parameters, so implementations
-can be specialized for the concrete format and field types.
+primitive conformances end that recursion at `integer`, `string`, `boolean`,
+or `null`. A nested record starts a new `beginRecord`/`endRecord` pair.
+All calls use named generic parameters, so implementations are specialized
+for the concrete format and field types.
+
+```finch
+import Json
+import Tiny
+
+struct Status: Encode {
+    let code: Int
+    let ok: Bool
+    let note: String?
+}
+
+let live = Status(code: 200, ok: true, note: nil)
+// Json.encode(live) -> .ok("{\"code\":200,\"ok\":true,\"note\":null}")
+// Tiny.encode(live) -> .ok("Status{code=200;ok=true;note=null;}")
+```
+
+**Reject** an `impl Encoder for BadWriter` that omits a required method
+such as `integer(_:)` (compile-time diagnostic: missing required method
+`integer(_:)`). Also **reject** deriving `Encode` on a struct containing a
+field whose type does not conform to `Encode`.
 
 ## What the JSON library writes
 
 `Json.encode` creates a fresh task-local writer, calls
-`value.encode(to: writer)?`, then returns the completed string. Its
+`value.encode(to: writer)?`, then returns `Result<String, JsonError>`
+(mapping `EncodeError` cases such as `.ambiguousNull`). Its
 writer keeps one first-field flag per open object. A field writes a
 comma only after an earlier field in the same object. Quote and escape
-each key, then write a colon and encode its value. Integers use decimal
-digits. This JSON representation omits the Finch type name.
+each key and string value per RFC 8259, then write a colon and encode its
+value. Integers use decimal digits, booleans write `true` or `false`, and
+`null()` writes `null`. This JSON representation omits the Finch type name.
 
 | Call from the value | JSON appended | Tiny appended |
 | --- | --- | --- |
 | `beginRecord("Point")` | `{` | `Point{` |
 | `field("x", value: 3)` including the integer | `"x":3` | `x=3;` |
 | `field("y", value: 4)` including the integer | `,"y":4` | `y=4;` |
+| `string("Ada")` / `boolean(true)` / `null()` | `"Ada"` / `true` / `null` | `"Ada"` / `true` / `null` |
 | `endRecord()` | `}` | `}` |
 
 ## What the Tiny library author writes
@@ -214,11 +252,13 @@ ambiguous field. Use an explicit tagged wrapper to preserve all states.
 
 ## Beyond the experiment
 
-Before stabilizing `Encoder`, test strings and escaping, booleans,
-optionals, sequences, maps, and enums with payloads. Some binary formats
-require lengths up front or stable field numbers. Test those requirements
-before fixing the record interface. A format that needs information
-absent from the contract may need an explicit adapter.
+Records, integers, RFC 8259 escaped strings, booleans, and optionals
+(including nested-optional `.ambiguousNull` rejection) are implemented and
+tested in `Json` and `Tiny` on macOS arm64. Before stabilizing `Encoder`
+completely, finalize the reserved enum variant hooks (`beginEnum` /
+`endEnum`), sequences, maps, and binary formats that require lengths up
+front or stable field numbers. A format that needs information absent from
+the contract may need an explicit adapter.
 
 **Acceptance tests.** Encode an empty record, a nested record followed by
 another field, and a negative integer with both libraries. Fail inside

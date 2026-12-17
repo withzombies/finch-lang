@@ -22,7 +22,10 @@ let label = receipt(OrderID(raw: 42))
 
 Expect `"Order 42"`. **Reject** `receipt(CustomerID(raw: 42))` and
 `receipt(42)`. Each struct has its own identity, even when the field
-names and types match. A type alias preserves the original identity.
+names and types match. By contrast, a transparent `typealias`
+(`typealias Alias<T> = Target`, such as the prelude's
+`pub typealias Map<K, V> = Dictionary<K, V>`) preserves the target's
+original nominal identity.
 
 Use the usual [construction and copy rules](construction.md#synthesized-copy).
 The required private field `raw` keeps construction and `copy`
@@ -46,9 +49,13 @@ The same ownership rule applies to [standard encoding](encoding.md).
 | `impl Json.Serialize for PublicID` | Yes. The application defines `PublicID`. |
 | `impl DisplayID for Uuid.Id` | Yes, if the application defines the trait `DisplayID`. |
 
-Assume no conflicting implementation exists. A local alias for
-`Uuid.Id` would still be the first case. A struct changes the type
-that appears after `for`.
+Assume no conflicting implementation exists. Declaring a local alias
+`typealias LocalId = Uuid.Id` and writing `impl Json.Serialize for LocalId`
+is still the first case: the alias resolves to `Uuid.Id`, whose nominal
+owner remains package `Uuid`, so the coherence checker **rejects** it
+(neither the trait nor the underlying nominal type belongs to this
+package). A one-field struct changes the nominal type that appears after
+`for`.
 
 ```finch
 import Uuid
@@ -140,9 +147,12 @@ during package checking and validate imported summaries agree. Avoid
 treating two dependency versions as the same nominal type.
 
 Enter each [synthesized implementation](reflection.md#requesting-synthesis-without-an-attribute)
-under the same key a handwritten `impl` would use. Report a conflict
-between the two at the trait in the type declaration and at the
-`impl`, even when they appear in separate files.
+(including [bounded generic synthesis](traits.md#supertraits-and-bounded-generic-synthesis))
+under the same key a handwritten `impl` would use, expanding synthesis
+before coherence checking. Report a conflict between the two at the trait
+in the type declaration and at the `impl`, even when they appear in
+separate files. This concrete, bounded-generic, and conservative overlap
+check is implemented on macOS arm64.
 
 Match methods by name and ordered labels. Require the implementation
 to agree on [static or instance dispatch](traits.md#static-trait-methods).
