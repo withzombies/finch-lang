@@ -184,8 +184,9 @@ where
         outcome
     };
 
-    // Always drain children spawned inside the boundary scope with cancellation
-    // masked (`book/tasks.md`).
+    // Cancel any leftover children inside the cancellation boundary and drain
+    // with cancellation masked (`book/tasks.md`).
+    boundary.cancel();
     let drain_exit = boundary.drain();
     boundary.end();
 

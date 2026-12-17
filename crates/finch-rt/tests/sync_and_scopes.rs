@@ -2525,8 +2525,36 @@ fn with_scope_drains_children_before_return() {
         assert_eq!(res.unwrap(), "ok");
         assert_eq!(counter.read(), 8);
 
-        // 2. Unjoined stragglers spawned in `with_scope` are cancelled and
-        // completely drained before `with_scope` returns (no surviving child).
+        // 2. Normal `with_scope` exit (`!scope_cancelled`) waits for already-started
+        // `scope.spawn` children to complete WITHOUT spuriously cancelling them!
+        let started_normal = Arc::new(Barrier::new(5));
+        let completed_uncancelled = AtomicInt::new(0);
+        let saw_spurious_cancel = Arc::new(AtomicBool::new(false));
+        let res_normal = with_scope(None, |scope| {
+            for _ in 0..4 {
+                let b = Arc::clone(&started_normal);
+                let done = completed_uncancelled.clone();
+                let spurious = Arc::clone(&saw_spurious_cancel);
+                scope.spawn(move |ctx| {
+                    // Synchronize so all 4 children are guaranteed `slot.started == true`
+                    // before the parent body returns normally and enters `Scope::drain()`.
+                    b.wait();
+                    thread::sleep(Duration::from_millis(15));
+                    if ctx.is_cancelled() || scheduler_hooks().check_interruption().is_some() {
+                        spurious.store(true, Ordering::SeqCst);
+                    }
+                    let _ = done.add(1);
+                });
+            }
+            started_normal.wait();
+            "normal_done"
+        });
+        assert_eq!(res_normal.unwrap(), "normal_done");
+        assert!(!saw_spurious_cancel.load(Ordering::SeqCst));
+        assert_eq!(completed_uncancelled.read(), 4);
+
+        // 3. Explicitly cancelled `with_scope` cancels unjoined stragglers and
+        // completely drains them before returning (no surviving child).
         let started = Arc::new(Barrier::new(5));
         let cleaned = AtomicInt::new(0);
         let res2 = with_scope(None, |scope| {
@@ -2540,6 +2568,7 @@ fn with_scope_drains_children_before_return() {
                 });
             }
             started.wait();
+            scope.cancel();
             "drained"
         });
         assert_eq!(res2.unwrap(), "drained");
