@@ -106,7 +106,7 @@ impl SourceFile {
         let line_slice = &self.source[line_start..];
         let mut col = 1usize;
         for (char_idx, ch) in line_slice.char_indices() {
-            if char_idx >= rel || ch == '\n' {
+            if ch == '\n' || char_idx + ch.len_utf8() > rel {
                 break;
             }
             col += 1;
@@ -246,6 +246,17 @@ mod tests {
         let src = "let café = 42\nprint(\"🦀\")\n";
         let f = sm.add_file("utf8.finch", src);
 
+        let e_accent_offset = src.find('é').unwrap() as u32;
+        // 'é' starts at col 8 (2 bytes); mid-char byte resolves to enclosing col 8.
+        assert_eq!(
+            sm.lookup_line_col(f, BytePos(e_accent_offset)),
+            Some(LineCol { line: 1, col: 8 })
+        );
+        assert_eq!(
+            sm.lookup_line_col(f, BytePos(e_accent_offset + 1)),
+            Some(LineCol { line: 1, col: 8 })
+        );
+
         let eq_offset = src.find('=').unwrap() as u32;
         // Characters before '=': 'l','e','t',' ','c','a','f','é',' ' -> 9 chars, so '=' is col 10.
         assert_eq!(
@@ -254,10 +265,17 @@ mod tests {
         );
 
         let crab_offset = src.find('🦀').unwrap() as u32;
-        // Line 2: p r i n t ( " 🦀 -> col 8.
+        // Line 2: p r i n t ( " 🦀 -> col 8; all interior bytes of '🦀' stay at col 8.
+        for delta in 0..('🦀'.len_utf8() as u32) {
+            assert_eq!(
+                sm.lookup_line_col(f, BytePos(crab_offset + delta)),
+                Some(LineCol { line: 2, col: 8 })
+            );
+        }
+        // Closing quote immediately after '🦀' is col 9.
         assert_eq!(
-            sm.lookup_line_col(f, BytePos(crab_offset)),
-            Some(LineCol { line: 2, col: 8 })
+            sm.lookup_line_col(f, BytePos(crab_offset + '🦀'.len_utf8() as u32)),
+            Some(LineCol { line: 2, col: 9 })
         );
 
         let crab_span = Span::from_offsets(f, crab_offset, crab_offset + '🦀'.len_utf8() as u32);

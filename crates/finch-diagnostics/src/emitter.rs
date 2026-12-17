@@ -133,10 +133,11 @@ impl<'a> DiagnosticEmitter<'a> {
                     if let Some(prev) = prev_line_rendered
                         && item.start.line > prev + 1
                     {
-                        self.write_ellipsis(out, gutter);
+                        self.write_ellipsis(out);
                     }
                     self.write_label_snippet(out, gutter, item, diag.severity);
-                    prev_line_rendered = Some(item.end.line);
+                    prev_line_rendered =
+                        Some(prev_line_rendered.map_or(item.end.line, |p| p.max(item.end.line)));
                 }
                 self.write_empty_gutter(out, gutter);
             }
@@ -249,7 +250,7 @@ impl<'a> DiagnosticEmitter<'a> {
             out.push('\n');
 
             if end_line_idx > start_line_idx + 1 {
-                self.write_ellipsis(out, gutter);
+                self.write_ellipsis(out);
             }
 
             let last_text = item.file.line_text(end_line_idx).unwrap_or("");
@@ -296,11 +297,8 @@ impl<'a> DiagnosticEmitter<'a> {
         out.push('\n');
     }
 
-    fn write_ellipsis(&self, out: &mut String, gutter: usize) {
+    fn write_ellipsis(&self, out: &mut String) {
         self.push_gutter(out, "...");
-        for _ in 0..gutter.saturating_sub(2) {
-            out.push(' ');
-        }
         out.push('\n');
     }
 
@@ -641,5 +639,47 @@ error[E0102]: argument two needs `Int`, found `Void`
         assert!(rendered.contains(" 1 | let v = foo(y: 1)"));
         assert!(rendered.contains("  ::: defs.finch:12:6"));
         assert!(rendered.contains("12 | func foo(x: Int) -> Int { return x }"));
+    }
+
+    #[test]
+    fn three_digit_gutter_ellipsis_has_no_trailing_spaces_and_nested_label_preserves_high_water() {
+        let mut src = String::new();
+        for i in 1..=105 {
+            let _ = writeln!(src, "let v{i} = {i}");
+        }
+        let mut sm = SourceMap::new();
+        let file = sm.add_file("big.finch", &src);
+
+        let l100 = src.find("let v100 = 100").unwrap() as u32;
+        let l102 = src.find("let v102 = 102").unwrap() as u32;
+        let l104 = src.find("let v104 = 104").unwrap() as u32;
+        let l105 = src.find("let v105 = 105").unwrap() as u32;
+
+        // Multiline primary label spans lines 100..104, nested secondary label on line 102,
+        // and another label on line 105 (adjacent to 104, so no extra ellipsis between 102 and 105).
+        let diag = Diagnostic::warning("nested multiline spans")
+            .with_primary_label(
+                Span::from_offsets(file, l100, l104 + "let v104 = 104".len() as u32),
+                "outer span",
+            )
+            .with_secondary_label(
+                Span::from_offsets(file, l102, l102 + "let v102 = 102".len() as u32),
+                "inner span",
+            )
+            .with_secondary_label(
+                Span::from_offsets(file, l105, l105 + "let v105 = 105".len() as u32),
+                "adjacent line 105",
+            );
+
+        let rendered = render_plain(&sm, &diag);
+        // No trailing whitespace on any line (especially `...`).
+        for line in rendered.lines() {
+            assert!(
+                !line.ends_with(' '),
+                "line must not have trailing spaces: `{line}`"
+            );
+        }
+        // Only one ellipsis (inside the 100..104 multiline label), not between 102 and 105.
+        assert_eq!(rendered.matches("\n...\n").count(), 1);
     }
 }
