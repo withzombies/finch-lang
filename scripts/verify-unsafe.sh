@@ -94,14 +94,14 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
 
     echo "==> [3/5] Miri (Stacked Borrows + strict provenance + symbolic alignment + weak memory)"
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --features kani-check --lib --ignore-rust-version -- --skip io::
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test miri_and_model_check --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test memory_and_collections --ignore-rust-version
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test sync_and_scopes --ignore-rust-version
+        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
     fi
     if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test mega_kani_smoke --ignore-rust-version
+        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
     fi
 
     # Compiler & tooling Miri suites
@@ -134,14 +134,14 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
 
     echo "==> [4/5] Miri (Tree Borrows + strict provenance + symbolic alignment + weak memory)"
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --features kani-check --lib --ignore-rust-version -- --skip io::
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test miri_and_model_check --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test memory_and_collections --ignore-rust-version
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
-        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test sync_and_scopes --ignore-rust-version
+        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
     fi
     if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
-        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test mega_kani_smoke --ignore-rust-version
+        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
     fi
     if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
         MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
@@ -157,8 +157,9 @@ fi
 echo "==> [5/5] Kani bounded model-checking proofs"
 if cargo kani --version >/dev/null 2>&1; then
     cargo kani -p finch-abi --output-format terse
-    cargo kani -p finch-rt \
+    cargo kani -p finch-rt --no-default-features \
         --harness 'kani_proofs::arc::' \
+        --harness 'kani_proofs::batteries_crypto_regex::' \
         --harness 'kani_proofs::collections::' \
         --harness 'kani_proofs::codec_and_core_io::' \
         --harness 'kani_proofs::ffi_and_io::' \

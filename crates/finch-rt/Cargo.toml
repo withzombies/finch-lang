@@ -14,8 +14,35 @@ finch-abi.workspace = true
 libc.workspace = true
 unicode-segmentation.workspace = true
 unicode-normalization.workspace = true
+regex = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
+aes-gcm = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [features]
+default = ["batteries"]
+batteries = [
+    "dep:regex",
+    "dep:sha2",
+    "dep:blake3",
+    "dep:hmac",
+    "dep:hkdf",
+    "dep:chacha20poly1305",
+    "dep:aes-gcm",
+    "dep:ed25519-dalek",
+    "dep:x25519-dalek",
+    "dep:argon2",
+    "dep:flate2",
+    "dep:getrandom",
+]
 kani-check = []
 
 [lints]
