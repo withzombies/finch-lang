@@ -24,10 +24,16 @@ pub fn build_publish_diagnostics(
 ) -> (Vec<PublishDiagnosticsParams>, HashSet<String>) {
     let mut by_uri: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
 
-    // Seed every file currently in the analyzed package with an empty list so that
+    // Seed files owned by this snapshot with an empty diagnostic list so that
     // fixing all diagnostics in a file publishes `diagnostics: []`.
-    for uri in snap.file_to_uri.values() {
-        by_uri.entry(uri.clone()).or_default();
+    if let Some(target_uri) = &snap.standalone_target_uri {
+        by_uri.entry(target_uri.clone()).or_default();
+    } else {
+        for (&fid, uri) in &snap.file_to_uri {
+            if !snap.embedded_stdlib_files.contains(&fid) {
+                by_uri.entry(uri.clone()).or_default();
+            }
+        }
     }
     // Also clear any previously published URIs no longer present in the package.
     for old_uri in previously_published {
@@ -38,12 +44,20 @@ pub fn build_publish_diagnostics(
         let Some(primary_span) = diag.primary_span() else {
             continue;
         };
+        if snap.embedded_stdlib_files.contains(&primary_span.file) {
+            continue;
+        }
         let Some(file) = snap.sema.source_map.get(primary_span.file) else {
             continue;
         };
         let Some(uri) = snap.uri_for_file(primary_span.file) else {
             continue;
         };
+        if let Some(target_uri) = &snap.standalone_target_uri
+            && uri != target_uri
+        {
+            continue;
+        }
 
         let range = span_to_range(file, primary_span);
         let severity = match diag.severity {

@@ -1,7 +1,7 @@
 //! Open-document overlay manager, package discovery (`finch.toml` / directory-as-module),
 //! `finch-bindgen` external summary loader, and cached semantic analysis snapshots.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,8 +15,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
 use finch_sema::collect::SemaContext;
 use finch_sema::{
     DefId, ExternalModuleSummary, ModuleId, ModuleInput, PackageInput, SemaConfig, SemaOutput,
-    TypedPackage, closures, collect, derive, exit_check, infer, isolation, load_directory_input,
-    module_loader, traits,
+    TypedPackage, closures, collect, derive, exit_check, infer, isolation, module_loader, traits,
 };
 use finch_syntax::TargetEnv;
 use finch_syntax::ast::{self, DeclKind, ImplItem};
@@ -51,6 +50,13 @@ pub struct AnalysisSnapshot {
     pub external_def_locations: HashMap<DefId, Location>,
     /// Optional Rust `///` doc comments extracted for external Rust FFI items.
     pub external_def_docs: HashMap<DefId, String>,
+    /// When set, `publishDiagnostics` scopes notifications strictly to this target URI
+    /// (used for isolated `SingleFile`, `SingleDocument`, and `ManifestStandalone` targets
+    /// so they never clobber diagnostics owned by other packages or library files).
+    pub standalone_target_uri: Option<String>,
+    /// File IDs that belong to embedded stdlib sources loaded on demand (never published
+    /// as bogus workspace file diagnostics).
+    pub embedded_stdlib_files: HashSet<FileId>,
 }
 
 impl AnalysisSnapshot {
@@ -91,6 +97,79 @@ struct PackageCache {
     published_uris: HashSet<String>,
 }
 
+/// Result of classifying a `.finch` file governed by an enclosing `[package]` `finch.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestFileScope {
+    /// Normal source file inside the package's `source_root` (not a `src/bin/*.finch` binary).
+    PackageSource,
+    /// Standalone file outside `src/` (e.g. `examples/demo.finch`, `tests/api.finch`)
+    /// or a secondary binary target inside `src/bin/*.finch`.
+    StandaloneTarget,
+}
+
+/// Pure, OS-independent classification for a file under a `[package]` `finch.toml`.
+pub(crate) const fn classify_manifest_file_scope(
+    has_src_dir: bool,
+    within_src_dir: bool,
+    within_src_bin_dir: bool,
+) -> ManifestFileScope {
+    if !has_src_dir {
+        ManifestFileScope::PackageSource
+    } else if !within_src_dir || within_src_bin_dir {
+        ManifestFileScope::StandaloneTarget
+    } else {
+        ManifestFileScope::PackageSource
+    }
+}
+
+/// Result of classifying a manifestless directory containing `.finch` files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestlessDirClass {
+    /// Multi-entrypoint script directory (e.g. `examples/`): isolate each file as `SingleFile`.
+    StandaloneSingleFile,
+    /// Cohesive directory-as-module package (`main.finch` + `helpers.finch` + imported subdirs).
+    SharedDirectory,
+}
+
+/// Pure, OS-independent classification for a manifestless directory.
+///
+/// - If `climbed_to_parent` is `true` (an ancestor directory explicitly imports this
+///   subdirectory), keep it as `SharedDirectory` rooted at that ancestor.
+/// - Otherwise, if 2 or more direct `.finch` files define top-level `func main`,
+///   the directory is a multi-entrypoint script folder and every file MUST be isolated
+///   as `StandaloneSingleFile`.
+/// - Otherwise (`main_count <= 1`), preserve Finch's directory-as-module grouping.
+pub(crate) const fn classify_manifestless_dir(
+    climbed_to_parent: bool,
+    main_count: usize,
+) -> ManifestlessDirClass {
+    if climbed_to_parent {
+        ManifestlessDirClass::SharedDirectory
+    } else if main_count >= 2 {
+        ManifestlessDirClass::StandaloneSingleFile
+    } else {
+        ManifestlessDirClass::SharedDirectory
+    }
+}
+
+/// Returns `true` if a subdirectory name should never be entered when scanning Finch modules.
+pub(crate) fn is_ignored_module_subdir_name(name: &str) -> bool {
+    name.is_empty() || name.starts_with('.') || name == "target" || name == "node_modules"
+}
+
+/// Pure predicate checking whether any `import` declaration in a parent directory references
+/// a direct subdirectory named `child_dir_name` (e.g. `import sub`, `import sub.nested`,
+/// `import main.sub`, or `import pkg.sub.nested`).
+pub(crate) fn imports_reference_child_dir(imports: &[Vec<String>], child_dir_name: &str) -> bool {
+    if child_dir_name.is_empty() {
+        return false;
+    }
+    imports.iter().any(|segments| {
+        segments.first().is_some_and(|s| s == child_dir_name)
+            || segments.get(1).is_some_and(|s| s == child_dir_name)
+    })
+}
+
 /// Discovered package root for a document.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PackageRootKey {
@@ -98,9 +177,19 @@ enum PackageRootKey {
         manifest_dir: PathBuf,
         manifest_path: PathBuf,
         source_root: PathBuf,
+        has_src_dir: bool,
+    },
+    ManifestStandalone {
+        manifest_dir: PathBuf,
+        manifest_path: PathBuf,
+        source_root: PathBuf,
+        canonical_file: PathBuf,
     },
     Directory {
         root_dir: PathBuf,
+    },
+    SingleFile {
+        canonical_file: PathBuf,
     },
     SingleDocument {
         uri: String,
@@ -231,8 +320,14 @@ impl Workspace {
             return (None, cleared);
         };
 
-        // If the closed file was a standalone document, clear its diagnostics and drop cache.
-        if matches!(pkg_key, PackageRootKey::SingleDocument { .. }) {
+        // If the closed file was an isolated standalone document/script/target, clear its
+        // diagnostics and drop its cache without affecting sibling scripts or library targets.
+        if matches!(
+            pkg_key,
+            PackageRootKey::SingleDocument { .. }
+                | PackageRootKey::SingleFile { .. }
+                | PackageRootKey::ManifestStandalone { .. }
+        ) {
             self.uri_to_package.remove(uri);
             let mut prev = self
                 .package_caches
@@ -317,20 +412,59 @@ impl Workspace {
 
         let (input, extras) = self.build_package_input(&pkg_key, &overlay_docs, Some(uri));
         let preferred_uris = build_preferred_uri_map(&overlay_docs);
-        Some(run_full_analysis_with_extras(
+        let standalone_target_uri =
+            standalone_target_uri_for_key(&pkg_key, &preferred_uris, Some(uri));
+        Some(run_full_analysis_with_extras_and_scope(
             &input,
             SemaConfig {
                 target: self.target,
             },
             &preferred_uris,
             &extras,
+            standalone_target_uri,
         ))
     }
 
     fn reanalyze_for_uri(&mut self, uri: &str) -> (Arc<AnalysisSnapshot>, HashSet<String>) {
-        let pkg_key = self.discover_package_root(uri);
-        self.uri_to_package.insert(uri.to_string(), pkg_key.clone());
-        self.analyze_package_key(&pkg_key, Some(uri))
+        let old_key = self.uri_to_package.get(uri).cloned();
+        let new_key = self.discover_package_root(uri);
+
+        let mut stale_published: HashSet<String> = HashSet::new();
+        if let Some(prev_key) = &old_key
+            && prev_key != &new_key
+        {
+            if let Some(old_cache) = self.package_caches.remove(prev_key) {
+                stale_published.extend(old_cache.published_uris);
+            }
+            self.uri_to_package.retain(|_, k| k != prev_key);
+        }
+
+        // If transitioning INTO a Directory, also retire any obsolete SingleFile caches
+        // inside `root_dir` so stale diagnostics from isolated scripts are cleared cleanly.
+        if let PackageRootKey::Directory { root_dir } = &new_key {
+            let obsolete_single_keys: Vec<PackageRootKey> = self
+                .package_caches
+                .keys()
+                .filter(|k| match k {
+                    PackageRootKey::SingleFile { canonical_file } => {
+                        canonical_file.starts_with(root_dir)
+                    }
+                    _ => false,
+                })
+                .cloned()
+                .collect();
+            for obsolete in obsolete_single_keys {
+                if let Some(old_cache) = self.package_caches.remove(&obsolete) {
+                    stale_published.extend(old_cache.published_uris);
+                }
+                self.uri_to_package.retain(|_, k| k != &obsolete);
+            }
+        }
+
+        self.uri_to_package.insert(uri.to_string(), new_key.clone());
+        let (snap, mut prev_published) = self.analyze_package_key(&new_key, Some(uri));
+        prev_published.extend(stale_published);
+        (snap, prev_published)
     }
 
     fn analyze_package_key(
@@ -340,19 +474,71 @@ impl Workspace {
     ) -> (Arc<AnalysisSnapshot>, HashSet<String>) {
         let (input, extras) = self.build_package_input(pkg_key, &self.open_docs, trigger_uri);
         let preferred_uris = build_preferred_uri_map(&self.open_docs);
-        let snapshot = Arc::new(run_full_analysis_with_extras(
+        let standalone_target_uri =
+            standalone_target_uri_for_key(pkg_key, &preferred_uris, trigger_uri);
+        let snapshot = Arc::new(run_full_analysis_with_extras_and_scope(
             &input,
             SemaConfig {
                 target: self.target,
             },
             &preferred_uris,
             &extras,
+            standalone_target_uri,
         ));
 
-        // Map all URIs discovered in this package to this package key.
-        for file_uri in snapshot.file_to_uri.values() {
-            self.uri_to_package
-                .insert(file_uri.clone(), pkg_key.clone());
+        // Map ONLY URIs genuinely owned by `pkg_key` (never hijacking local dependencies,
+        // embedded stdlib files, or `src/lib.finch` from a `ManifestStandalone` target).
+        match pkg_key {
+            PackageRootKey::SingleDocument { uri } => {
+                self.uri_to_package.insert(uri.clone(), pkg_key.clone());
+            }
+            PackageRootKey::SingleFile { canonical_file }
+            | PackageRootKey::ManifestStandalone { canonical_file, .. } => {
+                if let Some(uri) = trigger_uri {
+                    self.uri_to_package.insert(uri.to_string(), pkg_key.clone());
+                }
+                if let Some(&fid) = snapshot.canonical_to_file.get(canonical_file)
+                    && let Some(file_uri) = snapshot.uri_for_file(fid)
+                {
+                    self.uri_to_package
+                        .insert(file_uri.to_string(), pkg_key.clone());
+                }
+            }
+            PackageRootKey::Manifest {
+                source_root,
+                has_src_dir,
+                ..
+            } => {
+                let src_bin_dir = source_root.join("bin");
+                for (&fid, file_uri) in &snapshot.file_to_uri {
+                    if snapshot.embedded_stdlib_files.contains(&fid) {
+                        continue;
+                    }
+                    if let Some(path) = file_uri_to_path(file_uri) {
+                        let canon = canonical_or_normalized(&path);
+                        let in_src = canon.starts_with(source_root);
+                        let in_bin = *has_src_dir && canon.starts_with(&src_bin_dir);
+                        if in_src && !in_bin {
+                            self.uri_to_package
+                                .insert(file_uri.clone(), pkg_key.clone());
+                        }
+                    }
+                }
+            }
+            PackageRootKey::Directory { root_dir } => {
+                for (&fid, file_uri) in &snapshot.file_to_uri {
+                    if snapshot.embedded_stdlib_files.contains(&fid) {
+                        continue;
+                    }
+                    if let Some(path) = file_uri_to_path(file_uri) {
+                        let canon = canonical_or_normalized(&path);
+                        if canon.starts_with(root_dir) {
+                            self.uri_to_package
+                                .insert(file_uri.clone(), pkg_key.clone());
+                        }
+                    }
+                }
+            }
         }
 
         let is_good = snapshot.sema.is_ok();
@@ -399,6 +585,8 @@ impl Workspace {
             };
         };
 
+        let canon_doc_path = canonical_or_normalized(&path);
+
         // 1. Walk ALL ancestors looking for a `[package]` `finch.toml`.
         //    Never stop early at `workspace_roots` (the user may have opened `src/`
         //    or a sibling Rust crate folder inside a Finch package), and skip
@@ -409,27 +597,46 @@ impl Workspace {
             if manifest_path.is_file() && !is_workspace_only_manifest(&manifest_path) {
                 let canon_dir = canonical_or_normalized(dir);
                 let canon_manifest = canon_dir.join("finch.toml");
-                let source_root = if canon_dir.join("src").is_dir() {
+                let has_src_dir = canon_dir.join("src").is_dir();
+                let source_root = if has_src_dir {
                     canon_dir.join("src")
                 } else {
                     canon_dir.clone()
                 };
-                return PackageRootKey::Manifest {
-                    manifest_dir: canon_dir,
-                    manifest_path: canon_manifest,
-                    source_root,
+                let within_src = canon_doc_path.starts_with(&source_root);
+                let within_src_bin =
+                    has_src_dir && canon_doc_path.starts_with(source_root.join("bin"));
+
+                return match classify_manifest_file_scope(has_src_dir, within_src, within_src_bin) {
+                    ManifestFileScope::PackageSource => PackageRootKey::Manifest {
+                        manifest_dir: canon_dir,
+                        manifest_path: canon_manifest,
+                        source_root,
+                        has_src_dir,
+                    },
+                    ManifestFileScope::StandaloneTarget => PackageRootKey::ManifestStandalone {
+                        manifest_dir: canon_dir,
+                        manifest_path: canon_manifest,
+                        source_root,
+                        canonical_file: canon_doc_path,
+                    },
                 };
             }
             cursor = dir.parent();
         }
 
-        // 2. If parent directory exists on disk, find the enclosing directory-as-module root.
+        // 2. Manifestless directory classification:
+        //    - Climb to an ancestor `up` ONLY if `up` is within workspace roots, has no
+        //      `finch.toml`/`Cargo.toml`, is NOT a multi-entrypoint folder, AND a direct
+        //      `.finch` file in `up` explicitly `import`s the child directory name.
+        //    - If we did not climb, classify `parent_dir` using AST inspection of all direct
+        //      `.finch` files (disk + open overlays): 2+ top-level `func main` files ->
+        //      isolated `SingleFile` per script; <= 1 `func main` -> shared `Directory`.
         if parent_dir.is_dir() {
-            let mut root = canonical_or_normalized(parent_dir);
+            let target_env = target_env_for(self.target);
+            let canon_parent = canonical_or_normalized(parent_dir);
+            let mut root = canon_parent.clone();
 
-            // If inside a workspace root that contains `.finch` files or subdirs, climb up to
-            // either the highest contiguous ancestor containing `.finch` files or a workspace root
-            // containing `.finch` files.
             while let Some(up) = root.parent() {
                 let up_buf = canonical_or_normalized(up);
                 let within_ws = self.workspace_roots.is_empty()
@@ -437,13 +644,38 @@ impl Workspace {
                 if !within_ws {
                     break;
                 }
-                if dir_has_direct_finch_file(&up_buf) {
+                if dir_has_package_boundary_manifest(&up_buf) {
+                    break;
+                }
+                let Some(child_name) = root.file_name().and_then(|s| s.to_str()) else {
+                    break;
+                };
+                let up_summary = inspect_direct_finch_dir(&up_buf, &self.open_docs, target_env);
+                if up_summary.file_count == 0 || up_summary.main_count >= 2 {
+                    break;
+                }
+                if imports_reference_child_dir(&up_summary.imports, child_name) {
                     root = up_buf;
                 } else {
                     break;
                 }
             }
-            return PackageRootKey::Directory { root_dir: root };
+
+            let climbed_to_parent = root != canon_parent;
+            let main_count = if climbed_to_parent {
+                0
+            } else {
+                inspect_direct_finch_dir(&canon_parent, &self.open_docs, target_env).main_count
+            };
+
+            return match classify_manifestless_dir(climbed_to_parent, main_count) {
+                ManifestlessDirClass::StandaloneSingleFile => PackageRootKey::SingleFile {
+                    canonical_file: canon_doc_path,
+                },
+                ManifestlessDirClass::SharedDirectory => {
+                    PackageRootKey::Directory { root_dir: root }
+                }
+            };
         }
 
         PackageRootKey::SingleDocument {
@@ -462,25 +694,42 @@ impl Workspace {
                 manifest_dir,
                 manifest_path,
                 source_root,
+                has_src_dir,
             } => self.build_manifest_package_input(
                 manifest_dir,
                 manifest_path,
                 source_root,
+                *has_src_dir,
+                overlays,
+                trigger_uri,
+            ),
+            PackageRootKey::ManifestStandalone {
+                manifest_dir,
+                manifest_path,
+                source_root,
+                canonical_file,
+            } => self.build_manifest_standalone_input(
+                manifest_dir,
+                manifest_path,
+                source_root,
+                canonical_file,
                 overlays,
                 trigger_uri,
             ),
             PackageRootKey::Directory { root_dir } => {
                 let pkg_name = "main".to_string();
-                let mut input =
-                    load_directory_input(root_dir, &pkg_name).unwrap_or_else(|_| PackageInput {
-                        package_name: pkg_name.clone(),
-                        root_module_name: pkg_name.clone(),
-                        modules: Vec::new(),
-                        external_modules: Vec::new(),
-                    });
-                apply_overlays_to_package(root_dir, &pkg_name, &mut input, overlays);
+                let mut input = load_bounded_directory_input(root_dir, &pkg_name, false);
+                apply_overlays_to_package(root_dir, &pkg_name, false, &mut input, overlays);
                 ensure_non_empty_package(&mut input, overlays, trigger_uri);
                 (input, PackageLoadExtras::default())
+            }
+            PackageRootKey::SingleFile { canonical_file } => {
+                let (file_name, text) =
+                    read_single_file_source(canonical_file, overlays, trigger_uri);
+                (
+                    PackageInput::single_file(file_name, text),
+                    PackageLoadExtras::default(),
+                )
             }
             PackageRootKey::SingleDocument { uri } => {
                 let text = overlays
@@ -504,6 +753,7 @@ impl Workspace {
         manifest_dir: &Path,
         manifest_path: &Path,
         source_root: &Path,
+        has_src_dir: bool,
         overlays: &HashMap<String, OpenDocument>,
         trigger_uri: Option<&str>,
     ) -> (PackageInput, PackageLoadExtras) {
@@ -511,27 +761,15 @@ impl Workspace {
         let parsed = FinchManifest::from_path(manifest_path, Some(self.target.canonical_triple()));
         let Ok((manifest, target)) = parsed else {
             let pkg_name = "main".to_string();
-            let mut input =
-                load_directory_input(source_root, &pkg_name).unwrap_or_else(|_| PackageInput {
-                    package_name: pkg_name.clone(),
-                    root_module_name: pkg_name.clone(),
-                    modules: Vec::new(),
-                    external_modules: Vec::new(),
-                });
-            apply_overlays_to_package(source_root, &pkg_name, &mut input, overlays);
+            let mut input = load_bounded_directory_input(source_root, &pkg_name, has_src_dir);
+            apply_overlays_to_package(source_root, &pkg_name, has_src_dir, &mut input, overlays);
             ensure_non_empty_package(&mut input, overlays, trigger_uri);
             return (input, extras);
         };
 
         let pkg_name = manifest.package.name.clone();
-        let mut input =
-            load_directory_input(source_root, &pkg_name).unwrap_or_else(|_| PackageInput {
-                package_name: pkg_name.clone(),
-                root_module_name: pkg_name.clone(),
-                modules: Vec::new(),
-                external_modules: Vec::new(),
-            });
-        apply_overlays_to_package(source_root, &pkg_name, &mut input, overlays);
+        let mut input = load_bounded_directory_input(source_root, &pkg_name, has_src_dir);
+        apply_overlays_to_package(source_root, &pkg_name, has_src_dir, &mut input, overlays);
         split_dual_bin_lib_package(source_root, &pkg_name, &mut input);
 
         // Load `[rust.*]` bindings via `finch-bindgen`, recording any errors and Rust source locations.
@@ -562,6 +800,86 @@ impl Workspace {
         load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx);
 
         ensure_non_empty_package(&mut input, overlays, trigger_uri);
+        (input, extras)
+    }
+
+    fn build_manifest_standalone_input(
+        &self,
+        manifest_dir: &Path,
+        manifest_path: &Path,
+        source_root: &Path,
+        canonical_file: &Path,
+        overlays: &HashMap<String, OpenDocument>,
+        trigger_uri: Option<&str>,
+    ) -> (PackageInput, PackageLoadExtras) {
+        let mut extras = PackageLoadExtras::default();
+        let (standalone_name, standalone_text) =
+            read_single_file_source(canonical_file, overlays, trigger_uri);
+
+        let parsed = FinchManifest::from_path(manifest_path, Some(self.target.canonical_triple()));
+        let Ok((manifest, target)) = parsed else {
+            return (
+                PackageInput::single_file(standalone_name, standalone_text),
+                extras,
+            );
+        };
+
+        let pkg_name = manifest.package.name.clone();
+        let standalone_mod_name = if pkg_name == "main" {
+            "__standalone__".to_string()
+        } else {
+            "main".to_string()
+        };
+
+        let mut input = PackageInput {
+            package_name: pkg_name.clone(),
+            root_module_name: standalone_mod_name.clone(),
+            modules: Vec::new(),
+            external_modules: Vec::new(),
+        };
+
+        // Include the enclosing package's library modules from `src/` (excluding `src/bin/`
+        // and `src/main.finch` when `src/lib.finch` is present) so scripts under `examples/`,
+        // integration tests under `tests/`, and secondary binaries under `src/bin/` can
+        // `import <pkg_name>` and its submodules with full live overlays!
+        let mut lib_input = load_bounded_directory_input(source_root, &pkg_name, true);
+        apply_overlays_to_package(source_root, &pkg_name, true, &mut lib_input, overlays);
+        strip_bin_main_from_library_module(source_root, &pkg_name, &mut lib_input);
+        input.modules.extend(lib_input.modules);
+
+        // Load `[rust.*]` bindings from the enclosing manifest.
+        let mut seen_rust = BTreeSet::new();
+        load_rust_bindings(
+            manifest_dir,
+            manifest_path,
+            &manifest,
+            target,
+            &mut seen_rust,
+            &mut input.external_modules,
+            &mut extras,
+        );
+
+        // Load `[dependencies]` and `[dev-dependencies]` (including `{ workspace = true }`).
+        let mut visited_deps = BTreeSet::new();
+        visited_deps.insert(canonical_or_normalized(manifest_dir));
+        let mut dep_ctx = DepLoadContext {
+            target,
+            overlays,
+            visited: &mut visited_deps,
+            seen_rust: &mut seen_rust,
+            modules_out: &mut input.modules,
+            external_modules: &mut input.external_modules,
+            extras: &mut extras,
+        };
+        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx);
+
+        // Add the standalone target file itself as the isolated root module.
+        input.modules.push(ModuleInput {
+            name: standalone_mod_name,
+            package_name: None,
+            files: vec![(standalone_name, standalone_text)],
+        });
+
         (input, extras)
     }
 }
@@ -709,7 +1027,8 @@ fn load_local_dependencies(
             None
         };
 
-        let dep_src = if canon_dep.join("src").is_dir() {
+        let dep_has_src = canon_dep.join("src").is_dir();
+        let dep_src = if dep_has_src {
             canon_dep.join("src")
         } else {
             canon_dep.clone()
@@ -720,12 +1039,18 @@ fn load_local_dependencies(
             .map(|m| m.package.name.clone())
             .unwrap_or_else(|| dep_name.clone());
 
-        if let Ok(mut dep_input) = load_directory_input(&dep_src, dep_name) {
-            apply_overlays_to_package(&dep_src, dep_name, &mut dep_input, dep_ctx.overlays);
-            for mut m in dep_input.modules {
-                m.package_name = Some(dep_pkg_name.clone());
-                dep_ctx.modules_out.push(m);
-            }
+        let mut dep_input = load_bounded_directory_input(&dep_src, dep_name, dep_has_src);
+        apply_overlays_to_package(
+            &dep_src,
+            dep_name,
+            dep_has_src,
+            &mut dep_input,
+            dep_ctx.overlays,
+        );
+        strip_bin_main_from_library_module(&dep_src, dep_name, &mut dep_input);
+        for mut m in dep_input.modules {
+            m.package_name = Some(dep_pkg_name.clone());
+            dep_ctx.modules_out.push(m);
         }
 
         if let Some(dm) = &dep_manifest {
@@ -744,10 +1069,13 @@ fn load_local_dependencies(
 }
 
 /// Applies all matching open in-memory document overlays onto `input`, replacing
-/// on-disk contents and inserting unsaved new `.finch` files under `source_root`.
+/// on-disk contents and inserting unsaved new `.finch` files under `source_root`
+/// (respecting sub-package boundaries so nested `finch.toml` / `Cargo.toml` / `src/bin`
+/// files are never pulled into the wrong package).
 fn apply_overlays_to_package(
     source_root: &Path,
     root_mod_name: &str,
+    skip_root_bin_dir: bool,
     input: &mut PackageInput,
     overlays: &HashMap<String, OpenDocument>,
 ) {
@@ -775,7 +1103,8 @@ fn apply_overlays_to_package(
         }
     }
 
-    // Insert any open `.finch` files under `source_root` that don't exist on disk yet.
+    // Insert any open `.finch` files under `source_root` that don't exist on disk yet,
+    // without crossing nested `finch.toml`/`Cargo.toml`/ignored directory boundaries.
     for doc in overlays.values() {
         if matched_uris.contains(doc.uri.as_str()) {
             continue;
@@ -789,6 +1118,9 @@ fn apply_overlays_to_package(
         let Ok(rel) = doc_canon.strip_prefix(&canon_root) else {
             continue;
         };
+        if relative_path_crosses_boundary(&canon_root, rel, skip_root_bin_dir) {
+            continue;
+        }
         let mod_name = module_name_for_relative_path(root_mod_name, rel);
         let file_display = doc.path.as_ref().unwrap_or(doc_canon).display().to_string();
 
@@ -801,6 +1133,31 @@ fn apply_overlays_to_package(
                 files: vec![(file_display, doc.text.clone())],
             });
         }
+    }
+}
+
+/// Removes `src/main.finch` from a package's library module when `src/lib.finch` is
+/// also present, so external standalone targets (`examples/*.finch`, `tests/*.finch`,
+/// `src/bin/*.finch`) and downstream dependents import the library cleanly without
+/// colliding on `func main()`.
+fn strip_bin_main_from_library_module(
+    source_root: &Path,
+    pkg_name: &str,
+    input: &mut PackageInput,
+) {
+    let canon_lib = canonical_or_normalized(&source_root.join("lib.finch"));
+    let canon_main = canonical_or_normalized(&source_root.join("main.finch"));
+    let Some(lib_mod) = input.modules.iter_mut().find(|m| m.name == pkg_name) else {
+        return;
+    };
+    let has_lib = lib_mod
+        .files
+        .iter()
+        .any(|(p, _)| canonical_or_normalized(Path::new(p)) == canon_lib);
+    if has_lib {
+        lib_mod
+            .files
+            .retain(|(p, _)| canonical_or_normalized(Path::new(p)) != canon_main);
     }
 }
 
@@ -885,28 +1242,260 @@ fn module_name_for_relative_path(root_mod_name: &str, rel_file: &Path) -> String
     }
 }
 
-fn dir_has_direct_finch_file(dir: &Path) -> bool {
-    let Ok(read_dir) = fs::read_dir(dir) else {
+/// Bounded directory loader that applies Finch's directory-as-module rule WITHOUT
+/// ever descending into nested packages (`finch.toml`), Rust crates (`Cargo.toml`),
+/// hidden directories (`.git`, `.finch-cache`), `target/`, `node_modules/`, or
+/// (for `[package]` `src/` trees) secondary binary folders (`src/bin/`).
+fn load_bounded_directory_input(
+    root_dir: &Path,
+    package_name: &str,
+    skip_root_bin_dir: bool,
+) -> PackageInput {
+    let mut modules = Vec::new();
+    let _ = collect_bounded_dir_modules(
+        root_dir,
+        package_name,
+        true,
+        skip_root_bin_dir,
+        &mut modules,
+    );
+    PackageInput {
+        package_name: package_name.to_string(),
+        root_module_name: package_name.to_string(),
+        modules,
+        external_modules: Vec::new(),
+    }
+}
+
+fn collect_bounded_dir_modules(
+    dir: &Path,
+    mod_name: &str,
+    is_root: bool,
+    skip_root_bin_dir: bool,
+    out: &mut Vec<ModuleInput>,
+) -> std::io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(ToString::to_string)
+                && !is_ignored_module_subdir_name(&name)
+                && !(is_root && skip_root_bin_dir && name == "bin")
+                && !dir_has_package_boundary_manifest(&path)
+            {
+                subdirs.push((path, name));
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("finch")
+            && let Ok(content) = fs::read_to_string(&path)
+        {
+            files.push((path.display().to_string(), content));
+        }
+    }
+
+    if !files.is_empty() {
+        out.push(ModuleInput {
+            name: mod_name.to_string(),
+            package_name: None,
+            files,
+        });
+    }
+
+    for (sub_path, sub_name) in subdirs {
+        let child_mod = if mod_name.is_empty() || mod_name == "main" {
+            sub_name
+        } else {
+            format!("{mod_name}.{sub_name}")
+        };
+        let _ = collect_bounded_dir_modules(&sub_path, &child_mod, false, false, out);
+    }
+
+    Ok(())
+}
+
+fn dir_has_package_boundary_manifest(dir: &Path) -> bool {
+    dir.join("finch.toml").is_file() || dir.join("Cargo.toml").is_file()
+}
+
+fn relative_path_crosses_boundary(
+    canon_root: &Path,
+    rel_file: &Path,
+    skip_root_bin_dir: bool,
+) -> bool {
+    let Some(parent) = rel_file.parent() else {
         return false;
     };
-    for entry in read_dir.flatten() {
-        let p = entry.path();
-        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("finch") {
+    let mut cur = canon_root.to_path_buf();
+    for (idx, comp) in parent.components().enumerate() {
+        let Some(seg) = comp.as_os_str().to_str() else {
+            return true;
+        };
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if is_ignored_module_subdir_name(seg) {
+            return true;
+        }
+        if idx == 0 && skip_root_bin_dir && seg == "bin" {
+            return true;
+        }
+        cur.push(seg);
+        if dir_has_package_boundary_manifest(&cur) {
             return true;
         }
     }
     false
 }
 
-/// Canonicalizes `path` if it exists on disk, or normalizes its parent + filename cleanly.
+struct DirectFinchDirSummary {
+    file_count: usize,
+    main_count: usize,
+    imports: Vec<Vec<String>>,
+}
+
+/// Inspects all `.finch` files directly in `dir` (merging disk files with open in-memory
+/// document overlays) using `finch-syntax` to count top-level `func main` definitions and
+/// extract exact `import` paths.
+fn inspect_direct_finch_dir(
+    dir: &Path,
+    overlays: &HashMap<String, OpenDocument>,
+    target: TargetEnv<'_>,
+) -> DirectFinchDirSummary {
+    let canon_dir = canonical_or_normalized(dir);
+    let mut sources: BTreeMap<PathBuf, String> = BTreeMap::new();
+
+    if let Ok(read_dir) = fs::read_dir(&canon_dir) {
+        for entry in read_dir.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension().and_then(|e| e.to_str()) == Some("finch")
+                && let Ok(text) = fs::read_to_string(&p)
+            {
+                sources.insert(canonical_or_normalized(&p), text);
+            }
+        }
+    }
+
+    for doc in overlays.values() {
+        let Some(cp) = &doc.canonical_path else {
+            continue;
+        };
+        if cp.extension().and_then(|e| e.to_str()) != Some("finch") {
+            continue;
+        }
+        if cp.parent() == Some(canon_dir.as_path()) {
+            sources.insert(cp.clone(), doc.text.clone());
+        }
+    }
+
+    let mut main_count = 0usize;
+    let mut imports = Vec::new();
+    for text in sources.values() {
+        let mut bag = DiagnosticBag::new();
+        let sf = finch_syntax::parse_with_target(FileId::new(0), text, target, &mut bag);
+        let mut file_has_main = false;
+        for decl in &sf.decls {
+            match &decl.kind {
+                DeclKind::Func(f) if !f.is_test && f.name.name == "main" => {
+                    file_has_main = true;
+                }
+                DeclKind::Import(imp) => {
+                    let segs: Vec<String> =
+                        imp.path.segments.iter().map(|s| s.name.clone()).collect();
+                    if !segs.is_empty() {
+                        imports.push(segs);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if file_has_main {
+            main_count += 1;
+        }
+    }
+
+    DirectFinchDirSummary {
+        file_count: sources.len(),
+        main_count,
+        imports,
+    }
+}
+
+fn read_single_file_source(
+    canonical_file: &Path,
+    overlays: &HashMap<String, OpenDocument>,
+    trigger_uri: Option<&str>,
+) -> (String, String) {
+    if let Some(uri) = trigger_uri
+        && let Some(doc) = overlays.get(uri)
+    {
+        let name = doc
+            .path
+            .as_ref()
+            .unwrap_or(&canonical_file.to_path_buf())
+            .display()
+            .to_string();
+        return (name, doc.text.clone());
+    }
+    for doc in overlays.values() {
+        if doc.canonical_path.as_deref() == Some(canonical_file) {
+            let name = doc
+                .path
+                .as_deref()
+                .unwrap_or(canonical_file)
+                .display()
+                .to_string();
+            return (name, doc.text.clone());
+        }
+    }
+    let text = fs::read_to_string(canonical_file).unwrap_or_default();
+    (canonical_file.display().to_string(), text)
+}
+
+fn standalone_target_uri_for_key(
+    pkg_key: &PackageRootKey,
+    preferred_uris: &HashMap<PathBuf, String>,
+    trigger_uri: Option<&str>,
+) -> Option<String> {
+    match pkg_key {
+        PackageRootKey::SingleDocument { uri } => Some(uri.clone()),
+        PackageRootKey::SingleFile { canonical_file }
+        | PackageRootKey::ManifestStandalone { canonical_file, .. } => trigger_uri
+            .map(ToString::to_string)
+            .or_else(|| preferred_uris.get(canonical_file).cloned())
+            .or_else(|| Some(path_to_file_uri(canonical_file))),
+        PackageRootKey::Manifest { .. } | PackageRootKey::Directory { .. } => None,
+    }
+}
+
+/// Canonicalizes `path` if it exists on disk, or walks up ancestors until the
+/// deepest existing ancestor can be canonicalized and re-appends the non-existent
+/// tail components (so unsaved overlays in not-yet-created subdirectories still
+/// normalize symlinks such as macOS `/var` -> `/private/var`).
 pub fn canonical_or_normalized(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(canon_parent) = fs::canonicalize(parent)
-    {
-        return canon_parent.join(name);
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
     }
     path.to_path_buf()
 }
@@ -938,6 +1527,16 @@ pub fn run_full_analysis_with_extras(
     config: SemaConfig,
     preferred_uris: &HashMap<PathBuf, String>,
     extras: &PackageLoadExtras,
+) -> AnalysisSnapshot {
+    run_full_analysis_with_extras_and_scope(input, config, preferred_uris, extras, None)
+}
+
+fn run_full_analysis_with_extras_and_scope(
+    input: &PackageInput,
+    config: SemaConfig,
+    preferred_uris: &HashMap<PathBuf, String>,
+    extras: &PackageLoadExtras,
+    standalone_target_uri: Option<String>,
 ) -> AnalysisSnapshot {
     let mut bag = DiagnosticBag::new();
     let target_env = target_env_for(config.target);
@@ -1066,10 +1665,16 @@ pub fn run_full_analysis_with_extras(
     let mut uri_to_file = HashMap::new();
     let mut file_to_uri = HashMap::new();
     let mut canonical_to_file = HashMap::new();
+    let mut embedded_stdlib_files = HashSet::new();
 
     for sf in loaded.source_map.files() {
         let fid = sf.id();
         let raw_name = sf.name();
+        let is_embedded_std = raw_name.starts_with("stdlib/") && !Path::new(raw_name).is_absolute();
+        if is_embedded_std {
+            embedded_stdlib_files.insert(fid);
+        }
+
         let (default_uri, maybe_path) = if raw_name
             .get(..5)
             .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
@@ -1115,6 +1720,8 @@ pub fn run_full_analysis_with_extras(
         external_module_locations,
         external_def_locations,
         external_def_docs,
+        standalone_target_uri,
+        embedded_stdlib_files,
     }
 }
 

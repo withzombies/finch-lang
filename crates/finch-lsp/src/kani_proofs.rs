@@ -11,11 +11,21 @@ use crate::position::{
     utf16_pos_to_byte_offset_str, utf16_to_byte_pos,
 };
 use crate::protocol::{Position, Range};
+use crate::workspace::{
+    ManifestFileScope, ManifestlessDirClass, classify_manifest_file_scope,
+    classify_manifestless_dir, imports_reference_child_dir, is_ignored_module_subdir_name,
+};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 mod kani {
     pub trait Arbitrary: Sized {
         fn any() -> Self;
+    }
+
+    impl Arbitrary for bool {
+        fn any() -> Self {
+            false
+        }
     }
 
     impl Arbitrary for u8 {
@@ -210,6 +220,91 @@ pub fn proof_file_uri_to_path_rfc8089_never_panics() {
     assert_eq!(file_uri_to_path(&triple), file_uri_to_path(&single));
 }
 
+/// Proves manifestless directory vs standalone-script classification invariants:
+/// - Multi-`main` folders (`main_count >= 2` without parent climb) ALWAYS isolate as `StandaloneSingleFile`.
+/// - Single-`main` + helper folders (`main_count <= 1`) ALWAYS share `SharedDirectory`.
+/// - Imported child subdirectories (`climbed_to_parent == true`) ALWAYS share `SharedDirectory`.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_manifestless_dir_classification_invariants() {
+    let climbed: bool = kani::any();
+    let main_count = usize::from(kani::any::<u8>());
+    let cls = classify_manifestless_dir(climbed, main_count);
+
+    if climbed {
+        assert_eq!(cls, ManifestlessDirClass::SharedDirectory);
+    } else if main_count >= 2 {
+        assert_eq!(cls, ManifestlessDirClass::StandaloneSingleFile);
+    } else {
+        assert_eq!(cls, ManifestlessDirClass::SharedDirectory);
+    }
+
+    // Extreme boundary: `usize::MAX` main files still isolates cleanly without overflow/panic.
+    assert_eq!(
+        classify_manifestless_dir(false, usize::MAX),
+        ManifestlessDirClass::StandaloneSingleFile
+    );
+}
+
+/// Proves manifest-governed file scope classification invariants:
+/// - Any file outside `src/` when `src/` exists is ALWAYS classified as `StandaloneTarget`
+///   (never dropped by a `Manifest` whose `source_root` excludes the opened file).
+/// - Any secondary binary under `src/bin/` is ALWAYS isolated as `StandaloneTarget`.
+/// - Normal `src/` files and flat manifests without `src/` stay `PackageSource`.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_manifest_file_scope_never_drops_outside_src_or_bin() {
+    let has_src_dir: bool = kani::any();
+    let within_src_dir: bool = kani::any();
+    let within_src_bin_dir: bool = kani::any();
+
+    let scope = classify_manifest_file_scope(has_src_dir, within_src_dir, within_src_bin_dir);
+    if !has_src_dir {
+        assert_eq!(scope, ManifestFileScope::PackageSource);
+    } else if !within_src_dir || within_src_bin_dir {
+        assert_eq!(scope, ManifestFileScope::StandaloneTarget);
+    } else {
+        assert_eq!(scope, ManifestFileScope::PackageSource);
+    }
+}
+
+/// Proves bounded directory ignore rules and parent-import climbing predicates are
+/// panic-free and preserve exact package/directory boundaries.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_subdir_ignore_and_import_climb_predicates() {
+    let name = match kani::any::<u8>() % 8 {
+        0 => "",
+        1 => ".git",
+        2 => ".finch-cache",
+        3 => "target",
+        4 => "node_modules",
+        5 => "sub",
+        6 => "pricing",
+        _ => "core",
+    };
+    let ignored = is_ignored_module_subdir_name(name);
+    if name.is_empty() || name.starts_with('.') || name == "target" || name == "node_modules" {
+        assert!(ignored);
+    } else {
+        assert!(!ignored);
+    }
+
+    let imports = match kani::any::<u8>() % 5 {
+        0 => vec![],
+        1 => vec![vec!["sub".to_string()]],
+        2 => vec![vec!["sub".to_string(), "nested".to_string()]],
+        3 => vec![vec!["pkg".to_string(), "sub".to_string()]],
+        _ => vec![vec!["io".to_string()]],
+    };
+    let child = match kani::any::<u8>() % 3 {
+        0 => "",
+        1 => "sub",
+        _ => "core",
+    };
+    let climbed = imports_reference_child_dir(&imports, child);
+    if child.is_empty() || child == "core" {
+        assert!(!climbed);
+    }
+}
+
 #[cfg(test)]
 mod smoke {
     use super::*;
@@ -220,6 +315,54 @@ mod smoke {
         proof_utf16_to_byte_pos_equivalence_and_round_trip();
         proof_span_to_range_and_apply_edit_never_panic();
         proof_file_uri_to_path_rfc8089_never_panics();
+        proof_manifestless_dir_classification_invariants();
+        proof_manifest_file_scope_never_drops_outside_src_or_bin();
+        proof_subdir_ignore_and_import_climb_predicates();
+
+        // Exhaustive concrete truth-table check for discovery classifiers (Miri-safe).
+        for climbed in [false, true] {
+            for main_count in [0usize, 1, 2, 3, 11, usize::MAX] {
+                let cls = classify_manifestless_dir(climbed, main_count);
+                let expected = if !climbed && main_count >= 2 {
+                    ManifestlessDirClass::StandaloneSingleFile
+                } else {
+                    ManifestlessDirClass::SharedDirectory
+                };
+                assert_eq!(cls, expected);
+            }
+        }
+        for has_src in [false, true] {
+            for within_src in [false, true] {
+                for within_bin in [false, true] {
+                    let scope = classify_manifest_file_scope(has_src, within_src, within_bin);
+                    let expected = if has_src && (!within_src || within_bin) {
+                        ManifestFileScope::StandaloneTarget
+                    } else {
+                        ManifestFileScope::PackageSource
+                    };
+                    assert_eq!(scope, expected);
+                }
+            }
+        }
+        assert!(is_ignored_module_subdir_name(""));
+        assert!(is_ignored_module_subdir_name(".git"));
+        assert!(is_ignored_module_subdir_name(".finch-cache"));
+        assert!(is_ignored_module_subdir_name("target"));
+        assert!(is_ignored_module_subdir_name("node_modules"));
+        assert!(!is_ignored_module_subdir_name("pricing"));
+        assert!(imports_reference_child_dir(
+            &[vec!["sub".to_string()]],
+            "sub"
+        ));
+        assert!(imports_reference_child_dir(
+            &[vec!["pkg".to_string(), "sub".to_string()]],
+            "sub"
+        ));
+        assert!(!imports_reference_child_dir(
+            &[vec!["io".to_string()]],
+            "core"
+        ));
+        assert!(!imports_reference_child_dir(&[vec!["sub".to_string()]], ""));
 
         // Representative astral surrogate pair + CRLF + lone CR round-trip check
         let mut sm = SourceMap::new();

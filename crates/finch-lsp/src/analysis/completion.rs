@@ -24,6 +24,8 @@ use crate::workspace::{AnalysisSnapshot, Workspace};
 /// Classification of the completion trigger context at the cursor.
 #[derive(Debug, Clone)]
 enum CompletionTrigger {
+    /// Module-name completion inside an `import <prefix>` declaration.
+    ImportModule { prefix: String },
     /// Dot member access (`receiver.` or `receiver?.` or `receiver.prefix`).
     DotMember {
         dot_offset: usize,
@@ -61,6 +63,9 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
         .unwrap_or(snap.ctx.root_module);
 
     let items = match trigger {
+        CompletionTrigger::ImportModule { prefix } => {
+            complete_import_module(&snap, mod_id, &prefix)
+        }
         CompletionTrigger::DotMember {
             dot_offset,
             is_optional_chain,
@@ -96,6 +101,29 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
 
 fn classify_trigger(text: &str, cursor_byte: usize) -> CompletionTrigger {
     let before = text.get(..cursor_byte).unwrap_or("");
+
+    // Check for `import <module_prefix>` on the current line before dot-member logic so
+    // dotted module imports like `import pkg.` offer module-name completions cleanly.
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let current_line = before.get(line_start..).unwrap_or("");
+    let trimmed_line = current_line.trim_start_matches([' ', '\t']);
+    if let Some(after_kw) = trimmed_line.strip_prefix("import")
+        && after_kw
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b' ' | b'\t'))
+    {
+        let raw_prefix = after_kw.trim_start_matches([' ', '\t']);
+        if raw_prefix
+            .bytes()
+            .all(|b| is_ident_continue(b) || b == b'.')
+        {
+            return CompletionTrigger::ImportModule {
+                prefix: raw_prefix.to_string(),
+            };
+        }
+    }
+
     let bytes = before.as_bytes();
 
     // Peel off any partial identifier right before the cursor.
@@ -727,6 +755,71 @@ fn trailing_ident_before(text: &str, offset: usize) -> Option<String> {
     } else {
         None
     }
+}
+
+fn complete_import_module(
+    snap: &AnalysisSnapshot,
+    mod_id: ModuleId,
+    prefix: &str,
+) -> Vec<CompletionItem> {
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    let matches = |name: &str| {
+        prefix_lower.is_empty() || name.to_ascii_lowercase().starts_with(&prefix_lower)
+    };
+
+    // 1. All built-in / embedded standard library modules.
+    for std_mod in STDLIB_MODULES {
+        if matches(std_mod) && seen.insert(std_mod.to_string()) {
+            items.push(CompletionItem {
+                label: std_mod.to_string(),
+                kind: Some(CompletionItemKind::Module as u8),
+                detail: Some("standard library module".to_string()),
+                documentation: None,
+                sort_text: Some(format!("0_{std_mod}")),
+                filter_text: Some(std_mod.to_string()),
+                insert_text: Some(std_mod.to_string()),
+                insert_text_format: None,
+            });
+        }
+    }
+
+    // 2. Package modules, local dependencies, and `[rust.*]` FFI modules known to `SemaContext`.
+    for (name, &mid) in &snap.ctx.module_by_name {
+        if mid == mod_id || mid == ModuleId::PRELUDE || name == "__standalone__" {
+            continue;
+        }
+        if !matches(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let is_rust = snap.external_module_locations.contains_key(&mid);
+        let detail = if is_rust {
+            "Rust FFI module"
+        } else {
+            "package module"
+        };
+        let sort_group = if is_rust { "1" } else { "2" };
+        let insert_text = if let Some(dot_pos) = prefix.rfind('.') {
+            name.get(dot_pos + 1..).unwrap_or(name).to_string()
+        } else {
+            name.clone()
+        };
+        items.push(CompletionItem {
+            label: name.clone(),
+            kind: Some(CompletionItemKind::Module as u8),
+            detail: Some(detail.to_string()),
+            documentation: None,
+            sort_text: Some(format!("{sort_group}_{name}")),
+            filter_text: Some(name.clone()),
+            insert_text: Some(insert_text),
+            insert_text_format: None,
+        });
+    }
+
+    sort_completion_items(&mut items);
+    items
 }
 
 fn complete_leading_dot(
