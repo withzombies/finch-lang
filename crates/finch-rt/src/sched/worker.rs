@@ -22,11 +22,12 @@ use std::time::{Duration, Instant};
 
 use finch_abi::CallStatus;
 
+use crate::sched::OsPoller;
 use crate::sched::blocking_pool::BlockingPool;
 use crate::sched::cli_flags::{parse_c_argv, set_par_map_default};
 use crate::sched::context_aarch64::{CpuContext, context_switch};
 use crate::sched::park::{ParkCommit, WaitOutcome, WakeDecision, WakeReasons};
-use crate::sched::poller_kqueue::{EnqueueCallback, KqueuePoller};
+use crate::sched::poller_kqueue::EnqueueCallback;
 use crate::sched::stack::GuardedStack;
 use crate::sched::sysmon::{
     PermitPool, PermitStats, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump, WorkerState,
@@ -263,7 +264,7 @@ pub(crate) struct RuntimeInner {
     global_stealable: Mutex<VecDeque<Arc<Task>>>,
     workers: Mutex<Vec<Arc<WorkerSlot>>>,
     worker_threads: Mutex<Vec<JoinHandle<()>>>,
-    pub(crate) poller: Arc<KqueuePoller>,
+    pub(crate) poller: Arc<OsPoller>,
     pub(crate) blocking_pool: Arc<BlockingPool>,
     live_tasks: AtomicUsize,
     all_done_lock: Mutex<()>,
@@ -275,7 +276,7 @@ pub(crate) struct RuntimeInner {
 
 impl RuntimeInner {
     fn new(config: RuntimeConfig) -> io::Result<Arc<Self>> {
-        let poller = Arc::new(KqueuePoller::new()?);
+        let poller = Arc::new(OsPoller::new()?);
         let blocking_pool = Arc::new(BlockingPool::new(
             config.blocking_pool_threads,
             config.blocking_pool_queue,
@@ -304,10 +305,15 @@ impl RuntimeInner {
             self.spawn_worker_thread()?;
         }
 
-        // Spawn dedicated `kqueue` reactor thread (independent of any stuck worker!).
+        // Spawn dedicated OS reactor thread (independent of any stuck worker!).
         let rt_poller = Arc::clone(self);
+        let poller_thread_name = if cfg!(target_os = "linux") {
+            "finch-io-uring-poller"
+        } else {
+            "finch-kqueue-poller"
+        };
         let poller_handle = thread::Builder::new()
-            .name("finch-kqueue-poller".to_owned())
+            .name(poller_thread_name.to_owned())
             .spawn(move || {
                 while !rt_poller.shutdown.load(Ordering::Acquire) {
                     let _ = rt_poller.poller.poll_once(Some(Duration::from_millis(50)));
@@ -842,8 +848,8 @@ impl Runtime {
         self.inner.dump()
     }
 
-    /// Returns a shared handle to this runtime's `KqueuePoller`.
-    pub fn poller(&self) -> Arc<KqueuePoller> {
+    /// Returns a shared handle to this runtime's OS reactor (`KqueuePoller` / `IoUringPoller`).
+    pub fn poller(&self) -> Arc<OsPoller> {
         Arc::clone(&self.inner.poller)
     }
 

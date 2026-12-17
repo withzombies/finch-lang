@@ -5,11 +5,15 @@
 //! so closing an FD and immediately reusing the same OS descriptor number can never wake
 //! a stale or unrelated registration.
 
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use crate::sched::park::{WakeDecision, WakeReason};
@@ -72,14 +76,14 @@ impl From<io::Error> for PollError {
 }
 
 #[derive(Clone)]
-struct RegisteredWaiter {
-    task: Arc<Task>,
-    wait_gen: u64,
-    on_enqueue: EnqueueCallback,
+pub(crate) struct RegisteredWaiter {
+    pub(crate) task: Arc<Task>,
+    pub(crate) wait_gen: u64,
+    pub(crate) on_enqueue: EnqueueCallback,
 }
 
 impl RegisteredWaiter {
-    fn deliver(self, reason: WakeReason) -> WakeDecision {
+    pub(crate) fn deliver(self, reason: WakeReason) -> WakeDecision {
         let decision = self.task.park.wake(self.wait_gen, reason);
         if decision == WakeDecision::EnqueueOnce {
             (self.on_enqueue)(self.task);
@@ -88,12 +92,12 @@ impl RegisteredWaiter {
     }
 }
 
-struct DescriptorSlot {
-    fd: RawFd,
-    open_gen: u32,
-    closing: bool,
-    read_waiter: Option<RegisteredWaiter>,
-    write_waiter: Option<RegisteredWaiter>,
+pub(crate) struct DescriptorSlot {
+    pub(crate) fd: RawFd,
+    pub(crate) open_gen: u32,
+    pub(crate) closing: bool,
+    pub(crate) read_waiter: Option<RegisteredWaiter>,
+    pub(crate) write_waiter: Option<RegisteredWaiter>,
     /// Used by `FakePoller` to model pre-registration level readiness.
     fake_read_ready: bool,
     fake_write_ready: bool,
@@ -155,7 +159,7 @@ impl SlotTable {
             .is_some_and(|slot| slot.open_gen == token.open_gen && !slot.closing)
     }
 
-    fn slot_mut(&mut self, token: PollToken) -> Option<&mut DescriptorSlot> {
+    pub(crate) fn slot_mut(&mut self, token: PollToken) -> Option<&mut DescriptorSlot> {
         let slot = self.slots.get_mut(token.slot_index as usize)?;
         if slot.open_gen == token.open_gen && !slot.closing {
             Some(slot)
@@ -169,7 +173,7 @@ impl SlotTable {
         self.close(token).map(|(fd, _, _)| fd)
     }
 
-    fn close(
+    pub(crate) fn close(
         &mut self,
         token: PollToken,
     ) -> Option<(RawFd, Option<RegisteredWaiter>, Option<RegisteredWaiter>)> {
@@ -198,9 +202,11 @@ impl SlotTable {
     }
 }
 
+#[cfg(target_os = "macos")]
 const WAKE_USER_IDENT: usize = 0;
 
 /// Constructs a oneshot `EVFILT_READ`/`EVFILT_WRITE` `kevent` carrying `token` in `udata`.
+#[cfg(target_os = "macos")]
 pub(crate) fn build_kevent_io_arm(
     fd: RawFd,
     direction: PollDirection,
@@ -221,6 +227,7 @@ pub(crate) fn build_kevent_io_arm(
 }
 
 /// Constructs a oneshot microsecond `EVFILT_TIMER` `kevent` clamped to `[1, isize::MAX]`.
+#[cfg(target_os = "macos")]
 pub(crate) fn build_kevent_timer_arm(id: u64, duration: Duration) -> libc::kevent {
     let micros = duration.as_micros().clamp(1, isize::MAX as u128) as isize;
     libc::kevent {
@@ -234,6 +241,7 @@ pub(crate) fn build_kevent_timer_arm(id: u64, duration: Duration) -> libc::keven
 }
 
 /// Constructs the two `EV_DELETE` `kevent` entries for retiring a descriptor's read/write filters.
+#[cfg(target_os = "macos")]
 pub(crate) fn build_kevent_fd_deletes(fd: RawFd) -> [libc::kevent; 2] {
     [
         libc::kevent {
@@ -255,13 +263,14 @@ pub(crate) fn build_kevent_fd_deletes(fd: RawFd) -> [libc::kevent; 2] {
     ]
 }
 
-enum TimerAction {
+pub(crate) enum TimerAction {
     Wake(RegisteredWaiter),
     Callback(Box<dyn FnOnce() + Send + 'static>),
 }
 
 /// Real macOS `kqueue` reactor driving non-blocking sockets, listeners, timers,
 /// and cross-thread `EVFILT_USER` wakeups.
+#[cfg(target_os = "macos")]
 pub struct KqueuePoller {
     kq: RawFd,
     slots: Mutex<SlotTable>,
@@ -272,6 +281,7 @@ pub struct KqueuePoller {
     delivered_events: AtomicUsize,
 }
 
+#[cfg(target_os = "macos")]
 impl KqueuePoller {
     /// Creates a new `kqueue` instance with `FD_CLOEXEC` and registers `EVFILT_USER`.
     pub fn new() -> io::Result<Self> {
@@ -701,6 +711,7 @@ impl KqueuePoller {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for KqueuePoller {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
@@ -711,6 +722,11 @@ impl Drop for KqueuePoller {
         }
     }
 }
+
+/// On Linux, alias `IoUringPoller` as `KqueuePoller` so existing cross-platform call sites
+/// (`io::socket`, `sched_bridge`, `worker`) continue to work seamlessly without churn.
+#[cfg(target_os = "linux")]
+pub use crate::sched::poller_io_uring::IoUringPoller as KqueuePoller;
 
 /// Deterministic fake poller for falsifying the wait/parking/close/FD-reuse state machine
 /// (`guide/src/green-threads.md`).

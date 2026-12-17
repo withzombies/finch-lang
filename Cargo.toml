@@ -56,6 +56,7 @@ target-lexicon = "0.13.6"
 unicode-segmentation = "1.14.0"
 unicode-normalization = "0.1.26"
 libc = "0.2.191"
+io-uring = "0.7"
 
 # Serialization, config, and test utilities
 serde = { version = "1.0.230", features = ["derive"] }

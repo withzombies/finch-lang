@@ -35,6 +35,9 @@ webpki-roots = { workspace = true, optional = true }
 rustls-pemfile = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = { workspace = true }
+
 [features]
 default = ["batteries"]
 batteries = [

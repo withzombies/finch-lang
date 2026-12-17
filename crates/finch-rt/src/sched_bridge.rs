@@ -23,8 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
+use crate::sched::OsPoller;
 use crate::sched::park::{WakeDecision, WakeReason};
-use crate::sched::poller_kqueue::{KqueuePoller, TimerToken};
+use crate::sched::poller_kqueue::TimerToken;
 use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{RuntimeInner, active_runtime_inner, current_task, park_current_task};
 use crate::sync::bridge::{
@@ -128,7 +129,7 @@ impl GreenTaskSlot {
 }
 
 struct KqueueTimerEntry {
-    poller: Weak<KqueuePoller>,
+    poller: Weak<OsPoller>,
     token: TimerToken,
 }
 
