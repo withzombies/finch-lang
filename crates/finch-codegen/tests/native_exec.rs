@@ -341,10 +341,24 @@ fn compile_link_and_run(
     let isolated_bin = exec_dir.path().join("prog");
     fs::copy(&bin_path, &isolated_bin).expect("copy binary to clean dir");
 
-    let output = Command::new(&isolated_bin)
-        .current_dir(exec_dir.path())
-        .output()
-        .expect("execute native Finch binary");
+    let output = {
+        let mut attempts = 0;
+        loop {
+            match Command::new(&isolated_bin)
+                .current_dir(exec_dir.path())
+                .output()
+            {
+                Ok(out) => break out,
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 8 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!("execute native Finch binary: {err:?}"),
+            }
+        }
+    };
 
     (
         output.status.code(),
