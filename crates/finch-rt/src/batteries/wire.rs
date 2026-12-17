@@ -529,6 +529,371 @@ pub(crate) fn encode_regex_split_payload<'a>(
     Ok(payload)
 }
 
+// ---------------------------------------------------------------------------
+// Memory Security Kernels (Constant-Time Compare & Volatile Wipe)
+// ---------------------------------------------------------------------------
+
+/// Compares two byte slices in constant time with respect to byte contents
+/// using branchless XOR accumulation and `core::hint::black_box`.
+#[inline]
+pub(crate) fn ct_eq_slices(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= core::hint::black_box(x ^ y);
+    }
+    core::hint::black_box(diff) == 0
+}
+
+/// Overwrites `len` bytes starting at `ptr` with `0u8` using `write_volatile`
+/// followed by a `SeqCst` compiler fence so dead-store elimination cannot elide
+/// secret erasure.
+///
+/// # Safety
+/// - If `len > 0`, `ptr` must be valid for writes of `len` contiguous bytes.
+// KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+pub(crate) unsafe fn volatile_zero_bytes(ptr: *mut u8, len: usize) {
+    let mut i = 0usize;
+    while i < len {
+        // SAFETY: Caller guarantees `ptr.add(i)` is valid for writes for all `i < len`.
+        // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+        unsafe {
+            core::ptr::write_volatile(ptr.add(i), 0u8);
+        }
+        i += 1;
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Volatile-scrubs a Finch `Array<UInt8>` buffer in place if and only if it is
+/// uniquely owned (`strong == 1`), returning `1` when scrubbed (or empty) and
+/// `0` when shared (`strong > 1`) or not a byte array.
+///
+/// # Safety
+/// - If `obj` is non-null, it must point to a valid, live Finch `BufferHeader`.
+// KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+pub(crate) unsafe fn wipe_u8_array_in_place_if_unique(obj: *mut ObjHeader) -> i64 {
+    if obj.is_null() {
+        return 1;
+    }
+    let bh = obj.cast::<BufferHeader>();
+    // SAFETY: Caller guarantees non-null `obj` points to a live `BufferHeader`.
+    // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+    let (type_id, len, unique) = unsafe {
+        (
+            (*bh).header.desc().type_id,
+            (*bh).len,
+            (*bh).is_uniquely_owned(),
+        )
+    };
+    if type_id != ARRAY_ACYCLIC_TYPE_ID && type_id != ARRAY_CYCLIC_TYPE_ID {
+        return 0;
+    }
+    if len == 0 {
+        return 1;
+    }
+    if !unique {
+        return 0;
+    }
+    // SAFETY: `bh` is a uniquely owned live `Array` buffer with `ArrayMeta` at `BUFFER_HEADER_SIZE`.
+    // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+    let meta = unsafe { *array_meta_ptr(bh) };
+    if meta.ops.elem_size != 1 {
+        return 0;
+    }
+    // SAFETY: `bh` is uniquely owned (`strong == 1`), `meta.ops.elem_size == 1`,
+    // and `len <= (*bh).cap`, so `len` bytes starting at `data` are exclusively
+    // writable.
+    // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+    unsafe {
+        let data = array_elem_ptr(bh, &meta, 0);
+        volatile_zero_bytes(data, len);
+    }
+    1
+}
+
+// ---------------------------------------------------------------------------
+// Bignum & TLS Wire Validation & Encoding Kernels (Kani-Verified)
+// ---------------------------------------------------------------------------
+
+/// Maximum bit shift accepted by `rt_batt_bignum_op` (`1 << 24` = 16M bits).
+pub const MAX_BIGNUM_SHIFT: i64 = 16 * 1024 * 1024;
+
+/// Maximum exponent accepted by `BigUint::pow` in `rt_batt_bignum_op`.
+pub const MAX_BIGNUM_POW_EXP: i64 = 1_000_000;
+
+/// Maximum ALPN protocol count accepted in TLS config/server wire payloads.
+pub const MAX_TLS_ALPN_COUNT: usize = 64;
+
+/// Validates a bignum radix (`2..=36`).
+#[inline]
+pub(crate) fn validate_bignum_radix(radix: i64) -> Result<u32, (u8, &'static str)> {
+    if !(2..=36).contains(&radix) {
+        return Err((ERR_INVALID_INPUT, "bignum radix must be in 2..=36"));
+    }
+    Ok(radix as u32)
+}
+
+/// Validates a non-negative bignum shift count (`0..=MAX_BIGNUM_SHIFT`).
+#[inline]
+pub(crate) fn validate_bignum_shift(bits: i64) -> Result<usize, (u8, &'static str)> {
+    if bits < 0 {
+        return Err((ERR_INVALID_INPUT, "bignum shift must be non-negative"));
+    }
+    if bits > MAX_BIGNUM_SHIFT {
+        return Err((ERR_LIMIT_EXCEEDED, "bignum shift exceeds limit"));
+    }
+    usize::try_from(bits).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum shift out of range"))
+}
+
+/// Validates a non-negative bignum exponent (`0..=MAX_BIGNUM_POW_EXP`).
+#[inline]
+pub(crate) fn validate_bignum_pow_exp(exp: i64) -> Result<u32, (u8, &'static str)> {
+    if exp < 0 {
+        return Err((ERR_INVALID_INPUT, "bignum exponent must be non-negative"));
+    }
+    if exp > MAX_BIGNUM_POW_EXP {
+        return Err((ERR_LIMIT_EXCEEDED, "bignum exponent exceeds limit"));
+    }
+    Ok(exp as u32)
+}
+
+/// Encodes two byte slices as `[a_len_u32_be, ..a, b_len_u32_be, ..b]`.
+pub(crate) fn encode_len_prefixed_pair(a: &[u8], b: &[u8]) -> Result<Vec<u8>, (u8, &'static str)> {
+    let a_len = u32::try_from(a.len())
+        .map_err(|_| (ERR_LIMIT_EXCEEDED, "first payload exceeds u32::MAX"))?;
+    let b_len = u32::try_from(b.len())
+        .map_err(|_| (ERR_LIMIT_EXCEEDED, "second payload exceeds u32::MAX"))?;
+    let total = 8usize
+        .checked_add(a.len())
+        .and_then(|n| n.checked_add(b.len()))
+        .ok_or((ERR_LIMIT_EXCEEDED, "pair payload length overflow"))?;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&a_len.to_be_bytes());
+    out.extend_from_slice(a);
+    out.extend_from_slice(&b_len.to_be_bytes());
+    out.extend_from_slice(b);
+    Ok(out)
+}
+
+/// Encodes two signed bignum parts as
+/// `[s1_u8, b1_len_u32_be, ..b1, s2_u8, b2_len_u32_be, ..b2]`.
+pub(crate) fn encode_signed_bignum_pair(
+    s1: u8,
+    b1: &[u8],
+    s2: u8,
+    b2: &[u8],
+) -> Result<Vec<u8>, (u8, &'static str)> {
+    let l1 =
+        u32::try_from(b1.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
+    let l2 =
+        u32::try_from(b2.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
+    let total = 10usize
+        .checked_add(b1.len())
+        .and_then(|n| n.checked_add(b2.len()))
+        .ok_or((ERR_LIMIT_EXCEEDED, "bignum pair overflow"))?;
+    let mut out = Vec::with_capacity(total);
+    out.push(s1);
+    out.extend_from_slice(&l1.to_be_bytes());
+    out.extend_from_slice(b1);
+    out.push(s2);
+    out.extend_from_slice(&l2.to_be_bytes());
+    out.extend_from_slice(b2);
+    Ok(out)
+}
+
+/// Encodes three signed bignum parts as
+/// `[s1_u8, l1_u32_be, ..b1, s2_u8, l2_u32_be, ..b2, s3_u8, l3_u32_be, ..b3]`.
+pub(crate) fn encode_signed_bignum_triple(
+    s1: u8,
+    b1: &[u8],
+    s2: u8,
+    b2: &[u8],
+    s3: u8,
+    b3: &[u8],
+) -> Result<Vec<u8>, (u8, &'static str)> {
+    let l1 =
+        u32::try_from(b1.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
+    let l2 =
+        u32::try_from(b2.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
+    let l3 =
+        u32::try_from(b3.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
+    let total = 15usize
+        .checked_add(b1.len())
+        .and_then(|n| n.checked_add(b2.len()))
+        .and_then(|n| n.checked_add(b3.len()))
+        .ok_or((ERR_LIMIT_EXCEEDED, "bignum triple overflow"))?;
+    let mut out = Vec::with_capacity(total);
+    out.push(s1);
+    out.extend_from_slice(&l1.to_be_bytes());
+    out.extend_from_slice(b1);
+    out.push(s2);
+    out.extend_from_slice(&l2.to_be_bytes());
+    out.extend_from_slice(b2);
+    out.push(s3);
+    out.extend_from_slice(&l3.to_be_bytes());
+    out.extend_from_slice(b3);
+    Ok(out)
+}
+
+/// Parsed client TLS configuration decoded from `configWire`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedTlsClientConfig<'a> {
+    pub use_webpki_roots: bool,
+    pub danger_accept_invalid_certs: bool,
+    pub alpn_protocols: Vec<Vec<u8>>,
+    pub ca_pem: &'a [u8],
+    pub client_cert_pem: &'a [u8],
+    pub client_key_pem: &'a [u8],
+}
+
+fn read_u16_be_cursor(wire: &[u8], pos: &mut usize) -> Result<u16, (u8, &'static str)> {
+    let end = pos
+        .checked_add(2)
+        .ok_or((ERR_INVALID_INPUT, "tls wire offset overflow"))?;
+    let slice = wire
+        .get(*pos..end)
+        .ok_or((ERR_INVALID_INPUT, "truncated tls wire u16"))?;
+    *pos = end;
+    Ok(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32_be_cursor(wire: &[u8], pos: &mut usize) -> Result<u32, (u8, &'static str)> {
+    let end = pos
+        .checked_add(4)
+        .ok_or((ERR_INVALID_INPUT, "tls wire offset overflow"))?;
+    let slice = wire
+        .get(*pos..end)
+        .ok_or((ERR_INVALID_INPUT, "truncated tls wire u32"))?;
+    *pos = end;
+    Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_bytes_cursor<'a>(
+    wire: &'a [u8],
+    pos: &mut usize,
+    len: usize,
+) -> Result<&'a [u8], (u8, &'static str)> {
+    let end = pos
+        .checked_add(len)
+        .ok_or((ERR_INVALID_INPUT, "tls wire slice offset overflow"))?;
+    let slice = wire
+        .get(*pos..end)
+        .ok_or((ERR_INVALID_INPUT, "truncated tls wire slice"))?;
+    *pos = end;
+    Ok(slice)
+}
+
+/// Parses an ALPN protocol list wire buffer:
+/// `[alpn_count_u16_be, (len_u16_be, alpn_bytes)*]`.
+/// An empty buffer is accepted as zero ALPN protocols.
+pub(crate) fn parse_tls_alpn_wire(wire: &[u8]) -> Result<Vec<Vec<u8>>, (u8, &'static str)> {
+    if wire.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pos = 0usize;
+    let alpn = parse_tls_alpn_cursor(wire, &mut pos)?;
+    if pos != wire.len() {
+        return Err((ERR_INVALID_INPUT, "trailing bytes in tls alpn wire"));
+    }
+    Ok(alpn)
+}
+
+fn parse_tls_alpn_cursor(wire: &[u8], pos: &mut usize) -> Result<Vec<Vec<u8>>, (u8, &'static str)> {
+    let count = usize::from(read_u16_be_cursor(wire, pos)?);
+    if count > MAX_TLS_ALPN_COUNT {
+        return Err((ERR_LIMIT_EXCEEDED, "tls alpn protocol count exceeds limit"));
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = usize::from(read_u16_be_cursor(wire, pos)?);
+        let proto = read_bytes_cursor(wire, pos, len)?;
+        if !proto.is_empty() {
+            out.push(proto.to_vec());
+        }
+    }
+    Ok(out)
+}
+
+/// Parses `rt_batt_tls_client_new`'s `configWire`:
+/// - `flags_u8` (`bit0 = use_webpki_roots`, `bit1 = danger_accept_invalid_certs`)
+/// - `alpn_count_u16_be` + `(len_u16_be, alpn_bytes)*`
+/// - `ca_pem_len_u32_be` + `ca_pem_utf8`
+/// - `client_cert_len_u32_be` + `cert_pem_utf8`
+/// - `client_key_len_u32_be` + `key_pem_utf8`
+pub(crate) fn parse_tls_client_config_wire(
+    wire: &[u8],
+) -> Result<ParsedTlsClientConfig<'_>, (u8, &'static str)> {
+    let Some(&flags) = wire.first() else {
+        return Err((ERR_INVALID_INPUT, "empty tls client config wire"));
+    };
+    let mut pos = 1usize;
+    let alpn_protocols = parse_tls_alpn_cursor(wire, &mut pos)?;
+    let ca_len = read_u32_be_cursor(wire, &mut pos)? as usize;
+    let ca_pem = read_bytes_cursor(wire, &mut pos, ca_len)?;
+    let cert_len = read_u32_be_cursor(wire, &mut pos)? as usize;
+    let client_cert_pem = read_bytes_cursor(wire, &mut pos, cert_len)?;
+    let key_len = read_u32_be_cursor(wire, &mut pos)? as usize;
+    let client_key_pem = read_bytes_cursor(wire, &mut pos, key_len)?;
+    if pos != wire.len() {
+        return Err((
+            ERR_INVALID_INPUT,
+            "trailing bytes in tls client config wire",
+        ));
+    }
+    Ok(ParsedTlsClientConfig {
+        use_webpki_roots: (flags & 0x1) != 0,
+        danger_accept_invalid_certs: (flags & 0x2) != 0,
+        alpn_protocols,
+        ca_pem,
+        client_cert_pem,
+        client_key_pem,
+    })
+}
+
+/// Encodes `rt_batt_tls_io` `op = 1` payload:
+/// `[state_u8, out_cipher_len_u32_be, ..out_cipher, plain_len_u32_be, ..plain]`.
+pub(crate) fn encode_tls_io_step_payload(
+    state: u8,
+    out_cipher: &[u8],
+    plain: &[u8],
+) -> Result<Vec<u8>, (u8, &'static str)> {
+    let c_len = u32::try_from(out_cipher.len())
+        .map_err(|_| (ERR_LIMIT_EXCEEDED, "tls ciphertext exceeds u32::MAX"))?;
+    let p_len = u32::try_from(plain.len())
+        .map_err(|_| (ERR_LIMIT_EXCEEDED, "tls plaintext exceeds u32::MAX"))?;
+    let total = 9usize
+        .checked_add(out_cipher.len())
+        .and_then(|n| n.checked_add(plain.len()))
+        .ok_or((ERR_LIMIT_EXCEEDED, "tls step payload overflow"))?;
+    let mut out = Vec::with_capacity(total);
+    out.push(state);
+    out.extend_from_slice(&c_len.to_be_bytes());
+    out.extend_from_slice(out_cipher);
+    out.extend_from_slice(&p_len.to_be_bytes());
+    out.extend_from_slice(plain);
+    Ok(out)
+}
+
+/// Encodes `rt_batt_tls_io` `op = 4` (`session_info`) payload:
+/// `[state_u8, proto_u8, alpn_len_u16_be, ..alpn]`.
+pub(crate) fn encode_tls_session_info_payload(
+    state: u8,
+    proto: u8,
+    alpn: &[u8],
+) -> Result<Vec<u8>, (u8, &'static str)> {
+    let alpn_len = u16::try_from(alpn.len())
+        .map_err(|_| (ERR_LIMIT_EXCEEDED, "tls alpn length exceeds u16::MAX"))?;
+    let mut out = Vec::with_capacity(4 + alpn.len());
+    out.push(state);
+    out.push(proto);
+    out.extend_from_slice(&alpn_len.to_be_bytes());
+    out.extend_from_slice(alpn);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

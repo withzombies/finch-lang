@@ -1883,10 +1883,12 @@ fn lower_specialized_runtime_call(
         | "rt_finch_socket_read_byte"
         | "rt_finch_socket_read_line"
         | "rt_finch_socket_write_all"
+        | "rt_finch_socket_write_bytes"
         | "rt_finch_file_open"
         | "rt_finch_file_read_line"
         | "rt_finch_file_read_all"
         | "rt_finch_file_write_all"
+        | "rt_finch_file_write_bytes"
         | "rt_finch_file_reader"
         | "rt_finch_reader_read_line"
         | "rt_finch_reader_read_bytes" => {

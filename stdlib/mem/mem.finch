@@ -19,19 +19,10 @@ pub func zeroizeValue<Z: Zeroize>(_ target: Z) {
 
 /// Compares two byte slices in constant time with respect to byte contents.
 ///
-/// Always examines every byte when lengths match so secret comparison does not
-/// short-circuit on the first differing byte.
+/// Backed by `rt_batt_mem_ct_eq` (branchless XOR with `core::hint::black_box`)
+/// so secret comparison never short-circuits on the first differing byte.
 pub func constantTimeEq(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-    if a.count != b.count {
-        return false
-    }
-    var diff = 0
-    var idx = 0
-    while idx < a.count {
-        diff = diff | (Int(a[idx]) ^ Int(b[idx]))
-        idx += 1
-    }
-    return diff == 0
+    __rt_mem_ct_eq(a, b) != 0
 }
 
 /// Branchlessly selects `whenTrue` when `condition` is `true`, otherwise `whenFalse`.
@@ -119,16 +110,15 @@ impl SecretBytes {
         constantTimeEq(self.raw, other.raw)
     }
 
-    /// Overwrites every stored byte with `0` and marks the buffer as wiped.
+    /// Overwrites every stored byte with `0` (volatile-scrubbing the backing
+    /// buffer in place via `rt_batt_mem_wipe_handle` when uniquely owned) and
+    /// marks the buffer as wiped.
     pub func wipe() {
-        var idx = 0
         let count = self.raw.count
-        var scrubbed = self.raw
-        while idx < count {
-            scrubbed = scrubbed.replacing(at: idx, with: UInt8(0))
-            idx += 1
-        }
-        self.raw = scrubbed
+        let prev = self.raw
+        self.raw = []
+        let _ = __rt_mem_wipe_handle(prev)
+        self.raw = makeZeroBytes(count)
         self.wiped = true
     }
 
@@ -392,13 +382,12 @@ func makeZeroBytes(_ count: Int) -> [UInt8] {
 }
 
 func scrubBytes(_ buffer: [UInt8]) -> [UInt8] {
-    var out = buffer
-    var i = 0
-    while i < out.count {
-        out = out.replacing(at: i, with: UInt8(0))
-        i += 1
+    let count = buffer.count
+    let wiped = __rt_mem_wipe_handle(buffer)
+    if wiped != 0 {
+        return buffer
     }
-    return out
+    return makeZeroBytes(count)
 }
 
 /// Bounded best-fit byte buffer pool that zeroes buffers on check-in to prevent

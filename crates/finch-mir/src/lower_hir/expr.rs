@@ -1072,6 +1072,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 return Operand::move_local(out);
             }
+            (Ty::Float64, "isNaN" | "isInfinite" | "isFinite" | "isSignNegative") => {
+                return self.lower_float64_classify(rec_op, field_name, span);
+            }
             (Ty::Optional(_), "isSome" | "isNone") => {
                 let opt_mty = self.ctx.lower_ty(&rec_ty);
                 let opt_tmp = self.b.new_temp(opt_mty, None, span);

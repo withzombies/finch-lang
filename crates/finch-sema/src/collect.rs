@@ -2514,6 +2514,110 @@ impl SemaContext {
                     bytes(),
                 );
             }
+            ModuleId::STD_MATH => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_math_unary",
+                    vec![("op", Ty::int()), ("x", Ty::Float64)],
+                    Ty::Float64,
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_math_binary",
+                    vec![("op", Ty::int()), ("a", Ty::Float64), ("b", Ty::Float64)],
+                    Ty::Float64,
+                );
+            }
+            ModuleId::STD_BIGNUM => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_bignum_op",
+                    vec![
+                        ("op", Ty::int()),
+                        ("a", bytes()),
+                        ("b", bytes()),
+                        ("c", bytes()),
+                        ("param", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_bignum_str_op",
+                    vec![
+                        ("op", Ty::int()),
+                        ("text", Ty::String),
+                        ("bytes", bytes()),
+                        ("param", Ty::int()),
+                    ],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_MEM => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_mem_ct_eq",
+                    vec![("a", bytes()), ("b", bytes())],
+                    Ty::int(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_mem_wipe_handle",
+                    vec![("buf", bytes())],
+                    Ty::int(),
+                );
+            }
+            ModuleId::STD_TLS => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_tls_client_new",
+                    vec![("serverName", Ty::String), ("configWire", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_tls_server_new",
+                    vec![
+                        ("certPem", Ty::String),
+                        ("keyPem", Ty::String),
+                        ("alpnWire", bytes()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_tls_io",
+                    vec![
+                        ("sessionId", Ty::int()),
+                        ("op", Ty::int()),
+                        ("data", bytes()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_tls_free",
+                    vec![("sessionId", Ty::int())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_tls_self_signed_cert",
+                    vec![("hostnamesCsv", Ty::String)],
+                    bytes(),
+                );
+            }
             _ => {}
         }
     }
@@ -2903,6 +3007,10 @@ impl SemaContext {
             ModuleId::STD_DATETIME,
             ModuleId::STD_SQLITE,
             ModuleId::STD_HTTP,
+            ModuleId::STD_MATH,
+            ModuleId::STD_BIGNUM,
+            ModuleId::STD_MEM,
+            ModuleId::STD_TLS,
         ] {
             self.seed_battery_intrinsics_for_std_module(std_mid, std_mid, PackageId::STD);
         }
@@ -4079,6 +4187,17 @@ impl SemaContext {
         );
         self.seed_owner_method(
             WellKnown::Socket,
+            WellKnown::SocketWriteBytesMethod,
+            "writeBytes",
+            false,
+            vec![],
+            vec![(None, "bytes", Ty::array(Ty::u8()), false, None)],
+            Ty::result(Ty::Void, Ty::well_known_enum(WellKnown::IOError, vec![])),
+            vec![ParamSummary::default()],
+            sock_park.clone(),
+        );
+        self.seed_owner_method(
+            WellKnown::Socket,
             WellKnown::SocketCloseMethod,
             "close",
             false,
@@ -4207,6 +4326,17 @@ impl SemaContext {
             false,
             vec![],
             vec![(None, "text", Ty::String, false, None)],
+            Ty::result(Ty::Void, Ty::well_known_enum(WellKnown::IOError, vec![])),
+            vec![ParamSummary::default()],
+            file_park.clone(),
+        );
+        self.seed_owner_method(
+            WellKnown::File,
+            WellKnown::FileWriteBytesMethod,
+            "writeBytes",
+            false,
+            vec![],
+            vec![(None, "bytes", Ty::array(Ty::u8()), false, None)],
             Ty::result(Ty::Void, Ty::well_known_enum(WellKnown::IOError, vec![])),
             vec![ParamSummary::default()],
             file_park.clone(),
@@ -5518,8 +5648,37 @@ impl SemaContext {
             )],
             int_self,
             vec![ParamSummary::default()],
-            int_safe,
+            int_safe.clone(),
         );
+
+        // ---- Built-in Float64 bit-cast & IEEE-754 classification methods ----
+        self.seed_builtin_method(
+            "Float64",
+            WellKnown::Float64ToBitsMethod,
+            "toBits",
+            vec![],
+            vec![],
+            Ty::Int(IntKind::UInt64),
+            vec![],
+            int_safe.clone(),
+        );
+        for (wk, name) in [
+            (WellKnown::Float64IsNaNMethod, "isNaN"),
+            (WellKnown::Float64IsInfiniteMethod, "isInfinite"),
+            (WellKnown::Float64IsFiniteMethod, "isFinite"),
+            (WellKnown::Float64IsSignNegativeMethod, "isSignNegative"),
+        ] {
+            self.seed_builtin_method(
+                "Float64",
+                wk,
+                name,
+                vec![],
+                vec![],
+                Ty::Bool,
+                vec![],
+                int_safe.clone(),
+            );
+        }
     }
 
     fn seed_external_module(
@@ -8228,6 +8387,9 @@ fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
 /// seeded into the file's module scope during direct `finchc test` or `finch-lsp` checks.
 fn detect_stdlib_dir_module(file_name: &str) -> Option<ModuleId> {
     let norm = file_name.replace('\\', "/");
+    if norm == "stdlib/core/math.finch" || norm.ends_with("/stdlib/core/math.finch") {
+        return Some(ModuleId::STD_MATH);
+    }
     for &(dir, mid) in &[
         ("crypto", ModuleId::STD_CRYPTO),
         ("hash", ModuleId::STD_HASH),
@@ -8239,6 +8401,9 @@ fn detect_stdlib_dir_module(file_name: &str) -> Option<ModuleId> {
         ("datetime", ModuleId::STD_DATETIME),
         ("sqlite", ModuleId::STD_SQLITE),
         ("http", ModuleId::STD_HTTP),
+        ("bignum", ModuleId::STD_BIGNUM),
+        ("mem", ModuleId::STD_MEM),
+        ("tls", ModuleId::STD_TLS),
     ] {
         let rel_prefix = format!("stdlib/{dir}/");
         let abs_needle = format!("/stdlib/{dir}/");

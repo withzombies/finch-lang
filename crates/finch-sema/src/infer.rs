@@ -3442,6 +3442,25 @@ impl<'a> FnChecker<'a> {
                     span,
                 };
             }
+            (Ty::Float64, "isNaN" | "isInfinite" | "isFinite" | "isSignNegative") => {
+                let idx = match field.name.as_str() {
+                    "isNaN" => 0,
+                    "isInfinite" => 1,
+                    "isFinite" => 2,
+                    _ => 3,
+                };
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: idx,
+                        field_name: field.name.clone(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+            }
             _ => {}
         }
 
@@ -5605,6 +5624,49 @@ impl<'a> FnChecker<'a> {
             });
         }
 
+        // 1b. `Float64.fromBits(_ bits: UInt64) -> Float64`
+        if type_name == "Float64" && member.name == "fromBits" {
+            if args.len() != 1 || arg_labels[0].is_some() {
+                self.bag.emit(
+                    Diagnostic::error(
+                        "`Float64.fromBits(_:)` expects one unlabeled `UInt64` argument",
+                    )
+                    .with_code("E0236")
+                    .with_primary_label(span, "expected `Float64.fromBits(bits)`"),
+                );
+                return Some(HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                });
+            }
+            let u64_ty = Ty::Int(IntKind::UInt64);
+            let ha = self.check_expr(&args[0].value, Some(&u64_ty));
+            if ha.ty != Ty::Error && ha.ty != u64_ty {
+                self.bag.emit(
+                    Diagnostic::error(format!(
+                        "`Float64.fromBits(_:)` expects `UInt64`, found `{}`",
+                        self.ctx.display_ty(&ha.ty)
+                    ))
+                    .with_code("E0371")
+                    .with_primary_label(arg_spans[0], "expected `UInt64`"),
+                );
+            }
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: None,
+                    target: CallTarget::Direct {
+                        def_id: WellKnown::Float64FromBitsMethod.def_id(),
+                        type_args: vec![],
+                    },
+                    args: vec![ha],
+                },
+                ty: Ty::Float64,
+                span,
+            });
+        }
+
         // 2. Resolve primitive / container type for built-in static trait methods (`defaultValue`, `decode`)
         let target_ty = match type_name {
             "Bool" => Ty::Bool,
@@ -6187,7 +6249,7 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 2. Built-in methods on `Array`, `Result`, `Optional`, `String`, `Dict`, `Set`, `Int`
+        // 2. Built-in methods on `Array`, `Result`, `Optional`, `String`, `Dict`, `Set`, `Int`, `Float64`
         let builtin_bucket: Option<&'static str> = match &rec_ty {
             Ty::Array(_) => Some("Array"),
             Ty::Result { .. } => Some("Result"),
@@ -6196,6 +6258,7 @@ impl<'a> FnChecker<'a> {
             Ty::Dict(_, _) => Some("Dict"),
             Ty::Set(_) => Some("Set"),
             Ty::Int(_) => Some("Int"),
+            Ty::Float64 => Some("Float64"),
             _ => None,
         };
         if let Some(bucket) = builtin_bucket

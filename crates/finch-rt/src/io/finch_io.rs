@@ -430,6 +430,42 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
     }
 }
 
+/// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `sock`.
+///
+/// # Safety
+/// - `sock` must be null or a live `Socket` handle.
+/// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_write_bytes(
+    sock: *mut Socket,
+    bytes: *const finch_abi::ObjHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if sock.is_null() {
+        return IOERR_CLOSED;
+    }
+    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    let sock_ref = unsafe { &*sock };
+    // SAFETY: Caller guarantees `bytes` is null or a live Finch `BufferHeader`.
+    // KANI: proof_batteries_wire_read_and_alloc_u8_array
+    let slice = unsafe { crate::batteries::wire::read_bytes_obj(bytes) };
+    match sock_ref.write_all(slice) {
+        Ok(()) => {
+            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
+            // KANI: proof_finch_io_string_and_error_encoding
+            unsafe { write_out_u64(out_ok, 0) };
+            STATUS_OK
+        }
+        // SAFETY: `out_err_msg` validity guaranteed by caller.
+        // KANI: proof_finch_io_string_and_error_encoding
+        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
+    }
+}
+
 /// Closes `sock` idempotently without parking (exit-action safe).
 ///
 /// # Safety
@@ -580,6 +616,42 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
     // KANI: proof_finch_io_string_and_error_encoding
     let s = unsafe { read_finch_string(text) };
     match file_ref.write_all(s.as_bytes()) {
+        Ok(()) => {
+            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
+            // KANI: proof_finch_io_string_and_error_encoding
+            unsafe { write_out_u64(out_ok, 0) };
+            STATUS_OK
+        }
+        // SAFETY: `out_err_msg` validity guaranteed by caller.
+        // KANI: proof_finch_io_string_and_error_encoding
+        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
+    }
+}
+
+/// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `file`.
+///
+/// # Safety
+/// - `file` must be null or a live `File` handle.
+/// - `bytes` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_write_bytes(
+    file: *mut File,
+    bytes: *const finch_abi::ObjHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if file.is_null() {
+        return IOERR_CLOSED;
+    }
+    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    let file_ref = unsafe { &*file };
+    // SAFETY: Caller guarantees `bytes` is null or a live Finch `BufferHeader`.
+    // KANI: proof_batteries_wire_read_and_alloc_u8_array
+    let slice = unsafe { crate::batteries::wire::read_bytes_obj(bytes) };
+    match file_ref.write_all(slice) {
         Ok(()) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
