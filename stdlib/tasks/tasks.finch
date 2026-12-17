@@ -1,7 +1,7 @@
 /// General-purpose scoped concurrency utilities (`RetryPolicy`, `retry`,
 /// `parMapFallible`, `parFilter`) and `@Test` suite for `par let`, `withScope`,
 /// `Cancellation`, `withTimeout`, `parRace`, `sleep`, and `yieldNow`
-/// (`book/tasks.md`, `book/parallel.md`).
+/// (`guide/src/green-threads.md`, `guide/src/stdlib/tasks.md`).
 
 import tasks
 

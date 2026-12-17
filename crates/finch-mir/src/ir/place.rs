@@ -25,7 +25,7 @@ pub enum Projection {
 /// A typed memory/slot location rooted at a function local (`_N`).
 ///
 /// Places describe compiler-internal access paths; Finch exposes no general
-/// `AddrOf(Local)` that user code can retain across suspension (`book/mir.md`).
+/// `AddrOf(Local)` that user code can retain across suspension (historical design archive: `book/mir.md`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Place {
     /// Base local slot.
@@ -195,7 +195,7 @@ impl MirConst {
 /// In unelaborated MIR, `Copy(place)` implies copying bits and retaining any
 /// owned ARC claims. In elaborated MIR (after `arc_elaborate`), `Copy(place)`
 /// copies bits while adjacent `RcInc` statements supply additional claims
-/// (`book/mir.md#pass-order-and-a-worked-example`).
+/// (historical design archive: `book/mir.md#pass-order-and-a-worked-example`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Operand {
     /// Compile-time constant value.

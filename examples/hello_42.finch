@@ -1,4 +1,4 @@
-/// Milestone 1: First native Finch executable (`book/compiler.md`).
+/// Milestone 1: First native Finch executable (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
 /// Computes `add(19, 23)` and prints `42`.
 
 func add(_ a: Int, _ b: Int) -> Int {

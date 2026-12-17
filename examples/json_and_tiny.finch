@@ -1,6 +1,6 @@
 /// Synthesized & handwritten codecs (`Encode`, `Decode`, `Debug`), strict JSON & Tiny
 /// formatting, validated wrapper decoding, `Field<String?>` partial updates, and nested
-/// optional `.ambiguousNull` rejection (`book/reflection.md`, `book/encoding.md`, `book/decoding.md`).
+/// optional `.ambiguousNull` rejection (`guide/src/json-and-rust-interop.md`, `guide/src/stdlib/codecs.md`).
 
 import Json
 import Tiny

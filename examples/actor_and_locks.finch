@@ -1,5 +1,5 @@
 /// Actors with `Service<State>`, `Atomic<Int>`, `Mutex<T>`, and `sync.withLocks`
-/// (`book/state.md`, `book/sync.md`).
+/// (`guide/src/actors-locks-and-cleanup.md`, `guide/src/stdlib/sync.md`).
 
 import sync
 

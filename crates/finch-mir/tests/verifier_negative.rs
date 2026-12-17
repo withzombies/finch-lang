@@ -1,6 +1,8 @@
-//! Negative MIR verifier test suite covering every formal invariant required by
-//! `book/mir.md`, `book/memory.md`, `book/handoff.md`, `book/scoped.md`, and
-//! `book/plan.md`.
+//! Negative MIR verifier test suite covering formal invariants for
+//! `guide/src/isolation-and-sending.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
+//! and `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`
+//! (internal verifier invariants in historical design archive `book/mir.md`,
+//! `book/memory.md`, `book/handoff.md`, `book/plan.md`).
 
 #![allow(
     clippy::unwrap_used,
@@ -121,7 +123,7 @@ fn reject_post_move_read_and_double_drop_on_error_path() {
         },
     );
 
-    // 2. Duplicate error-path drop (`book/handoff.md` line 190): `Move(_1)` into call,
+    // 2. Duplicate error-path drop (historical design archive `book/handoff.md`): `Move(_1)` into call,
     //    then `RcDec(_1)` on error path!
     let mut b2 = MirBuilder::new_function(
         FuncId::new(1),
@@ -352,7 +354,7 @@ fn reject_unconsumed_double_arm_double_consume_exit_action_and_undrained_scope()
 
 #[test]
 fn reject_poll_between_committed_grant_and_arm_exit_action() {
-    // `book/plan.md` line 821: Reject MIR with a cancellation poll / edge that
+    // `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit` (historical design archive `book/plan.md`): Reject MIR with a cancellation poll / edge that
     // abandons a committed grant before arming cleanup!
     let mut m = MirModule::new("neg_grant_poll");
     let sem_oid = m.add_opaque("Semaphore", false, true, false, false, false);
@@ -407,7 +409,7 @@ fn reject_poll_between_committed_grant_and_arm_exit_action() {
 
 #[test]
 fn reject_displaced_rc_dec_before_destination_write_completes() {
-    // `book/memory.md#what-cleanup-sees-during-assignment` & `book/plan.md` line 767
+    // `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop` (historical design archive: `book/memory.md#what-cleanup-sees-during-assignment`)
     let mut m = MirModule::new("neg_replacement_order");
     let token_cid = m.add_class(
         "Token",
@@ -552,7 +554,7 @@ fn reject_displaced_rc_dec_before_destination_write_completes() {
 
 #[test]
 fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
-    // Negative IR fixtures from `book/handoff.md` lines 187–191!
+    // Negative IR fixtures (`guide/src/isolation-and-sending.md#sender-side-alias-invalidation`; historical design archive: `book/handoff.md`)!
     let mut m = MirModule::new("neg_handoff");
     let node_cid = m.add_class(
         "Node",

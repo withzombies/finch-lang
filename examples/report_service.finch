@@ -1,4 +1,4 @@
-/// One request, two tasks (`book/request.md`, `book/sync.md#checking-out-a-connection`).
+/// One request, two tasks (`guide/src/green-threads.md#structured-parallelism-with-par-let`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 /// Overlaps a pooled database lookup with sample scoring, handling `.ready(42)`,
 /// `.missing`, and database error sibling cancellation.
 

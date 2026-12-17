@@ -1,5 +1,5 @@
 /// Pure-Finch integer and floating-point arithmetic utilities and error types
-/// (`book/everyday.md#integer-arithmetic`).
+/// (`guide/src/basics.md#checked-vs-wrapping-arithmetic`, `guide/src/stdlib/primitives-and-math.md`).
 
 /// Errors returned by checked numeric operations.
 pub enum MathError: Equatable, Debug {

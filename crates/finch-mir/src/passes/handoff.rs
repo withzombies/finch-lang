@@ -1,4 +1,4 @@
-//! Pre-send publication & handoff barrier lowering pass (`book/handoff.md`).
+//! Pre-send publication & handoff barrier lowering pass (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
 //!
 //! Runs after ownership elaboration (`arc_elaborate`) on every cross-task
 //! publication call (`rt_channel_send`, `rt_scope_spawn`, `rt_service_call`, or

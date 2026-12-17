@@ -68,7 +68,7 @@ impl LocalDecl {
     }
 }
 
-/// Lexical and cleanup scope metadata (`book/mir.md#function-schema`).
+/// Lexical and cleanup scope metadata (historical design archive: `book/mir.md#function-schema`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeData {
     /// Unique scope ID in [`MirFunction::scopes`].
@@ -112,7 +112,9 @@ pub struct ExitActionMeta {
     pub span: Span,
 }
 
-/// How an outgoing argument crosses a task boundary at a publication site (`book/handoff.md`).
+/// How an outgoing argument crosses a task boundary at a publication site
+/// (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`;
+/// historical design archive: `book/handoff.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HandoffMode {
     /// Exclusive ownership transfer (`sending T`): retires sender-side aliases,
@@ -133,7 +135,7 @@ pub struct HandoffArg {
     /// that must receive `RcDec` + `StorageDead` before `FlushSuspects`.
     pub aliases: Vec<LocalId>,
     /// `true` when an acyclic payload (e.g. a byte buffer) relies on draining a
-    /// dead incoming cycle to retire outside claims (`book/handoff.md#when-a-cycle-owns-the-buffer`).
+    /// dead incoming cycle to retire outside claims (historical design archive: `book/handoff.md#when-a-cycle-owns-the-buffer`).
     pub relies_on_drain: bool,
 }
 

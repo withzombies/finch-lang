@@ -1,5 +1,5 @@
 /// Multi-file Finch package importing a local Rust crate selectively via `finch.toml`
-/// (`book/interop.md`, `book/plan.md` Sections 1 & 6).
+/// (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 ///
 /// The compiled Mach-O binary links the generated C-ABI static wrapper archive and runs
 /// completely standalone without `cargo` or `finchc` on `PATH`.

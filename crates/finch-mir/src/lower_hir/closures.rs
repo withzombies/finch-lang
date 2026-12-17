@@ -310,7 +310,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // Special callable entry for indirect `scoped(_:onExit:)` / `scoped(acquire:_:onExit:)`
-        // (`book/mir.md#scoped-operations`: keep cleanup paths on the standard declaration's callable entry!).
+        // (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive `book/mir.md#scoped-operations`: keep cleanup paths on the standard declaration's callable entry!).
         if let Some(wk) = finch_sema::WellKnown::from_def_id(def_id)
             && matches!(
                 wk,

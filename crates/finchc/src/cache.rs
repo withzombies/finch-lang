@@ -1,5 +1,5 @@
 //! `.finch-cache/` incremental `.meta` summary cache and downstream invalidation
-//! tracker (`book/compiler.md#separate-compilation-and-incremental-builds`).
+//! tracker (`guide/src/modules-and-workspaces.md`; compiler architecture in historical design archive `book/compiler.md#separate-compilation-and-incremental-builds`).
 //!
 //! Stores per-module [`finch_sema::ModuleSummary`] files alongside input source
 //! fingerprints, reuses valid up-to-date dependency summaries via

@@ -2,7 +2,7 @@
 //!
 //! Search precedence:
 //! 1. Explicit `--runtime-lib <path>` (fails immediately with a clean diagnostic
-//!    if missing; never panics or silently falls back — `book/plan.md` line 39).
+//!    if missing; never panics or silently falls back; historical design archive: `book/plan.md`).
 //! 2. `FINCH_RT_LIB` environment variable (fails cleanly if set but missing).
 //! 3. Sibling `libfinch_rt.a` next to the `finchc` executable (or `../lib/` /
 //!    `../<profile>/`).

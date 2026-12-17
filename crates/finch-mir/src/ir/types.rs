@@ -382,7 +382,7 @@ impl MirType {
     ///
     /// Pure byte buffers (`String`, `Array<Int>`, etc.) with no nested ARC
     /// references can stay in local count mode on exclusive transfer
-    /// (`book/handoff.md#site-selection-in-mir`).
+    /// (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md#site-selection-in-mir`).
     pub fn has_shareable_leaves(&self, module: &MirModule) -> bool {
         match self {
             Self::Void

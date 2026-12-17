@@ -1,11 +1,11 @@
 /// `kqueue`-backed loopback TCP ping-pong sharing one `Socket` across concurrent reader
 /// and writer green threads, plus `scoped` cleanup and `File` / independent `file.reader()`
-/// positional reads (`book/resources.md`, `book/scoped.md`).
+/// positional reads (`guide/src/files-and-networking.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 
 import io
 
 /// Shares one `Socket` handle between a `par let` reader green thread and the parent writer
-/// (`book/resources.md#sharing-a-socket`). Expects the peer to reply with byte `42` (`'*'`).
+/// (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`). Expects the peer to reply with byte `42` (`'*'`).
 func ping(_ socket: Socket) -> Result<Int, IOError> {
     let reader = socket
     par let reply = reader.readByte()?
@@ -78,7 +78,7 @@ func openSampleFile() -> Result<File, IOError> {
 func runFilePositionalDemo() -> Result<Void, IOError> {
     let file = openSampleFile()?
     let res: Result<Void, IOError> = scoped {
-        // Independent positional readers (`book/resources.md#independent-read-positions`).
+        // Independent positional readers (`guide/src/files-and-networking.md#independent-positional-readers`).
         let a = file.reader()?
         let alias = a
         let b = file.reader()?

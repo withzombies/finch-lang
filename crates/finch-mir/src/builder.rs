@@ -1,6 +1,8 @@
 //! Structured [`MirBuilder`] and canonical control-flow lowering templates for
 //! `scoped(acquire:_:onExit:)`, `for` loops, and `par let` (`?` and plain)
-//! (`book/mir.md`, `book/scoped.md`, `book/parallel.md`).
+//! (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
+//! `guide/src/green-threads.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`;
+//! internal MIR lowering in historical design archive `book/mir.md`).
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
@@ -286,7 +288,8 @@ impl MirBuilder {
 
     /// Emits canonical runtime scope teardown (`rt_scope_cancel` -> masked
     /// `rt_scope_drain` -> `rt_scope_end` -> unmask) and leaves insertion at
-    /// the post-drain continuation block (`book/mir.md#lowering-a-scope-exit`).
+    /// the post-drain continuation block (`guide/src/stdlib/tasks.md#draining-guarantees`;
+    /// historical design archive: `book/mir.md#lowering-a-scope-exit`).
     pub fn emit_scope_exit_drain(&mut self, scope_local: LocalId, span: Span) -> BlockId {
         let bb_drain = self.new_block();
         let bb_end = self.new_block();
@@ -373,7 +376,8 @@ impl MirBuilder {
     // -----------------------------------------------------------------------
 
     /// Lowers `scoped(acquire:_:onExit:)` or `scoped(_:onExit:)` following
-    /// `book/mir.md#scoped-operations`:
+    /// `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`
+    /// (internal MIR lowering in historical design archive `book/mir.md#scoped-operations`):
     ///
     /// 1. If `acquire` is present: call `acquire` (`commits_grant`) ->
     ///    on `cancel` jump straight to `outer_cancel` (NO armed action!).
@@ -535,7 +539,8 @@ impl MirBuilder {
     // -----------------------------------------------------------------------
 
     /// Lowers a `for item in source { body }` loop following
-    /// `book/mir.md#cursor-placement`:
+    /// `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`
+    /// (internal MIR lowering in historical design archive `book/mir.md#cursor-placement`):
     ///
     /// 1. Enter fresh traversal scope and begin runtime child scope (`rt_scope_begin`).
     /// 2. Call `cursor(in:)` once with that traversal scope; handle cancellation
@@ -698,7 +703,8 @@ impl MirBuilder {
     // -----------------------------------------------------------------------
 
     /// Lowers a `par let x = callee(args...)` (or `par let x = callee(args...)?`)
-    /// declaration following `book/mir.md#lowering-a-parallel-initializer`:
+    /// declaration following `guide/src/green-threads.md#structured-parallelism-with-par-let`
+    /// (internal MIR lowering in historical design archive `book/mir.md#lowering-a-parallel-initializer`):
     ///
     /// - Synthesizes the child entry thunk in `module`:
     ///   - When `propagate_err == true`: inspects the `Result` discriminant inside
@@ -899,7 +905,7 @@ impl MirBuilder {
     /// Emits a lazy first-read join for a [`ParLetSlot`]:
     /// if `resolved_flag` is `false`, calls `rt_task_join(task_handle)`,
     /// installs the value into `value_local`, and marks `resolved_flag = true`;
-    /// subsequent reads bypass the join and reuse `value_local` (`book/parallel.md`).
+    /// subsequent reads bypass the join and reuse `value_local` (`guide/src/green-threads.md#structured-parallelism-with-par-let`).
     pub fn emit_par_let_read(
         &mut self,
         slot: &ParLetSlot,
