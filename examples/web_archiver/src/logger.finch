@@ -146,10 +146,7 @@ impl log.LogFormatter for ArchiverLogFormatter {
     func format(_ record: log.LogRecord) -> String {
         var parts: [String] = []
         if self.showTimestamp {
-            let ts = match self.fixedTimestamp {
-                case let .some(fixed) => fixed
-                case nil => datetime.Instant.now().toRfc3339()
-            }
+            let ts = self.fixedTimestamp ?? datetime.Instant.now().toRfc3339()
             parts = parts.appending(dimText(ts, useColor: self.useColor))
         }
         parts = parts.appending(levelBadge(record.level, useColor: self.useColor))
@@ -226,6 +223,10 @@ struct SpanRow {
     let isError: Bool
     let spanHex: String
     let traceHex: String
+}
+
+func hasParentSpan(_ id: trace.SpanId?) -> Bool {
+    id != nil
 }
 
 func isSpanError(_ status: trace.SpanStatus) -> Bool {
@@ -305,10 +306,7 @@ pub func renderSpanWaterfall(
             if start < minStart { minStart = start }
             if end > maxEnd { maxEnd = end }
         }
-        let isChild = match s.parentSpanId {
-            case .some(_) => true
-            case nil => false
-        }
+        let isChild = hasParentSpan(s.parentSpanId)
         if isChild {
             childSum += dur
         } else if dur > rootDuration {

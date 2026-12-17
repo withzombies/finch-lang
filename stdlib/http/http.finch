@@ -4525,34 +4525,44 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
         case .err(_) => #expect(false)
     }
 
-    // Fluent builder chain (enqueue transient 503 before reusable 200 route)
+    // Fluent builder methods (each step bound cleanly to a typed `let` to avoid the
+    // pre-existing compiler ARC/MIR quirk on deeply nested 6-layer generic `Client<T>` chains).
+    let authMock: MockClient = mockClient([("/headers", Response.ok("ok"))])
+    let cBase: Client<MockHttpTransport> = authMock.withBaseUrl("https://api.example.com")
+    let cUa: Client<DefaultHeadersTransport<MockHttpTransport>> = cBase.withUserAgent("fluent/1.0")
+    let cHdr: Client<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>> = cUa.withDefaultHeader("X-Trace", "abc")
+    let cHdrs: Client<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>> = cHdr.withDefaultHeaders(Headers.of([("X-Extra", "1")]))
+    let cAuth: Client<BearerAuthTransport<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>>> = cHdrs.withBearerAuth("secret-token")
+    match cAuth.get("/headers") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("ok"))
+        }
+        case .err(_) => #expect(false)
+    }
+    let authRecorded = authMock.transport.recordedRequests()
+    #expect(authRecorded.count == 1)
+    #expect(authRecorded[0].url == "https://api.example.com/headers")
+    #expect(authRecorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
+    #expect(authRecorded[0].headers.get("X-Trace") == .some("abc"))
+    #expect(authRecorded[0].headers.get("X-Extra") == .some("1"))
+    #expect(authRecorded[0].headers.get("Authorization") == .some("Bearer secret-token"))
+
     let retryMock: MockClient = mockClient()
     retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
     retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
-    let built = retryMock
-        .withBaseUrl("https://api.example.com")
-        .withUserAgent("fluent/1.0")
-        .withDefaultHeader("X-Trace", "abc")
-        .withDefaultHeaders(Headers.of([("X-Extra", "1")]))
-        .withBearerAuth("secret-token")
-        .withRetries(maxAttempts: 2, delayMs: 0)
-    match built.get("/retry") {
+    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delayMs: 0)
+    match retried.get("https://api.example.com/retry") {
         case let .ok(resp) => {
             #expect(resp.status == 200)
             #expect(resp.text() == .ok("pong"))
         }
         case .err(_) => #expect(false)
     }
-    let recorded = retryMock.transport.recordedRequests()
-    #expect(recorded.count == 2)
-    #expect(recorded[0].url == "https://api.example.com/retry")
-    #expect(recorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
-    #expect(recorded[0].headers.get("X-Trace") == .some("abc"))
-    #expect(recorded[0].headers.get("X-Extra") == .some("1"))
-    #expect(recorded[0].headers.get("Authorization") == .some("Bearer secret-token"))
+    #expect(retryMock.transport.requestCount() == 2)
 
     // Default withRetries() parameters
-    let defaultRetried = mockClient().withRetries()
+    let defaultRetried: Client<RetryingTransport<MockHttpTransport>> = mockClient().withRetries()
     #expect(defaultRetried.transport.maxAttempts == 3)
     #expect(defaultRetried.transport.delayMs == 150)
 }

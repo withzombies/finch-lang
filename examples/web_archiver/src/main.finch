@@ -40,14 +40,14 @@ func runCli() -> Result<Void, String> {
     )
     let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
 
+    let options = ArchiveRunOptions(config: config, manifestDbPath: dbPath)
     let report = runArchiver(
         client: client,
         filesystem: fs.OsFs.default(),
         store: ManifestStore(db: db),
-        config: config,
+        options: options,
         logger: logger,
-        tracer: tracer,
-        manifestDbPath: dbPath
+        tracer: tracer
     )?
     printArchiveReport(report, config: config, auditCount: auditSink.count(), spans: exporter.spans())
     return .ok(())

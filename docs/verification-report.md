@@ -2,7 +2,7 @@
 
 Finch is a compiled native language with M:N green threads, deterministic bi-modal ARC, copy-on-write collections, structured concurrency, and direct C-ABI Rust interop. Building a runtime and compiler for a memory-safe language in Rust puts an unusual amount of trust in low-level code: tagged object headers, raw pointer arithmetic inside single-allocation hash tables, hand-written AArch64 context-switch assembly, lock-free parking state machines, FFI shims, and UTF-8/UTF-16 span math.
 
-Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **12 workspace crates**—combining **490 symbolic Kani harnesses** (including **93 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code across core runtime, crypto/TLS/bignum/mem/regex/compress batteries, OS/system batteries, and Linux `io_uring`), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier (macOS arm64 Mach-O & Linux arm64 ELF)**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, data race, integer overflow, and specification mismatch** those passes caught and fixed.
+Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **13 workspace crates**—combining **497 symbolic Kani harnesses** (including **93 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code across core runtime, crypto/TLS/bignum/mem/regex/compress batteries, OS/system batteries, and Linux `io_uring`), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier (macOS arm64 Mach-O & Linux arm64 ELF)**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, data race, integer overflow, and specification mismatch** those passes caught and fixed.
 
 ---
 
@@ -15,8 +15,8 @@ Rather than relying on any single tool, Finch layers five orthogonal verificatio
 2. **100% Mechanical `unsafe`-to-Kani Coverage Gate (`crates/finch-rt/tests/unsafe_kani_coverage.rs`)**
    - Every non-test `unsafe` block, `unsafe fn`, `unsafe extern "C" fn`, and `unsafe impl` in `crates/finch-rt/src/**` (all **1,316** tagged sites—`1,071` across core runtime modules, `+81` in `batteries/`, `+99` in `batteries_sys/`, `+10` in `io/finch_io.rs` for `writeBytes`, `+43` for Linux `io_uring` [`+14` `sched/poller_io_uring.rs`, `+29` `sched/uring_fs.rs`], and `+12` for Linux socket/file/inotify [`+4` `batteries_sys/watch_rt.rs`, `+2` `io/file.rs`, `+6` `io/socket.rs`]) must carry both a `// SAFETY:` invariant comment and an adjacent `// KANI: proof_<name>` traceability tag referencing an actual `#[cfg_attr(kani, kani::proof)]` harness in `crates/finch-rt/src/kani_proofs/`.
    - `cargo test --workspace` mechanically scans `crates/finch-rt/src/**` and fails immediately if any new `unsafe` block is added without a matching Kani proof harness.
-3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (490 Harnesses across All 12 Crates)**
-   - All **12** workspace crates define a `kani-check` Cargo feature so every single `#[cfg_attr(kani, kani::proof)]` harness is type-checked by `rustc`, linted with `cargo clippy --features kani-check --all-targets -- -D warnings`, and smoke-executed under both native `cargo test` and Miri.
+3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (497 Harnesses across All 13 Crates)**
+   - All **13** workspace crates define a `kani-check` Cargo feature so every single `#[cfg_attr(kani, kani::proof)]` harness is type-checked by `rustc`, linted with `cargo clippy --features kani-check --all-targets -- -D warnings`, and smoke-executed under both native `cargo test` and Miri.
    - Real `cargo kani` (CBMC 6.11.0) symbolically verifies **93 harnesses** with **0 failures** across all of `finch-abi` (9/9), all **80** `finch-rt` harnesses covering 100% of runtime `unsafe` code (`60` Slice A + Slice B + `8` `batteries_crypto_regex` + `7` `batteries_sys` + `5` `uring`), and pure ABI/FFI/span kernels in `finch-codegen` (1), `finch-bindgen` (2), and `finch-diagnostics` (1).
 4. **Miri Under Both Stacked Borrows and Tree Borrows**
    - `./scripts/verify-unsafe.sh` executes ABI, runtime, FFI shim, lexer, formatter, MIR, diagnostics, and LSP suites under `cargo +nightly miri test` with:
@@ -317,6 +317,7 @@ Wave 3 brought native Linux arm64 support with an `io_uring`-first scheduler rea
 | `finch-diagnostics` | **3** | **1 / 1 PASS** (pure span kernel) | Stacked PASS | Caught & fixed real `Span::merge` dummy commutativity bug |
 | `finch-syntax` | **57** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed multiline interpolated span overlap & multibyte `E0005` UTF-8 boundary |
 | `finch-fmt` | **40** | `kani-check` + Miri smoke | Stacked PASS | Scanner losslessness, formatter idempotence, token-stream equivalence |
+| `finch-lint` | **7** | `kani-check` smoke | — | Suppression parser & `L0001..=L0009` rule invariants; zero `unsafe`, zero panics |
 | `finch-sema` | **56** | `kani-check` smoke | — | Type algebra, labels, `Send`/cycle lattice, `sending`, definite init, `onExit` (cycle-guarded `ty_has_drop`), trait disambiguation, exhaustiveness |
 | `finch-mir` | **36** | `kani-check` + Miri smoke | Stacked PASS | CFG/RPO, ARC install-before-release, module-`let` `MakeShared`, `sending` zeroing, SROA, 3-exit calls |
 | `finch-codegen` | **4** | **1 / 1 PASS** (`align_up` kernel) | — | Alignment, multi-field struct, tagged enum, 3-exit `OutcomeHeader` layouts; fixed Linux `ETXTBSY` staging race |
@@ -324,7 +325,7 @@ Wave 3 brought native Linux arm64 support with an `io_uring`-first scheduler rea
 | `finch-lsp` | **7** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed lone-`\r` UTF-16 divergence, RFC 8089 `file:/` URI safety, standalone/manifest discovery invariants, local ref/write & parser doc bugs; 0 diagnostics across all 66 `.finch` files under `examples/**` and `stdlib/**` |
 | `finch-pkg` | **26** | `kani-check` smoke | — | Caught & fixed `compute_topo_order` unknown-root / dangling-edge bug |
 | `finchc` | **26** | `kani-check` smoke | — | `.meta` cache invalidation, `doctest` fence/hidden-line unwrapper, CLI totality |
-| **Total** | **490** | **93 / 93 CBMC PASS** | **All suites 0 UB / 0 leaks** | **12 / 12 crates compile-checked & Clippy-clean under `--features kani-check`** |
+| **Total** | **497** | **93 / 93 CBMC PASS** | **All suites 0 UB / 0 leaks** | **13 / 13 crates compile-checked & Clippy-clean under `--features kani-check`** |
 
 ---
 
@@ -340,7 +341,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # 2. Full 5-stage unsafe verification gate:
-#    Stage 1: Native tests + 100% finch-rt unsafe_kani_coverage + all 12 crates kani-check Clippy/smoke
+#    Stage 1: Native tests + 100% finch-rt unsafe_kani_coverage + all 13 crates kani-check Clippy/smoke
 #    Stage 2: macOS arm64 nm + otool -tv disassembly + live 40-insn opcode check + 20-reg clobber test
 #    Stage 3: Miri Stacked Borrows (strict provenance + symbolic alignment + preemption)
 #    Stage 4: Miri Tree Borrows (strict provenance + symbolic alignment + preemption)

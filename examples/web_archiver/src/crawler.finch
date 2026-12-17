@@ -180,6 +180,16 @@ struct CrawlContext<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanE
     let rx: CrawlRegexes
 }
 
+struct CrawlPlan {
+    let canonicalSeed: String
+    let seedUrl: http.Url
+    let webRoot: String
+    let config: ArchiveConfig
+    let manifestDbPath: String
+    let rx: CrawlRegexes
+    let startMs: Int
+}
+
 struct CrawlOutput {
     let fetched: [FetchedResource]
     let peakConcurrency: Int
@@ -369,25 +379,21 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
     client: http.Client<T>,
     logger: log.Logger<S>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
-    canonicalSeed: String,
-    seedUrl: http.Url,
-    webRoot: String,
-    config: ArchiveConfig,
-    rx: CrawlRegexes,
-    startMs: Int
+    plan: CrawlPlan
 ) -> Result<CrawlOutput, String> {
+    let config = plan.config
     return tracer.withSpan(name: "archive.crawl") { root in
         let rootCtx = root.context
-        root.addAttr(trace.TraceAttr.int("start_ms", startMs))
-        root.addAttr(trace.TraceAttr.str("seed_url", canonicalSeed))
-        root.addAttr(trace.TraceAttr.str("web_root", webRoot))
+        root.addAttr(trace.TraceAttr.int("start_ms", plan.startMs))
+        root.addAttr(trace.TraceAttr.str("seed_url", plan.canonicalSeed))
+        root.addAttr(trace.TraceAttr.str("web_root", plan.webRoot))
         root.addAttr(trace.TraceAttr.int("max_pages", config.maxPages))
         root.addAttr(trace.TraceAttr.int("max_depth", config.maxDepth))
         root.addAttr(trace.TraceAttr.int("concurrency", config.concurrency))
 
         logger.info("starting archive crawl", attrs: [
-            log.Attr.str("seed", canonicalSeed),
-            log.Attr.str("web_root", webRoot),
+            log.Attr.str("seed", plan.canonicalSeed),
+            log.Attr.str("web_root", plan.webRoot),
             log.Attr.str("out", config.outDir),
             log.Attr.int("max_pages", config.maxPages),
             log.Attr.int("max_depth", config.maxDepth),
@@ -409,9 +415,9 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
                 case let .ok(frontier) => {
                     let ctx = CrawlContext(
                         client: client, logger: logger, tracer: tracer, frontier: frontier,
-                        parent: rootCtx, seedUrl: seedUrl, webRoot: webRoot, maxDepth: config.maxDepth, rx: rx
+                        parent: rootCtx, seedUrl: plan.seedUrl, webRoot: plan.webRoot, maxDepth: config.maxDepth, rx: plan.rx
                     )
-                    let _ = frontier.enqueue(FrontierItem(url: canonicalSeed, depth: 0, isAsset: false))
+                    let _ = frontier.enqueue(FrontierItem(url: plan.canonicalSeed, depth: 0, isAsset: false))
                     let _: Void = withScope { workerScope in
                         while true {
                             var batch = frontier.drainWave()
@@ -458,7 +464,7 @@ func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.Sp
 
         let peak = peakInFlight.read()
         let crawlEnd = nowEpochMillis()
-        let crawlDur = if crawlEnd >= startMs { crawlEnd - startMs } else { 0 }
+        let crawlDur = if crawlEnd >= plan.startMs { crawlEnd - plan.startMs } else { 0 }
         root.addAttr(trace.TraceAttr.int("duration_ms", crawlDur))
         root.addAttr(trace.TraceAttr.int("peak_concurrency", peak))
         if let msg = startErr {
@@ -589,62 +595,52 @@ pub struct Archiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: 
     pub let store: ManifestStore<DB>
 }
 
+/// Grouped run options passed to `runArchiver`.
+pub struct ArchiveRunOptions: Equatable, Debug {
+    pub let config: ArchiveConfig
+    pub let manifestDbPath: String
+}
+
 /// Runs a full streaming archive crawl, rewrites HTML and CSS references for offline
 /// browsing in parallel, saves optional `.gz` copies, and records every entry in SQLite and JSON.
 pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
     filesystem: FS,
     store: ManifestStore<DB>,
-    config: ArchiveConfig,
+    options: ArchiveRunOptions,
     logger: log.Logger<S>,
-    tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
-    manifestDbPath: String
+    tracer: trace.Tracer<E, trace.AlwaysOnSampler>
 ) -> Result<ArchiveReport, String> {
+    let config = options.config
     let seedParsed = http.Url.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
     let canonicalSeed = resolveUrl(config.seedUrl, base: seedParsed) ?? config.seedUrl
     let canonicalSeedUrl = http.Url.parse(canonicalSeed).unwrapOr(seedParsed)
-    let webRoot = webRootPrefix(canonicalSeedUrl)
     let rx = CrawlRegexes.compile().mapError { e in "failed to compile crawl regexes: \(e)" }?
 
     filesystem.createDirAll(config.outDir).mapError { e in "failed to create output directory '\(config.outDir)': \(e)" }?
     store.initSchema().mapError { e in "failed to initialize manifest schema: \(e)" }?
 
-    let startMs = nowEpochMillis()
-    let crawl = runStreamingCrawl(
-        client: client,
-        logger: logger,
-        tracer: tracer,
+    let plan = CrawlPlan(
         canonicalSeed: canonicalSeed,
         seedUrl: canonicalSeedUrl,
-        webRoot: webRoot,
+        webRoot: webRootPrefix(canonicalSeedUrl),
         config: config,
+        manifestDbPath: options.manifestDbPath,
         rx: rx,
-        startMs: startMs
-    )?
-    return persistArchive(
-        filesystem: filesystem,
-        store: store,
-        canonicalSeed: canonicalSeed,
-        crawl: crawl,
-        config: config,
-        rx: rx,
-        logger: logger,
-        manifestDbPath: manifestDbPath,
-        startMs: startMs
+        startMs: nowEpochMillis()
     )
+    let crawl = runStreamingCrawl(client: client, logger: logger, tracer: tracer, plan: plan)?
+    return persistArchive(filesystem: filesystem, store: store, plan: plan, crawl: crawl, logger: logger)
 }
 
 func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink>(
     filesystem: FS,
     store: ManifestStore<DB>,
-    canonicalSeed: String,
+    plan: CrawlPlan,
     crawl: CrawlOutput,
-    config: ArchiveConfig,
-    rx: CrawlRegexes,
-    logger: log.Logger<S>,
-    manifestDbPath: String,
-    startMs: Int
+    logger: log.Logger<S>
 ) -> Result<ArchiveReport, String> {
+    let config = plan.config
     let urlToLocal = buildUrlLookup(crawl.fetched)
     let persisted = writeAllParallel(
         filesystem: filesystem,
@@ -652,7 +648,7 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
         outDir: config.outDir,
         gzip: config.gzip,
         urlToLocal: urlToLocal,
-        rx: rx
+        rx: plan.rx
     )?
 
     var finalEntries: [ArchivedEntry] = []
@@ -679,7 +675,7 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
     let summary = store.summary().mapError { e in "failed to query manifest summary: \(e)" }?
 
     let manifestObj = ArchiveManifest(
-        seedUrl: canonicalSeed,
+        seedUrl: plan.canonicalSeed,
         createdAt: datetime.Instant.now().toRfc3339(),
         totalEntries: finalEntries.count,
         pagesSaved: pagesSaved,
@@ -693,7 +689,7 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
     filesystem.atomicWriteString(manifestJsonPath, manifestJsonText).mapError { e in "failed to write manifest.json: \(e)" }?
 
     let endMs = nowEpochMillis()
-    let wallClockMs = if endMs >= startMs { endMs - startMs } else { 0 }
+    let wallClockMs = if endMs >= plan.startMs { endMs - plan.startMs } else { 0 }
 
     logger.info("archive complete", attrs: [
         log.Attr.int("entries", finalEntries.count),
@@ -710,7 +706,7 @@ func persistArchive<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
         wallClockMs: wallClockMs,
         outDir: config.outDir,
         manifestJsonPath: manifestJsonPath,
-        manifestDbPath: manifestDbPath,
+        manifestDbPath: plan.manifestDbPath,
         pagesSaved: pagesSaved,
         assetsSaved: assetsSaved,
         deduplicatedCount: deduplicatedCount,

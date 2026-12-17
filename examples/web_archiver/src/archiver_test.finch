@@ -264,7 +264,7 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
         showHelp: false
     )
 
-    match runArchiver(client: client, filesystem: memFs, store: store, config: cfg, logger: logger, tracer: tracer, manifestDbPath: ":memory:") {
+    match runArchiver(client: client, filesystem: memFs, store: store, options: ArchiveRunOptions(config: cfg, manifestDbPath: ":memory:"), logger: logger, tracer: tracer) {
         case let .ok(report) => {
             assert(report.entries.count == 3)
             assert(report.pagesSaved == 2)
@@ -543,7 +543,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
     let (tracer, _) = trace.inMemoryTracer(serviceName: "test")
     let client = http.clientWithTransport(mockHttp)
     let store = ManifestStore(db: db)
-    match runArchiver(client: client, filesystem: memFs, store: store, config: cfg, logger: logger, tracer: tracer, manifestDbPath: ":memory:") {
+    match runArchiver(client: client, filesystem: memFs, store: store, options: ArchiveRunOptions(config: cfg, manifestDbPath: ":memory:"), logger: logger, tracer: tracer) {
         case let .ok(report) => {
             checkMsg(report.pagesSaved == 4, "pagesSaved=\(report.pagesSaved)")
             checkMsg(report.assetsSaved == 6, "assetsSaved=\(report.assetsSaved)")

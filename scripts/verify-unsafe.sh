@@ -14,7 +14,7 @@ cargo test -p finch-abi -p finch-rt
 cargo test -p finch-rt --test unsafe_kani_coverage
 
 KANI_CHECK_CRATES=()
-for pkg in finch-abi finch-rt finch-diagnostics finch-syntax finch-sema finch-mir finch-codegen finch-bindgen finch-lsp finch-fmt finch-pkg finchc; do
+for pkg in finch-abi finch-rt finch-diagnostics finch-syntax finch-sema finch-mir finch-codegen finch-bindgen finch-lsp finch-fmt finch-lint finch-pkg finchc; do
     if has_kani_check "$pkg"; then
         KANI_CHECK_CRATES+=("$pkg")
     fi
