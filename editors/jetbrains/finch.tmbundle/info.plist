@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>description</key>
+	<string>Syntax highlighting and editor preferences for the Finch programming language (.finch).</string>
+	<key>name</key>
+	<string>Finch</string>
+	<key>uuid</key>
+	<string>F1C4B8D2-4A7E-4D1C-9E3A-6B8C0D2E4F61</string>
+</dict>
+</plist>
