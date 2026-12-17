@@ -1,0 +1,371 @@
+import datetime
+import log
+import trace
+
+/// Converts a `Result<T, E>` into `T?`, discarding any error value.
+pub func resultOk<T, E>(_ res: Result<T, E>) -> T? {
+    match res {
+        case let .ok(v) => .some(v)
+        case .err(_) => nil
+    }
+}
+
+/// Returns the current wall-clock Unix timestamp in whole milliseconds.
+pub func nowEpochMillis() -> Int {
+    match datetime.Instant.now().toEpochMillis() {
+        case let .ok(ms) => ms
+        case .err(_) => 0
+    }
+}
+
+/// Formats `numerator / denominator` to two decimal places (e.g. `"2.45"`).
+pub func formatRatio2(_ numerator: Int, _ denominator: Int) -> String {
+    if denominator <= 0 {
+        return "1.00"
+    }
+    let scaled = (numerator * 100) / denominator
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let fracStr = if frac < 10 { "0\(frac)" } else { "\(frac)" }
+    return "\(whole).\(fracStr)"
+}
+
+/// Formats a byte count cleanly (e.g. `"512 B"`, `"14.2 KB"`, `"1.8 MB"`).
+pub func formatBytes(_ n: Int) -> String {
+    if n < 1024 {
+        return "\(n) B"
+    }
+    if n < 1048576 {
+        let kb10 = (n * 10) / 1024
+        return "\(kb10 / 10).\(kb10 % 10) KB"
+    }
+    let mb10 = (n * 10) / 1048576
+    return "\(mb10 / 10).\(mb10 % 10) MB"
+}
+
+/// Pads `text` on the right with ASCII spaces to `width`, truncating with `"..."` if longer.
+pub func padRight(_ text: String, width: Int) -> String {
+    if width <= 0 {
+        return ""
+    }
+    if text.count == width {
+        return text
+    }
+    if text.count > width {
+        if width <= 3 {
+            return text.prefix(width)
+        }
+        return text.prefix(width - 3) + "..."
+    }
+    return text + " ".repeating(width - text.count)
+}
+
+/// Pads `text` on the left with ASCII spaces to `width`.
+pub func padLeft(_ text: String, width: Int) -> String {
+    if text.count >= width {
+        return text
+    }
+    return " ".repeating(width - text.count) + text
+}
+
+func ansiEscape() -> String {
+    "\u{001B}["
+}
+
+func levelBadge(_ level: log.Level, useColor: Bool) -> String {
+    let raw = match level {
+        case .trace => "· TRACE"
+        case .debug => "◆ DEBUG"
+        case .info => "● INFO "
+        case .warn => "▲ WARN "
+        case .error => "✖ ERROR"
+    }
+    if !useColor {
+        return "[\(raw)]"
+    }
+    let esc = ansiEscape()
+    let code = match level {
+        case .trace => "2;37"
+        case .debug => "1;36"
+        case .info => "1;32"
+        case .warn => "1;33"
+        case .error => "1;31"
+    }
+    return "\(esc)\(code)m[\(raw)]\(esc)0m"
+}
+
+func dimText(_ text: String, useColor: Bool) -> String {
+    if !useColor {
+        return text
+    }
+    let esc = ansiEscape()
+    return "\(esc)2m\(text)\(esc)0m"
+}
+
+func boldText(_ text: String, useColor: Bool) -> String {
+    if !useColor {
+        return text
+    }
+    let esc = ansiEscape()
+    return "\(esc)1m\(text)\(esc)0m"
+}
+
+func formatAttrValue(_ value: log.AttrValue) -> String {
+    match value {
+        case let .text(s) => {
+            if s.contains(" ") {
+                "\"\(s)\""
+            } else {
+                s
+            }
+        }
+        case let .int(n) => "\(n)"
+        case let .float(f) => "\(f)"
+        case let .flag(b) => if b { "true" } else { "false" }
+        case let .list(items) => "[\(items.count) items]"
+        case .nullValue => "null"
+    }
+}
+
+/// Custom `log.LogFormatter` rendering colored ANSI/Unicode severity badges, UTC timestamps,
+/// target names, messages, and structured `key=value` attributes.
+pub struct ArchiverLogFormatter: Equatable, Debug {
+    pub let useColor: Bool = true
+    pub let showTimestamp: Bool = true
+    pub let fixedTimestamp: String? = nil
+}
+
+impl ArchiverLogFormatter {
+    pub static func color() -> ArchiverLogFormatter {
+        ArchiverLogFormatter(useColor: true, showTimestamp: true, fixedTimestamp: nil)
+    }
+
+    pub static func plain() -> ArchiverLogFormatter {
+        ArchiverLogFormatter(useColor: false, showTimestamp: true, fixedTimestamp: nil)
+    }
+}
+
+impl log.LogFormatter for ArchiverLogFormatter {
+    func format(_ record: log.LogRecord) -> String {
+        var parts: [String] = []
+        if self.showTimestamp {
+            let ts = match self.fixedTimestamp {
+                case let .some(fixed) => fixed
+                case nil => datetime.Instant.now().toRfc3339()
+            }
+            parts = parts.appending(dimText(ts, useColor: self.useColor))
+        }
+        parts = parts.appending(levelBadge(record.level, useColor: self.useColor))
+        parts = parts.appending(dimText("[\(record.target)]", useColor: self.useColor))
+        parts = parts.appending(boldText(record.message, useColor: self.useColor))
+        for attr in record.attrs {
+            let k = dimText(attr.key + "=", useColor: self.useColor)
+            parts = parts.appending(k + formatAttrValue(attr.value))
+        }
+        return parts.join(" ")
+    }
+}
+
+/// Composed sink teeing every record to the formatted console and a redacted `MemorySink`.
+pub typealias ArchiverSink = log.FanoutSink<log.ConsoleSink<ArchiverLogFormatter>, log.RedactingSink<log.MemorySink>>
+
+/// Creates a console + redacted-memory `Logger` and returns the backing `MemorySink`.
+pub func makeArchiverLogger(
+    target: String,
+    useColor: Bool,
+    minLevel: log.Level
+) -> (log.Logger<ArchiverSink>, log.MemorySink) {
+    let formatter = ArchiverLogFormatter(useColor: useColor, showTimestamp: true, fixedTimestamp: nil)
+    let console = log.ConsoleSink(formatter: formatter)
+    let memory = log.MemorySink.create()
+    let redacted = log.makeRedactingSink(memory)
+    let fanout = log.FanoutSink(first: console, second: redacted)
+    let logger = log.makeLogger(sink: fanout, target: target, minLevel: minLevel)
+    return (logger, memory)
+}
+
+func spanIntAttr(_ span: trace.CompletedSpan, _ key: String) -> Int? {
+    for attr in span.attrs {
+        if attr.key == key {
+            match attr.value {
+                case let .int(n) => {
+                    return .some(n)
+                }
+                case _ => {}
+            }
+        }
+    }
+    return nil
+}
+
+struct SpanRow {
+    let name: String
+    let isChild: Bool
+    let startUnit: Int
+    let durationUnit: Int
+    let isError: Bool
+    let spanHex: String
+    let traceHex: String
+}
+
+func isSpanError(_ status: trace.SpanStatus) -> Bool {
+    match status {
+        case .error(_) => true
+        case _ => false
+    }
+}
+
+func sortSpanRows(_ rows: [SpanRow]) -> [SpanRow] {
+    var out: [SpanRow] = []
+    for row in rows {
+        var inserted = false
+        var next: [SpanRow] = []
+        for existing in out {
+            let rowBefore = if !inserted {
+                if row.startUnit < existing.startUnit {
+                    true
+                } else if row.startUnit == existing.startUnit && !row.isChild && existing.isChild {
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+            if rowBefore {
+                next = next.appending(row)
+                inserted = true
+            }
+            next = next.appending(existing)
+        }
+        if !inserted {
+            next = next.appending(row)
+        }
+        out = next
+    }
+    return out
+}
+
+/// Renders a Unicode/ASCII concurrency span waterfall for `spans`.
+/// Uses wall-clock `start_ms`/`duration_ms` attributes when present, falling back to
+/// `CompletedSpan.startMicros`/`durationMicros`.
+pub func renderSpanWaterfall(
+    _ spans: [trace.CompletedSpan],
+    width: Int = 42,
+    useUnicode: Bool = true
+) -> String {
+    if spans.isEmpty {
+        return "(no spans recorded)"
+    }
+    let barWidth = if width < 10 { 10 } else { width }
+
+    var hasWallMs = false
+    for s in spans {
+        if spanIntAttr(s, "start_ms") != nil && spanIntAttr(s, "duration_ms") != nil {
+            hasWallMs = true
+        }
+    }
+    let unitLabel = if hasWallMs { "ms" } else { "us" }
+
+    var rawRows: [SpanRow] = []
+    var minStart = 0
+    var maxEnd = 0
+    var first = true
+    var childSum = 0
+    var rootDuration = 0
+
+    var idx = 0
+    while idx < spans.count {
+        let s = spans[idx]
+        let start = if hasWallMs {
+            spanIntAttr(s, "start_ms") ?? s.startMicros
+        } else {
+            s.startMicros
+        }
+        let durRaw = if hasWallMs {
+            spanIntAttr(s, "duration_ms") ?? s.durationMicros
+        } else {
+            s.durationMicros
+        }
+        let dur = if durRaw < 0 { 0 } else { durRaw }
+        let end = start + dur
+        if first {
+            minStart = start
+            maxEnd = end
+            first = false
+        } else {
+            if start < minStart { minStart = start }
+            if end > maxEnd { maxEnd = end }
+        }
+        let isChild = match s.parentSpanId {
+            case .some(_) => true
+            case nil => false
+        }
+        if isChild {
+            childSum += dur
+        } else if dur > rootDuration {
+            rootDuration = dur
+        }
+        rawRows = rawRows.appending(SpanRow(
+            name: s.name,
+            isChild: isChild,
+            startUnit: start,
+            durationUnit: dur,
+            isError: isSpanError(s.status),
+            spanHex: s.context.spanId.toHex(),
+            traceHex: s.context.traceId.toHex()
+        ))
+        idx += 1
+    }
+
+    let sorted = sortSpanRows(rawRows)
+    let totalSpan = if maxEnd > minStart { maxEnd - minStart } else { 1 }
+    let wallClock = if rootDuration > 0 { rootDuration } else { maxEnd - minStart }
+    let fillChar = if useUnicode { "█" } else { "#" }
+    let errChar = if useUnicode { "▓" } else { "!" }
+    let trackChar = if useUnicode { "·" } else { "." }
+    let childPrefix = if useUnicode { "├─ " } else { "|- " }
+    let rootPrefix = if useUnicode { "● " } else { "* " }
+
+    var lines: [String] = []
+    let traceIdLabel = sorted[0].traceHex.prefix(16)
+    lines = lines.appending("Concurrency Span Waterfall (trace=\(traceIdLabel)..., total=\(wallClock)\(unitLabel))")
+    let headerParts = [
+        padRight("SPAN", width: 32),
+        " │",
+        padRight("0\(unitLabel)", width: barWidth / 2),
+        padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)),
+        "│ ",
+        padLeft("DUR", width: 8),
+        "  SPAN_ID",
+    ]
+    lines = lines.appending(headerParts.join(""))
+    let topRule = "─".repeating(32) + "─┼" + "─".repeating(barWidth) + "┼" + "─".repeating(20)
+    lines = lines.appending(topRule)
+
+    for row in sorted {
+        let offset = row.startUnit - minStart
+        let startCol = (offset * barWidth) / totalSpan
+        let clampedStart = if startCol >= barWidth { barWidth - 1 } else { startCol }
+        let rawCols = (row.durationUnit * barWidth) / totalSpan
+        let spanCols = if rawCols < 1 { 1 } else { rawCols }
+        let maxCols = barWidth - clampedStart
+        let clampedCols = if spanCols > maxCols { maxCols } else { spanCols }
+        let trailing = barWidth - clampedStart - clampedCols
+        let barGlyph = if row.isError { errChar } else { fillChar }
+        let bar = trackChar.repeating(clampedStart) + barGlyph.repeating(clampedCols) + trackChar.repeating(trailing)
+        let prefix = if row.isChild { childPrefix } else { rootPrefix }
+        let label = padRight(prefix + row.name, width: 32)
+        let durText = padLeft("\(row.durationUnit)\(unitLabel)", width: 8)
+        lines = lines.appending("\(label) │\(bar)│ \(durText)  \(row.spanHex.prefix(8))")
+    }
+
+    let botRule = "─".repeating(32) + "─┴" + "─".repeating(barWidth) + "┴" + "─".repeating(20)
+    lines = lines.appending(botRule)
+    let denom = if wallClock > 0 { wallClock } else { 1 }
+    let speedup = formatRatio2(childSum, denom)
+    lines = lines.appending(
+        "Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)"
+    )
+    return lines.join("\n")
+}
