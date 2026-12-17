@@ -559,15 +559,17 @@ impl MacAlgorithm for Blake3KeyedMac {
     }
 }
 
-/// Computes the 32-byte HMAC-SHA256 tag over `data` using `key`.
-pub func hmacSha256(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-    HmacSha256().computeMac(key: key, data: data)
+/// Computes the 32-byte RFC 2104 HMAC-SHA256 tag over `data` using `key` (any key length).
+pub func hmacSha256(key: [UInt8], data: [UInt8]) -> [UInt8] {
+    match HmacSha256().computeMac(key: key, data: data) {
+        case let .ok(tag) => tag
+        case .err(_) => []
+    }
 }
 
 /// Computes the 64-character lowercase hex HMAC-SHA256 tag over `data` using `key`.
-pub func hmacSha256Hex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
-    let tag = hmacSha256(key: key, data: data)?
-    return .ok(encoding.encodeHex(tag))
+pub func hmacSha256Hex(key: [UInt8], data: [UInt8]) -> String {
+    encoding.encodeHex(hmacSha256(key: key, data: data))
 }
 
 /// Verifies an HMAC-SHA256 `expectedTag` in constant time.
@@ -575,15 +577,17 @@ pub func verifyHmacSha256(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> 
     HmacSha256().verifyMac(key: key, data: data, expectedTag: expectedTag)
 }
 
-/// Computes the 64-byte HMAC-SHA512 tag over `data` using `key`.
-pub func hmacSha512(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-    HmacSha512().computeMac(key: key, data: data)
+/// Computes the 64-byte RFC 2104 HMAC-SHA512 tag over `data` using `key` (any key length).
+pub func hmacSha512(key: [UInt8], data: [UInt8]) -> [UInt8] {
+    match HmacSha512().computeMac(key: key, data: data) {
+        case let .ok(tag) => tag
+        case .err(_) => []
+    }
 }
 
 /// Computes the 128-character lowercase hex HMAC-SHA512 tag over `data` using `key`.
-pub func hmacSha512Hex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
-    let tag = hmacSha512(key: key, data: data)?
-    return .ok(encoding.encodeHex(tag))
+pub func hmacSha512Hex(key: [UInt8], data: [UInt8]) -> String {
+    encoding.encodeHex(hmacSha512(key: key, data: data))
 }
 
 /// Verifies an HMAC-SHA512 `expectedTag` in constant time.
@@ -657,49 +661,37 @@ func blake3OfficialVectors() {
 func hmacSha256Rfc4231TestCase1() {
     let key = repeatByte(UInt8(0x0B), count: 20)
     let data = "Hi There".utf8.toArray()
-    match hmacSha256Hex(key: key, data: data) {
-        case let .ok(hex) => #expect(hex == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
-        case .err(_) => #expect(false)
-    }
+    #expect(hmacSha256Hex(key: key, data: data) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
 }
 
 @Test
 func hmacSha256Rfc4231TestCase2() {
     let key = "Jefe".utf8.toArray()
     let data = "what do ya want for nothing?".utf8.toArray()
-    match hmacSha256Hex(key: key, data: data) {
-        case let .ok(hex) => #expect(hex == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
-        case .err(_) => #expect(false)
-    }
+    #expect(hmacSha256Hex(key: key, data: data) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
 }
 
 @Test
 func hmacSha512Rfc4231TestCase2() {
     let key = "Jefe".utf8.toArray()
     let data = "what do ya want for nothing?".utf8.toArray()
-    match hmacSha512Hex(key: key, data: data) {
-        case let .ok(hex) => #expect(hex == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
-        case .err(_) => #expect(false)
-    }
+    #expect(hmacSha512Hex(key: key, data: data) == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
 }
 
 @Test
 func hmacSha256VerifyAcceptsValidAndRejectsTamperedTag() {
     let key = "signing-secret".utf8.toArray()
     let data = "important payload".utf8.toArray()
-    match hmacSha256(key: key, data: data) {
-        case let .ok(tag) => {
-            #expect(verifyHmacSha256(key: key, data: data, expectedTag: tag))
-            // Tamper with a single bit in the tag
-            let badTag = tag.replacing(at: 0, with: tag[0] ^ UInt8(1))
-            #expect(!verifyHmacSha256(key: key, data: data, expectedTag: badTag))
-            // Tamper with the message
-            #expect(!verifyHmacSha256(key: key, data: "important payloaD".utf8.toArray(), expectedTag: tag))
-            // Truncated tag rejected
-            #expect(!verifyHmacSha256(key: key, data: data, expectedTag: tag.slice(0..<16)))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tag = hmacSha256(key: key, data: data)
+    #expect(tag.count == 32)
+    #expect(verifyHmacSha256(key: key, data: data, expectedTag: tag))
+    // Tamper with a single bit in the tag
+    let badTag = tag.replacing(at: 0, with: tag[0] ^ UInt8(1))
+    #expect(!verifyHmacSha256(key: key, data: data, expectedTag: badTag))
+    // Tamper with the message
+    #expect(!verifyHmacSha256(key: key, data: "important payloaD".utf8.toArray(), expectedTag: tag))
+    // Truncated tag rejected
+    #expect(!verifyHmacSha256(key: key, data: data, expectedTag: tag.slice(0..<16)))
 }
 
 @Test
@@ -707,14 +699,10 @@ func hmacSha512VerifyAcceptsValidAndRejectsTamperedKey() {
     let key = "alpha-key".utf8.toArray()
     let wrongKey = "beta-key".utf8.toArray()
     let data = "message-body".utf8.toArray()
-    match hmacSha512(key: key, data: data) {
-        case let .ok(tag) => {
-            #expect(tag.count == 64)
-            #expect(verifyHmacSha512(key: key, data: data, expectedTag: tag))
-            #expect(!verifyHmacSha512(key: wrongKey, data: data, expectedTag: tag))
-        }
-        case .err(_) => #expect(false)
-    }
+    let tag = hmacSha512(key: key, data: data)
+    #expect(tag.count == 64)
+    #expect(verifyHmacSha512(key: key, data: data, expectedTag: tag))
+    #expect(!verifyHmacSha512(key: wrongKey, data: data, expectedTag: tag))
 }
 
 @Test
@@ -850,6 +838,6 @@ func deterministicEmptyInputAcrossAllAlgorithms() {
     #expect(crc32(empty) == UInt32(0))
     #expect(fnv1a64(empty) == makeU64(hi: 0xCBF29CE4, lo: 0x84222325))
     #expect(xxhash64(empty) == makeU64(hi: 0xEF46DB37, lo: 0x51D8E999))
-    #expect(hmacSha256(key: [], data: []).isOk)
-    #expect(hmacSha512(key: [], data: []).isOk)
+    #expect(hmacSha256(key: [], data: []).count == 32)
+    #expect(hmacSha512(key: [], data: []).count == 64)
 }
