@@ -14,6 +14,7 @@ pub enum Command {
     Build(BuildArgs),
     Run(RunArgs),
     Test(TestArgs),
+    Doctest(DoctestArgs),
     Fmt(FmtArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
@@ -89,6 +90,17 @@ pub struct TestArgs {
     pub manifest_path: Option<PathBuf>,
     pub runtime_lib: Option<PathBuf>,
     pub verbose: bool,
+    pub filter: Option<String>,
+}
+
+/// `finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>]`
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DoctestArgs {
+    pub path: Option<PathBuf>,
+    pub run: bool,
+    pub release: bool,
+    pub target: Option<String>,
+    pub runtime_lib: Option<PathBuf>,
     pub filter: Option<String>,
 }
 
@@ -207,6 +219,7 @@ where
         "build" => parse_build(rest),
         "run" => parse_run(rest),
         "test" => parse_test(rest),
+        "doctest" => parse_doctest(rest),
         "fmt" => parse_fmt(rest),
         "tree" => parse_tree(rest),
         "clean" => parse_clean(rest),
@@ -226,6 +239,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites.\n".to_string(),
+        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
@@ -240,6 +254,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  build    Compile shared Finch crates (`lib<pkg>.a`) and binaries\n",
             "  run      Build and execute a binary target\n",
             "  test     Run scoped unit and integration `@Test` suites\n",
+            "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  tree     Display the ASCII workspace dependency tree\n",
             "  clean    Remove `target/` and `.finch-cache/` build artifacts\n",
@@ -627,6 +642,58 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
         });
     }
     Ok(Command::Test(out))
+}
+
+fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
+    let mut out = DoctestArgs::default();
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
+            "--run" => out.run = true,
+            "--release" => out.release = true,
+            "--target" => {
+                i += 1;
+                out.target = Some(take_value(args, i, "doctest", "--target")?);
+            }
+            "--runtime-lib" => {
+                i += 1;
+                out.runtime_lib = Some(PathBuf::from(take_value(
+                    args,
+                    i,
+                    "doctest",
+                    "--runtime-lib",
+                )?));
+            }
+            "--filter" => {
+                i += 1;
+                out.filter = Some(take_value(args, i, "doctest", "--filter")?);
+            }
+            _ => {
+                if let Some(val) = arg.strip_prefix("--target=") {
+                    out.target = Some(val.to_string());
+                } else if let Some(val) = arg.strip_prefix("--runtime-lib=") {
+                    out.runtime_lib = Some(PathBuf::from(val));
+                } else if let Some(val) = arg.strip_prefix("--filter=") {
+                    out.filter = Some(val.to_string());
+                } else if arg.starts_with('-') {
+                    return Err(CliError::UnknownFlag {
+                        subcommand: "doctest",
+                        flag: arg.clone(),
+                    });
+                } else if out.path.is_some() {
+                    return Err(CliError::UnexpectedPositional {
+                        subcommand: "doctest",
+                        value: arg.clone(),
+                    });
+                } else {
+                    out.path = Some(PathBuf::from(arg));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Doctest(out))
 }
 
 fn parse_fmt(args: &[String]) -> Result<Command, CliError> {

@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Cargo-style Finch project manager, workspace & shared crate linker, test runner, and CLI (`finch`)."
 
+[features]
+kani-check = []
+
 [lib]
 name = "finch_pkg"
 path = "src/lib.rs"

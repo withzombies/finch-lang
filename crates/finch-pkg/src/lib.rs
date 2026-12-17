@@ -10,6 +10,9 @@ pub mod test_runner;
 pub mod tree;
 pub mod workspace;
 
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
+
 use core::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,8 +21,8 @@ use std::process::Command as ProcessCommand;
 use finch_diagnostics::ColorMode;
 
 pub use cli::{
-    BuildArgs, CheckArgs, CleanArgs, CliError, Command, FmtArgs, InitArgs, LspArgs, NewArgs,
-    RunArgs, TestArgs, TreeArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FmtArgs, InitArgs, LspArgs,
+    NewArgs, RunArgs, TestArgs, TreeArgs, parse_args, render_help,
 };
 pub use fmt_cmd::{FmtCmdError, FmtOptions, FmtOutcome, run_fmt};
 pub use linker::{
@@ -57,6 +60,7 @@ pub enum AppError {
     Scaffold(ScaffoldError),
     Workspace(WorkspaceError),
     Build(BuildError),
+    Doctest(finchc::DriverError),
     Fmt(FmtCmdError),
     LspNotFound {
         searched: Vec<PathBuf>,
@@ -92,6 +96,12 @@ impl From<BuildError> for AppError {
     }
 }
 
+impl From<finchc::DriverError> for AppError {
+    fn from(err: finchc::DriverError) -> Self {
+        Self::Doctest(err)
+    }
+}
+
 impl From<FmtCmdError> for AppError {
     fn from(err: FmtCmdError) -> Self {
         Self::Fmt(err)
@@ -106,6 +116,7 @@ impl AppError {
             Self::Scaffold(err) => format!("error: {err}\n"),
             Self::Workspace(err) => format!("error: {err}\n"),
             Self::Build(err) => err.render(color),
+            Self::Doctest(err) => err.render(color),
             Self::Fmt(err) => format!("{err}"),
             Self::LspNotFound { searched } => {
                 let mut msg = String::from("error: could not locate `finch-lsp` executable\n");
@@ -254,6 +265,24 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             };
             let summary = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
             if summary.all_passed() { Ok(0) } else { Ok(1) }
+        }
+        Command::Doctest(args) => {
+            let resolved_path = args
+                .path
+                .map(|p| if p.is_absolute() { p } else { cwd.join(p) });
+            let report = finchc::run_doctests(
+                &finchc::DoctestOptions {
+                    path: resolved_path,
+                    run: args.run,
+                    release: args.release,
+                    runtime_lib: args.runtime_lib,
+                    target: args.target,
+                    filter: args.filter,
+                },
+                color,
+            )?;
+            print!("{}", report.render());
+            if report.all_passed() { Ok(0) } else { Ok(1) }
         }
         Command::Fmt(args) => {
             let opts = FmtOptions {

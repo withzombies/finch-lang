@@ -19,6 +19,8 @@ pub enum Command {
     Check(CheckArgs),
     /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <triple>]`
     Test(TestArgs),
+    /// `finchc doctest [<path>] [--run] [--release] [--runtime-lib <path>] [--target <triple>] [--filter <substr>]`
+    Doctest(DoctestArgs),
     /// `finchc new <dir> [--name <pkg>]`
     New(NewArgs),
     /// `finchc init [<dir>] [--name <pkg>]`
@@ -76,6 +78,17 @@ pub struct TestArgs {
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
     pub no_cache: bool,
+}
+
+/// Arguments for `finchc doctest`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DoctestArgs {
+    pub path: Option<PathBuf>,
+    pub run: bool,
+    pub release: bool,
+    pub runtime_lib: Option<PathBuf>,
+    pub target: Option<String>,
+    pub filter: Option<String>,
 }
 
 /// Arguments for `finchc new`.
@@ -169,6 +182,7 @@ where
         "run" => parse_run(&items[1..]),
         "check" => parse_check(&items[1..]),
         "test" => parse_test(&items[1..]),
+        "doctest" => parse_doctest(&items[1..]),
         "new" => parse_new(&items[1..]),
         "init" => parse_init(&items[1..]),
         "dump-ast" => parse_dump("dump-ast", &items[1..], Command::DumpAst),
@@ -357,6 +371,55 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
         i += 1;
     }
     Ok(Command::Test(out))
+}
+
+fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
+    let mut out = DoctestArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
+            "--run" => out.run = true,
+            "--release" => out.release = true,
+            "--runtime-lib" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.runtime_lib = Some(PathBuf::from(val));
+            }
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            "--filter" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.filter = Some(val);
+            }
+            _ if arg.starts_with("--runtime-lib=") => {
+                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with("--filter=") => {
+                out.filter = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc doctest`"
+                )));
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc doctest`"
+                    )));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Doctest(out))
 }
 
 fn parse_new(args: &[String]) -> Result<Command, CliError> {
@@ -577,6 +640,19 @@ Options:
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
+        Some("doctest") => "\
+Usage: finchc doctest [<path>] [options]
+
+Extract and type-check/MIR-verify ` ```finch ` code blocks inside Markdown files.
+
+Options:
+  --run                     Compile and execute runnable `finch` blocks (assert exit code 0)
+  --release                 Build executed doctests in release mode
+  --runtime-lib <path>      Explicit path to `libfinch_rt.a`
+  --target <triple>         Target triple
+  --filter <substr>         Run only doctests whose `<file>:<line> (doctest #<n>)` matches
+  -h, --help                Show this help"
+            .to_string(),
         Some("new") => "\
 Usage: finchc new <dir> [--name <pkg>]
 
@@ -606,6 +682,7 @@ Commands:
   run [<path>]         Compile and run a `.finch` file or package (`-- <args...>` forwarded)
   check [<path>]       Run front-end semantic & safety checks without linking
   test [<path>]        Discover and execute `@Test` functions
+  doctest [<path>]     Check (and optionally `--run`) Markdown ` ```finch ` doctests
   new <dir>            Create a new Finch package directory
   init [<dir>]         Initialize a Finch package in an existing directory
   dump-ast <path>      Print parsed AST for inspection

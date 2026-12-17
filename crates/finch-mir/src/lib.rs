@@ -16,6 +16,9 @@ pub mod passes;
 pub mod pretty;
 pub mod verify;
 
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
+
 pub use builder::{
     AcquireSpec, ForLoopResult, ForLoopSpec, ForLoopTargets, MirBuilder, ParLetPropagateErr,
     ParLetSlot, ParLetSpec, ScopedBodyTargets, ScopedResult, ScopedSpec,
