@@ -1,10 +1,12 @@
 # Lowering MIR to Cranelift
 
-*Backend design from exchanges 40–41, 44, 53–55, and 62–63.* Emit a host
-object in process. Keep the type checker, collector policy, and task
-semantics independent of the backend. The following listings are lowering
-sketches. They describe expected instructions and edges. The Finch ABI
-remains open.
+*Backend design from exchanges 40–41, 44, 53–55, and 62–63.* On
+**macOS arm64**, `finch-codegen` emits Mach-O host objects in process
+using Cranelift (`cranelift-object`) and links them against `libfinch_rt.a`
+and any generated Rust interop static libraries. Keep the type checker,
+collector policy, and task semantics independent of the backend. Linux
+arm64 and Linux x86-64 object emission and comparative backend
+measurements remain open.
 
 ## One module per compilation unit
 
@@ -104,27 +106,56 @@ scope. Snapshot ownership can still require an entry retain and
 exit release. Enforce this target in the Finch lowering before relying
 on backend instruction selection.
 
-## A later call with three exits
+## Two-tier calling convention and three-exit calls
 
-For a first experiment with cancellable functions, pass an explicit task
-pointer and an owned heap outcome record. The callee returns a small
-status and initializes only the matching payload. A stack address passed
-as an out pointer across a suspension would complicate future relocation.
-Keep the scalar fast path above for the first non-suspending subset.
+On **macOS arm64**, `finch-codegen` implements a **two-tier calling
+convention** (`FuncAbiMode`) chosen per MIR function:
+
+- **`Direct` (infallible, non-cancellable leaf functions).** Functions with
+  `!is_cancellable && error_ty.is_none()` use direct scalar register
+  returns (or an implicit leading `sret` pointer for memory-represented
+  aggregates) with zero outcome-record overhead.
+- **`ThreeExit` (fallible or cancellable Finch functions and all closures).**
+  Functions with `is_cancellable || error_ty.is_some()` — and all indirect
+  closure/witness calls — take a leading `outcome_ptr: *mut OutcomeHeader`
+  and return `status: u8` (`CallStatus`: `0 = Ok`, `1 = Err`, `2 = Cancel`):
+  `(outcome_ptr, ...args) -> u8`.
+
+The 16-byte `#[repr(C)]` `OutcomeHeader` (defined in `finch-abi`) sits
+immediately before the `max(ret_size, err_size)` payload area:
 
 ```text
-    result = call rt_outcome_new(layout)
-    status = call format(task, result, prefix, name_copy)
+OutcomeHeader (16 bytes, 8-byte aligned):
+  offset 0: status: u8          // 0 = Ok, 1 = Err, 2 = Cancel
+  offset 1: flags: u8           // bit 0: TARGETED_CANCEL, bit 1: PAYLOAD_INITIALIZED
+  offset 2: reserved: u16       // zero
+  offset 4: payload_size: u32   // payload bytes following header
+  offset 8: scope_id: u64       // failing scope ID for targeted `par let ...?` interruption (0 otherwise)
+  offset 16: payload bytes...
+```
+
+Because macOS arm64 currently runs on fixed guarded stacks, callers
+default to a 16-byte-aligned stack slot for `OutcomeHeader` (zero heap
+allocation per call), while retaining an explicit heap-allocated mode
+(`rt_outcome_new(payload_size)` / `rt_outcome_free(outcome)`) so a future
+movable-stack experiment can avoid passing stack pointers across
+suspensions.
+
+```text
+    // Stack-slot mode (default on fixed guarded stacks) or heap mode (`rt_outcome_new`):
+    status = call format(outcome_ptr, prefix, name_copy)
     switch status -> ok, error, cancel, invalid
-ok:     take success payload, free empty record, jump normal cleanup
-error:  take error payload, free empty record, jump error cleanup
-cancel: free empty record, jump cancellation cleanup
+ok:     load success payload at outcome_ptr + 16, jump normal cleanup
+error:  load error payload at outcome_ptr + 16, jump error cleanup
+cancel: inspect OutcomeHeader.flags / scope_id, jump cancellation cleanup
 invalid: trap
 ```
 
-Use a versioned contract for who allocates, takes, and releases the
-payload. A subsequent experiment can return status and small values in
-registers. Measure allocation cost before adopting this ABI broadly.
+The generated C entry point `main(argc, argv) -> i32` invokes
+`rt_runtime_main(argc, argv, __finch_entry_trampoline)` to boot the M:N
+runtime and execute Finch's `main` on the root green thread (with a
+`DirectMain` mode available for minimal non-scheduler fixtures). Any
+invalid `CallStatus` byte outside `{0, 1, 2}` traps immediately.
 
 For a [`scoped` body](mir.md#scoped-operations), route all three valid
 outcomes through the armed `onExit` action after draining dependent
@@ -132,6 +163,41 @@ tasks. Keep the pending value or cancellation status live across that
 call. A cancellation before acquisition hands off has no armed action.
 Verify this distinction in the generated branches. The backend needs
 no special handling of argument labels.
+
+## Two-word boxed existentials and unboxing witness thunks
+
+For erased trait values (`any Trait` and `any Trait & Send`), macOS arm64
+codegen implements a **2-word boxed existential** (`ExistentialBox`,
+16 bytes in `finch-abi`):
+
+```text
+ExistentialBox {
+    payload: *mut ObjHeader,        // ARC-managed heap object (boxed struct/enum OR class instance)
+    witness: *const WitnessTable,   // static read-only conformance descriptor
+}
+```
+
+Each static 32-byte `WitnessTable` (`{ type_desc, trait_id, method_count,
+methods }`) points to a `2 * method_count` read-only function pointer array:
+
+- Slots `0..N` hold the raw monomorphized method pointers for direct
+  witness calls.
+- Slots `N..2*N` hold compiler-generated uniform `ThreeExit` **unboxing
+  thunks** with signature `(outcome_ptr, payload_obj_ptr, user_args...) -> u8`.
+
+When an `any Trait` method is called dynamically, the caller loads slot
+`N + slot` from `witness->methods` and calls it uniformly without knowing
+whether the concrete receiver is a boxed value type (`struct`/`enum`) or
+an identity `class` instance, or whether the target method uses `Direct`
+or `ThreeExit` ABI. Inside the thunk, a `class` receiver simply retains
+and forwards `payload_obj_ptr`; a boxed value type reads and retains its
+unboxed payload from `payload_obj_ptr + box_layout.payload_offset` (or
+copies memory-represented structs into a local slot) before invoking the
+concrete method and writing any `Direct` return value into `outcome_ptr + 16`.
+Keeping every existential to two words avoids inline buffer tagging and
+reuses ARC descriptors directly; the [four-word inline existential
+buffer](conformance.md#the-four-word-existential-experiment) remains an
+open optimization experiment to measure once real workloads exist.
 
 ## Lowering a conditional drain
 
