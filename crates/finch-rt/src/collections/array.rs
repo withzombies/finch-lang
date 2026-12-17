@@ -624,8 +624,15 @@ pub unsafe extern "C" fn rt_array_push(
                 }
             } else {
                 // Shared or pinned -> CoW copy with element retains.
+                // Preserve `cap` whenever `len < cap` so repeated aliased CoW pushes
+                // (e.g. `self.items = self.items.appending(x)`) only double capacity
+                // when actually full, avoiding O(2^n) capacity blowup.
                 let desc = desc_for_existing_or_default(buf);
-                let new_cap = next_growth_cap(cap, len + 1);
+                let new_cap = if len < cap {
+                    cap
+                } else {
+                    next_growth_cap(cap, len + 1)
+                };
                 let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
                 let new_meta = *array_meta_ptr(new_buf);
                 for i in 0..len {
@@ -802,4 +809,51 @@ pub unsafe extern "C" fn rt_array_slice(
         (*new_buf).len = slice_len;
     }
     new_buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arc::header::rt_rc_inc;
+
+    #[test]
+    fn repeated_aliased_cow_push_does_not_exponentially_grow_capacity() {
+        let ops = array_elem_ops_copy::<i64>();
+        let mut field = EMPTY_BUFFER_HANDLE;
+
+        // Simulate `self.items = self.items.appending(i)` 64 times:
+        // retain `field` (rc = 2) before `rt_array_push`, then release old `field` after overwrite.
+        for i in 0..64i64 {
+            // SAFETY: `field` is null or a live `Array<i64>` buffer.
+            unsafe {
+                if !field.is_null() {
+                    rt_rc_inc(field.cast::<ObjHeader>());
+                }
+                let next = rt_array_push(field, (&i as *const i64).cast::<u8>(), &ops);
+                if !field.is_null() {
+                    rt_rc_dec(field.cast::<ObjHeader>());
+                }
+                field = next;
+                assert_eq!(rt_array_len(field), (i + 1) as usize);
+                // Capacity must stay proportional to len (never 2^i!).
+                let cap = (*field).cap;
+                assert!(
+                    cap <= 128,
+                    "unexpected exponential capacity growth at step {i}: cap={cap}"
+                );
+            }
+        }
+
+        // SAFETY: `field` has 64 initialized `i64` elements.
+        unsafe {
+            assert_eq!(rt_array_len(field), 64);
+            assert_eq!((*field).cap, 64);
+            for i in 0..64usize {
+                let mut val = -1i64;
+                rt_array_get(field, i, (&mut val as *mut i64).cast::<u8>());
+                assert_eq!(val, i as i64);
+            }
+            rt_rc_dec(field.cast::<ObjHeader>());
+        }
+    }
 }
