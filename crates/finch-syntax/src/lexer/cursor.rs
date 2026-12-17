@@ -135,3 +135,52 @@ impl<'a> Cursor<'a> {
         self.span(start, self.pos)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::{DiagnosticBag, FileId};
+
+    use super::Cursor;
+    use crate::lexer::lex;
+
+    #[test]
+    fn cursor_handles_multibyte_utf8_bytes_peeks_and_spans() {
+        let src = "let café = #\"raw 🦀\"# // note\n";
+        let mut cur = Cursor::new(FileId::new(0), src);
+        assert!(!cur.is_eof());
+        assert_eq!(cur.peek(), Some('l'));
+        assert_eq!(cur.peek_second(), Some('e'));
+        assert_eq!(cur.peek_nth(2), Some('t'));
+        assert_eq!(cur.peek_byte(), Some(b'l'));
+        assert_eq!(cur.peek_byte_at(usize::MAX), None);
+
+        assert!(cur.eat_str("let "));
+        let ident_start = cur.pos();
+        cur.eat_while(|c| !c.is_whitespace());
+        assert_eq!(cur.slice_from(ident_start), "café");
+        let sp = cur.span_from(ident_start);
+        assert_eq!(sp.len() as usize, "café".len());
+        // Reversed span arguments are normalized cleanly.
+        assert_eq!(cur.span(cur.pos(), ident_start), sp);
+
+        while cur.bump().is_some() {}
+        assert!(cur.is_eof());
+        assert_eq!(cur.peek(), None);
+        assert_eq!(cur.peek_byte(), None);
+        assert_eq!(cur.rest(), "");
+    }
+
+    #[test]
+    fn lexer_handles_raw_strings_nested_comments_and_numbers_under_miri() {
+        let src = r##"
+/* outer /* nested */ comment */
+let hex = 0xFF_01
+let raw = #"café 🦀 \#(hex)"#
+let interp = "v=\(hex &+ 1)"
+"##;
+        let mut bag = DiagnosticBag::new();
+        let tokens = lex(FileId::new(0), src, &mut bag);
+        assert!(!bag.has_errors());
+        assert!(tokens.len() > 8);
+    }
+}

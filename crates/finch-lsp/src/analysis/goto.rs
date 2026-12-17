@@ -13,8 +13,8 @@ use finch_sema::{
 use finch_syntax::ast::{self, DeclKind, ImplItem, TypeExpr, TypeKind};
 
 use crate::analysis::{
-    ast_name_span_for_decl, call_target_def, find_enclosing_function, find_innermost_expr,
-    find_local_at_span, find_pattern_at_offset, ident_at_offset, iter_module_functions,
+    ast_name_span_for_decl, find_enclosing_function, find_innermost_expr, find_local_at_span,
+    find_pattern_at_offset, ident_at_offset, iter_module_functions, resolve_call_target_def,
     resolve_module_qualifier, resolve_qualified_def, resolve_visible_type, span_contains_inclusive,
     span_to_location,
 };
@@ -238,7 +238,22 @@ pub fn definition_location(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Op
             span_to_location(snap, local.span)
         }
         SymbolTarget::Def(def_id) => {
+            if let Some(loc) = snap.external_def_locations.get(def_id) {
+                return Some(loc.clone());
+            }
             let info = snap.ctx.defs.get(def_id)?;
+            if info.span.is_dummy() {
+                return None;
+            }
+            // Guard against synthetic zero-width external/prelude spans never mapping to byte 0 of FileId(0).
+            if info.span.is_empty()
+                && info.span.start.raw() == 0
+                && ast_name_span_for_decl(snap, info.span).is_none()
+                && (info.module_id == ModuleId::PRELUDE
+                    || !snap.file_to_module.values().any(|&m| m == info.module_id))
+            {
+                return None;
+            }
             let span = ast_name_span_for_decl(snap, info.span).unwrap_or(info.span);
             span_to_location(snap, span)
         }
@@ -264,6 +279,9 @@ pub fn definition_location(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Op
             span_to_location(snap, span)
         }
         SymbolTarget::Module(mod_id) => {
+            if let Some(loc) = snap.external_module_locations.get(mod_id) {
+                return Some(loc.clone());
+            }
             // Jump to the first file belonging to `mod_id`.
             let mut file_ids: Vec<FileId> = snap
                 .file_to_module
@@ -640,7 +658,28 @@ fn resolve_in_hir_expr(
                     ))
                 }
                 other => {
-                    let def_id = call_target_def(other)?;
+                    let def_id = resolve_call_target_def(&snap.ctx, other)?;
+                    // In qualified calls like `stats.weightedSum(...)` or `stats.Accumulator.new(...)`,
+                    // resolve the specific segment under the cursor (`stats` -> module, `Accumulator` -> type,
+                    // `new`/`weightedSum` -> function/method).
+                    if let Some((ident, id_span)) = ident_at_offset(file, offset)
+                        && let Some(sig) = snap.ctx.funcs.get(&def_id)
+                        && ident != sig.name
+                    {
+                        if let Some(owner_def) = sig.owner_def
+                            && snap.ctx.def_name(owner_def) == ident
+                        {
+                            return Some((SymbolTarget::Def(owner_def), id_span));
+                        }
+                        let cur_mod = snap
+                            .module_for_file(file.id())
+                            .unwrap_or(snap.ctx.root_module);
+                        if let Some(target_mod) =
+                            resolve_module_qualifier(&snap.ctx, cur_mod, &ident)
+                        {
+                            return Some((SymbolTarget::Module(target_mod), id_span));
+                        }
+                    }
                     Some((SymbolTarget::Def(def_id), span))
                 }
             }
@@ -1636,7 +1675,7 @@ fn collect_def_refs_in_expr(
             target,
             args,
         } => {
-            if call_target_def(target) == Some(target_def) {
+            if resolve_call_target_def(&snap.ctx, target) == Some(target_def) {
                 let name = snap.ctx.def_name(target_def);
                 let hit_span = narrow_call_name_span(snap, expr.span, receiver.as_deref(), &name);
                 out.push((hit_span, DocumentHighlightKind::Read));
@@ -1657,7 +1696,7 @@ fn collect_def_refs_in_expr(
             args,
             ..
         } => {
-            if call_target_def(target) == Some(target_def) {
+            if resolve_call_target_def(&snap.ctx, target) == Some(target_def) {
                 let name = snap.ctx.def_name(target_def);
                 let hit_span = narrow_call_name_span(snap, expr.span, Some(receiver), &name);
                 out.push((hit_span, DocumentHighlightKind::Read));

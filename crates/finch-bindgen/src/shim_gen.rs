@@ -11,6 +11,52 @@ use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
 use crate::summary::{BindingPackageSummary, sanitize_symbol_segment};
 
+/// Classification of an incoming C-ABI `(ptr, len)` byte/string span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiSliceDecision {
+    /// `len == 0`: return `&[]` immediately without inspecting or dereferencing `ptr`.
+    Empty,
+    /// `len > 0` and `ptr` is non-null and `len <= isize::MAX as usize`:
+    /// safe to pass to `core::slice::from_raw_parts` given caller span validity.
+    ValidNonEmpty,
+    /// `len > 0` with `ptr.is_null()` or `len > isize::MAX as usize`: must abort.
+    AbortInvalid,
+}
+
+/// Evaluates the exact `(ptr, len)` guard predicate emitted into `__finch_bytes_from_parts`.
+pub const fn classify_ffi_slice_parts(ptr_is_null: bool, len: usize) -> FfiSliceDecision {
+    if len == 0 {
+        FfiSliceDecision::Empty
+    } else if ptr_is_null || len > isize::MAX as usize {
+        FfiSliceDecision::AbortInvalid
+    } else {
+        FfiSliceDecision::ValidNonEmpty
+    }
+}
+
+/// Classification of an incoming C-ABI `(ptr, len, cap)` buffer passed to `free_buf`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreeBufDecision {
+    /// `cap == 0 || ptr.is_null()`: no allocation to release; return immediately.
+    NoOp,
+    /// Non-null, `cap > 0`, `len <= cap`, and `cap <= isize::MAX as usize`:
+    /// satisfies `Vec::from_raw_parts` numeric/null invariants.
+    FreeVec,
+    /// `len > cap` or `cap > isize::MAX as usize`: violates `Vec::from_raw_parts`; must abort.
+    AbortInvalid,
+}
+
+/// Evaluates the exact `(ptr, len, cap)` guard predicate emitted into `free_buf`.
+pub const fn classify_free_buf_args(ptr_is_null: bool, len: usize, cap: usize) -> FreeBufDecision {
+    if cap == 0 || ptr_is_null {
+        FreeBufDecision::NoOp
+    } else if len > cap || cap > isize::MAX as usize {
+        FreeBufDecision::AbortInvalid
+    } else {
+        FreeBufDecision::FreeVec
+    }
+}
+
 /// Options controlling companion Rust `staticlib` crate emission.
 #[derive(Debug, Clone, Default)]
 pub struct ShimGenOptions {
@@ -282,7 +328,13 @@ fn emit_lib_rs(
         let _ = writeln!(out, "        }}");
         let _ = writeln!(
             out,
-            "        // SAFETY: Caller guarantees `ptr` came from `Box::into_raw` for `{rust_full_ty}` and is dropped once."
+            "        if !ptr.cast::<{rust_full_ty}>().is_aligned() {{"
+        );
+        let _ = writeln!(out, "            ::std::process::abort();");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(
+            out,
+            "        // SAFETY: Caller guarantees `ptr` came from `Box::into_raw` for `{rust_full_ty}` and is dropped once; non-null and aligned checked above."
         );
         let _ = writeln!(
             out,
@@ -306,9 +358,12 @@ fn emit_lib_rs(
         let _ = writeln!(out, "    if payload.is_null() {{");
         let _ = writeln!(out, "        return;");
         let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    if !payload.cast::<*mut u8>().is_aligned() {{");
+        let _ = writeln!(out, "        ::std::process::abort();");
+        let _ = writeln!(out, "    }}");
         let _ = writeln!(
             out,
-            "    // SAFETY: Finch ARC opaque-handle payload stores one `*mut u8` raw handle pointer."
+            "    // SAFETY: Finch ARC opaque-handle payload is non-null, aligned, and stores one `*mut u8` raw handle pointer."
         );
         let _ = writeln!(
             out,
@@ -441,12 +496,12 @@ fn emit_bytes_helper(out: &mut String) {
     let _ = writeln!(out, "    if len == 0 {{");
     let _ = writeln!(out, "        return &[];");
     let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    if ptr.is_null() {{");
+    let _ = writeln!(out, "    if ptr.is_null() || len > isize::MAX as usize {{");
     let _ = writeln!(out, "        ::std::process::abort();");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(
         out,
-        "    // SAFETY: `len > 0`, `ptr` was checked non-null, and caller guarantees valid span for `'a`."
+        "    // SAFETY: `0 < len <= isize::MAX`, `ptr` was checked non-null, and caller guarantees valid span for `'a`."
     );
     let _ = writeln!(
         out,
@@ -511,11 +566,10 @@ fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
         out,
         "    let mut md = ::core::mem::ManuallyDrop::new(bytes);"
     );
-    let _ = writeln!(out, "    FinchOwnedBuf {{");
-    let _ = writeln!(out, "        ptr: md.as_mut_ptr(),");
-    let _ = writeln!(out, "        len: md.len(),");
-    let _ = writeln!(out, "        cap: md.capacity(),");
-    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    let len = md.len();");
+    let _ = writeln!(out, "    let cap = md.capacity();");
+    let _ = writeln!(out, "    let ptr = md.as_mut_ptr();");
+    let _ = writeln!(out, "    FinchOwnedBuf {{ ptr, len, cap }}");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
     let _ = writeln!(
@@ -540,9 +594,12 @@ fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
     let _ = writeln!(out, "        if cap == 0 || ptr.is_null() {{");
     let _ = writeln!(out, "            return;");
     let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        if len > cap || cap > isize::MAX as usize {{");
+    let _ = writeln!(out, "            ::std::process::abort();");
+    let _ = writeln!(out, "        }}");
     let _ = writeln!(
         out,
-        "        // SAFETY: Caller guarantees `(ptr, len, cap)` came from `Vec<u8>` and is freed once."
+        "        // SAFETY: `ptr` is non-null, `0 < cap <= isize::MAX`, `len <= cap`, and caller guarantees `(ptr, len, cap)` came from `Vec<u8>` and is freed once."
     );
     let _ = writeln!(
         out,
@@ -632,9 +689,11 @@ fn emit_function_shim(
         ReceiverKind::SharedRef => {
             let owner = require_owner()?;
             c_params.push("self_ptr: *const u8".to_string());
-            prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
             prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees `self_ptr` points to a valid live `::{target_ident}::{owner}` for this call."
+                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
+            ));
+            prelude_stmts.push(format!(
+                "// SAFETY: Caller guarantees `self_ptr` points to a valid live `::{target_ident}::{owner}` for this call; non-null and aligned checked above."
             ));
             prelude_stmts.push(format!(
                 "let __finch_self = unsafe {{ &*self_ptr.cast::<::{target_ident}::{owner}>() }};"
@@ -643,9 +702,11 @@ fn emit_function_shim(
         ReceiverKind::MutRef => {
             let owner = require_owner()?;
             c_params.push("self_ptr: *mut u8".to_string());
-            prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
             prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees exclusive mutable access to `self_ptr` (`::{target_ident}::{owner}`)."
+                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
+            ));
+            prelude_stmts.push(format!(
+                "// SAFETY: Caller guarantees exclusive mutable access to `self_ptr` (`::{target_ident}::{owner}`); non-null and aligned checked above."
             ));
             prelude_stmts.push(format!(
                 "let __finch_self = unsafe {{ &mut *self_ptr.cast::<::{target_ident}::{owner}>() }};"
@@ -654,9 +715,11 @@ fn emit_function_shim(
         ReceiverKind::ByValue => {
             let owner = require_owner()?;
             c_params.push("self_ptr: *mut u8".to_string());
-            prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
+            prelude_stmts.push(format!(
+                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
+            ));
             prelude_stmts.push(
-                "// SAFETY: Consuming receiver transfers ownership of `Box::into_raw` handle once."
+                "// SAFETY: Consuming receiver transfers ownership of `Box::into_raw` handle once; non-null and aligned checked above."
                     .to_string(),
             );
             prelude_stmts.push(format!(
@@ -819,10 +882,10 @@ fn emit_param_marshaling(
         RustType::OpaqueRef(name) => {
             c_params.push(format!("{cname}: *const u8"));
             prelude_stmts.push(format!(
-                "if {cname}.is_null() {{ ::std::process::abort(); }}"
+                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
             prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees `{cname}` points to a live `::{target_ident}::{name}`."
+                "// SAFETY: Caller guarantees `{cname}` points to a live `::{target_ident}::{name}`; non-null and aligned checked above."
             ));
             prelude_stmts.push(format!(
                 "let {cname} = unsafe {{ &*{cname}.cast::<::{target_ident}::{name}>() }};"
@@ -832,10 +895,10 @@ fn emit_param_marshaling(
         RustType::OpaqueMutRef(name) => {
             c_params.push(format!("{cname}: *mut u8"));
             prelude_stmts.push(format!(
-                "if {cname}.is_null() {{ ::std::process::abort(); }}"
+                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
             prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees exclusive mutable access to `{cname}` (`::{target_ident}::{name}`)."
+                "// SAFETY: Caller guarantees exclusive mutable access to `{cname}` (`::{target_ident}::{name}`); non-null and aligned checked above."
             ));
             prelude_stmts.push(format!(
                 "let {cname} = unsafe {{ &mut *{cname}.cast::<::{target_ident}::{name}>() }};"
@@ -845,10 +908,10 @@ fn emit_param_marshaling(
         RustType::Opaque(name) => {
             c_params.push(format!("{cname}: *mut u8"));
             prelude_stmts.push(format!(
-                "if {cname}.is_null() {{ ::std::process::abort(); }}"
+                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
             prelude_stmts.push(
-                "// SAFETY: Consuming handle parameter transfers ownership of `Box::into_raw` once."
+                "// SAFETY: Consuming handle parameter transfers ownership of `Box::into_raw` once; non-null and aligned checked above."
                     .to_string(),
             );
             prelude_stmts.push(format!(
@@ -926,9 +989,9 @@ fn emit_out_write(out_ptr: &str, ty: &RustType, val_expr: &str) -> Vec<String> {
     }
     let converted = marshal_leaf_expr(ty, val_expr);
     vec![
-        format!("if {out_ptr}.is_null() {{ ::std::process::abort(); }}"),
+        format!("if {out_ptr}.is_null() || !{out_ptr}.is_aligned() {{ ::std::process::abort(); }}"),
         format!(
-            "// SAFETY: Caller guarantees `{out_ptr}` is a valid, aligned writable out-pointer."
+            "// SAFETY: `{out_ptr}` was checked non-null and aligned; caller guarantees writable out-pointer."
         ),
         format!("unsafe {{ {out_ptr}.write({converted}) }};"),
     ]
@@ -1205,6 +1268,57 @@ send_types = ["Handle"]
                 .lib_rs
                 .contains("__finch_assert_send_sync::<::finch_target::MyErr>")
         );
+
+        // Hardened UB guards: slice length bound, Vec::from_raw_parts invariant,
+        // pointer alignment checks, and Stacked/Tree-Borrows-clean ManuallyDrop order.
+        assert!(
+            generated
+                .lib_rs
+                .contains("if ptr.is_null() || len > isize::MAX as usize {")
+        );
+        assert!(
+            generated
+                .lib_rs
+                .contains("if len > cap || cap > isize::MAX as usize {")
+        );
+        assert!(generated.lib_rs.contains(".is_aligned()"));
+        assert!(generated.lib_rs.contains(
+            "let len = md.len();\n    let cap = md.capacity();\n    let ptr = md.as_mut_ptr();"
+        ));
         let _ = SupportedTarget::MacOsArm64;
+    }
+
+    #[test]
+    fn ffi_guard_classifiers_enforce_slice_and_vec_invariants() {
+        assert_eq!(classify_ffi_slice_parts(true, 0), FfiSliceDecision::Empty);
+        assert_eq!(classify_ffi_slice_parts(false, 0), FfiSliceDecision::Empty);
+        assert_eq!(
+            classify_ffi_slice_parts(true, 1),
+            FfiSliceDecision::AbortInvalid
+        );
+        assert_eq!(
+            classify_ffi_slice_parts(false, (isize::MAX as usize) + 1),
+            FfiSliceDecision::AbortInvalid
+        );
+        assert_eq!(
+            classify_ffi_slice_parts(false, 16),
+            FfiSliceDecision::ValidNonEmpty
+        );
+
+        assert_eq!(classify_free_buf_args(true, 0, 0), FreeBufDecision::NoOp);
+        assert_eq!(classify_free_buf_args(true, 10, 10), FreeBufDecision::NoOp);
+        assert_eq!(classify_free_buf_args(false, 0, 0), FreeBufDecision::NoOp);
+        assert_eq!(
+            classify_free_buf_args(false, 8, 4),
+            FreeBufDecision::AbortInvalid
+        );
+        assert_eq!(
+            classify_free_buf_args(false, 0, (isize::MAX as usize) + 1),
+            FreeBufDecision::AbortInvalid
+        );
+        assert_eq!(
+            classify_free_buf_args(false, 5, 8),
+            FreeBufDecision::FreeVec
+        );
     }
 }

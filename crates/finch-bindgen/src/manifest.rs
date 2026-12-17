@@ -17,14 +17,32 @@ use crate::error::BindgenError;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinchManifest {
+    /// Optional Cargo-style `[workspace]` section (for hybrid root package + workspace manifests).
+    #[serde(default)]
+    pub workspace: Option<WorkspaceSection>,
     /// Required `[package]` metadata section.
     pub package: PackageSection,
     /// Optional Finch package dependencies (`[dependencies]`).
     #[serde(default)]
     pub dependencies: BTreeMap<String, DependencySpec>,
+    /// Optional test-only Finch package dependencies (`[dev-dependencies]`).
+    #[serde(rename = "dev-dependencies", default)]
+    pub dev_dependencies: BTreeMap<String, DependencySpec>,
     /// Optional Rust crate imports (`[rust.<pkg_name>]`).
     #[serde(default)]
     pub rust: BTreeMap<String, RustPackageConfig>,
+}
+
+/// `[workspace]` section of a `finch.toml` workspace root manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSection {
+    /// Relative paths to member package directories.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// Shared workspace dependencies inherited via `{ workspace = true }`.
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, DependencySpec>,
 }
 
 /// `[package]` section of `finch.toml`.
@@ -50,7 +68,7 @@ pub enum DependencySpec {
     Detailed(DetailedDependency),
 }
 
-/// Detailed table form of a Finch dependency in `[dependencies]`.
+/// Detailed table form of a Finch dependency in `[dependencies]` or `[dev-dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetailedDependency {
@@ -60,6 +78,9 @@ pub struct DetailedDependency {
     /// Optional local path to the dependency directory.
     #[serde(default)]
     pub path: Option<PathBuf>,
+    /// Whether to inherit this dependency from the enclosing `[workspace.dependencies]`.
+    #[serde(default)]
+    pub workspace: Option<bool>,
     /// Optional feature flags enabled on the dependency.
     #[serde(default)]
     pub features: Vec<String>,
@@ -247,6 +268,32 @@ impl FinchManifest {
 
         Ok(())
     }
+}
+
+/// Returns `true` if `path` is a valid TOML `finch.toml` containing `[workspace]`
+/// without a `[package]` section (a virtual workspace root manifest).
+pub fn is_workspace_only_manifest(path: &Path) -> bool {
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = toml::from_str::<toml::Value>(&content) else {
+        return false;
+    };
+    val.get("workspace").is_some() && val.get("package").is_none()
+}
+
+/// Reads and parses the `[workspace]` section from a `finch.toml` manifest
+/// (supporting both virtual `[workspace]`-only and hybrid `[workspace]` + `[package]` manifests).
+pub fn read_workspace_section_from_path(path: &Path) -> Option<WorkspaceSection> {
+    #[derive(Deserialize)]
+    struct RawWorkspaceOnly {
+        #[serde(default)]
+        workspace: Option<WorkspaceSection>,
+    }
+
+    let content = fs::read_to_string(path).ok()?;
+    let raw: RawWorkspaceOnly = toml::from_str(&content).ok()?;
+    raw.workspace
 }
 
 /// Validates a single `[rust.<pkg_name>]` declaration.
@@ -570,5 +617,50 @@ exports = "*"
             FinchManifest::parse_str(missing_source, Some("aarch64-apple-darwin")),
             Err(BindgenError::ManifestValidation { .. })
         ));
+    }
+
+    #[test]
+    fn parses_workspace_dev_dependencies_and_workspace_true_inheritance() {
+        let member_toml = r#"
+[package]
+name = "pulse_hub"
+version = "0.1.0"
+
+[dependencies]
+finch_metrics = { workspace = true }
+local_lib = { path = "../local_lib" }
+
+[dev-dependencies]
+test_helpers = { path = "../test_helpers" }
+
+[rust.stats]
+path = "../rust_stats"
+exports = ["weighted_sum"]
+"#;
+        let (m, _) = FinchManifest::parse_str(member_toml, Some("aarch64-apple-darwin")).unwrap();
+        assert_eq!(m.package.name, "pulse_hub");
+        assert!(matches!(
+            m.dependencies.get("finch_metrics"),
+            Some(DependencySpec::Detailed(d)) if d.workspace == Some(true)
+        ));
+        assert!(m.dev_dependencies.contains_key("test_helpers"));
+        assert!(m.rust.contains_key("stats"));
+
+        let hybrid_toml = r#"
+[workspace]
+members = ["apps/pulse_hub"]
+
+[workspace.dependencies]
+finch_metrics = { path = "crates/finch_metrics" }
+
+[package]
+name = "root_pkg"
+version = "0.1.0"
+"#;
+        let (hybrid, _) =
+            FinchManifest::parse_str(hybrid_toml, Some("aarch64-apple-darwin")).unwrap();
+        let ws = hybrid.workspace.expect("workspace section present");
+        assert_eq!(ws.members, vec!["apps/pulse_hub".to_string()]);
+        assert!(ws.dependencies.contains_key("finch_metrics"));
     }
 }

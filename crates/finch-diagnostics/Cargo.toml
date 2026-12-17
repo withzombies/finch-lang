@@ -6,5 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "Byte-span source map, diagnostics model, and deterministic plain/ANSI renderers for Finch."
 
+[features]
+kani-check = []
+
 [lints]
 workspace = true

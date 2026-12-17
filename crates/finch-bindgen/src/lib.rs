@@ -4,6 +4,8 @@
 
 pub mod error;
 pub mod inventory;
+#[cfg(any(kani, feature = "kani-check"))]
+pub mod kani_proofs;
 pub mod manifest;
 pub mod naming;
 pub mod sema_bridge;
@@ -23,7 +25,8 @@ pub use inventory::{
 };
 pub use manifest::{
     DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, PackageSection,
-    RustPackageConfig, validate_rust_package_config, validate_target,
+    RustPackageConfig, WorkspaceSection, is_workspace_only_manifest,
+    read_workspace_section_from_path, validate_rust_package_config, validate_target,
 };
 pub use naming::{
     MappedFunction, MappedPackage, MappedParam, MappedType, MappedUnselectedItem, is_finch_keyword,

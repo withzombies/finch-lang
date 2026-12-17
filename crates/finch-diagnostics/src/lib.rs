@@ -3,6 +3,8 @@
 
 pub mod diagnostic;
 pub mod emitter;
+#[cfg(any(kani, feature = "kani-check"))]
+pub mod kani_proofs;
 pub mod source_map;
 pub mod span;
 

@@ -464,3 +464,58 @@ impl<'a> CondParser<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::{DiagnosticBag, FileId};
+
+    use super::{TargetEnv, preprocess};
+    use crate::lexer::lex;
+    use crate::lexer::token::TokenKind;
+
+    #[test]
+    fn preprocessor_evaluates_nested_if_elseif_else_and_recovers_on_errors() {
+        let src = r#"
+#if os(macOS) && arch(arm64)
+let active = 1
+#elseif os(Linux)
+let active = 2
+#else
+let active = 3
+#endif
+"#;
+        let mut bag = DiagnosticBag::new();
+        let tokens = lex(FileId::new(0), src, &mut bag);
+        assert!(!bag.has_errors());
+
+        let mac = preprocess(tokens.clone(), TargetEnv::new("macOS", "arm64"), &mut bag);
+        assert!(!bag.has_errors());
+        assert!(
+            mac.iter()
+                .any(|t| matches!(t.kind, TokenKind::IntLit { value: 1, .. }))
+        );
+        assert!(
+            !mac.iter()
+                .any(|t| matches!(t.kind, TokenKind::IntLit { value: 2, .. }))
+        );
+        assert!(
+            !mac.iter()
+                .any(|t| matches!(t.kind, TokenKind::IntLit { value: 3, .. }))
+        );
+
+        let linux = preprocess(tokens, TargetEnv::new("Linux", "x86_64"), &mut bag);
+        assert!(!bag.has_errors());
+        assert!(
+            linux
+                .iter()
+                .any(|t| matches!(t.kind, TokenKind::IntLit { value: 2, .. }))
+        );
+
+        // Malformed unknown OS + unclosed `#if` emits diagnostics without panicking.
+        let bad = "#if os(Plan9)\nlet x = 1\n";
+        let mut bad_bag = DiagnosticBag::new();
+        let bad_toks = lex(FileId::new(1), bad, &mut bad_bag);
+        let _ = preprocess(bad_toks, TargetEnv::new("macOS", "arm64"), &mut bad_bag);
+        assert!(bad_bag.has_errors());
+    }
+}
