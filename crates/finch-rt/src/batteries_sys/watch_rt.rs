@@ -652,7 +652,11 @@ pub unsafe extern "C" fn rt_batt_watch_poll(
         Ok(p) => p,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
-    match os_impl::poll_watch_paths(&paths, timeout_ms) {
+    let result = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        os_impl::poll_watch_paths(&paths, timeout_ms)
+    };
+    match result {
         Ok(events) => match encode_watch_events_wire(&events) {
             Ok(encoded) => alloc_u8_array_handle(&encoded),
             Err(msg) => alloc_err_wire(FS_ERR_OTHER, msg),

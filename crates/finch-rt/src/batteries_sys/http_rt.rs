@@ -498,7 +498,11 @@ pub unsafe extern "C" fn rt_batt_http_exchange(
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    match os_impl::perform_http_exchange(valid_method, valid_url, &spec) {
+    let result = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        os_impl::perform_http_exchange(valid_method, valid_url, &spec)
+    };
+    match result {
         Ok(wire) => alloc_u8_array_handle(&wire),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }

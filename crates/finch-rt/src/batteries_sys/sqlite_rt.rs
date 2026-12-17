@@ -658,7 +658,11 @@ pub unsafe extern "C" fn rt_batt_sqlite_open(path: *const ObjHeader, flags: i64)
         Ok(p) => p,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
-    match os_impl::open_db(resolved, open_flags) {
+    let result = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        os_impl::open_db(resolved, open_flags)
+    };
+    match result {
         Ok(db_id) => alloc_ok_wire(&db_id.to_be_bytes()),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }
@@ -673,7 +677,11 @@ pub unsafe extern "C" fn rt_batt_sqlite_open(path: *const ObjHeader, flags: i64)
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_sqlite_tlv_and_flags
 pub unsafe extern "C" fn rt_batt_sqlite_close(db_id: i64) -> *mut ObjHeader {
-    match os_impl::close_db(db_id) {
+    let result = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        os_impl::close_db(db_id)
+    };
+    match result {
         Ok(()) => alloc_ok_wire(&[]),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }
@@ -706,7 +714,11 @@ pub unsafe extern "C" fn rt_batt_sqlite_query(
         Ok(p) => p,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
-    match os_impl::query_db(db_id, &sql_s, &params) {
+    let result = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        os_impl::query_db(db_id, &sql_s, &params)
+    };
+    match result {
         Ok(wire) => alloc_u8_array_handle(&wire),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }
