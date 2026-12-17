@@ -4,7 +4,7 @@
 import sync
 ```
 
-The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
+The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard lock-striped `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
 > **Guide:** See [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for patterns and examples.
 
@@ -184,6 +184,73 @@ func runServiceExample() -> Result<Int, ServiceError> {
         }?
         return .ok(value)
     }
+}
+```
+
+---
+
+## Sharded Concurrent Collections (`ConcurrentSet<T>` & `ConcurrentMap<K, V>`)
+
+When many green threads update a shared deduplication set or lookup cache concurrently, `ConcurrentSet` and `ConcurrentMap` reduce lock contention by striping entries across **32 independent `Mutex` shards** indexed via `Hasher` (`hasher.finish() & 31`). Single-key operations lock only one shard; whole-collection snapshots (`count`, `isEmpty`, `toArray`, `toSet`, `keys`, `values`, `snapshot`, `clear`) visit shards sequentially without locking all 32 simultaneously.
+
+### `ConcurrentSet<T: Hashable & Send>`
+
+- **`Send`**: Always `Send` (requires `T: Hashable & Send`).
+- **`onExit` safety**: Methods acquire shard mutexes and are **not allowed** inside `onExit` or `Drop.drop()`.
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `new` / `makeConcurrentSet` | `static func new() -> ConcurrentSet<T>` | Creates an empty 32-shard set. |
+| `from` / `concurrentSetFrom` | `static func from(_ items: [T]) -> ConcurrentSet<T>` | Creates a 32-shard set populated with `items`. |
+| `insert` | `func insert(_ value: T) -> Bool` | Atomically inserts `value`, returning `true` if it was not already present. |
+| `insertAll` | `func insertAll(_ items: [T]) -> Int` | Inserts all elements of `items`, returning the count newly inserted. |
+| `remove` | `func remove(_ value: T) -> Bool` | Atomically removes `value`, returning `true` if it was present. |
+| `contains` | `func contains(_ value: T) -> Bool` | Returns `true` if `value` is present in its shard. |
+| `count` | `func count() -> Int` | Total element count summed across all 32 shards. |
+| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` when every shard is empty. |
+| `clear` | `func clear()` | Removes all elements from every shard. |
+| `toArray` | `func toArray() -> [T]` | Collects all elements into an array (unordered). |
+| `toSet` | `func toSet() -> Set<T>` | Collects all elements into a `Set<T>`. |
+
+### `ConcurrentMap<K: Hashable & Send, V: Send>`
+
+- **`Send`**: Always `Send` (requires `K: Hashable & Send`, `V: Send`).
+- **`onExit` safety**: Methods acquire shard mutexes and are **not allowed** inside `onExit` or `Drop.drop()`.
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `new` / `makeConcurrentMap` | `static func new() -> ConcurrentMap<K, V>` | Creates an empty 32-shard map. |
+| `from` / `concurrentMapFrom` | `static func from(_ entries: [(K, V)]) -> ConcurrentMap<K, V>` | Creates a 32-shard map from `(key, value)` pairs. |
+| `get` | `func get(_ key: K) -> V?` | Returns the value for `key`, or `nil` if absent. |
+| `containsKey` | `func containsKey(_ key: K) -> Bool` | Returns `true` if `key` is present in its shard. |
+| `set` | `func set(_ key: K, _ value: V) -> V?` | Inserts or replaces `key`, returning its previous value if any. |
+| `insertIfAbsent` | `func insertIfAbsent(_ key: K, _ value: V) -> Bool` | Inserts only when `key` is absent; returns `true` if inserted. |
+| `getOrInsert` | `func getOrInsert(_ key: K, default make: () -> V) -> V` | Returns the existing value, or inserts and returns `make()` when absent. |
+| `upsert` | `func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V` | Updates the existing value with `update` or inserts `make()` when absent, returning the stored value. |
+| `remove` | `func remove(_ key: K) -> V?` | Removes `key`, returning its previous value if present. |
+| `count` | `func count() -> Int` | Total entry count summed across all 32 shards. |
+| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` when every shard is empty. |
+| `clear` | `func clear()` | Removes all entries from every shard. |
+| `keys` / `values` | `func keys() -> [K]` / `func values() -> [V]` | Collects all keys or values across shards (unordered). |
+| `snapshot` | `func snapshot() -> [K: V]` | Collects all entries across shards into a dictionary. |
+
+```finch
+import sync
+
+func main() {
+    let seen: sync.ConcurrentSet<String> = sync.ConcurrentSet.from(["/out", "/out/css"])
+    assert(seen.insert("/out/js"))
+    assert(!seen.insert("/out/css"))
+    assert(seen.contains("/out/js") && seen.count() == 3)
+    assert(seen.remove("/out"))
+    assert(seen.count() == 2)
+
+    let counts: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.from([("ok", 1)])
+    let next = counts.upsert("ok", default: { 1 }, update: { (v: Int) in v + 1 })
+    let added = counts.insertIfAbsent("miss", 1)
+    let fetched = counts.getOrInsert("hit", default: { 5 })
+    assert(next == 2 && added && fetched == 5)
+    assert(counts.get("ok") == .some(2) && counts.count() == 3)
 }
 ```
 

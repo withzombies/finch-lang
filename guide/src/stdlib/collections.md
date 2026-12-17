@@ -16,6 +16,7 @@ Finch makes collection ordering explicit:
 | `Dictionary<K, V>` (`[K: V]`) | **Unordered** | Hash-table order; never rely on iteration order. |
 | `Set<T>` | **Unordered** | Hash-table order; sort with `.toArray().sorted()` when determinism is needed. |
 | `Array.parMap` | **Completion order** | Workers deliver results as they finish; pass `limit:` to bound concurrency. |
+| `Array.parMapOrdered` | Index order (`0..<count`) | Workers run concurrently while preserving exact input index order. |
 
 ---
 
@@ -78,7 +79,10 @@ All synchronous higher-order callbacks (`map`, `filter`, `compactMap`, `flatMap`
 | Method | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
 | `parMap` | `func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently across green threads (bounded by `limit` when `limit > 0`). Requires `T: Send` and shareable captures; results are collected in **completion order**. |
+| `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently and returns results in **exact input order**. Requires `T: Send` and shareable captures. |
+| `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Folds elements concurrently into partition accumulators created by `identity()`, then combines them with `merge`. Requires `T: Send` and shareable captures. |
 | `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Runs `body` concurrently for every element, draining all workers before returning. |
+| `stream` | `func stream() -> Stream<T>` | **Yes** | Lazily wraps the array as a [`Stream<T>`](streams.md#creating-streams-with-stream) without spawning a task. |
 | `cursor` | `func cursor() -> Iter` / `func cursor(in scope: Scope) -> Iter` | Yes | Obtains a task-local pull cursor over elements. |
 | `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Wraps the array as a bounded buffered [`Stream<T>`](streams.md#buffering-and-backpressure). |
 | `latest` | `func latest() -> Stream<T>` | No (spawns) | Wraps the array as a latest-snapshot [`Stream<T>`](streams.md#buffering-and-backpressure). |
@@ -93,6 +97,18 @@ assert(top == [24, 58])
 
 let doubled = scores.parMap(limit: 4) { n in n * 2 }
 assert(doubled.count == 4)
+
+let ordered = scores.parMapOrdered(limit: 4) { n in n + 1 }
+assert(ordered == [13, 6, 30, 9])
+
+let sum = scores.parReduce(
+    limit: 2,
+    identity: { 0 },
+    fold: { acc, n in acc + n },
+    merge: { a, b in a + b }
+)
+assert(sum == 54)
+assert(scores.stream().toArray() == scores)
 ```
 
 ---
@@ -166,6 +182,7 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 | `isSubset` | `func isSubset(of other: Set<T>) -> Bool` | `true` if every element of `self` is in `other`. |
 | `isSuperset` | `func isSuperset(of other: Set<T>) -> Bool` | `true` if `self` contains every element of `other`. |
 | `isDisjoint` | `func isDisjoint(with other: Set<T>) -> Bool` | `true` if `self` and `other` share no elements. |
+| `stream` | `func stream() -> Stream<T>` | Lazily wraps the set as a [`Stream<T>`](streams.md#creating-streams-with-stream) (unordered, exit-safe). |
 | `toArray` | `func toArray() -> [T]` | Copies elements into an array (unordered). |
 
 ---

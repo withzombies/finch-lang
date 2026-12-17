@@ -11,7 +11,9 @@ Along the way, you will combine almost the entire batteries-included standard li
 | `fs` | `FileSystem` trait (`OsFs` in production, `MemFs` in tests), `createDirAll`, `atomicWriteBytes`, and `atomicWriteString`. |
 | `sql` & `sqlite` | Database-agnostic `SqlExecutor` (`ManifestStore<DB>`), `SqliteDb`, and `MockSqlDb`. |
 | `regex` | Linear-time extraction of `<a>`, `<iframe>`, `<link>`, `<script>`, `<img>`, CSS `url(...)`, `toc*.js`, and `window.path_to_searchindex_js` references. |
-| `sync` | Structured `par let` + `?` recursive wave fan-out (with automatic sibling cancellation) and parallel hash/gzip/disk I/O, `withScope`, optional `Semaphore` concurrency gating, `Atomic<Int>` + `Mutex<Int>` peak-concurrency tracking, and a `Service<FrontierState>` actor for URL deduplication. |
+| `tasks` | `tasks.withPool(limit: config.concurrency)` shared worker quota across every pipeline stage and nested `par let` (with downstream-first priority and deadlock-free inline fallback). |
+| `streams` | `streams.worklist(seeds:, dedupBy:)` self-feeding network frontier, `.parMap` CPU and storage stages, and `.batched(size: 50, flushAfterMs: 100)` SQLite sink. |
+| `sync` | `par let` + `?` parallel hash/gzip/disk I/O, 32-shard `sync.ConcurrentSet<String>` (`seenDirs`) for lock-sharded directory deduplication, and `Atomic<Int>` + `Mutex<Int>` page-budget and peak-concurrency tracking. |
 | `hash` & `compress` | `hash.sha256Hex` payload digests (for integrity & duplicate detection) and `compress.gzip` companion files. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and RFC 8259 JSON manifest encoding. |
 | `log` & `trace` | Custom `LogFormatter` with ANSI/Unicode badges, `FanoutSink`, `RedactingSink`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
@@ -32,7 +34,7 @@ examples/web_archiver/
     ├── url_rewrite.finch   # URL resolution, same-origin + --no-parent filter, regex extraction & rewriting
     ├── logger.finch        # ArchiverLogFormatter, FanoutSink + RedactingSink, span waterfall
     ├── manifest.finch      # ArchivedEntry, ArchiveManifest, ManifestStore<DB: SqlExecutor>
-    ├── crawler.finch       # Service<FrontierState> actor, linear 3-stage pipeline, Archiver<T, FS>
+    ├── crawler.finch       # 3-stage TBB pipeline (tasks.withPool, streams.worklist, .parMap, .batched), Archiver<T, FS>
     ├── main.finch          # Live CLI entrypoint wiring NativeHttpTransport + OsFs + SqliteDb
     └── archiver_test.finch # Offline deterministic @Test suite using mocks & MemFs
 ```
@@ -224,7 +226,7 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 # }
 ```
 
-> **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver<T, FS>` holds only `Send` fields (`HttpTransport` and `FileSystem`) and passes `ManifestStore<DB>` only at the end to `recordManifest`. Only `Send` handles cross into spawned worker tasks.
+> **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver<T, FS>` holds only `Send` fields (`HttpTransport` and `FileSystem`). The outer `tasks.withPool` body and the `.batched(size: 50, flushAfterMs: 100)` `for` loop run on the calling task, so `ManifestStore<DB>` can safely commit batched SQLite inserts directly while only `Send` handles cross into worker stages.
 
 ---
 
@@ -280,100 +282,78 @@ func countHtmlTags(_ html: String) -> Result<Int, regex.RegexError> {
 
 ---
 
-## 5. Structured Concurrency with `par let` & `Service<FrontierState>`
+## 5. Self-Feeding Frontier with `tasks.withPool` & `streams.worklist`
 
-Multiple concurrent green threads discover links simultaneously while fetching pages and assets. To guarantee zero duplicate fetches and count **only HTML pages** against `--max-pages` (default `1000`, `0` = unlimited; page-requisite assets are always fetched even at `--max-pages` or `--max-depth`), `crawler.finch` keeps the frontier inside a **`Service<FrontierState>` actor**.
+Multiple concurrent green threads discover links simultaneously while fetching pages and assets. Instead of maintaining a manual `Service<FrontierState>` actor, wave arrays, and recursive divide-and-conquer `par let` fan-out, `crawler.finch` drives the frontier directly with **`streams.worklist(seeds:, dedupBy:)`** inside a shared **`tasks.withPool(limit: config.concurrency)`** quota:
 
-Instead of manually coordinating `scope.spawn`, an `inFlight` atomic counter, sleep-polling loops, a shared `collected` mutex, and a `firstErr` mutex, `CrawlContext.archiveWave` fans out each frontier wave with **recursive divide-and-conquer `par let` + `?`**. Each branch returns `[FetchedResource]` directly as a value, and any fatal disk or gzip error immediately cancels sibling branches and propagates cleanly. Inside `runTrackedArchive`, `withOptionalPermit(ctx.sem)` leaves concurrency **unbounded by default** (`--concurrency 0`) or gates in-flight fetches with `sync.Semaphore(k)` when `--concurrency <k>` is set:
+- **`dedupBy:`** deduplicates both initial seeds and every link passed to `feeder.push(...)` before scheduling a worker, eliminating duplicate fetches without boilerplate.
+- **`Atomic<Int>` page budgeting** ensures only HTML pages count against `--max-pages` (default `1000`, `0` = unlimited), while page-requisite assets are always allowed even after the page cap is reached.
+- **`http.Url.parse(...).ok()`** converts `Result<http.Url, ...>` straight into `http.Url?` so `if let parsed = http.Url.parse(raw).ok()` skips malformed URLs cleanly without a custom helper.
+- **Automatic termination & shared quota:** `streams.worklist` closes automatically once the frontier drains and all in-flight workers finish. Wrapping it in `tasks.withPool(limit:)` keeps concurrency bounded across the entire crawl (`0` = unbounded) with **downstream-first priority** and **deadlock-free inline fallback** (so even `--concurrency 1` never stalls).
 
 ```finch
-import sync
+import http
+import streams
+import tasks
 
-class FrontierState {
-    var visited: [String: Bool]
-    var wave: [String]
-    var pagesScheduled: Int
-    let maxPages: Int
+struct CrawlItem: Equatable, Debug {
+    let url: String
+    let isAsset: Bool
 }
 
-impl FrontierState {
-    func enqueue(_ url: String, isAsset: Bool) -> Bool {
-        if self.visited.containsKey(url) {
-            return false
-        }
-        if !isAsset && self.maxPages > 0 && self.pagesScheduled >= self.maxPages {
-            return false
-        }
-        self.visited[url] = true
-        if !isAsset {
-            self.pagesScheduled += 1
-        }
-        self.wave = self.wave.appending(url)
+func crawlDedupKey(_ raw: String) -> String {
+    if let parsed = http.Url.parse(raw).ok() {
+        return "\(parsed.host)\(parsed.path)"
+    }
+    return raw
+}
+
+func tryClaimPage(_ claimed: Atomic<Int>, maxPages: Int) -> Bool {
+    if maxPages <= 0 {
         return true
     }
-
-    func drain() -> [String] {
-        let batch = self.wave
-        let empty: [String] = []
-        self.wave = empty
-        return batch
-    }
+    return claimed.add(1) <= maxPages
 }
 
-func makeFrontier(maxPages: Int) -> Result<FrontierState, Never> {
-    let v: [String: Bool] = [:]
-    let w: [String] = []
-    return .ok(FrontierState(visited: v, wave: w, pagesScheduled: 0, maxPages: maxPages))
-}
-
-func enqueueWave(
-    _ urls: [(String, Bool)],
-    actor: sync.Service<FrontierState>
-) -> Result<[String], String> {
-    if urls.isEmpty {
-        let empty: [String] = []
-        return .ok(empty)
+func discoverFrontier(seed: CrawlItem, maxPages: Int, concurrency: Int) -> [String] {
+    let claimedPages = Atomic(if seed.isAsset { 0 } else { 1 })
+    return tasks.withPool(limit: concurrency) {
+        let links: [String: [CrawlItem]] = [
+            "https://a.test/": [
+                CrawlItem(url: "https://a.test/1", isAsset: false),
+                CrawlItem(url: "https://a.test/1", isAsset: false),
+                CrawlItem(url: "https://a.test/2", isAsset: false),
+                CrawlItem(url: "https://a.test/app.css", isAsset: true),
+            ],
+        ]
+        return streams.worklist(
+            seeds: [seed],
+            dedupBy: { item in crawlDedupKey(item.url) }
+        ) { item, feeder in
+            if let children = links[item.url] {
+                for child in children {
+                    if let parsed = http.Url.parse(child.url).ok() {
+                        let _ = parsed
+                        if child.isAsset || tryClaimPage(claimedPages, maxPages: maxPages) {
+                            _ = feeder.push(child)
+                        }
+                    }
+                }
+            }
+            return item.url
+        }.toArray()
     }
-    if urls.count == 1 {
-        let item = urls[0]
-        let accepted = (actor.call { st in st.enqueue(item.0, isAsset: item.1) }).unwrapOr(false)
-        if accepted {
-            return .ok([item.0])
-        }
-        let empty: [String] = []
-        return .ok(empty)
-    }
-    let mid = urls.count / 2
-    par let left = enqueueWave(urls.slice(0..<mid), actor: actor)?
-    par let right = enqueueWave(urls.slice(mid..<urls.count), actor: actor)?
-    return .ok(left.appending(contentsOf: right))
 }
 # func main() {
-#     let result: Result<[String], String> = withScope { scope in
-#         let actor = sync.Service<FrontierState>()
-#         scope.serve(actor, { makeFrontier(maxPages: 2) }).mapError { e in "\(e)" }?
-#         let urls = [
-#             ("https://a.test/", false),
-#             ("https://a.test/1", false),
-#             ("https://a.test/1", false),
-#             ("https://a.test/2", false),
-#             ("https://a.test/app.css", true),
-#         ]
-#         let accepted = enqueueWave(urls, actor: actor)?
-#         let empty: [String] = []
-#         let drained = (actor.call { st in st.drain() }).unwrapOr(empty)
-#         assert(accepted.count == 3)
-#         return .ok(drained)
-#     }
-#     match result {
-#         // 2 unique HTML pages (capped by maxPages) + 1 CSS asset (always allowed)
-#         case let .ok(batch) => assert(batch.count == 3)
-#         case .err(_) => assert(false)
-#     }
+#     let seed = CrawlItem(url: "https://a.test/", isAsset: false)
+#     let visited = discoverFrontier(seed: seed, maxPages: 2, concurrency: 4)
+#     // 2 unique HTML pages (seed + /1, capped by maxPages) + 1 CSS asset (always allowed)
+#     assert(visited.count == 3)
+#     assert(visited.contains("https://a.test/app.css"))
 # }
 ```
 
-When `scope` exits, Finch automatically drains every spawned worker and cleanly shuts down the `FrontierState` actor — no detached tasks, no manual `WaitGroup`, and no dangling goroutines.
+When `tasks.withPool` and the stream loop exit, Finch automatically drains every worker — no detached tasks, no manual `WaitGroup`, and no hand-rolled frontier actor.
 
 ---
 
@@ -441,69 +421,133 @@ Each concurrent HTTP request creates a child span linked to `root.context`, atta
 
 ---
 
-## 7. Linear 3-Stage Pipeline: Network → CPU → Storage
+## 7. 3-Stage TBB Streaming Pipeline: Network → CPU → Storage → SQLite
 
-Each task runs one flat, top-to-bottom pipeline (`executeUrlPipeline` → `finishUrlPipeline`) that streams every resource directly to `--out` as soon as it arrives — keeping **zero** response bodies buffered in memory across the crawl, and using **`par let`** inside each file for independent CPU and disk steps:
+Rather than buffering an entire wave in memory before writing or indexing, `crawler.finch` composes one flat, TBB-inspired streaming pipeline inside `tasks.withPool(limit: config.concurrency)`. Every stage shares the same worker quota with **downstream-first priority** (so disk writes finish and free response buffers before new HTTP fetches start) and **deadlock-free inline fallback**:
 
-1. **Stage 1 — Network (`netMs`):** `client.send(req)` fetches the URL over a pooled thread-local libcurl handle (reusing DNS cache, TLS 1.3 sessions, and live HTTP/2 connections).
-2. **Stage 2 — CPU (`cpuMs`):** decodes UTF-8 via native `String.fromUtf8`, submits discovered links to `frontier.enqueueAndResolvePaths` (returning only the paths referenced on the current page), rewrites HTML links and CSS `url(...)` references, and runs `hash.sha256Hex` and optional `compress.gzip` **in parallel** with `par let`.
-3. **Stage 3 — Storage (`diskMs`):** creates the parent directory once and writes the raw file and optional `.gz` sidecar **in parallel** with `par let` using `filesystem.writeBytes` (avoiding per-file `fsync` serialization for bulk crawled assets).
+1. **Stage 1 — Network (`streams.worklist(seeds:, dedupBy:)`):** fetches each URL via `client.send(req)` (reusing pooled libcurl DNS, TLS 1.3, and HTTP/2 connections), parses discovered URLs with `http.Url.parse(...).ok()`, and feeds newly discovered same-origin links straight back into the worklist with `feeder.push(...)`.
+2. **Stage 2 — CPU (`.parMap` + `par let`):** decodes UTF-8 and rewrites HTML links / CSS `url(...)` references, then computes `hash.sha256Hex` and optional `compress.gzip` **in parallel** with `par let`.
+3. **Stage 3 — Storage (`.parMap` + `par let` + `sync.ConcurrentSet`):** checks a 32-shard `seenDirs: sync.ConcurrentSet<String>` (`if seenDirs.insert(dir) { filesystem.createDirAll(dir)? }`) so each parent directory is created at most once across all workers, then writes the raw file and `.gz` sidecar **in parallel** with `par let` using `filesystem.writeBytes`.
+4. **Consumer — Batched SQLite Sink (`.batched(size: 50, flushAfterMs: 100)`):** pulls up to 50 saved records at a time (or flushes a partial batch after 100 ms) on the calling task, inserting directly into the task-local `ManifestStore<DB>` and finally writing `manifest.json` atomically with `filesystem.atomicWriteString`.
 
 Every saved file logs `saved <localPath> status=200 proto=HTTP/2 bytes=... net=...ms cpu=...ms disk=...ms`, and the final **Archive Summary** sums task-milliseconds per stage so you can immediately see whether a run is `NETWORK-LIMITED`, `CPU-LIMITED`, or `STORAGE-LIMITED`.
-
-Once the frontier drains, `recordManifest` inserts every `ArchivedEntry` (including `netMs`, `cpuMs`, `diskMs`) into `ManifestStore<DB>` and writes `manifest.json` atomically with `filesystem.atomicWriteString`.
 
 ```finch
 import compress
 import fs
 import hash
+import http
 import sql
+import streams
+import sync
+import tasks
 # import sqlite
 
-func persistEntry<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
+struct FetchedPage {
+    let url: String
+    let localPath: String
+    let body: [UInt8]
+}
+
+struct PreparedPage {
+    let localPath: String
+    let body: [UInt8]
+    let gz: [UInt8]
+    let sha256: String
+}
+
+struct SavedPage {
+    let localPath: String
+    let bytes: Int
+    let sha256: String
+}
+
+func runArchivePipeline<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
     filesystem: FS,
     db: DB,
-    dir: String,
-    localPath: String,
-    body: [UInt8]
-) -> Result<String, String> {
-    let fullPath = "\(dir)/\(localPath)"
-    filesystem.createDirAll(dir).mapError { e in "mkdir failed: \(e)" }?
+    outDir: String,
+    concurrency: Int
+) -> Result<Int, String> {
+    let seenDirs: sync.ConcurrentSet<String> = sync.ConcurrentSet.new()
+    let pages: [String: (String, [String])] = [
+        "https://example.test/": ("<h1>Finch</h1>", ["https://example.test/site.css"]),
+        "https://example.test/site.css": ("body { color: #111; }", []),
+    ]
 
-    par let digest = hash.sha256Hex(body)
-    par let gz = compress.gzip(body).mapError { e in "gzip failed: \(e)" }?
+    return tasks.withPool(limit: concurrency) {
+        // Stage 1: self-feeding network worklist with URL deduplication
+        let fetched = streams.worklist(
+            seeds: ["https://example.test/"],
+            dedupBy: { u in u }
+        ) { url, feeder in
+            let entry = pages[url] ?? ("", [])
+            for link in entry.1 {
+                if let parsed = http.Url.parse(link).ok() {
+                    let _ = parsed
+                    _ = feeder.push(link)
+                }
+            }
+            let localPath = if let parsed = http.Url.parse(url).ok() {
+                if parsed.path == "/" { "index.html" } else { "site.css" }
+            } else {
+                "unknown.bin"
+            }
+            return FetchedPage(url: url, localPath: localPath, body: entry.0.utf8.toArray())
+        }
 
-    par let rawOk = filesystem.writeBytes(fullPath, body).mapError { e in "write failed: \(e)" }?
-    par let gzOk = filesystem.writeBytes("\(fullPath).gz", gz).mapError { e in "gzip write failed: \(e)" }?
-    let _ = rawOk
-    let _ = gzOk
+        // Stage 2: CPU rewrite + parallel sha256 and gzip
+        let prepared = fetched.parMap { page -> Result<PreparedPage, String> in
+            par let digest = hash.sha256Hex(page.body)
+            par let gz = compress.gzip(page.body).mapError { e in "gzip failed: \(e)" }?
+            return .ok(PreparedPage(
+                localPath: page.localPath,
+                body: page.body,
+                gz: gz,
+                sha256: digest
+            ))
+        }
 
-    let _ = sql.exec(
-        db,
-        "INSERT INTO entries (local_path, bytes, sha256) VALUES ($1, $2, $3)",
-        params: [.text(localPath), .int(body.count), .text(digest)]
-    ).mapError { e in "sql insert failed: \(e)" }?
-    return .ok(digest)
+        // Stage 3: disk write with ConcurrentSet directory dedup + parallel raw/.gz writes
+        let saved = prepared.parMap { res -> Result<SavedPage, String> in
+            let item = res?
+            if seenDirs.insert(outDir) {
+                filesystem.createDirAll(outDir).mapError { e in "mkdir failed: \(e)" }?
+            }
+            let fullPath = "\(outDir)/\(item.localPath)"
+            par let rawOk = filesystem.writeBytes(fullPath, item.body).mapError { e in "write failed: \(e)" }?
+            par let gzOk = filesystem.writeBytes("\(fullPath).gz", item.gz).mapError { e in "gzip write failed: \(e)" }?
+            let _ = (rawOk, gzOk)
+            return .ok(SavedPage(localPath: item.localPath, bytes: item.body.count, sha256: item.sha256))
+        }
+
+        // Consumer: batched SQLite inserts on the calling task (DB stays task-local)
+        var inserted = 0
+        for batch in saved.batched(size: 50, flushAfterMs: 100) {
+            for res in batch {
+                let row = res?
+                let _ = sql.exec(
+                    db,
+                    "INSERT INTO entries (local_path, bytes, sha256) VALUES ($1, $2, $3)",
+                    params: [.text(row.localPath), .int(row.bytes), .text(row.sha256)]
+                ).mapError { e in "sql insert failed: \(e)" }?
+                inserted += 1
+            }
+        }
+        return .ok(inserted)
+    }
 }
 # func main() {
 #     let mem = fs.MemFs.empty()
 #     match sqlite.inMemory() {
 #         case let .ok(db) => {
 #             let ddl = "CREATE TABLE entries (local_path TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL)"
-#             match sql.exec(db, ddl) {
-#                 case .ok(_) => {}
-#                 case .err(_) => assert(false)
-#             }
-#             let body = "body { color: #111; }".utf8.toArray()
-#             match persistEntry(filesystem: mem, db: db, dir: "/snap", localPath: "site.css", body: body) {
-#                 case let .ok(digest) => assert(digest.count == 64)
-#                 case .err(_) => assert(false)
-#             }
+#             assert(sql.exec(db, ddl).isOk)
+#             assert(runArchivePipeline(filesystem: mem, db: db, outDir: "/snap", concurrency: 4) == .ok(2))
 #             match mem.readBytes("/snap/site.css.gz") {
 #                 case let .ok(gz) => assert(compress.gunzipString(gz) == .ok("body { color: #111; }"))
 #                 case .err(_) => assert(false)
 #             }
-#             assert(sql.queryOne(db, "SELECT COUNT(*) AS n FROM entries", decodeRow: { r in r.int("n") }) == .ok(1))
+#             assert(sql.queryOne(db, "SELECT COUNT(*) AS n FROM entries", decodeRow: { r in r.int("n") }) == .ok(2))
 #         }
 #         case .err(_) => assert(false)
 #     }
@@ -661,7 +705,7 @@ SPAN                             │0ms                                  268ms�
 Summary: wall=268ms  sum(child)=597ms  speedup=2.22x  spans=7
 ```
 
-Notice `Semaphore(4)` in action right in the waterfall: four depth-1 assets launch immediately after `/domains/reserved` finishes, and the fifth (`relative-time.afe302b05f0d.js`) begins the instant `bookmark_icon.e14a2530b3e9.ico` releases its permit.
+Notice `tasks.withPool(limit: 4)` in action right in the waterfall: four depth-1 assets launch immediately after `/domains/reserved` finishes, and the fifth (`relative-time.afe302b05f0d.js`) begins the instant `bookmark_icon.e14a2530b3e9.ico` frees its pool slot.
 
 ### Inspecting the generated SQLite manifest & offline links
 

@@ -154,6 +154,29 @@ func moveOne(_ source: Mutex<Int>, to destination: Mutex<Int>) -> Transfer {
 
 Even if Task A calls `moveOne(acctA, to: acctB)` at the exact same instant Task B calls `moveOne(acctB, to: acctA)`, `sync.withLocks` acquires both locks in the same global order and never deadlocks.
 
+### Lock-sharded sets and maps: `ConcurrentSet` and `ConcurrentMap`
+
+When many green threads read and update a shared deduplication set or lookup cache concurrently, a single `Mutex` or `Service<State>` mailbox can become a contention point. Use **`sync.ConcurrentSet<T>`** and **`sync.ConcurrentMap<K, V>`**, which stripe entries across **32 independent `Mutex` shards** indexed by `Hasher`:
+
+- Use **`Mutex<T>`** for small, tightly coupled values or multi-key atomic invariants (with `sync.withLocks`).
+- Use **`Service<State>`** when state is a non-`Send` class (such as a database handle or stateful connection) or needs serialized multi-step workflows.
+- Use **`sync.ConcurrentSet<T>`** / **`sync.ConcurrentMap<K, V>`** for high-concurrency caches, counters, and deduplication sets (for example, tracking already-created directories across parallel writers).
+
+```finch
+import sync
+
+func main() {
+    let seen: sync.ConcurrentSet<String> = sync.ConcurrentSet.new()
+    assert(seen.insert("/out/css"))
+    assert(!seen.insert("/out/css"))
+
+    let hits: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.new()
+    assert(hits.upsert("/index.html", default: { 1 }, update: { (n: Int) in n + 1 }) == 1)
+    assert(hits.upsert("/index.html", default: { 1 }, update: { (n: Int) in n + 1 }) == 2)
+    assert(hits.get("/index.html") == .some(2))
+}
+```
+
 ## Concurrency limits with `Semaphore`
 
 Use `Semaphore(permits)` to cap concurrent access to a scarce resource (such as outbound connections or disk writers):
@@ -246,10 +269,12 @@ Streams are **pull-based** by default: producers only advance when the consumer 
 
 - **`.buffer(capacity: n)`** — bounded prefetch queue that applies backpressure (waits for room) when full.
 - **`.latest()`** — keeps only the newest snapshot, replacing unconsumed older readings for UI or telemetry consumers.
-- **`.parMap(limit: n) { ... }`** and **`.parEach(limit: n) { ... }`** — run up to `n` worker green threads across stream items.
+- **`.parMap(limit:maxInFlight:)`**, **`.parMapOrdered(limit:maxInFlight:)`**, **`.parReduce(...)`**, and **`.parEach(limit:)`** — run concurrent workers across stream items (bounded by `limit:` and/or an enclosing `tasks.withPool(limit:)`).
+- **`.batched(size:flushAfterMs:)`** — groups items into chunks for bulk consumers (such as SQLite transactions), flushing early when the timeout elapses.
+- **`streams.worklist(seeds:dedupBy:limit:maxInFlight:)`** — turns a dynamically growing, self-feeding frontier into a `Stream`.
 
 Breaking early out of any `for ... in` loop over a stream cancels and drains upstream producers cleanly before leaving the loop.
 
-For full API signatures and higher-level helpers (including `OnceFlag`, `TokenBucket`, `BoundedQueue`, `ActorCell`, and stream reducers), see [Synchronization & Services (`sync`)](stdlib/sync.md) and [Streams & Pull Iteration (`streams`)](stdlib/streams.md).
+For full API signatures and higher-level helpers (including `ConcurrentSet`, `ConcurrentMap`, `OnceFlag`, `TokenBucket`, `BoundedQueue`, `ActorCell`, `worklist`, and stream reducers), see [Synchronization & Services (`sync`)](stdlib/sync.md) and [Streams & Pull Iteration (`streams`)](stdlib/streams.md).
 
 Next, put green threads, `scoped`, and `Service` together for real disk and network programming in [Files and Non-Blocking TCP Networking](files-and-networking.md).

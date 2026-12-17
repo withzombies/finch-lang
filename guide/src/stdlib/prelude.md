@@ -153,10 +153,11 @@ Feeds a value's salient components into a `Hasher` so the value can serve as a `
 
 #### `Hasher`
 
-Task-local opaque hash accumulator (not `Send`).
+Task-local opaque hash accumulator (not `Send`). Construct a fresh accumulator directly with `Hasher()` when computing hashes for custom bucketing or sharding (such as `sync.ConcurrentSet` and `sync.ConcurrentMap`), or feed fields into the `Hasher` passed to `Hashable.hash(into:)`.
 
-| Method | Signature | Description |
+| Member | Signature | Description |
 | :--- | :--- | :--- |
+| `Hasher()` | `Hasher() -> Hasher` | Constructs a fresh task-local `Hasher` accumulator. |
 | `combine` | `func combine<T: Hashable>(_ value: T) -> Void` | Mixes `value` into the running hash state. |
 | `finish` | `func finish() -> Int` | Finalizes and returns the 64-bit hash digest. |
 
@@ -171,6 +172,14 @@ impl Hashable for UserId {
         hasher.combine(self.tenant)
         hasher.combine(self.number)
     }
+}
+
+func main() {
+    let h1 = Hasher()
+    UserId(tenant: "acme", number: 1).hash(into: h1)
+    let h2 = Hasher()
+    UserId(tenant: "acme", number: 2).hash(into: h2)
+    assert(h1.finish() != h2.finish())
 }
 ```
 
@@ -326,7 +335,7 @@ pub trait Send {}
 Marker trait indicating that a value can safely cross task boundaries without introducing data races.
 
 - **Compiler-derived only**: Manual `impl Send for T` is forbidden.
-- **Derived automatically** for primitives, `String`, tuples, `struct`s, and `enum`s whose fields are all `Send`, as well as `Array`/`Dictionary`/`Set`/`Optional`/`Result`/`Stream` of `Send` types, `Mutex<T>` (where `T: Send`), `Atomic<Int>`, `Semaphore`, `Service<State>` (for any `State`), `Cancellation`, `Socket`, and `Listener`.
+- **Derived automatically** for primitives, `String`, tuples, `struct`s, and `enum`s whose fields are all `Send`, as well as `Array`/`Dictionary`/`Set`/`Optional`/`Result`/`Stream`/`Feeder` of `Send` types, `Mutex<T>` (where `T: Send`), `Atomic<Int>`, `Semaphore`, `Service<State>` (for any `State`), `Pool`, `Cancellation`, `Socket`, and `Listener`.
 - **Never `Send`**: User `class`es, unrestricted closure types `(A) -> B`, `Scope`, `Hasher`, `File`, `Reader`, and `Cursor`s.
 
 ---

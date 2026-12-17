@@ -107,6 +107,8 @@ If `hotel(trip)` fails while `flight(trip)` is still running, `?` immediately re
 - **`mapError`** — converts one error type into another across module boundaries.
 - **`andThen`** — chains another fallible operation returning `Result<U, E>`.
 - **`unwrapOr`** — extracts the `.ok` value or falls back to a default.
+- **`ok()`** — converts `Result<T, E>` to `T?`, returning `.some(value)` on `.ok` and `nil` on `.err`.
+- **`err()`** — converts `Result<T, E>` to `E?`, returning `.some(error)` on `.err` and `nil` on `.ok`.
 
 ```finch
 # pub enum ParsePortError: Equatable, Debug {
@@ -131,6 +133,21 @@ func describePort(_ raw: Int) -> String {
         .map { port in "port=\(port)" }
         .unwrapOr("port=default")
     return formatted
+}
+```
+
+Use `.ok()` and `.err()` when bridging a `Result<T, E>` into `if let`, `guard let`, or `??` without a full `match`:
+
+```finch
+func main() {
+    let parsed: Result<Int, String> = .ok(8080)
+    let failed: Result<Int, String> = .err("invalid port")
+
+    assert(parsed.ok() == .some(8080))
+    assert(parsed.err() == nil)
+    assert(failed.ok() == nil)
+    assert(failed.err() == .some("invalid port"))
+    assert((failed.ok() ?? 80) == 80)
 }
 ```
 

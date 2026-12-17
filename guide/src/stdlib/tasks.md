@@ -101,9 +101,32 @@ pub func withCancellation<T, E>(
 
 Runs `body` inside a cancellation boundary linked to `stop`.
 
-- If `stop` is cancelled before or during `body`, child tasks in the boundary are cancelled and drained, and `withCancellation` returns `.err(.cancelled)`.
+- If `stop` is cancelled before or during `body`, sleeping or blocked work inside the boundary wakes promptly, child tasks are cancelled and drained, and `withCancellation` returns `.err(.cancelled)`.
 - If `body` returns `.err(e)` without cancellation, returns `.err(.operation(e))`.
 - If `body` returns `.ok(v)`, returns `.ok(v)`.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let outcome = withScope { scope in
+        _ = scope.spawn {
+            tasks.sleep(milliseconds: 25)
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Int, String> in
+            tasks.sleep(milliseconds: 5000)
+            return .ok(123)
+        }
+    }
+    assert(stop.isCancelled())
+    match outcome {
+        case .err(.cancelled) => {}
+        case _ => assert(false)
+    }
+}
+```
 
 ---
 
@@ -151,6 +174,67 @@ match result {
 
 ---
 
+## Shared Worker Pools (`tasks.Pool` & `tasks.withPool`)
+
+`tasks.Pool` represents a shared concurrency quota across nested `par let` bindings, `Array.parMap`/`parMapOrdered`/`parReduce`, and `streams` pipeline stages (`worklist`, `parMap`, `parMapOrdered`, `parReduce`).
+
+- **`Send`**: `Pool` is `Send` and cheap to share across green threads.
+- **Downstream-first priority**: When multiple stages compete for slots in the same pool, downstream stages are prioritized so completed items drain before new upstream items are fetched.
+- **Deadlock-free inline fallback**: If all pool slots are occupied (including nested `par let` inside a `limit: 1` pool), new work executes inline on the calling green thread rather than blocking forever waiting for a child slot.
+- **Local captures in `withPool`**: The outer `body` closure of `tasks.withPool` executes synchronously on the calling task and does not escape, so it may freely capture non-`Send` local variables (while parallel tasks spawned inside it still enforce `Send`).
+
+| Item | Signature | `onExit` Safe | Description |
+| :--- | :--- | :---: | :--- |
+| `Pool(limit:)` | `pub func Pool(limit: Int) -> Pool` | **Yes** | Creates a pool handle capped at `limit` concurrent workers (`limit <= 0` means unbounded). The `limit:` label is required. |
+| `pool.limit()` | `pub func limit() -> Int` | **Yes** | Returns the configured concurrency limit of `pool`. |
+| `tasks.withPool(limit:)` | `pub func withPool<R>(limit: Int, _ body: () -> R) -> R` | No (spawns) | Creates a temporary pool with `limit` and runs `body` scoped to it. |
+| `tasks.withPool(_:)` | `pub func withPool<R>(_ pool: Pool, _ body: () -> R) -> R` | No (spawns) | Runs `body` scoped to an existing `Pool` handle so multiple regions share one quota. |
+
+```finch
+import streams
+import tasks
+
+func main() {
+    let pool = tasks.Pool(limit: 1)
+    assert(pool.limit() == 1)
+
+    let single = tasks.withPool(pool) {
+        (1...6).stream()
+            .parMap { n in
+                par let a = n + 1
+                par let b = n * 2
+                return a + b
+            }
+            .parReduce(identity: { 0 }, fold: { acc, x in acc + x }, merge: { a, b in a + b })
+    }
+
+    let parallel = tasks.withPool(limit: 4) {
+        par let left = 19
+        par let right = 23
+        return left + right
+    }
+
+    assert(single == 69)
+    assert(parallel == 42)
+}
+```
+
+**Reject:** Calling `tasks.withPool` inside `onExit` (or `Drop.drop()`) is rejected at compile time because a pool scope may spawn worker tasks, violating the non-spawning exit-action contract. Likewise, omitting the `limit:` label on `tasks.Pool(4)` is rejected:
+
+```finch,compile_fail
+import tasks
+
+func bad() {
+    scoped {
+        ()
+    } onExit: {
+        let _ = tasks.withPool(limit: 4) { 1 }
+    }
+}
+```
+
+---
+
 ## Racing, Sleeping & Yielding
 
 ### `tasks.parRace`
@@ -159,9 +243,27 @@ match result {
 pub func parRace<T: Send>(_ first: () -> T, _ second: () -> T) -> T
 ```
 
-Runs `first` and `second` concurrently as sibling child tasks. As soon as either finishes, requests cancellation of the loser, drains it cleanly, and returns the winner's value.
+Runs `first` and `second` concurrently as sibling child tasks. As soon as either finishes, requests cancellation of the loser, wakes it promptly if sleeping or suspended, drains it cleanly, and returns the winner's value.
 
 - **`onExit` safety**: **Not allowed** (spawns and parks).
+
+```finch
+import tasks
+
+func main() {
+    let winner = tasks.parRace(
+        {
+            tasks.sleep(milliseconds: 5000)
+            return 999
+        },
+        {
+            tasks.sleep(milliseconds: 15)
+            return 7
+        }
+    )
+    assert(winner == 7)
+}
+```
 
 ### `tasks.sleep`
 
@@ -182,6 +284,47 @@ pub func yieldNow() -> Void
 Yields the current green thread back to the scheduler run queue so other ready green threads can make progress.
 
 - **`onExit` safety**: **Not allowed** (parks).
+
+---
+
+## Low-Contention Parallel Accumulators (`tasks.Combinable<T>`)
+
+`Combinable<T: Send>` is a **32-slot lock-striped accumulator** for parallel reductions where many green threads record partial results without contending on a single `Mutex<T>`. Each stripe is lazily initialized from `initial` on its first write; untouched stripes are skipped during `combine` (returning `initial` when no stripe was touched).
+
+- **`Send`**: `Send` (requires `T: Send`).
+- **Construction**: `tasks.Combinable.of(initial)` or `tasks.makeCombinable(initial)`.
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `Combinable.of` | `pub static func of(_ initial: T) -> Combinable<T>` | Creates a 32-slot `Combinable<T>` starting from `initial`. |
+| `makeCombinable` | `pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T>` | Free-function constructor equivalent to `Combinable.of(initial)`. |
+| `record` | `pub func record(_ transform: (T) -> T)` | Selects a stripe via a round-robin atomic cursor and updates it with `transform`. |
+| `recordAt` | `pub func recordAt(_ stripe: Int, _ transform: (T) -> T)` | Updates stripe `stripe & 31` directly with zero atomic cursor traffic. |
+| `values` | `pub func values() -> [T]` | Returns a snapshot of all initialized stripe values (unordered). |
+| `combine` | `pub func combine(_ merge: (T, T) -> T) -> T` | Folds all initialized stripe values with `merge`, returning `initial` if empty. |
+| `reset` | `pub func reset()` | Clears all 32 stripes back to the uninitialized state. |
+
+```finch
+import tasks
+
+func main() {
+    let totals: tasks.Combinable<Int> = tasks.Combinable.of(0)
+    withScope { scope in
+        for i in 1...16 {
+            let value = i
+            scope.spawn {
+                totals.record { (acc: Int) in acc + value }
+            }
+        }
+    }
+    assert(totals.values().count == 16)
+    assert(totals.combine { (a: Int, b: Int) in a + b } == 136)
+
+    totals.reset()
+    totals.recordAt(0, { (acc: Int) in acc + 5 })
+    assert(totals.combine { (a: Int, b: Int) in a + b } == 5)
+}
+```
 
 ---
 
