@@ -9,7 +9,7 @@ Finch organizes its standard library into two parts so everyday code stays conci
 | Part | Availability | Modules / Contents |
 | :--- | :--- | :--- |
 | **Prelude** | Always in scope (no `import` needed) | Five functions (`print`, `assert`, `precondition`, `scoped`, `withScope`), core traits (`Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Iterable`, `Cursor`, `Drop`, `Send`, `Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`), primitives, `String`, `Array`, `Dictionary`/`Map`, `Set`, `Optional`, `Result`, `Never`, `Field`, `Ordering`, `NormalizationForm`, `Range`/`ClosedRange`, and core handle/error types. |
-| **Standard Library Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`time`](time.md), [`math`](primitives-and-math.md#checked-math--numeric-utilities-import-math), [`strings`](strings.md#integer-parsing-formatting--text-utilities-import-strings), [`collections`](collections.md#sequence-algorithms--additional-containers-import-collections), [`Json`](codecs.md#json-module), [`Tiny`](codecs.md#tiny-module), and [`codec`](codecs.md#round-trip--patch-helpers-import-codec). |
+| **Standard Library Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`time`](time.md), [`math`](primitives-and-math.md#checked-math--numeric-utilities-import-math), [`strings`](strings.md#integer-parsing-formatting--text-utilities-import-strings), [`collections`](collections.md#sequence-algorithms--additional-containers-import-collections), [`json`](codecs.md#json-module), and [`codec`](codecs.md#round-trip--patch-helpers-import-codec). |
 
 ### Standard Library Modules at a Glance
 
@@ -22,8 +22,7 @@ import time
 import math
 import strings
 import collections
-import Json
-import Tiny
+import json
 import codec
 ```
 
@@ -37,7 +36,7 @@ import codec
 | `import math` | `MathError`, `abs`, `signum`, `min`, `max`, `clamp`, `checkedClamp`, `gcd`, `lcm`, `checkedPow`, `divEuclid`, `remEuclid`, `isEven`, `isOdd`, `isPowerOfTwo`, `nextPowerOfTwo`, `midpoint`, `sumInts`, `productInts`, and floating-point helpers | [Primitives & Math](primitives-and-math.md#checked-math--numeric-utilities-import-math) |
 | `import strings` | `ParseIntError`, `parseInt`, `formatInt`, `padLeft`, `padRight`, `trimPrefix`, `trimSuffix`, `splitOnce`, `lines`, `words`, `repeatString`, `commonPrefix`, `isAscii`, `isAsciiDigits`, `countOccurrences`, `reverseClusters` | [UTF-8 Strings & Text](strings.md#integer-parsing-formatting--text-utilities-import-strings) |
 | `import collections` | `Pair`, `Either`, `Queue`, `Stack`, `Counter`, `MultiMap`, `chunked`, `windowed`, `partitioned`, `deduped`, `zipArrays`, `binarySearch`, `groupBy`, `invertMap`, `frequencies`, `zipOptions`, `zipResults`, `collectResults`, `partitionResults`, `flattenOption`, `minByKey`, `maxByKey`, `isSorted`, `hashCombine` | [Collections & Containers](collections.md#sequence-algorithms--additional-containers-import-collections), [Optional, Result & Algebraic Helpers](option-and-result.md#algebraic-types--batch-combinators-import-collections), [Prelude & Core Traits](prelude.md#comparison-hashing--trait-utilities-import-collections) |
-| `import Json`, `import Tiny`, `import codec` | Strict record codecs (`Json.encode`/`decode`, `Tiny.encode`/`decode`), `roundTripJson`, `roundTripTiny`, `TinyRoundTripError`, `applyField`, `isMissingKeyError`, `isUnknownKeyError`, `CodecValue` | [Codecs (`Json` & `Tiny`)](codecs.md) |
+| `import json`, `import codec` | Strict record codecs (`json.encode`/`decode`), `roundTripJson`, `applyField`, `isMissingKeyError`, `isUnknownKeyError`, `CodecValue` | [Codecs (`json` & `codec`)](codecs.md) |
 
 ## Value vs. Reference Semantics
 

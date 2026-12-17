@@ -432,6 +432,22 @@ impl SemaContext {
                     },
                 );
             }
+
+            // When checking or testing a `stdlib/<mod>/<mod>.finch` file directly
+            // as a standalone user module (e.g. `finchc test stdlib/crypto/crypto.finch`
+            // or opening it in `finch-lsp`), seed that stdlib module's private `__rt_*`
+            // runtime intrinsics into the root module scope as well.
+            if mid.raw() >= ModuleId::FIRST_USER {
+                let mut seeded_dirs: HashSet<ModuleId> = HashSet::new();
+                for sf in &lm.files {
+                    if let Some(file) = loaded.source_map.get(sf.file)
+                        && let Some(std_mid) = detect_stdlib_dir_module(file.name())
+                        && seeded_dirs.insert(std_mid)
+                    {
+                        ctx.seed_battery_intrinsics_for_std_module(std_mid, mid, lm.package_id);
+                    }
+                }
+            }
         }
 
         ctx
@@ -1509,13 +1525,6 @@ impl SemaContext {
                 ModuleId::STD_JSON,
                 vec![("JsonError", WellKnown::JsonError.def_id())],
             ),
-            (
-                ModuleId::STD_TINY,
-                vec![
-                    ("EncodeError", WellKnown::EncodeError.def_id()),
-                    ("DecodeError", WellKnown::DecodeError.def_id()),
-                ],
-            ),
         ] {
             if let Some(m) = self.modules.get_mut(&mid) {
                 for (tname, tid) in pairs {
@@ -2130,6 +2139,385 @@ impl SemaContext {
         }
     }
 
+    fn seed_private_runtime_intrinsic(
+        &mut self,
+        module_id: ModuleId,
+        package_id: PackageId,
+        name: &str,
+        params: Vec<(&str, Ty)>,
+        ret_ty: Ty,
+    ) {
+        let def_id = self.def_gen.next_id();
+        let key = CallableKey::new(name, vec![None; params.len()]);
+        self.register_def(
+            def_id,
+            module_id,
+            package_id,
+            name,
+            Vis::Private,
+            DefKind::FreeFunc,
+            Span::DUMMY,
+        );
+        let cb_summaries = vec![ParamSummary::default(); params.len()];
+        let param_sigs: Vec<ParamSig> = params
+            .into_iter()
+            .map(|(n, ty)| ParamSig {
+                ext_label: None,
+                int_name: n.to_string(),
+                ty,
+                is_sending: false,
+                is_variadic: false,
+                default_expr: None,
+                default_const: None,
+                span: Span::DUMMY,
+            })
+            .collect();
+        self.funcs.insert(
+            def_id,
+            FuncSig {
+                def_id,
+                module_id,
+                package_id,
+                kind: FuncKind::Free,
+                name: name.to_string(),
+                callable_key: key.clone(),
+                vis: Vis::Private,
+                is_test: false,
+                is_static: false,
+                owner_def: None,
+                owner_ty: None,
+                trait_def: None,
+                impl_id: None,
+                generics: vec![],
+                where_predicates: vec![],
+                params: param_sigs,
+                ret_ty,
+                ret_sending: false,
+                has_body: false,
+                ast_body: None,
+                is_external_ffi: false,
+                ffi_c_symbol: None,
+                ffi_is_blocking: false,
+                span: Span::DUMMY,
+            },
+        );
+        self.callback_summaries.insert(def_id, cb_summaries);
+        self.exit_summaries
+            .insert(def_id, ExitEffectSummary::default());
+        if let Some(m) = self.modules.get_mut(&module_id) {
+            m.funcs.entry(key).or_default().push(def_id);
+            m.funcs_by_base
+                .entry(name.to_string())
+                .or_default()
+                .push(def_id);
+        }
+    }
+
+    fn seed_battery_intrinsics_for_std_module(
+        &mut self,
+        std_mod: ModuleId,
+        target_mid: ModuleId,
+        target_pkg: PackageId,
+    ) {
+        let bytes = || Ty::array(Ty::Int(IntKind::UInt8));
+        match std_mod {
+            ModuleId::STD_CRYPTO => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_random_bytes",
+                    vec![("count", Ty::int())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_hash_hmac",
+                    vec![("alg", Ty::int()), ("key", bytes()), ("data", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_hkdf_sha256",
+                    vec![
+                        ("ikm", bytes()),
+                        ("salt", bytes()),
+                        ("info", bytes()),
+                        ("outLen", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_aead_seal",
+                    vec![
+                        ("alg", Ty::int()),
+                        ("key", bytes()),
+                        ("nonce", bytes()),
+                        ("aad", bytes()),
+                        ("plaintext", bytes()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_aead_open",
+                    vec![
+                        ("alg", Ty::int()),
+                        ("key", bytes()),
+                        ("nonce", bytes()),
+                        ("aad", bytes()),
+                        ("ciphertext", bytes()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_ed25519_pubkey",
+                    vec![("seed", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_ed25519_sign",
+                    vec![("seed", bytes()), ("msg", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_ed25519_verify",
+                    vec![("pubkey", bytes()), ("msg", bytes()), ("sig", bytes())],
+                    Ty::int(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_x25519_pubkey",
+                    vec![("secret", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_x25519_dh",
+                    vec![("secret", bytes()), ("peerPub", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_argon2id_hash",
+                    vec![
+                        ("password", bytes()),
+                        ("salt", bytes()),
+                        ("mCostKib", Ty::int()),
+                        ("tCost", Ty::int()),
+                        ("pCost", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_argon2id_verify",
+                    vec![("password", bytes()), ("phc", Ty::String)],
+                    Ty::int(),
+                );
+            }
+            ModuleId::STD_HASH => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_hash_digest",
+                    vec![("alg", Ty::int()), ("data", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_hash_hmac",
+                    vec![("alg", Ty::int()), ("key", bytes()), ("data", bytes())],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_COMPRESS => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_compress",
+                    vec![("alg", Ty::int()), ("level", Ty::int()), ("input", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_decompress",
+                    vec![
+                        ("alg", Ty::int()),
+                        ("maxOut", Ty::int()),
+                        ("input", bytes()),
+                    ],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_REGEX => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_validate",
+                    vec![("pattern", Ty::String), ("flags", Ty::int())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_is_match",
+                    vec![
+                        ("pattern", Ty::String),
+                        ("flags", Ty::int()),
+                        ("text", Ty::String),
+                    ],
+                    Ty::int(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_find_all",
+                    vec![
+                        ("pattern", Ty::String),
+                        ("flags", Ty::int()),
+                        ("text", Ty::String),
+                        ("maxMatches", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_captures",
+                    vec![
+                        ("pattern", Ty::String),
+                        ("flags", Ty::int()),
+                        ("text", Ty::String),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_replace",
+                    vec![
+                        ("pattern", Ty::String),
+                        ("flags", Ty::int()),
+                        ("text", Ty::String),
+                        ("replacement", Ty::String),
+                        ("limit", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_regex_split",
+                    vec![
+                        ("pattern", Ty::String),
+                        ("flags", Ty::int()),
+                        ("text", Ty::String),
+                        ("limit", Ty::int()),
+                    ],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_FS | ModuleId::STD_TEMPFILE => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_fs_op",
+                    vec![
+                        ("op", Ty::int()),
+                        ("pathA", Ty::String),
+                        ("pathB", Ty::String),
+                        ("data", bytes()),
+                        ("flags", Ty::int()),
+                    ],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_WATCH => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_watch_poll",
+                    vec![("pathsWire", bytes()), ("timeoutMs", Ty::int())],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_DATETIME => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_datetime_now_utc",
+                    vec![],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_datetime_tz_info",
+                    vec![("op", Ty::int()), ("tzName", Ty::String)],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_SQLITE => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_sqlite_open",
+                    vec![("path", Ty::String), ("flags", Ty::int())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_sqlite_close",
+                    vec![("dbId", Ty::int())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_sqlite_query",
+                    vec![
+                        ("dbId", Ty::int()),
+                        ("sql", Ty::String),
+                        ("paramsWire", bytes()),
+                    ],
+                    bytes(),
+                );
+            }
+            ModuleId::STD_HTTP => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_http_exchange",
+                    vec![
+                        ("method", Ty::String),
+                        ("url", Ty::String),
+                        ("reqWire", bytes()),
+                    ],
+                    bytes(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn seed_stdlib_module_functions(&mut self) {
         // tasks.withTimeout<T, E>(milliseconds: Int, _ work: () -> Result<T, E>) -> Result<T, TimeoutError<E>>
         let t1 = self.alloc_type_param();
@@ -2491,7 +2879,7 @@ impl SemaContext {
             vec![ParamSummary::default()],
             ExitEffectSummary::default(),
         );
-        // Json.quote(_ text: String) -> String
+        // json.quote(_ text: String) -> String
         self.seed_std_fn(
             ModuleId::STD_JSON,
             WellKnown::JsonQuote,
@@ -2502,53 +2890,22 @@ impl SemaContext {
             vec![ParamSummary::default()],
             ExitEffectSummary::default(),
         );
-        // Tiny.encode<T: Encode>(_ value: T) -> Result<String, EncodeError>
-        let tt = self.alloc_type_param();
-        self.seed_std_fn(
-            ModuleId::STD_TINY,
-            WellKnown::TinyEncode,
-            "encode",
-            vec![HirGenericParam {
-                id: tt,
-                name: "T".to_string(),
-                bounds: vec![WellKnown::Encode.def_id()],
-            }],
-            vec![(
-                None,
-                "value",
-                Ty::Param {
-                    id: tt,
-                    name: "T".to_string(),
-                },
-                false,
-            )],
-            Ty::result(
-                Ty::String,
-                Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-            ),
-            vec![ParamSummary::default()],
-            ExitEffectSummary::default(),
-        );
-        // Tiny.decode<T: Decode>(_ text: String) -> Result<T, DecodeError>
-        let td = self.alloc_type_param();
-        let td_ty = Ty::Param {
-            id: td,
-            name: "T".to_string(),
-        };
-        self.seed_std_fn(
-            ModuleId::STD_TINY,
-            WellKnown::TinyDecode,
-            "decode",
-            vec![HirGenericParam {
-                id: td,
-                name: "T".to_string(),
-                bounds: vec![WellKnown::Decode.def_id()],
-            }],
-            vec![(None, "text", Ty::String, false)],
-            Ty::result(td_ty, Ty::well_known_enum(WellKnown::DecodeError, vec![])),
-            vec![ParamSummary::default()],
-            ExitEffectSummary::default(),
-        );
+
+        // Seed module-private `rt_batt_*` runtime intrinsics inside each stdlib module.
+        for std_mid in [
+            ModuleId::STD_CRYPTO,
+            ModuleId::STD_HASH,
+            ModuleId::STD_COMPRESS,
+            ModuleId::STD_REGEX,
+            ModuleId::STD_FS,
+            ModuleId::STD_TEMPFILE,
+            ModuleId::STD_WATCH,
+            ModuleId::STD_DATETIME,
+            ModuleId::STD_SQLITE,
+            ModuleId::STD_HTTP,
+        ] {
+            self.seed_battery_intrinsics_for_std_module(std_mid, std_mid, PackageId::STD);
+        }
 
         let iter_item_proj = |base: Ty| Ty::AssocProj {
             base: Box::new(Ty::AssocProj {
@@ -7864,4 +8221,30 @@ fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
         },
         other => other.clone(),
     }
+}
+
+/// Detects when a standalone source file lives inside a stdlib module directory
+/// (`stdlib/<mod>/...`) so that module's private `__rt_*` runtime intrinsics are
+/// seeded into the file's module scope during direct `finchc test` or `finch-lsp` checks.
+fn detect_stdlib_dir_module(file_name: &str) -> Option<ModuleId> {
+    let norm = file_name.replace('\\', "/");
+    for &(dir, mid) in &[
+        ("crypto", ModuleId::STD_CRYPTO),
+        ("hash", ModuleId::STD_HASH),
+        ("compress", ModuleId::STD_COMPRESS),
+        ("regex", ModuleId::STD_REGEX),
+        ("fs", ModuleId::STD_FS),
+        ("tempfile", ModuleId::STD_TEMPFILE),
+        ("watch", ModuleId::STD_WATCH),
+        ("datetime", ModuleId::STD_DATETIME),
+        ("sqlite", ModuleId::STD_SQLITE),
+        ("http", ModuleId::STD_HTTP),
+    ] {
+        let rel_prefix = format!("stdlib/{dir}/");
+        let abs_needle = format!("/stdlib/{dir}/");
+        if norm.starts_with(&rel_prefix) || norm.contains(&abs_needle) {
+            return Some(mid);
+        }
+    }
+    None
 }

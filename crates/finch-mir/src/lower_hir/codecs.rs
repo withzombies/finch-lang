@@ -36,7 +36,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::move_local(out)
     }
 
-    /// Lowers `Json.encode(value)` -> `Result<String, JsonError>` (or `Result<String, EncodeError>`).
+    /// Lowers `json.encode(value)` -> `Result<String, JsonError>` (or `Result<String, EncodeError>`).
     pub fn lower_json_encode(
         &mut self,
         args: &[HirExpr],
@@ -45,17 +45,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) -> Operand {
         self.lower_encode_with_format(args, type_args, ret_ty, false, span)
-    }
-
-    /// Lowers `Tiny.encode(val)` -> `Result<String, EncodeError>` (`Name{field=val;}` format).
-    pub fn lower_tiny_encode(
-        &mut self,
-        args: &[HirExpr],
-        type_args: &[Ty],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        self.lower_encode_with_format(args, type_args, ret_ty, true, span)
     }
 
     fn lower_encode_with_format(
@@ -231,20 +220,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.lower_decode_with_format(args, type_args, ret_ty, "rt_codec_parse_json", span)
     }
 
-    /// Lowers `Json.decodeInt(str)` -> `Result<Int, JsonError>`.
+    /// Lowers `json.decodeInt(str)` -> `Result<Int, JsonError>`.
     pub fn lower_json_decode_int(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
         self.lower_decode_with_format(args, &[Ty::int()], ret_ty, "rt_codec_parse_json", span)
-    }
-
-    /// Lowers `Tiny.decode(from:)` -> `Result<T, DecodeError>`.
-    pub fn lower_tiny_decode(
-        &mut self,
-        args: &[HirExpr],
-        type_args: &[Ty],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        self.lower_decode_with_format(args, type_args, ret_ty, "rt_codec_parse_tiny", span)
     }
 
     fn lower_decode_with_format(

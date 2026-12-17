@@ -1,0 +1,4 @@
+/// Standard library `mem` module placeholder.
+pub func _placeholder() -> Bool {
+    return true
+}

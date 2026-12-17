@@ -332,10 +332,10 @@ func main() {
 }
 
 #[test]
-fn t10_synthesized_encode_decode_json_and_tiny_codecs() {
+fn t10_synthesized_encode_decode_json_codecs() {
     let src = r#"
-import Json
-import Tiny
+import json
+import codec
 
 struct Config: Encode, Decode {
     let host: String
@@ -344,12 +344,12 @@ struct Config: Encode, Decode {
 
 func main() {
     let cfg = Config(host: "localhost", port: 8080)
-    let j = Json.encode(cfg)
-    let q = Json.quote("hello")
-    let t = Tiny.encode(cfg)
-    let n = Json.decodeInt("42")
+    let j = json.encode(cfg)
+    let q = json.quote("hello")
+    let t = codec.encodeWithJsonWriter(cfg)
+    let n = json.decodeInt("42")
     let nested: Int?? = nil
-    let j2 = Json.encode(nested)
+    let j2 = json.encode(nested)
     print(q)
     match j {
         case .ok(let s) => print(s)
@@ -372,7 +372,7 @@ func main() {
     let (_, dump) = lower_ok(src);
     assert!(
         dump.contains("rt_codec_enc_new") && dump.contains("rt_codec_parse_json"),
-        "expected trait-dispatched JSON/Tiny runtime codec calls:\n{dump}"
+        "expected trait-dispatched JSON runtime codec calls:\n{dump}"
     );
     assert!(
         dump.contains("ambiguousNull"),
@@ -1725,4 +1725,191 @@ func main() {
         !dump.contains("runtime::rt_array_set("),
         "projected array index write must not call raw rt_array_set:\n{dump}"
     );
+}
+
+#[test]
+fn t41_rt_batt_intrinsics_lower_to_exact_runtime_symbols() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "stdlib/crypto/crypto.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let r1 = __rt_random_bytes(16)
+    let r2 = __rt_hash_hmac(0, b, b)
+    let r3 = __rt_hkdf_sha256(b, b, b, 32)
+    let r4 = __rt_aead_seal(0, b, b, b, b)
+    let r5 = __rt_aead_open(0, b, b, b, r4)
+    let r6 = __rt_ed25519_pubkey(b)
+    let r7 = __rt_ed25519_sign(b, b)
+    let v1 = __rt_ed25519_verify(r6, b, r7)
+    let r8 = __rt_x25519_pubkey(b)
+    let r9 = __rt_x25519_dh(b, r8)
+    let r10 = __rt_argon2id_hash(b, b, 1024, 1, 1)
+    let v2 = __rt_argon2id_verify(b, "phc")
+    let _ = (r1, r2, r3, r5, r9, r10, v1, v2)
+}
+"#,
+            &[
+                "runtime::rt_batt_crypto_random_bytes",
+                "runtime::rt_batt_hash_hmac",
+                "runtime::rt_batt_crypto_hkdf_sha256",
+                "runtime::rt_batt_crypto_aead_seal",
+                "runtime::rt_batt_crypto_aead_open",
+                "runtime::rt_batt_crypto_ed25519_pubkey",
+                "runtime::rt_batt_crypto_ed25519_sign",
+                "runtime::rt_batt_crypto_ed25519_verify",
+                "runtime::rt_batt_crypto_x25519_pubkey",
+                "runtime::rt_batt_crypto_x25519_dh",
+                "runtime::rt_batt_crypto_argon2id_hash",
+                "runtime::rt_batt_crypto_argon2id_verify",
+            ],
+        ),
+        (
+            "stdlib/hash/hash.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let d = __rt_hash_digest(0, b)
+    let m = __rt_hash_hmac(0, d, b)
+    let _ = m
+}
+"#,
+            &["runtime::rt_batt_hash_digest", "runtime::rt_batt_hash_hmac"],
+        ),
+        (
+            "stdlib/compress/compress.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let c = __rt_compress(0, 6, b)
+    let u = __rt_decompress(0, 1024, c)
+    let _ = u
+}
+"#,
+            &["runtime::rt_batt_compress", "runtime::rt_batt_decompress"],
+        ),
+        (
+            "stdlib/regex/regex.finch",
+            r#"
+func main() {
+    let v = __rt_regex_validate("[a-z]+", 0)
+    let m = __rt_regex_is_match("[a-z]+", 0, "abc")
+    let fa = __rt_regex_find_all("[a-z]+", 0, "abc", 10)
+    let cap = __rt_regex_captures("([a-z]+)", 0, "abc")
+    let rep = __rt_regex_replace("[a-z]+", 0, "abc", "X", 0)
+    let sp = __rt_regex_split(",", 0, "a,b", 0)
+    let _ = (v, m, fa, cap, rep, sp)
+}
+"#,
+            &[
+                "runtime::rt_batt_regex_validate",
+                "runtime::rt_batt_regex_is_match",
+                "runtime::rt_batt_regex_find_all",
+                "runtime::rt_batt_regex_captures",
+                "runtime::rt_batt_regex_replace",
+                "runtime::rt_batt_regex_split",
+            ],
+        ),
+        (
+            "stdlib/fs/fs.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let r = __rt_fs_op(1, "/tmp/a", "", b, 0)
+    let _ = r
+}
+"#,
+            &["runtime::rt_batt_fs_op"],
+        ),
+        (
+            "stdlib/tempfile/tempfile.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let r = __rt_fs_op(14, "", "tmp-", b, 0)
+    let _ = r
+}
+"#,
+            &["runtime::rt_batt_fs_op"],
+        ),
+        (
+            "stdlib/watch/watch.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let r = __rt_watch_poll(b, 50)
+    let _ = r
+}
+"#,
+            &["runtime::rt_batt_watch_poll"],
+        ),
+        (
+            "stdlib/datetime/datetime.finch",
+            r#"
+func main() {
+    let now = __rt_datetime_now_utc()
+    let tz = __rt_datetime_tz_info(0, "UTC")
+    let _ = (now, tz)
+}
+"#,
+            &[
+                "runtime::rt_batt_datetime_now_utc",
+                "runtime::rt_batt_datetime_tz_info",
+            ],
+        ),
+        (
+            "stdlib/sqlite/sqlite.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let o = __rt_sqlite_open(":memory:", 2)
+    let q = __rt_sqlite_query(1, "SELECT 1", b)
+    let c = __rt_sqlite_close(1)
+    let _ = (o, q, c)
+}
+"#,
+            &[
+                "runtime::rt_batt_sqlite_open",
+                "runtime::rt_batt_sqlite_query",
+                "runtime::rt_batt_sqlite_close",
+            ],
+        ),
+        (
+            "stdlib/http/http.finch",
+            r#"
+func main() {
+    let b: [UInt8] = []
+    let r = __rt_http_exchange("GET", "http://127.0.0.1", b)
+    let _ = r
+}
+"#,
+            &["runtime::rt_batt_http_exchange"],
+        ),
+    ];
+
+    for &(file_name, src, expected_syms) in cases {
+        let sema = check_source(file_name, src);
+        assert!(
+            sema.is_ok(),
+            "sema failed for `{file_name}`:\n{:?}",
+            sema.diagnostics.diagnostics()
+        );
+        let module =
+            lower_typed_package(&sema.package, &LowerOptions::default()).unwrap_or_else(|bag| {
+                panic!(
+                    "MIR lowering failed for `{file_name}`: {:?}",
+                    bag.diagnostics()
+                )
+            });
+        verify_module(&module)
+            .unwrap_or_else(|errs| panic!("MIR verification failed for `{file_name}`: {errs:?}"));
+        let dump = format_module(&module);
+        for &sym in expected_syms {
+            assert!(
+                dump.contains(sym),
+                "expected `{sym}` in MIR for `{file_name}`:\n{dump}"
+            );
+        }
+    }
 }

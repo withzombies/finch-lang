@@ -50,7 +50,7 @@ pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
 ```finch,no_run
 import time
 import tasks
-import Json
+import json
 
 # func demo() -> Result<Void, JsonError> {
 let base = Duration.milliseconds(250)
@@ -64,9 +64,9 @@ assert(remaining == Duration.seconds(4))
 // Use directly with tasks timers:
 tasks.sleep(milliseconds: backoff.asMilliseconds())
 
-// Serialize cleanly with Json:
-let encoded = Json.encode(budget)?
-let decoded: Duration = Json.decode(encoded)?
+// Serialize cleanly with json:
+let encoded = json.encode(budget)?
+let decoded: Duration = json.decode(encoded)?
 assert(decoded == budget)
 # return .ok(())
 # }

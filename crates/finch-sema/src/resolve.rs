@@ -48,8 +48,8 @@ pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static st
         | "zipArrays" | "binarySearch" | "groupBy" | "invertMap" | "frequencies" | "zipOptions"
         | "zipResults" | "collectResults" | "partitionResults" | "flattenOption" | "minByKey"
         | "maxByKey" | "isSorted" | "hashCombine" => Some(("collections", "collections")),
-        "roundTripJson" | "roundTripTiny" | "applyField" => Some(("codec", "codec")),
-        "encode" | "decode" | "decodeInt" | "quote" => Some(("Json", "Json")),
+        "roundTripJson" | "applyField" => Some(("codec", "codec")),
+        "encode" | "decode" | "decodeInt" | "quote" => Some(("json", "json")),
         _ => None,
     }
 }

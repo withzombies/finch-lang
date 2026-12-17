@@ -500,6 +500,95 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[types::I32],
         ),
 
+        // Batteries-included stdlib runtime intrinsics (`rt_batt_*`)
+        "rt_batt_datetime_now_utc" => make(&[], &[PTR_CLIF_TYPE]),
+        "rt_batt_crypto_random_bytes" | "rt_batt_sqlite_close" => {
+            make(&[types::I64], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_crypto_ed25519_pubkey" | "rt_batt_crypto_x25519_pubkey" => {
+            make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_hash_digest" | "rt_batt_datetime_tz_info" => {
+            make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_regex_validate" | "rt_batt_watch_poll" | "rt_batt_sqlite_open" => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_crypto_ed25519_sign" | "rt_batt_crypto_x25519_dh" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_crypto_argon2id_verify" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I64]),
+        "rt_batt_hash_hmac" | "rt_batt_sqlite_query" => make(
+            &[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_compress" | "rt_batt_decompress" => {
+            make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_regex_is_match" => {
+            make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I64])
+        }
+        "rt_batt_regex_captures" => make(
+            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_crypto_ed25519_verify" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I64],
+        ),
+        "rt_batt_http_exchange" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_crypto_hkdf_sha256" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_regex_find_all" | "rt_batt_regex_split" => make(
+            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE, types::I64],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_crypto_aead_seal" | "rt_batt_crypto_aead_open" => make(
+            &[
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_crypto_argon2id_hash" => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                types::I64,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_regex_replace" => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_fs_op" => make(
+            &[
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I64,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+
         _ => return None,
     })
 }
@@ -754,4 +843,51 @@ fn emit_c_main_wrapper(
     object_module.clear_context(&mut ctx);
 
     Ok(clif_dumps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_29_rt_batt_runtime_signatures_registered() {
+        let expected: &[(&str, usize, usize)] = &[
+            ("rt_batt_crypto_random_bytes", 1, 1),
+            ("rt_batt_hash_digest", 2, 1),
+            ("rt_batt_hash_hmac", 3, 1),
+            ("rt_batt_crypto_hkdf_sha256", 4, 1),
+            ("rt_batt_crypto_aead_seal", 5, 1),
+            ("rt_batt_crypto_aead_open", 5, 1),
+            ("rt_batt_crypto_ed25519_pubkey", 1, 1),
+            ("rt_batt_crypto_ed25519_sign", 2, 1),
+            ("rt_batt_crypto_ed25519_verify", 3, 1),
+            ("rt_batt_crypto_x25519_pubkey", 1, 1),
+            ("rt_batt_crypto_x25519_dh", 2, 1),
+            ("rt_batt_crypto_argon2id_hash", 5, 1),
+            ("rt_batt_crypto_argon2id_verify", 2, 1),
+            ("rt_batt_compress", 3, 1),
+            ("rt_batt_decompress", 3, 1),
+            ("rt_batt_regex_validate", 2, 1),
+            ("rt_batt_regex_is_match", 3, 1),
+            ("rt_batt_regex_find_all", 4, 1),
+            ("rt_batt_regex_captures", 3, 1),
+            ("rt_batt_regex_replace", 5, 1),
+            ("rt_batt_regex_split", 4, 1),
+            ("rt_batt_fs_op", 5, 1),
+            ("rt_batt_watch_poll", 2, 1),
+            ("rt_batt_datetime_now_utc", 0, 1),
+            ("rt_batt_datetime_tz_info", 2, 1),
+            ("rt_batt_sqlite_open", 2, 1),
+            ("rt_batt_sqlite_close", 1, 1),
+            ("rt_batt_sqlite_query", 3, 1),
+            ("rt_batt_http_exchange", 3, 1),
+        ];
+        assert_eq!(expected.len(), 29);
+        for &(sym, n_params, n_rets) in expected {
+            let sig = known_runtime_signature(sym, CallConv::AppleAarch64)
+                .unwrap_or_else(|| panic!("missing known_runtime_signature for `{sym}`"));
+            assert_eq!(sig.params.len(), n_params, "param count mismatch for {sym}");
+            assert_eq!(sig.returns.len(), n_rets, "return count mismatch for {sym}");
+        }
+    }
 }

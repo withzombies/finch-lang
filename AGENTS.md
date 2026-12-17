@@ -108,7 +108,7 @@ established Finch rules.
   includes all stored fields. For a custom implementation, omit that
   trait from the list and write `impl`. Empty blocks never request
   synthesis. Keep formats in libraries. Start without public reflection.
-- For [decoding](guide/src/json-and-rust-interop.md#strict-decoding-rules-json--tiny),
+- For [decoding](guide/src/json-and-rust-interop.md#strict-decoding-rules-json),
   permit omission only with a declared field default. Explicit `null`
   requires an optional and yields `nil`. Reject unknown keys, duplicate
   keys and invalid values. Preserve factory validation. A [handwritten

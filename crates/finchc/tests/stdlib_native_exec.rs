@@ -407,8 +407,8 @@ fn native_json_and_tiny_trait_dispatched_codecs() {
     let out = build_and_run_finch_source(
         "codecs_real",
         r#"
-import Json
-import Tiny
+import json
+import codec
 
 struct Point: Encode, Decode, Equatable {
     let x: Int
@@ -478,22 +478,22 @@ impl Decode for ProfilePatch {
 
 func main() {
     let p = Point(x: 3, y: 4)
-    match Json.encode(p) {
+    match json.encode(p) {
         case let .ok(s) => assert(s == "{\"x\":3,\"y\":4}")
         case .err(_) => assert(false)
     }
-    match Tiny.encode(p) {
+    match codec.encodeWithTinyWriter(p) {
         case let .ok(s) => assert(s == "Point{x=3;y=4;}")
         case .err(_) => assert(false)
     }
-    let pBack: Result<Point, DecodeError> = Tiny.decode("Point{x=3;y=4;}")
+    let pBack: Result<Point, JsonError> = json.decode("{\"x\":3,\"y\":4}")
     match pBack {
         case let .ok(v) => assert(v == p)
         case .err(_) => assert(false)
     }
 
     let u = User(name: "Ada", token: AccessToken(raw: "secret-xyz"))
-    match Json.encode(u) {
+    match json.encode(u) {
         case let .ok(s) => {
             assert(s == "{\"name\":\"Ada\"}")
             assert(!s.contains("secret-xyz"))
@@ -501,61 +501,61 @@ func main() {
         case .err(_) => assert(false)
     }
 
-    match Tiny.encode(Hyphenated(id: 7)) {
+    match codec.encodeWithTinyWriter(Hyphenated(id: 7)) {
         case .ok(_) => assert(false)
         case let .err(.unsupportedName(bad)) => assert(bad == "user-id")
         case .err(_) => assert(false)
     }
 
     let cleared: String?? = .some(nil)
-    match Json.encode(cleared) {
+    match json.encode(cleared) {
         case .ok(_) => assert(false)
         case .err(.ambiguousNull) => {}
         case .err(_) => assert(false)
     }
 
-    let s1: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080,\"label\":null}")
+    let s1: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080,\"label\":null}")
     match s1 {
         case let .ok(v) => assert(v == SettingsInput(port: 8080, label: nil, retries: 3))
         case .err(_) => assert(false)
     }
-    let s2: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080}")
+    let s2: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080}")
     match s2 {
         case .ok(_) => assert(false)
         case let .err(.missingKey(k)) => assert(k == "label")
         case .err(_) => assert(false)
     }
-    let s3: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
+    let s3: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
     match s3 {
         case .ok(_) => assert(false)
         case let .err(.unknownKey(k)) => assert(k == "extra")
         case .err(_) => assert(false)
     }
-    let s4: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
+    let s4: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
     match s4 {
         case .ok(_) => assert(false)
         case let .err(.duplicateKey(k)) => assert(k == "port")
         case .err(_) => assert(false)
     }
-    let s5: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080,\"label\":null} trailing")
+    let s5: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080,\"label\":null} trailing")
     match s5 {
         case .ok(_) => assert(false)
         case .err(.invalidSyntax(_)) => {}
         case .err(_) => assert(false)
     }
 
-    match Json.decodeInt("42") {
+    match json.decodeInt("42") {
         case let .ok(n) => assert(n == 42)
         case .err(_) => assert(false)
     }
-    let badPort: Result<Port, JsonError> = Json.decode("70000")
+    let badPort: Result<Port, JsonError> = json.decode("70000")
     match badPort {
         case .ok(_) => assert(false)
         case let .err(.invalidValue(m)) => assert(m == "Port")
         case .err(_) => assert(false)
     }
 
-    let patchNull: Result<ProfilePatch, JsonError> = Json.decode("{\"name\":null}")
+    let patchNull: Result<ProfilePatch, JsonError> = json.decode("{\"name\":null}")
     match patchNull {
         case let .ok(pp) => {
             match pp.name {

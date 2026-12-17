@@ -318,13 +318,15 @@ pub fn check_all_bodies(
             });
         }
 
-        // Free functions (skip compiler-seeded WellKnown intrinsics without Finch bodies)
+        // Free functions (skip compiler-seeded intrinsics without Finch bodies)
         let mut functions = Vec::new();
         let mut fn_ids: Vec<DefId> = scope.funcs_by_base.values().flatten().copied().collect();
         fn_ids.sort();
         let mut seen_fns = HashSet::new();
         for fdef in fn_ids {
-            if fdef.raw() < WellKnown::FIRST_USER_DEF {
+            if fdef.raw() < WellKnown::FIRST_USER_DEF
+                || ctx.funcs.get(&fdef).is_some_and(|f| !f.has_body)
+            {
                 continue;
             }
             if seen_fns.insert(fdef) {
@@ -4329,7 +4331,7 @@ impl<'a> FnChecker<'a> {
 
         // Case C: Member / qualified / static call `lhs.name(args)`!
         if let ExprKind::FieldAccess { receiver, field } = &callee.kind {
-            // C1. Module-qualified call: `scores.readScore(for: 7)`, `geometry.Point(x: 3, y: 4)`, `Json.encode(p)`!
+            // C1. Module-qualified call: `scores.readScore(for: 7)`, `geometry.Point(x: 3, y: 4)`, `json.encode(p)`!
             if let ExprKind::Ident(mod_ident) = &receiver.kind
                 && self.lookup_local(&mod_ident.name).is_none()
                 && let Some(target_mid) = self
@@ -6889,7 +6891,7 @@ impl<'a> FnChecker<'a> {
         }
 
         // 2. Seed generic parameters from expected return type (crucial for
-        // `scope.serve(first) { .ok(ProfileCache()) }?` and `let x: SettingsInput = Json.decode(text)?`!).
+        // `scope.serve(first) { .ok(ProfileCache()) }?` and `let x: SettingsInput = json.decode(text)?`!).
         if let Some(exp) = expected {
             self.unify_into_subst(&sig.ret_ty, exp, &mut subst);
         }

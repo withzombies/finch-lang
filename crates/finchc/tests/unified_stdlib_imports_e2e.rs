@@ -5,7 +5,7 @@
 //! Verifies that a standalone `.finch` program in a fresh temporary directory
 //! (with NO `finch.toml` and NO copied `stdlib/` files) can `import` every
 //! standard library module (`io`, `tasks`, `sync`, `streams`, `time`, `math`,
-//! `strings`, `collections`, `codec`, `Json`, `Tiny`), seamlessly combining
+//! `strings`, `collections`, `codec`, `json`), seamlessly combining
 //! runtime-backed intrinsics and embedded Finch implementations under one module
 //! namespace, without polluting the unimported prelude or leaking stdlib `@Test`s.
 
@@ -77,8 +77,7 @@ import math
 import strings
 import collections
 import codec
-import Json
-import Tiny
+import json
 
 struct Config: Equatable, Debug, Encode, Decode {{
     let host: String
@@ -186,15 +185,15 @@ func main() {{
     assert(head3.count == 3 && tail2.count == 2 && total == 42)
     print("streams=\(head3.count),\(tail2.count),\(total)")
 
-    // 9. `codec` + `Json` + `Tiny`: roundTripJson, roundTripTiny, applyField
+    // 9. `codec` + `json`: roundTripJson, applyField
     let cfg = Config(host: "finch.local", port: 443)
     let cfgJson = codec.roundTripJson(cfg).unwrapOr(Config(host: "", port: 0))
-    let cfgTiny = roundTripTiny(cfg).unwrapOr(Config(host: "", port: 0))
+    let cfgJson2 = roundTripJson(cfg).unwrapOr(Config(host: "", port: 0))
     let patchedPort = codec.applyField(80, .present(443))
     let keptPort = applyField(80, .missing)
-    assert(cfgJson == cfg && cfgTiny == cfg)
+    assert(cfgJson == cfg && cfgJson2 == cfg)
     assert(patchedPort == 443 && keptPort == 80)
-    print("codec=\(cfgJson.host):\(cfgTiny.port),\(patchedPort),\(keptPort)")
+    print("codec=\(cfgJson.host):\(cfgJson2.port),\(patchedPort),\(keptPort)")
 }}
 "#
     );

@@ -45,4 +45,4 @@
 - [Synchronization & Services (`sync`)](stdlib/sync.md)
 - [Streams & Pull Iteration (`streams`)](stdlib/streams.md)
 - [Non-Blocking I/O & Paths (`io`)](stdlib/io.md)
-- [Codecs (`Json` & `Tiny`)](stdlib/codecs.md)
+- [Codecs (`json` & `codec`)](stdlib/codecs.md)

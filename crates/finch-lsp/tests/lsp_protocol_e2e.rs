@@ -911,7 +911,7 @@ func main() {
         "missing .ready: {dot_labels:?}"
     );
 
-    // 14: Identifier completion -> locals (`trip`, `items`), prelude (`print`, `scoped`, `withScope`), stdlib modules (`io`, `sync`, `Json`), keywords (`sending`, `par`)
+    // 14: Identifier completion -> locals (`trip`, `items`), prelude (`print`, `scoped`, `withScope`), stdlib modules (`io`, `sync`, `json`), keywords (`sending`, `par`)
     let id_comp: CompletionList =
         serde_json::from_value(find_response(&frames, 14)["result"].clone()).unwrap();
     let id_labels: Vec<&str> = id_comp.items.iter().map(|i| i.label.as_str()).collect();

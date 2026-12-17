@@ -49,8 +49,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::JsonDecode
                 | WellKnown::JsonDecodeInt
                 | WellKnown::JsonQuote
-                | WellKnown::TinyEncode
-                | WellKnown::TinyDecode
                 | WellKnown::ScopeSpawnMethod
                 | WellKnown::ScopeServeMethod
                 | WellKnown::ServiceCallMethod
@@ -1378,13 +1376,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_io_builtin(wk, eval_rec, args, ret_ty, span)
             }
 
-            // ---- Codecs (`Json` & `Tiny`) ----
+            // ---- Codecs (`json`) ----
             WellKnown::JsonEncode => self.lower_json_encode(args, type_args, ret_ty, span),
             WellKnown::JsonDecode => self.lower_json_decode(args, type_args, ret_ty, span),
             WellKnown::JsonDecodeInt => self.lower_json_decode_int(args, ret_ty, span),
             WellKnown::JsonQuote => self.lower_json_quote(args, span),
-            WellKnown::TinyEncode => self.lower_tiny_encode(args, type_args, ret_ty, span),
-            WellKnown::TinyDecode => self.lower_tiny_decode(args, type_args, ret_ty, span),
 
             // Catch-all for any new `WellKnown >= 200` variants added in parallel by `sema-stdlib`!
             _ => {
@@ -1429,6 +1425,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         let ret_resolved = self.resolve_ty(ret_ty);
         let ret_mty = self.ctx.lower_ty(&ret_resolved);
+
+        // Module-private `rt_batt_*` standard library runtime intrinsics.
+        if receiver.is_none()
+            && let Some(rt_sym) = battery_runtime_symbol(name)
+        {
+            let out = self.b.new_temp(ret_mty, Some("batt_res".into()), span);
+            self.emit_runtime_call(rt_sym, eval_args, Some(Place::local(out)), span);
+            return Operand::move_local(out);
+        }
 
         // Built-in opaque constructors (`Atomic(0)`, `Mutex(val)`, `Semaphore(cap)`, `Service()`, `Channel(cap)`).
         if let Ty::Opaque { def, .. } = &ret_resolved
@@ -8124,4 +8129,41 @@ enum CheckedOp {
     Add,
     Sub,
     Mul,
+}
+
+/// Maps module-private stdlib `__rt_*` intrinsic names to their canonical
+/// `finch-rt` `extern "C"` symbol names (`rt_batt_*`).
+fn battery_runtime_symbol(name: &str) -> Option<&'static str> {
+    match name {
+        "__rt_random_bytes" => Some("rt_batt_crypto_random_bytes"),
+        "__rt_hash_digest" => Some("rt_batt_hash_digest"),
+        "__rt_hash_hmac" => Some("rt_batt_hash_hmac"),
+        "__rt_hkdf_sha256" => Some("rt_batt_crypto_hkdf_sha256"),
+        "__rt_aead_seal" => Some("rt_batt_crypto_aead_seal"),
+        "__rt_aead_open" => Some("rt_batt_crypto_aead_open"),
+        "__rt_ed25519_pubkey" => Some("rt_batt_crypto_ed25519_pubkey"),
+        "__rt_ed25519_sign" => Some("rt_batt_crypto_ed25519_sign"),
+        "__rt_ed25519_verify" => Some("rt_batt_crypto_ed25519_verify"),
+        "__rt_x25519_pubkey" => Some("rt_batt_crypto_x25519_pubkey"),
+        "__rt_x25519_dh" => Some("rt_batt_crypto_x25519_dh"),
+        "__rt_argon2id_hash" => Some("rt_batt_crypto_argon2id_hash"),
+        "__rt_argon2id_verify" => Some("rt_batt_crypto_argon2id_verify"),
+        "__rt_compress" => Some("rt_batt_compress"),
+        "__rt_decompress" => Some("rt_batt_decompress"),
+        "__rt_regex_validate" => Some("rt_batt_regex_validate"),
+        "__rt_regex_is_match" => Some("rt_batt_regex_is_match"),
+        "__rt_regex_find_all" => Some("rt_batt_regex_find_all"),
+        "__rt_regex_captures" => Some("rt_batt_regex_captures"),
+        "__rt_regex_replace" => Some("rt_batt_regex_replace"),
+        "__rt_regex_split" => Some("rt_batt_regex_split"),
+        "__rt_fs_op" => Some("rt_batt_fs_op"),
+        "__rt_watch_poll" => Some("rt_batt_watch_poll"),
+        "__rt_datetime_now_utc" => Some("rt_batt_datetime_now_utc"),
+        "__rt_datetime_tz_info" => Some("rt_batt_datetime_tz_info"),
+        "__rt_sqlite_open" => Some("rt_batt_sqlite_open"),
+        "__rt_sqlite_close" => Some("rt_batt_sqlite_close"),
+        "__rt_sqlite_query" => Some("rt_batt_sqlite_query"),
+        "__rt_http_exchange" => Some("rt_batt_http_exchange"),
+        _ => None,
+    }
 }

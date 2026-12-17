@@ -899,7 +899,7 @@ func useScoped() -> Int {
 }
 
 #[test]
-fn hover_unified_stdlib_imports_all_eleven() {
+fn hover_unified_stdlib_imports() {
     let src = r#"import math
 import strings
 import time
@@ -909,8 +909,7 @@ import sync
 import tasks
 import streams
 import io
-import Json
-import Tiny
+import json
 
 func main() {
     let a = math.abs(-5)
@@ -921,9 +920,8 @@ func main() {
     let q = sync.makeBoundedQueue<Int>(capacity: 4)
     let p = tasks.RetryPolicy(maxAttempts: 2, delayMs: 10)
     let r = io.isAbsolutePath("/tmp")
-    let j = Json.encode(a)
-    let t = Tiny.encode(a)
-    let _ = (a, b, d, c, f, q, p, r, j, t)
+    let j = json.encode(a)
+    let _ = (a, b, d, c, f, q, p, r, j)
 }
 "#;
     let (_tmp, mut h, uri) = make_single_file_session(src);
@@ -938,8 +936,7 @@ func main() {
         "tasks",
         "streams",
         "io",
-        "Json",
-        "Tiny",
+        "json",
     ] {
         let needle = format!("import {mod_name}");
         let pos = find_pos(src, &needle);
@@ -2064,7 +2061,7 @@ import sync
 import tasks
 import streams
 import io
-import Json
+import json
 
 func probe() {
     let a = math.
@@ -2073,7 +2070,7 @@ func probe() {
     let d = sync.
     let e = tasks.
     let f = io.
-    let g = Json.
+    let g = json.
     let h = collections.
     let i = codec.
     let j = streams.
@@ -2091,7 +2088,7 @@ func probe() {
         ("sync.", "withLocks"),
         ("tasks.", "RetryPolicy"),
         ("io.", "isAbsolutePath("),
-        ("Json.", "encode("),
+        ("json.", "encode("),
         ("collections.", "chunked("),
         ("codec.", "roundTripJson("),
         ("streams.", "takeStream("),
@@ -2819,4 +2816,43 @@ fn framed_server_run_smoke_feature_roundtrip() {
     let out_str = String::from_utf8(output).unwrap();
     assert!(out_str.contains("func greet() -> Int"));
     assert!(out_str.contains("Greets."));
+}
+
+#[test]
+fn lsp_standalone_stdlib_file_with_rt_batt_intrinsics_zero_diagnostics() {
+    let tmp = TempDir::new().unwrap();
+    let crypto_dir = tmp.path().join("stdlib/crypto");
+    fs::create_dir_all(&crypto_dir).unwrap();
+    let crypto_path = crypto_dir.join("crypto.finch");
+    let crypto_src = r#"/// Crypto test file calling private runtime intrinsics.
+pub func randomBytes(_ count: Int) -> [UInt8] {
+    return __rt_random_bytes(count)
+}
+"#;
+    fs::write(&crypto_path, crypto_src).unwrap();
+
+    let sqlite_dir = tmp.path().join("stdlib/sqlite");
+    fs::create_dir_all(&sqlite_dir).unwrap();
+    let sqlite_path = sqlite_dir.join("sqlite.finch");
+    let sqlite_src = r#"/// SQLite test file calling private runtime intrinsics.
+pub func openDb(_ path: String) -> [UInt8] {
+    return __rt_sqlite_open(path, 0)
+}
+"#;
+    fs::write(&sqlite_path, sqlite_src).unwrap();
+
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let crypto_uri = path_to_file_uri(&crypto_path);
+    let crypto_diags = h.open(&crypto_uri, crypto_src);
+    assert!(
+        crypto_diags.iter().all(|p| p.diagnostics.is_empty()),
+        "expected 0 diagnostics opening standalone stdlib/crypto/crypto.finch, got: {crypto_diags:?}"
+    );
+
+    let sqlite_uri = path_to_file_uri(&sqlite_path);
+    let sqlite_diags = h.open(&sqlite_uri, sqlite_src);
+    assert!(
+        sqlite_diags.iter().all(|p| p.diagnostics.is_empty()),
+        "expected 0 diagnostics opening standalone stdlib/sqlite/sqlite.finch, got: {sqlite_diags:?}"
+    );
 }

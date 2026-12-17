@@ -1,0 +1,4 @@
+/// Standard library `asn1` module placeholder.
+pub func _placeholder() -> Bool {
+    return true
+}

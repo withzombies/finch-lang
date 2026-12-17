@@ -1,0 +1,4 @@
+/// Standard library `bytes` module placeholder.
+pub func _placeholder() -> Bool {
+    return true
+}

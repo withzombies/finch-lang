@@ -93,10 +93,9 @@ impl ModuleId {
     pub const STD_SYNC: Self = Self(2);
     /// Reserved module ID for standard library `streams`.
     pub const STD_STREAMS: Self = Self(3);
-    /// Reserved module ID for standard library `Json`.
+    /// Reserved module ID for standard library `json`.
     pub const STD_JSON: Self = Self(4);
-    /// Reserved module ID for standard library `Tiny`.
-    pub const STD_TINY: Self = Self(5);
+    // Slot 5 reserved (retired legacy `Tiny` codec).
     /// Reserved module ID for standard library `io`.
     pub const STD_IO: Self = Self(6);
     /// Reserved module ID for standard library `time`.
@@ -109,8 +108,50 @@ impl ModuleId {
     pub const STD_COLLECTIONS: Self = Self(10);
     /// Reserved module ID for standard library `codec`.
     pub const STD_CODEC: Self = Self(11);
+    /// Reserved module ID for standard library `toml`.
+    pub const STD_TOML: Self = Self(12);
+    /// Reserved module ID for standard library `asn1`.
+    pub const STD_ASN1: Self = Self(13);
+    /// Reserved module ID for standard library `encoding`.
+    pub const STD_ENCODING: Self = Self(14);
+    /// Reserved module ID for standard library `bytes`.
+    pub const STD_BYTES: Self = Self(15);
+    /// Reserved module ID for standard library `mem`.
+    pub const STD_MEM: Self = Self(16);
+    /// Reserved module ID for standard library `iter`.
+    pub const STD_ITER: Self = Self(17);
+    /// Reserved module ID for standard library `bignum`.
+    pub const STD_BIGNUM: Self = Self(18);
+    /// Reserved module ID for standard library `datetime`.
+    pub const STD_DATETIME: Self = Self(19);
+    /// Reserved module ID for standard library `log`.
+    pub const STD_LOG: Self = Self(20);
+    /// Reserved module ID for standard library `trace`.
+    pub const STD_TRACE: Self = Self(21);
+    /// Reserved module ID for standard library `fs`.
+    pub const STD_FS: Self = Self(22);
+    /// Reserved module ID for standard library `tempfile`.
+    pub const STD_TEMPFILE: Self = Self(23);
+    /// Reserved module ID for standard library `watch`.
+    pub const STD_WATCH: Self = Self(24);
+    /// Reserved module ID for standard library `hash`.
+    pub const STD_HASH: Self = Self(25);
+    /// Reserved module ID for standard library `crypto`.
+    pub const STD_CRYPTO: Self = Self(26);
+    /// Reserved module ID for standard library `compress`.
+    pub const STD_COMPRESS: Self = Self(27);
+    /// Reserved module ID for standard library `regex`.
+    pub const STD_REGEX: Self = Self(28);
+    /// Reserved module ID for standard library `sqlite`.
+    pub const STD_SQLITE: Self = Self(29);
+    /// Reserved module ID for standard library `http`.
+    pub const STD_HTTP: Self = Self(30);
+    /// Reserved module ID for standard library `redis`.
+    pub const STD_REDIS: Self = Self(31);
+    /// Reserved module ID for standard library `postgres`.
+    pub const STD_POSTGRES: Self = Self(32);
     /// First module ID allocated to user/imported modules.
-    pub const FIRST_USER: u32 = 16;
+    pub const FIRST_USER: u32 = 64;
 }
 
 /// Well-known standard library and prelude declarations recognized strictly by
@@ -200,8 +241,7 @@ pub enum WellKnown {
     JsonDecode = 98,
     JsonDecodeInt = 99,
     JsonQuote = 100,
-    TinyEncode = 101,
-    TinyDecode = 102,
+    // Slots 101..=102 reserved (retired legacy `Tiny` codec).
 
     // ---- Well-known methods with special compiler semantics ----
     DropMethod = 120,
@@ -475,8 +515,6 @@ impl WellKnown {
             98 => Some(Self::JsonDecode),
             99 => Some(Self::JsonDecodeInt),
             100 => Some(Self::JsonQuote),
-            101 => Some(Self::TinyEncode),
-            102 => Some(Self::TinyDecode),
             120 => Some(Self::DropMethod),
             121 => Some(Self::CursorNextMethod),
             122 => Some(Self::IterableCursorMethod),
