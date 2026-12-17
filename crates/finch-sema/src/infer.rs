@@ -5504,6 +5504,35 @@ impl<'a> FnChecker<'a> {
                     span,
                 }
             }
+            WellKnown::Pool => {
+                let mut hargs = Vec::new();
+                let label_ok =
+                    args.len() == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "limit");
+                if label_ok {
+                    let a0 = self.check_expr(&args[0].value, Some(&Ty::int()));
+                    self.check_assignable(&Ty::int(), &a0.ty, args[0].span, "Pool limit");
+                    hargs.push(a0);
+                } else {
+                    self.bag.emit(
+                        Diagnostic::error("`tasks.Pool` requires a single `limit: Int` argument")
+                            .with_code("E0236")
+                            .with_primary_label(span, "expected `tasks.Pool(limit: 64)`"),
+                    );
+                }
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: None,
+                        receiver: None,
+                        target: CallTarget::Direct {
+                            def_id: WellKnown::PoolCtor.def_id(),
+                            type_args: vec![],
+                        },
+                        args: hargs,
+                    },
+                    ty: Ty::well_known_opaque(WellKnown::Pool, vec![]),
+                    span,
+                }
+            }
             _ => HirExpr {
                 kind: HirExprKind::Error,
                 ty: Ty::Error,

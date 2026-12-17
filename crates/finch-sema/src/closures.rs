@@ -116,6 +116,69 @@ pub fn analyze_closures_and_callbacks(
     }
 }
 
+/// Aligns call-site HIR arguments (which omit skipped default parameters) to
+/// `callback_summaries` indexed by declared parameter position.
+fn align_arg_param_indices(
+    ctx: &SemaContext,
+    callee_def: Option<DefId>,
+    args: &[HirExpr],
+    num_sums: usize,
+) -> Vec<usize> {
+    if args.len() == num_sums {
+        return (0..args.len()).collect();
+    }
+    let Some(sig) = callee_def.and_then(|d| ctx.funcs.get(&d)) else {
+        return (0..args.len()).collect();
+    };
+    if sig.params.len() != num_sums || args.len() > num_sums {
+        return (0..args.len()).collect();
+    }
+    let is_default: Vec<bool> = sig
+        .params
+        .iter()
+        .map(|p| p.default_expr.is_some() || p.default_const.is_some())
+        .collect();
+    fn rec(
+        params: &[crate::collect::ParamSig],
+        is_default: &[bool],
+        args: &[HirExpr],
+        pi: usize,
+        ai: usize,
+        out: &mut Vec<usize>,
+    ) -> bool {
+        if ai == args.len() {
+            return is_default[pi..].iter().all(|&d| d);
+        }
+        if pi == params.len() || params.len() - pi < args.len() - ai {
+            return false;
+        }
+        let arg_is_fn = matches!(args[ai].ty, Ty::Fn { .. });
+        let param_is_fn = matches!(params[pi].ty, Ty::Fn { .. });
+        let param_is_generic = matches!(params[pi].ty, Ty::Param { .. });
+        let compat = arg_is_fn == param_is_fn
+            || param_is_generic
+            || matches!(args[ai].ty, Ty::Error | Ty::Never)
+            || matches!(params[pi].ty, Ty::Error);
+        if compat {
+            out.push(pi);
+            if rec(params, is_default, args, pi + 1, ai + 1, out) {
+                return true;
+            }
+            out.pop();
+        }
+        if is_default[pi] && rec(params, is_default, args, pi + 1, ai, out) {
+            return true;
+        }
+        false
+    }
+    let mut out = Vec::with_capacity(args.len());
+    if rec(&sig.params, &is_default, args, 0, 0, &mut out) {
+        out
+    } else {
+        (0..args.len()).collect()
+    }
+}
+
 fn init_param_summaries(n: usize) -> Vec<ParamSummary> {
     (0..n)
         .map(|_| ParamSummary {
@@ -605,8 +668,14 @@ fn walk_expr_summary(
                 d == WellKnown::Scoped.def_id() || d == WellKnown::ScopedAcquire.def_id()
             });
 
+            let arg_to_param =
+                callee_sums.map(|v| align_arg_param_indices(ctx, callee_def, args, v.len()));
             for (ai, a) in args.iter().enumerate() {
-                let ps = callee_sums.and_then(|v| v.get(ai));
+                let pi = arg_to_param
+                    .as_ref()
+                    .and_then(|m| m.get(ai).copied())
+                    .unwrap_or(ai);
+                let ps = callee_sums.and_then(|v| v.get(pi));
                 let arg_cross = in_cross_task || ps.is_some_and(|s| s.crosses_task);
                 let arg_loop =
                     in_loop || ps.is_some_and(|s| s.max_invocations == MaxInvocations::Many);
@@ -1432,9 +1501,15 @@ impl<'a> ClosureEnforcer<'a> {
                 };
                 let callee_sums = callee_def.and_then(|d| self.summaries.get(&d));
 
+                let arg_to_param = callee_sums
+                    .map(|v| align_arg_param_indices(self.ctx, callee_def, args, v.len()));
                 let mut agg_proof = ValueShareProof::ProvenShareable;
                 for (ai, a) in args.iter_mut().enumerate() {
-                    let ps = callee_sums.and_then(|v| v.get(ai));
+                    let pi = arg_to_param
+                        .as_ref()
+                        .and_then(|m| m.get(ai).copied())
+                        .unwrap_or(ai);
+                    let ps = callee_sums.and_then(|v| v.get(pi));
                     let arg_esc = ps.is_some_and(|s| s.escapes);
                     let arg_cross = ctx_crosses_task
                         || ps.is_some_and(|s| s.crosses_task || s.requires_shareable_arg);
