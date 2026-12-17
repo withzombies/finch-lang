@@ -267,6 +267,14 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             if summary.all_passed() { Ok(0) } else { Ok(1) }
         }
         Command::Doctest(args) => {
+            if args.mdbook_preprocessor {
+                if args.mdbook_supports_renderer.is_some() {
+                    return Ok(0);
+                }
+                let code =
+                    finchc::run_mdbook_preprocessor(args.target.as_deref(), args.release, color)?;
+                return Ok(i32::from(code));
+            }
             let resolved_path = args
                 .path
                 .map(|p| if p.is_absolute() { p } else { cwd.join(p) });

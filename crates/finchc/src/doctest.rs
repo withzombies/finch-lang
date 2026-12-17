@@ -9,6 +9,7 @@
 
 use core::fmt::Write as _;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +23,7 @@ use finch_sema::{PackageInput, SemaConfig, check_package};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::newlines::insert_virtual_semicolons;
 use finch_syntax::lexer::token::{Keyword, Token, TokenKind};
+use serde_json::Value as JsonValue;
 
 use crate::driver::DriverError;
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
@@ -1063,6 +1065,206 @@ fn compile_and_execute_doctest(
     Ok(())
 }
 
+/// Checks an mdBook custom preprocessor `[context, book]` JSON payload and returns
+/// the verification [`DoctestReport`] alongside the unmodified serialized `book`
+/// JSON (suitable for writing to `stdout` when `report.all_passed()`).
+///
+/// Supports both mdBook v0.5 (`book["items"]`) and mdBook v0.4 (`book["sections"]`),
+/// traversing chapters and nested `sub_items` recursively while skipping non-chapter
+/// entries (`PartTitle`, `Separator`).
+pub fn check_mdbook_preprocessor_json(
+    input_json: &str,
+    target: Option<&str>,
+    release: bool,
+    color: ColorMode,
+) -> Result<(DoctestReport, String), DriverError> {
+    let resolved_target = validate_target(target)?;
+    let root: JsonValue = serde_json::from_str(input_json).map_err(|err| DriverError::Io {
+        action: "parse mdBook preprocessor JSON from",
+        path: PathBuf::from("<stdin>"),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+    })?;
+
+    let Some(pair) = root.as_array() else {
+        return Err(DriverError::Io {
+            action: "validate mdBook preprocessor JSON from",
+            path: PathBuf::from("<stdin>"),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a 2-element JSON array `[context, book]`",
+            ),
+        });
+    };
+    let (Some(_context), Some(book)) = (pair.first(), pair.get(1)) else {
+        return Err(DriverError::Io {
+            action: "validate mdBook preprocessor JSON from",
+            path: PathBuf::from("<stdin>"),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a 2-element JSON array `[context, book]`",
+            ),
+        });
+    };
+    if pair.len() != 2 {
+        return Err(DriverError::Io {
+            action: "validate mdBook preprocessor JSON from",
+            path: PathBuf::from("<stdin>"),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "expected a 2-element JSON array `[context, book]`, got {} elements",
+                    pair.len()
+                ),
+            ),
+        });
+    }
+
+    let Some(items) = book
+        .get("items")
+        .or_else(|| book.get("sections"))
+        .and_then(JsonValue::as_array)
+    else {
+        return Err(DriverError::Io {
+            action: "validate mdBook book JSON from",
+            path: PathBuf::from("<stdin>"),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected `book.items` (mdBook 0.5+) or `book.sections` (mdBook 0.4) array",
+            ),
+        });
+    };
+
+    let mut report = DoctestReport::default();
+    check_mdbook_items(items, resolved_target, release, color, &mut report);
+
+    let book_json = serde_json::to_string(book).map_err(|err| DriverError::Io {
+        action: "serialize mdBook book JSON to",
+        path: PathBuf::from("<stdout>"),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+    })?;
+
+    Ok((report, book_json))
+}
+
+fn check_mdbook_items(
+    items: &[JsonValue],
+    target: SupportedTarget,
+    release: bool,
+    color: ColorMode,
+    report: &mut DoctestReport,
+) {
+    for item in items {
+        let Some(chapter) = item.get("Chapter").and_then(JsonValue::as_object) else {
+            continue;
+        };
+
+        report.files_scanned += 1;
+
+        let chapter_label = chapter
+            .get("source_path")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                chapter
+                    .get("path")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                chapter
+                    .get("name")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("<chapter>");
+        let chapter_path = PathBuf::from(chapter_label);
+
+        if let Some(content) = chapter.get("content").and_then(JsonValue::as_str) {
+            let blocks = extract_markdown_doctests(&chapter_path, content);
+            for block in blocks {
+                if block.mode == DoctestMode::Ignore {
+                    report.ignored += 1;
+                    continue;
+                }
+                match check_single_doctest(&block, target, false, release, None, color) {
+                    Ok(()) => report.passed += 1,
+                    Err(reason) => {
+                        report.failed += 1;
+                        report.failures.push(DoctestFailure {
+                            file: block.file,
+                            start_line: block.start_line,
+                            index: block.index,
+                            mode: block.mode,
+                            reason,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(sub_items) = chapter.get("sub_items").and_then(JsonValue::as_array) {
+            check_mdbook_items(sub_items, target, release, color, report);
+        }
+    }
+}
+
+/// Runs the mdBook custom preprocessor protocol on `stdin` / `stdout` / `stderr`.
+///
+/// Reads `[context, book]` JSON from `stdin`, checks every ` ```finch ` block in
+/// every chapter through `finch-syntax` + `finch-sema` + `finch-mir`, and:
+/// - On success: writes a concise summary line to `stderr`, emits the exact
+///   unmodified `book` JSON (`array[1]`) to `stdout`, and returns `Ok(0)`.
+/// - On failure: writes all rendered diagnostics to `stderr` (leaving `stdout`
+///   empty) and returns `Ok(1)` so `mdbook build` / `mdbook serve` aborts.
+pub fn run_mdbook_preprocessor(
+    target: Option<&str>,
+    release: bool,
+    color: ColorMode,
+) -> Result<u8, DriverError> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|source| DriverError::Io {
+            action: "read mdBook preprocessor JSON from",
+            path: PathBuf::from("<stdin>"),
+            source,
+        })?;
+
+    let (report, book_json) = check_mdbook_preprocessor_json(&input, target, release, color)?;
+
+    if report.all_passed() {
+        if report.ignored > 0 {
+            eprintln!(
+                "[finch-doctest] Checked {} Finch code blocks across {} chapters (0 errors, {} ignored)",
+                report.passed, report.files_scanned, report.ignored
+            );
+        } else {
+            eprintln!(
+                "[finch-doctest] Checked {} Finch code blocks across {} chapters (0 errors)",
+                report.passed, report.files_scanned
+            );
+        }
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(book_json.as_bytes())
+            .and_then(|()| stdout.flush())
+            .map_err(|source| DriverError::Io {
+                action: "write mdBook book JSON to",
+                path: PathBuf::from("<stdout>"),
+                source,
+            })?;
+        Ok(0)
+    } else {
+        eprint!(
+            "[finch-doctest] {} Finch code block(s) failed across {} chapters:\n{}",
+            report.failed,
+            report.files_scanned,
+            report.render()
+        );
+        Ok(1)
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1320,5 +1522,106 @@ func main() {
         assert!(report.all_passed(), "{}", report.render());
         assert_eq!(report.passed, 2);
         assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn mdbook_preprocessor_checks_v05_items_and_nested_sub_items() {
+        let payload = serde_json::json!([
+            {
+                "root": "/book",
+                "config": {},
+                "renderer": "html",
+                "mdbook_version": "0.5.1"
+            },
+            {
+                "items": [
+                    { "PartTitle": "Part I" },
+                    {
+                        "Chapter": {
+                            "name": "Basics",
+                            "content": "# Basics\n\n```finch\nlet x: Int = 1 + 2\nassert(x == 3)\n```\n\n```finch,compile_fail\nlet bad: Int = \"nope\"\n```\n",
+                            "number": [1],
+                            "sub_items": [
+                                {
+                                    "Chapter": {
+                                        "name": "Nested",
+                                        "content": "```finch,no_run\nfunc helper() -> Int { 42 }\n```\n\n```finch,ignore\n// synopsis\n```\n",
+                                        "number": [1, 1],
+                                        "sub_items": [],
+                                        "path": "nested/sub.md",
+                                        "source_path": "nested/sub.md",
+                                        "parent_names": ["Basics"]
+                                    }
+                                }
+                            ],
+                            "path": "basics.md",
+                            "source_path": "basics.md",
+                            "parent_names": []
+                        }
+                    },
+                    "Separator",
+                    {
+                        "Chapter": {
+                            "name": "Draft",
+                            "content": "",
+                            "number": [2],
+                            "sub_items": [],
+                            "path": null,
+                            "source_path": null,
+                            "parent_names": []
+                        }
+                    }
+                ]
+            }
+        ]);
+
+        let (report, book_json) =
+            check_mdbook_preprocessor_json(&payload.to_string(), None, false, ColorMode::Plain)
+                .expect("mdbook check");
+
+        assert!(report.all_passed(), "{}", report.render());
+        assert_eq!(report.files_scanned, 3);
+        assert_eq!(report.passed, 3);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.ignored, 1);
+
+        let parsed_out: JsonValue = serde_json::from_str(&book_json).expect("valid json");
+        assert_eq!(parsed_out, payload[1]);
+    }
+
+    #[test]
+    fn mdbook_preprocessor_supports_v04_sections_and_reports_failures() {
+        let payload = serde_json::json!([
+            { "root": "/book", "renderer": "html", "mdbook_version": "0.4.40" },
+            {
+                "sections": [
+                    {
+                        "Chapter": {
+                            "name": "Broken",
+                            "content": "# Broken\n\n```finch\nlet x: Int = \"oops\"\n```\n\n```finch,compile_fail\nlet valid = 42\n```\n",
+                            "sub_items": [],
+                            "path": "broken.md",
+                            "source_path": "broken.md"
+                        }
+                    }
+                ]
+            }
+        ]);
+
+        let (report, _book_json) =
+            check_mdbook_preprocessor_json(&payload.to_string(), None, false, ColorMode::Plain)
+                .expect("mdbook check");
+
+        assert!(!report.all_passed());
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.passed, 0);
+        assert_eq!(report.failed, 2);
+        assert!(report.failures[0].display_label().contains("broken.md:3"));
+        assert!(report.failures[1].display_label().contains("broken.md:7"));
+
+        // Invalid payloads return a clean DriverError instead of panicking.
+        assert!(check_mdbook_preprocessor_json("not json", None, false, ColorMode::Plain).is_err());
+        assert!(check_mdbook_preprocessor_json("{}", None, false, ColorMode::Plain).is_err());
+        assert!(check_mdbook_preprocessor_json("[{}]", None, false, ColorMode::Plain).is_err());
     }
 }

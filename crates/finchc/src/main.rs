@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use finchc::cli::{Command, parse_args, render_help};
-use finchc::doctest::{DoctestOptions, run_doctests};
+use finchc::doctest::{DoctestOptions, run_doctests, run_mdbook_preprocessor};
 use finchc::driver::{
     DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, run_interactive,
     test_interactive,
@@ -72,6 +72,12 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             Ok(u8::try_from(code).unwrap_or(1))
         }
         Command::Doctest(args) => {
+            if args.mdbook_preprocessor {
+                if args.mdbook_supports_renderer.is_some() {
+                    return Ok(0);
+                }
+                return run_mdbook_preprocessor(args.target.as_deref(), args.release, color);
+            }
             let report = run_doctests(
                 &DoctestOptions {
                     path: args.path,

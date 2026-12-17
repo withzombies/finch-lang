@@ -27,8 +27,9 @@ pub use cli::{
 };
 pub use doctest::{
     DoctestBlock, DoctestFailure, DoctestMode, DoctestOptions, DoctestReport, PreparedDoctest,
-    discover_markdown_files, extract_markdown_doctests, parse_fence_info, prepare_doctest_source,
-    run_doctests, unwrap_hidden_lines,
+    check_mdbook_preprocessor_json, discover_markdown_files, extract_markdown_doctests,
+    parse_fence_info, prepare_doctest_source, run_doctests, run_mdbook_preprocessor,
+    unwrap_hidden_lines,
 };
 pub use driver::{
     BuildOutcome, CheckOutcome, DriverError, RunOutcome, build, check, dump_ast, dump_clif,
