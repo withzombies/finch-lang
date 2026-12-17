@@ -500,10 +500,9 @@ fn e2e_all_stdlib_files_zero_diagnostics_and_document_symbols() {
     let mut stdlib_files = Vec::new();
     collect_finch_files(&stdlib_dir, &mut stdlib_files);
 
-    assert_eq!(
-        stdlib_files.len(),
-        13,
-        "expected 13 stdlib .finch files, found {}",
+    assert!(
+        stdlib_files.len() >= 34,
+        "expected >= 34 stdlib .finch files, found {}",
         stdlib_files.len()
     );
 

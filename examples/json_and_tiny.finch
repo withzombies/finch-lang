@@ -1,9 +1,10 @@
-/// Synthesized & handwritten codecs (`Encode`, `Decode`, `Debug`), strict JSON & Tiny
-/// formatting, validated wrapper decoding, `Field<String?>` partial updates, and nested
-/// optional `.ambiguousNull` rejection (`guide/src/json-and-rust-interop.md`, `guide/src/stdlib/codecs.md`).
+/// Synthesized & handwritten codecs (`Encode`, `Decode`, `Debug`), strict `json`
+/// formatting, custom pure-Finch `Encoder`s, validated wrapper decoding, `Field<String?>`
+/// partial updates, and nested optional `.ambiguousNull` rejection
+/// (`guide/src/json-and-rust-interop.md`, `guide/src/stdlib/codecs.md`).
 
-import Json
-import Tiny
+import json
+import codec
 
 // 1. Plain record with synthesized `Encode`, `Decode`, and `Debug`.
 struct Point: Encode, Decode, Debug, Equatable {
@@ -124,20 +125,20 @@ func formatJsonError(_ err: JsonError) -> String {
 }
 
 func applyPatch(_ profile: Profile, from text: String) -> Result<Profile, JsonError> {
-    let patch: ProfilePatch = Json.decode(text)?
+    let patch: ProfilePatch = json.decode(text)?
     return .ok(patch.apply(to: profile))
 }
 
 func main() {
     // Part 1: Synthesized `Point: Encode, Decode, Debug` round-trip.
     let point = Point(x: 3, y: 4)
-    let pointJson = Json.encode(point).unwrapOr("ERR")
-    let pointTiny = Tiny.encode(point).unwrapOr("ERR")
+    let pointJson = json.encode(point).unwrapOr("ERR")
+    let pointTiny = codec.encodeWithTinyWriter(point).unwrapOr("ERR")
     print("point_json=\(pointJson)")
     print("point_tiny=\(pointTiny)")
     print("point_debug=\(point.debugDescription())")
 
-    let decodedPointRes: Result<Point, JsonError> = Json.decode(pointJson)
+    let decodedPointRes: Result<Point, JsonError> = json.decode(pointJson)
     match decodedPointRes {
         case let .ok(decoded) => print("point_roundtrip=\(decoded.debugDescription())")
         case let .err(e) => print("point_roundtrip=ERR:\(formatJsonError(e))")
@@ -145,20 +146,20 @@ func main() {
 
     // Part 2: Redacted `AccessToken` + handwritten `Encode` on `User`.
     let user = User(userID: 7, token: AccessToken(raw: "super-secret-token"))
-    let userJson = Json.encode(user).unwrapOr("ERR")
-    let userTiny = Tiny.encode(user).unwrapOr("ERR")
+    let userJson = json.encode(user).unwrapOr("ERR")
+    let userTiny = codec.encodeWithTinyWriter(user).unwrapOr("ERR")
     print("user_json=\(userJson)")
     print("user_tiny=\(userTiny)")
     print("user_debug=\(user.debugDescription())")
 
     // Part 3: `SettingsInput: Decode` with default `retries = 3` and strict key checks.
-    let defaultRes: Result<SettingsInput, JsonError> = Json.decode("{\"port\":443,\"label\":null}")
+    let defaultRes: Result<SettingsInput, JsonError> = json.decode("{\"port\":443,\"label\":null}")
     match defaultRes {
         case let .ok(s) => print("settings_default=\(s.port):\(s.retries)")
         case let .err(e) => print("settings_default=ERR:\(formatJsonError(e))")
     }
 
-    let explicitRes: Result<SettingsInput, JsonError> = Json.decode("{\"port\":8080,\"label\":\"api\",\"retries\":5}")
+    let explicitRes: Result<SettingsInput, JsonError> = json.decode("{\"port\":8080,\"label\":\"api\",\"retries\":5}")
     match explicitRes {
         case let .ok(s) => {
             let lbl = s.label.unwrapOr("none")
@@ -167,26 +168,26 @@ func main() {
         case let .err(e) => print("settings_explicit=ERR:\(formatJsonError(e))")
     }
 
-    let unknownKeyRes: Result<SettingsInput, JsonError> = Json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
+    let unknownKeyRes: Result<SettingsInput, JsonError> = json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
     match unknownKeyRes {
         case .ok(_) => print("settings_unknown=UNEXPECTED_OK")
         case let .err(e) => print("settings_unknown=ERR:\(formatJsonError(e))")
     }
 
-    let dupKeyRes: Result<SettingsInput, JsonError> = Json.decode("{\"port\":443,\"p\\u006frt\":80,\"label\":null}")
+    let dupKeyRes: Result<SettingsInput, JsonError> = json.decode("{\"port\":443,\"p\\u006frt\":80,\"label\":null}")
     match dupKeyRes {
         case .ok(_) => print("settings_dup=UNEXPECTED_OK")
         case let .err(e) => print("settings_dup=ERR:\(formatJsonError(e))")
     }
 
     // Part 4: Validated `Port` wrapper with handwritten `impl Decode`.
-    let validPortRes: Result<Port, JsonError> = Json.decode("443")
+    let validPortRes: Result<Port, JsonError> = json.decode("443")
     match validPortRes {
         case let .ok(p) => print("port_ok=\(p.number())")
         case let .err(e) => print("port_ok=ERR:\(formatJsonError(e))")
     }
 
-    let invalidPortRes: Result<Port, JsonError> = Json.decode("0")
+    let invalidPortRes: Result<Port, JsonError> = json.decode("0")
     match invalidPortRes {
         case .ok(_) => print("port_zero=UNEXPECTED_OK")
         case let .err(e) => print("port_zero=ERR:\(formatJsonError(e))")
@@ -217,10 +218,10 @@ func main() {
     let cleared: String?? = .some(nil)
     let named: String?? = .some(.some("Ada"))
 
-    print("nested_none=\(Json.encode(absent).unwrapOr("ERR"))")
-    match Json.encode(cleared) {
+    print("nested_none=\(json.encode(absent).unwrapOr("ERR"))")
+    match json.encode(cleared) {
         case let .ok(s) => print("nested_some_nil=UNEXPECTED_OK:\(s)")
         case let .err(e) => print("nested_some_nil=ERR:\(formatJsonError(e))")
     }
-    print("nested_some_some=\(Json.encode(named).unwrapOr("ERR"))")
+    print("nested_some_some=\(json.encode(named).unwrapOr("ERR"))")
 }

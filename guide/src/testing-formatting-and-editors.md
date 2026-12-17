@@ -188,4 +188,4 @@ You can also connect Neovim's built-in LSP client (`vim.lsp.start`) or `vim-lsp`
 
 ---
 
-Congratulations — you have finished the tutorial chapters of **The Finch Programming Language**! From here, explore the runnable examples in `examples/` and continue to Part VI: [Standard Library Overview](stdlib/intro.md) for the complete day-to-day API reference across the prelude, core types, `time`, `math`, `strings`, `collections`, `tasks`, `sync`, `streams`, `io`, `Json`, `Tiny`, and `codec`.
+Congratulations — you have finished the tutorial chapters of **The Finch Programming Language**! From here, explore the runnable examples in `examples/` and continue to Part VI: [Standard Library Overview](stdlib/intro.md) for the complete day-to-day API reference across the prelude, core types, `time`, `math`, `strings`, `collections`, `tasks`, `sync`, `streams`, `io`, `json`, and `codec`.

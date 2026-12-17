@@ -577,7 +577,7 @@ fn complete_dot_member(
                 return collector.items;
             }
         }
-        // 2. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `Json.`, `Tiny.`, imported user/Rust module).
+        // 2. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `json.`, imported user/Rust module).
         if let Some(target_mod) = resolve_module_qualifier(&dctx.snap.ctx, dctx.mod_id, ident) {
             collector.collect_module_members(target_mod);
             if !collector.items.is_empty() {

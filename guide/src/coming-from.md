@@ -261,7 +261,7 @@ async def check_endpoints(urls: list[str]) -> list[int]:
 **Finch:**
 
 ```finch
-import Json
+import json
 import tasks
 
 struct ServiceConfig: Equatable, Debug, Encode, Decode {
@@ -270,7 +270,7 @@ struct ServiceConfig: Equatable, Debug, Encode, Decode {
 }
 
 func loadConfig(_ raw: String) -> Result<ServiceConfig, JsonError> {
-    Json.decode(raw)
+    json.decode(raw)
 }
 
 # enum FetchError { case unreachable }
@@ -282,7 +282,7 @@ func checkEndpoints(_ urls: [String]) -> Result<[Int], FetchError> {
 }
 ```
 
-`ServiceConfig` automatically synthesizes strict `Json.encode`/`Json.decode` (accepting omitted `"port"` because it has a default, and rejecting unknown or duplicate keys), while `tasks.parMapFallible` bounds concurrency to 8 green threads and cancels remaining work on the first error—without `async def`, `await`, or an event-loop runner.
+`ServiceConfig` automatically synthesizes strict `json.encode`/`json.decode` (accepting omitted `"port"` because it has a default, and rejecting unknown or duplicate keys), while `tasks.parMapFallible` bounds concurrency to 8 green threads and cancels remaining work on the first error—without `async def`, `await`, or an event-loop runner.
 
 ---
 

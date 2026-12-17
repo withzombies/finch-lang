@@ -1,12 +1,11 @@
-# Codecs (`Json` & `Tiny`)
+# Codecs (`json` & `codec`)
 
 ```finch
-import Json
-import Tiny
+import json
 import codec
 ```
 
-Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`Json`, `Tiny`, or user-defined formats). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
+Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`json`, or user-defined formats implementing `Encoder` and `Decoder`). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
 
 > **Guide:** See [JSON Codecs and Importing Rust Crates](../json-and-rust-interop.md) for practical strict JSON decoding and encoding walkthroughs.
 
@@ -157,21 +156,21 @@ All three error enums are derived `Send`.
 
 ---
 
-## `Json` Module
+## `json` Module
 
 ```finch
-import Json
+import json
 ```
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `Json.encode` | `pub func encode<T: Encode>(_ value: T) -> Result<String, JsonError>` | Serializes `value` into strict UTF-8 JSON text. |
-| `Json.decode` | `pub func decode<T: Decode>(_ text: String) -> Result<T, JsonError>` | Strictly decodes `text` into `T`, rejecting unknown keys, duplicate keys (including `\uXXXX`-escaped duplicates), invalid types, and trailing tokens. |
-| `Json.decodeInt` | `pub func decodeInt(_ text: String) -> Result<Int, JsonError>` | Strictly decodes a standalone JSON integer literal. |
-| `Json.quote` | `pub func quote(_ text: String) -> String` | Escapes and wraps `text` as a valid JSON string literal (`"..."`). |
+| `json.encode` | `pub func encode<T: Encode>(_ value: T) -> Result<String, JsonError>` | Serializes `value` into strict UTF-8 JSON text. |
+| `json.decode` | `pub func decode<T: Decode>(_ text: String) -> Result<T, JsonError>` | Strictly decodes `text` into `T`, rejecting unknown keys, duplicate keys (including `\uXXXX`-escaped duplicates), invalid types, and trailing tokens. |
+| `json.decodeInt` | `pub func decodeInt(_ text: String) -> Result<Int, JsonError>` | Strictly decodes a standalone JSON integer literal. |
+| `json.quote` | `pub func quote(_ text: String) -> String` | Escapes and wraps `text` as a valid JSON string literal (`"..."`). |
 
 ```finch
-import Json
+import json
 
 struct Event: Equatable, Encode, Decode {
     let id: Int
@@ -181,27 +180,12 @@ struct Event: Equatable, Encode, Decode {
 
 # func demo() -> Result<String, JsonError> {
 let raw = #"{"id":7,"kind":"deploy"}"#
-let event: Event = Json.decode(raw)?
+let event: Event = json.decode(raw)?
 assert(event.id == 7 && event.retries == 3)
-let out = Json.encode(event)?
+let out = json.encode(event)?
 # return .ok(out)
 # }
 ```
-
----
-
-## `Tiny` Module
-
-```finch
-import Tiny
-```
-
-`Tiny` is a compact structured text format (`RecordName{field=value;}`) that validates record and field names (rejecting spaces, hyphens, or empty names with `.unsupportedName`).
-
-| Function | Signature | Description |
-| :--- | :--- | :--- |
-| `Tiny.encode` | `pub func encode<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` into `Tiny` text format. |
-| `Tiny.decode` | `pub func decode<T: Decode>(_ text: String) -> Result<T, DecodeError>` | Decodes `Tiny` text into `T`. |
 
 ---
 
@@ -246,11 +230,6 @@ import codec
 The `codec` module provides round-trip helpers, patch application, error predicates, and reference `Encoder`/`Decoder` writers:
 
 ```finch
-pub enum TinyRoundTripError {
-    case encode(EncodeError)
-    case decode(DecodeError)
-}
-
 pub enum CodecValue {
     case null
     case boolean(Bool)
@@ -262,10 +241,9 @@ pub enum CodecValue {
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `roundTripJson` | `pub func roundTripJson<T: Encode & Decode>(_ value: T) -> Result<T, JsonError>` | Encodes `value` with `Json.encode` and immediately decodes it back with `Json.decode`. |
-| `roundTripTiny` | `pub func roundTripTiny<T: Encode & Decode>(_ value: T) -> Result<T, TinyRoundTripError>` | Encodes `value` with `Tiny.encode` and decodes it back with `Tiny.decode`. |
+| `roundTripJson` | `pub func roundTripJson<T: Encode & Decode>(_ value: T) -> Result<T, JsonError>` | Encodes `value` with `json.encode` and immediately decodes it back with `json.decode`. |
 | `applyField` | `pub func applyField<T>(_ current: T, _ patch: Field<T>) -> T` | Returns `current` for `.missing` and `next` for `.present(next)`. |
 | `isMissingKeyError` | `pub func isMissingKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.missingKey(_)`. |
 | `isUnknownKeyError` | `pub func isUnknownKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.unknownKey(_)`. |
-| `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference `Encoder` for `Tiny`. |
-| `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference `Encoder` for JSON. |
+| `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch record `Encoder`. |
+| `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch JSON `Encoder`. |

@@ -1,14 +1,14 @@
 # JSON Codecs and Importing Rust Crates
 
-Finch separates data codecs cleanly from wire formats: types opt into `Encode` and `Decode` (either synthesized by the compiler or handwritten), and formats like `Json` and `Tiny` live in ordinary library modules. When you need an existing Rust library, `finch.toml` lets you import whole crates or selected Rust exports directly as Finch modules.
+Finch separates data codecs cleanly from wire formats: types opt into `Encode` and `Decode` (either synthesized by the compiler or handwritten), and formats like `json` or custom `Encoder`/`Decoder` writers live in ordinary library modules. When you need an existing Rust library, `finch.toml` lets you import whole crates or selected Rust exports directly as Finch modules.
 
 ## Synthesizing `Encode`, `Decode`, and `Debug`
 
 Request codec synthesis right in a `struct` or `enum` declaration — no macros or attributes needed:
 
 ```finch
-import Json
-import Tiny
+import json
+import codec
 
 struct Point: Encode, Decode, Debug, Equatable {
     let x: Int
@@ -18,12 +18,12 @@ struct Point: Encode, Decode, Debug, Equatable {
 func main() {
     let p = Point(x: 3, y: 4)
 
-    let jsonText = Json.encode(p).unwrapOr("ERR")
-    let tinyText = Tiny.encode(p).unwrapOr("ERR")
+    let jsonText = json.encode(p).unwrapOr("ERR")
+    let customText = codec.encodeWithJsonWriter(p).unwrapOr("ERR")
     print(jsonText) // {"x":3,"y":4}
-    print(tinyText) // Point{x=3;y=4;}
+    print(customText) // {"x":3,"y":4}
 
-    let decoded: Result<Point, JsonError> = Json.decode(jsonText)
+    let decoded: Result<Point, JsonError> = json.decode(jsonText)
     match decoded {
         case let .ok(roundTripped) => assert(roundTripped == p)
         case let .err(err) => print("decode failed: \(err)")
@@ -58,9 +58,9 @@ impl Encode for User {
 }
 ```
 
-## Strict decoding rules (`Json` & `Tiny`)
+## Strict decoding rules (`json`)
 
-Finch's `Json` decoder is intentionally strict so subtle wire-format bugs fail fast instead of silently corrupting state:
+Finch's `json` decoder is intentionally strict so subtle wire-format bugs fail fast instead of silently corrupting state:
 
 1. **Omission requires a declared field default.** Missing keys without defaults fail with `.missingKey(...)`.
 2. **Explicit `null` requires an optional type (`T?`)** and decodes to `nil`.
@@ -70,7 +70,7 @@ Finch's `Json` decoder is intentionally strict so subtle wire-format bugs fail f
 6. **Ambiguous nested optionals** (`String??` with `.some(nil)`) fail encoding with `.ambiguousNull` because JSON only has one `null`.
 
 ```finch
-import Json
+import json
 
 struct SettingsInput: Decode, Debug, Equatable {
     let port: Int
@@ -80,11 +80,11 @@ struct SettingsInput: Decode, Debug, Equatable {
 
 // Valid: `retries` uses its default (3), `label` is `nil`
 let ok: Result<SettingsInput, JsonError> =
-    Json.decode("{\"port\":443,\"label\":null}")
+    json.decode("{\"port\":443,\"label\":null}")
 
 // Rejected with `.unknownKey("retrise")`
 let bad: Result<SettingsInput, JsonError> =
-    Json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
+    json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
 ```
 
 ## Validated wrappers
@@ -119,7 +119,7 @@ impl Decode for Port {
 }
 ```
 
-Now `Json.decode("443")` succeeds with `.ok(Port(value: 443))`, while `Json.decode("0")` fails with `.err(.invalidValue("Port"))`.
+Now `json.decode("443")` succeeds with `.ok(Port(value: 443))`, while `json.decode("0")` fails with `.err(.invalidValue("Port"))`.
 
 ## Partial update patches with `Field<T?>`
 
@@ -232,6 +232,6 @@ exports = "*"
 
 If any public item in the Rust crate cannot cross the C ABI boundary (for example, an unspecialized generic Rust function), Finch reports the exact unsupported item at check time so you can switch to a selective `exports = [...]` list or add a small wrapper function in Rust.
 
-For complete `Json`, `Tiny`, `codec`, `Field<T>`, `Encode`, `Decode`, and round-trip/patch helper signatures, see [Codecs (`Json` & `Tiny`)](stdlib/codecs.md).
+For complete `json`, `codec`, `Field<T>`, `Encode`, `Decode`, and round-trip/patch helper signatures, see [Codecs (`json` & `codec`)](stdlib/codecs.md).
 
 You are ready for the final chapter covering tests, formatting, the language server, and editor setup: [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).

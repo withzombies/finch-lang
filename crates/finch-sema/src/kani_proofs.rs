@@ -1466,7 +1466,7 @@ pub fn proof_embedded_stdlib_sources_non_empty_and_consistent() {
             }
         }
         None => {
-            kani_assert(mid == ModuleId::STD_JSON || mid == ModuleId::STD_TINY);
+            kani_assert(mid == ModuleId::STD_JSON);
         }
     }
     kani_assert(embedded_stdlib_sources(ModuleId::PRELUDE).is_none());

@@ -2,8 +2,7 @@
 /// manipulation utilities (`joinPath`, `fileName`, `fileStem`, `fileExtension`,
 /// `parentDir`, `isAbsolutePath`, `normalizePath`) with `@Test` suite.
 
-import Json
-import Tiny
+import json
 
 /// Errors returned by `HostPort.parse(_:)`.
 pub enum AddrParseError: Equatable, Debug {
@@ -315,17 +314,9 @@ func hostPortHashableDisplayAndCodecs() {
     #expect(!a.debugDescription().isEmpty)
     #expect(Set.from([a.format(), b.format(), c.format()]).count == 2)
 
-    match Json.encode(a) {
+    match json.encode(a) {
         case let .ok(raw) => {
-            let back: Result<HostPort, JsonError> = Json.decode(raw)
-            #expect(back == .ok(a))
-        }
-        case .err(_) => #expect(false)
-    }
-
-    match Tiny.encode(a) {
-        case let .ok(raw) => {
-            let back: Result<HostPort, DecodeError> = Tiny.decode(raw)
+            let back: Result<HostPort, JsonError> = json.decode(raw)
             #expect(back == .ok(a))
         }
         case .err(_) => #expect(false)

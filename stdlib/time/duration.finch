@@ -1,8 +1,7 @@
 /// Monotonic non-negative `Duration` value type with millisecond precision,
 /// arithmetic, ordering, `Encode`/`Decode`, and `@Test` suite.
 
-import Json
-import Tiny
+import json
 
 /// A non-negative span of time stored at millisecond resolution.
 pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
@@ -212,23 +211,12 @@ func durationEquatableHashableDisplayAndDebug() {
 }
 
 @Test
-func durationJsonAndTinyEncodeDecodeRoundTrip() {
+func durationJsonEncodeDecodeRoundTrip() {
     let original = Duration.milliseconds(4500)
-    match Json.encode(original) {
+    match json.encode(original) {
         case let .ok(encoded) => {
             #expect(encoded == "{\"millis\":4500}")
-            let decoded: Result<Duration, JsonError> = Json.decode(encoded)
-            match decoded {
-                case let .ok(back) => #expect(back == original)
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-
-    match Tiny.encode(original) {
-        case let .ok(encoded) => {
-            let decoded: Result<Duration, DecodeError> = Tiny.decode(encoded)
+            let decoded: Result<Duration, JsonError> = json.decode(encoded)
             match decoded {
                 case let .ok(back) => #expect(back == original)
                 case .err(_) => #expect(false)

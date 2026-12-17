@@ -1,30 +1,14 @@
-/// General-purpose codec helpers (`RoundTripError`, `roundTripJson`, `roundTripTiny`,
-/// `applyField`, `isMissingKeyError`, `isUnknownKeyError`), reference pure-Finch
+/// General-purpose codec helpers (`roundTripJson`, `applyField`,
+/// `isMissingKeyError`, `isUnknownKeyError`), reference pure-Finch
 /// `Encoder` / `Decoder` / `RecordDecoder` implementations, and comprehensive
 /// `@Test` suite (`guide/src/json-and-rust-interop.md`, `guide/src/stdlib/codecs.md`).
 
-import Json
-import Tiny
-
-/// Unified error returned by `roundTripTiny(_:)`.
-pub enum TinyRoundTripError {
-    /// Serialization failed during `Tiny.encode(_:)`.
-    case encode(EncodeError)
-    /// Deserialization failed during `Tiny.decode(_:)`.
-    case decode(DecodeError)
-}
+import json
 
 /// Encodes `value` to JSON text and immediately decodes it back into `T`.
 pub func roundTripJson<T: Encode & Decode>(_ value: T) -> Result<T, JsonError> {
-    let encoded = Json.encode(value)?
-    return Json.decode(encoded)
-}
-
-/// Encodes `value` to Tiny format text and immediately decodes it back into `T`.
-pub func roundTripTiny<T: Encode & Decode>(_ value: T) -> Result<T, TinyRoundTripError> {
-    let encoded = Tiny.encode(value).mapError { err in TinyRoundTripError.encode(err) }?
-    let decoded: Result<T, DecodeError> = Tiny.decode(encoded)
-    return decoded.mapError { err in TinyRoundTripError.decode(err) }
+    let encoded = json.encode(value)?
+    return json.decode(encoded)
 }
 
 /// Applies a tri-state decoded `Field<T>` patch to `current`, preserving `current` on `.missing`.
@@ -116,7 +100,7 @@ impl Encoder for JsonFormatWriter {
             self.text = self.text + ","
         }
         self.firstField = false
-        self.text = self.text + Json.quote(name) + ":"
+        self.text = self.text + json.quote(name) + ":"
         return value.encode(to: self)
     }
 
@@ -131,7 +115,7 @@ impl Encoder for JsonFormatWriter {
     }
 
     func string(_ value: String) -> Result<Void, EncodeError> {
-        self.text = self.text + Json.quote(value)
+        self.text = self.text + json.quote(value)
         return .ok(())
     }
 
@@ -334,17 +318,8 @@ func codecsSynthesizedStructJsonAndTinyRoundTrip() {
         case let .ok(back) => #expect(back == p)
         case .err(_) => #expect(false)
     }
-    match roundTripTiny(p) {
-        case let .ok(back) => #expect(back == p)
-        case .err(_) => #expect(false)
-    }
-
-    match Json.encode(p) {
+    match json.encode(p) {
         case let .ok(raw) => #expect(raw == "{\"x\":3,\"y\":-4}")
-        case .err(_) => #expect(false)
-    }
-    match Tiny.encode(p) {
-        case let .ok(raw) => #expect(raw == "CodecPoint{x=3;y=-4;}")
         case .err(_) => #expect(false)
     }
 }
@@ -359,9 +334,9 @@ func codecsSynthesizedEnumEncodeDecodeAndDebug() {
     #expect(!active.debugDescription().isEmpty)
     #expect(!failed.debugDescription().isEmpty)
 
-    #expect(Json.encode(idle).isOk)
-    #expect(Json.encode(active).isOk)
-    #expect(Json.encode(failed).isOk)
+    #expect(json.encode(idle).isOk)
+    #expect(json.encode(active).isOk)
+    #expect(json.encode(failed).isOk)
 }
 
 @Test
@@ -374,7 +349,7 @@ func codecsPureFinchTinyAndJsonWriters() {
 @Test
 func codecsCustomEncoderRedactsPrivateSecrets() {
     let acct = CodecSecretAccount(name: "Ada", secretToken: "super-secret-xyz")
-    match Json.encode(acct) {
+    match json.encode(acct) {
         case let .ok(raw) => {
             #expect(raw == "{\"name\":\"Ada\"}")
             #expect(!raw.contains("super-secret-xyz"))
@@ -388,16 +363,8 @@ func codecsCustomEncoderRedactsPrivateSecrets() {
 }
 
 @Test
-func codecsTinyRejectsInvalidIdentifiersWithUnsupportedName() {
+func codecsCustomWriterRejectsInvalidIdentifiersWithUnsupportedName() {
     let bad = CodecHyphenRecord(userId: 9)
-    let fromStd = Tiny.encode(bad)
-    let matchedStd = match fromStd {
-        case .ok(_) => false
-        case let .err(.unsupportedName(name)) => name == "user-id"
-        case .err(_) => false
-    }
-    #expect(matchedStd)
-
     let fromWriter = encodeWithTinyWriter(bad)
     let matchedWriter = match fromWriter {
         case .ok(_) => false
@@ -410,17 +377,17 @@ func codecsTinyRejectsInvalidIdentifiersWithUnsupportedName() {
 @Test
 func codecsFieldDefaultsAndExplicitNullForOptionals() {
     let withNull: Result<CodecSettings, JsonError> =
-        Json.decode("{\"port\":8080,\"label\":null}")
+        json.decode("{\"port\":8080,\"label\":null}")
     #expect(withNull == .ok(CodecSettings(port: 8080, label: nil, retries: 3, enabled: true)))
 
     let overridden: Result<CodecSettings, JsonError> =
-        Json.decode("{\"port\":443,\"label\":\"prod\",\"retries\":5,\"enabled\":false}")
+        json.decode("{\"port\":443,\"label\":\"prod\",\"retries\":5,\"enabled\":false}")
     #expect(overridden == .ok(CodecSettings(port: 443, label: .some("prod"), retries: 5, enabled: false)))
 }
 
 @Test
 func codecsRejectsMissingRequiredKeys() {
-    let missingLabel: Result<CodecSettings, JsonError> = Json.decode("{\"port\":8080}")
+    let missingLabel: Result<CodecSettings, JsonError> = json.decode("{\"port\":8080}")
     match missingLabel {
         case .ok(_) => #expect(false)
         case let .err(err) => {
@@ -438,7 +405,7 @@ func codecsRejectsMissingRequiredKeys() {
 @Test
 func codecsRejectsUnknownKeys() {
     let extraKey: Result<CodecSettings, JsonError> =
-        Json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
+        json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
     match extraKey {
         case .ok(_) => #expect(false)
         case let .err(err) => {
@@ -457,7 +424,7 @@ func codecsRejectsUnknownKeys() {
 func codecsRejectsUnicodeEscapedDuplicateKeys() {
     // `"p\u006frt"` decodes to `"port"` -> duplicate key!
     let dup: Result<CodecSettings, JsonError> =
-        Json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
+        json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
     let isDup = match dup {
         case .ok(_) => false
         case let .err(.duplicateKey(k)) => k == "port"
@@ -469,7 +436,7 @@ func codecsRejectsUnicodeEscapedDuplicateKeys() {
 @Test
 func codecsRejectsTrailingBytesAndInvalidSyntax() {
     let trailing: Result<CodecSettings, JsonError> =
-        Json.decode("{\"port\":8080,\"label\":null} trailing")
+        json.decode("{\"port\":8080,\"label\":null} trailing")
     let isSyntax = match trailing {
         case .ok(_) => false
         case .err(.invalidSyntax(_)) => true
@@ -477,7 +444,7 @@ func codecsRejectsTrailingBytesAndInvalidSyntax() {
     }
     #expect(isSyntax)
 
-    let malformed: Result<CodecPoint, JsonError> = Json.decode("{not-json}")
+    let malformed: Result<CodecPoint, JsonError> = json.decode("{not-json}")
     #expect(malformed.isErr)
 }
 
@@ -496,7 +463,7 @@ func codecsValidatedWrapperPreservesFactoryConstraints() {
     }
     #expect(isInvalid)
 
-    let badJson: Result<CodecValidatedPort, JsonError> = Json.decode("0")
+    let badJson: Result<CodecValidatedPort, JsonError> = json.decode("0")
     let isJsonInvalid = match badJson {
         case .ok(_) => false
         case let .err(.invalidValue(m)) => m == "Port"
@@ -510,7 +477,7 @@ func codecsApplyFieldAndTriStateProfilePatch() {
     let base = CodecProfile(name: .some("Sam"), active: true)
 
     // 1. Missing fields preserve existing values
-    let emptyPatch: Result<CodecProfilePatch, JsonError> = Json.decode("{}")
+    let emptyPatch: Result<CodecProfilePatch, JsonError> = json.decode("{}")
     match emptyPatch {
         case let .ok(patch) => {
             let next = CodecProfile(
@@ -523,7 +490,7 @@ func codecsApplyFieldAndTriStateProfilePatch() {
     }
 
     // 2. Explicit null clears optional field while leaving omitted bool untouched
-    let clearPatch: Result<CodecProfilePatch, JsonError> = Json.decode("{\"name\":null}")
+    let clearPatch: Result<CodecProfilePatch, JsonError> = json.decode("{\"name\":null}")
     match clearPatch {
         case let .ok(patch) => {
             let next = CodecProfile(
@@ -558,10 +525,10 @@ func codecsNestedOptionalAmbiguousNullRejection() {
     let cleared: String?? = .some(nil)
     let present: String?? = .some(.some("Ada"))
 
-    #expect(Json.encode(absent).isOk)
-    #expect(Json.encode(present).isOk)
+    #expect(json.encode(absent).isOk)
+    #expect(json.encode(present).isOk)
 
-    let clearedRes = Json.encode(cleared)
+    let clearedRes = json.encode(cleared)
     let isAmbiguous = match clearedRes {
         case .ok(_) => false
         case .err(.ambiguousNull) => true
@@ -587,14 +554,14 @@ func codecsJsonNestedRecordsNumbersBooleansAndDecodeInt() {
         case .err(_) => #expect(false)
     }
 
-    #expect(Json.encode(0) == .ok("0"))
-    #expect(Json.encode(-19) == .ok("-19"))
-    #expect(Json.encode(true) == .ok("true"))
-    #expect(Json.encode(false) == .ok("false"))
-    #expect(Json.decodeInt("42") == .ok(42))
-    #expect(Json.decodeInt("-19") == .ok(-19))
-    #expect(Json.decodeInt("abc").isErr)
-    #expect(Json.quote("a\"b") == "\"a\\\"b\"")
+    #expect(json.encode(0) == .ok("0"))
+    #expect(json.encode(-19) == .ok("-19"))
+    #expect(json.encode(true) == .ok("true"))
+    #expect(json.encode(false) == .ok("false"))
+    #expect(json.decodeInt("42") == .ok(42))
+    #expect(json.decodeInt("-19") == .ok(-19))
+    #expect(json.decodeInt("abc").isErr)
+    #expect(json.quote("a\"b") == "\"a\\\"b\"")
 }
 
 @Test

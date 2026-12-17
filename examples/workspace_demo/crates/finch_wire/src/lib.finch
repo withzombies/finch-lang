@@ -1,6 +1,6 @@
 /// Shared JSON wire-frame protocol library layered on `finch_metrics`.
 
-import Json
+import json
 import finch_metrics
 import finch_metrics.agg
 
@@ -30,11 +30,11 @@ pub func buildFrame(
 }
 
 pub func encodeFrame(_ frame: WireFrame) -> Result<String, JsonError> {
-    return Json.encode(frame)
+    return json.encode(frame)
 }
 
 pub func decodeFrame(_ payload: String) -> Result<WireFrame, JsonError> {
-    return Json.decode(payload)
+    return json.decode(payload)
 }
 
 @Test

@@ -140,7 +140,7 @@ Finch does not perform implicit error conversions on `?`. When a function calls 
 
 ```finch
 import io
-import Json
+import json
 
 pub enum LoadError {
     case io(IOError)
@@ -153,7 +153,7 @@ pub enum LoadError {
 # }
 func loadSettings(from path: String) -> Result<Settings, LoadError> {
     let text = readTextFile(path).mapError { e in LoadError.io(e) }?
-    let decoded: Result<Settings, JsonError> = Json.decode(text)
+    let decoded: Result<Settings, JsonError> = json.decode(text)
     let settings = decoded.mapError { e in LoadError.json(e) }?
     return .ok(settings)
 }

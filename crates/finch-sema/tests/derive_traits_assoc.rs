@@ -52,7 +52,7 @@ fn assert_reject(src: &str, expected_substr: &str) {
 fn synthesize_encode_debug_equatable_hashable_on_struct_and_enum() {
     let out = assert_ok(
         r#"
-import Json
+import json
 
 struct Point: Encode, Debug, Equatable, Hashable {
     let x: Int
@@ -70,7 +70,7 @@ func run() -> Result<String, JsonError> {
     let desc = p.debugDescription()
     let l: Lookup = .found(10)
     print(l.debugDescription())
-    return Json.encode(p)
+    return json.encode(p)
 }
 "#,
     );

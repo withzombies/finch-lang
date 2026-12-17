@@ -699,3 +699,312 @@ func main() {
         "is private",
     );
 }
+
+#[test]
+fn wave1a_json_rename_tiny_retired_and_21_new_stdlib_modules() {
+    assert_eq!(finch_sema::ModuleId::FIRST_USER, 64);
+
+    // 1. `json` works; legacy `Json` and `Tiny` are rejected as unknown modules.
+    assert_ok(
+        r#"
+import json
+
+struct Item: Encode, Decode, Equatable {
+    let id: Int
+    let name: String
+}
+
+func main() {
+    let raw = json.encode(Item(id: 1, name: "ok")).unwrapOr("{}")
+    let parsed: Result<Item, JsonError> = json.decode(raw)
+    let q = json.quote("hi")
+    let n = json.decodeInt("42")
+    let _ = (parsed, q, n)
+}
+"#,
+    );
+
+    assert_reject(
+        r#"
+import Json
+func main() {}
+"#,
+        "unknown module `Json`",
+    );
+
+    assert_reject(
+        r#"
+import Tiny
+func main() {}
+"#,
+        "unknown module `Tiny`",
+    );
+
+    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER.
+    let all_new_imports = r#"
+import toml
+import asn1
+import encoding
+import bytes
+import mem
+import iter
+import bignum
+import datetime
+import log
+import trace
+import fs
+import tempfile
+import watch
+import hash
+import crypto
+import compress
+import regex
+import sqlite
+import http
+import redis
+import postgres
+
+func main() {
+    let _ = (
+        toml._placeholder(),
+        asn1._placeholder(),
+        encoding._placeholder(),
+        bytes._placeholder(),
+        mem._placeholder(),
+        iter._placeholder(),
+        bignum._placeholder(),
+        datetime._placeholder(),
+        log._placeholder(),
+        trace._placeholder(),
+        fs._placeholder(),
+        tempfile._placeholder(),
+        watch._placeholder(),
+        hash._placeholder(),
+        crypto._placeholder(),
+        compress._placeholder(),
+        regex._placeholder(),
+        sqlite._placeholder(),
+        http._placeholder(),
+        redis._placeholder(),
+        postgres._placeholder(),
+    )
+}
+"#;
+    let res = assert_ok(all_new_imports);
+    for (name, mid) in finch_sema::module_loader::STDLIB_MODULES {
+        assert!(
+            mid.raw() > 0 && mid.raw() < finch_sema::ModuleId::FIRST_USER,
+            "stdlib module `{name}` id {} must be in 1..FIRST_USER",
+            mid.raw()
+        );
+        assert_eq!(
+            finch_sema::module_loader::stdlib_module_id(name),
+            Some(*mid)
+        );
+    }
+    assert!(
+        res.package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_POSTGRES)
+    );
+
+    // 3. On-demand transitive stdlib loading: importing ONLY `sync` transitively loads `tasks`
+    //    because `stdlib/sync/sync.finch` imports `tasks`, ordering `tasks` before `sync`.
+    let transitive_src = r#"
+import sync
+
+func main() {
+    let q = sync.makeBoundedQueue<Int>(capacity: 4)
+    let _ = q
+}
+"#;
+    let transitive = assert_ok(transitive_src);
+    assert!(
+        transitive
+            .package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_SYNC),
+        "expected STD_SYNC to be loaded"
+    );
+    assert!(
+        transitive
+            .package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_TASKS),
+        "expected STD_TASKS to be transitively loaded by STD_SYNC"
+    );
+    let mut load_bag = finch_diagnostics::DiagnosticBag::new();
+    let loaded = finch_sema::module_loader::load_package(
+        &finch_sema::module_loader::PackageInput::single_file("transitive.finch", transitive_src),
+        finch_syntax::TargetEnv {
+            os: "macOS",
+            arch: "arm64",
+        },
+        &mut load_bag,
+    );
+    assert!(!load_bag.has_errors());
+    let tasks_pos = loaded
+        .topo_order
+        .iter()
+        .position(|&m| m == finch_sema::ModuleId::STD_TASKS)
+        .expect("STD_TASKS in topo_order");
+    let sync_pos = loaded
+        .topo_order
+        .iter()
+        .position(|&m| m == finch_sema::ModuleId::STD_SYNC)
+        .expect("STD_SYNC in topo_order");
+    assert!(
+        tasks_pos < sync_pos,
+        "STD_TASKS must precede STD_SYNC in topological order"
+    );
+
+    // 4. Module-private `__rt_*` runtime intrinsics are NEVER accessible from user modules.
+    assert_reject(
+        r#"
+import crypto
+
+func main() {
+    let _ = crypto.__rt_random_bytes(16)
+}
+"#,
+        "is private to module `crypto`",
+    );
+    assert_reject(
+        r#"
+import sqlite
+
+func main() {
+    let _ = sqlite.__rt_sqlite_open(":memory:", 2)
+}
+"#,
+        "is private to module `sqlite`",
+    );
+}
+
+#[test]
+fn wave1a_standalone_stdlib_files_seed_private_rt_batt_intrinsics() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "stdlib/crypto/crypto.finch",
+            r#"
+pub func probe(_ b: [UInt8], _ s: String) -> Int {
+    let r1: [UInt8] = __rt_random_bytes(32)
+    let r2: [UInt8] = __rt_hash_hmac(0, b, b)
+    let r3: [UInt8] = __rt_hkdf_sha256(b, b, b, 32)
+    let r4: [UInt8] = __rt_aead_seal(0, b, b, b, b)
+    let r5: [UInt8] = __rt_aead_open(0, b, b, b, r4)
+    let r6: [UInt8] = __rt_ed25519_pubkey(b)
+    let r7: [UInt8] = __rt_ed25519_sign(b, b)
+    let v1: Int = __rt_ed25519_verify(r6, b, r7)
+    let r8: [UInt8] = __rt_x25519_pubkey(b)
+    let r9: [UInt8] = __rt_x25519_dh(b, r8)
+    let r10: [UInt8] = __rt_argon2id_hash(b, b, 65536, 3, 1)
+    let v2: Int = __rt_argon2id_verify(b, s)
+    let _ = (r1, r2, r3, r5, r9, r10)
+    return v1 + v2
+}
+"#,
+        ),
+        (
+            "stdlib/hash/hash.finch",
+            r#"
+pub func probe(_ b: [UInt8]) -> [UInt8] {
+    let d: [UInt8] = __rt_hash_digest(0, b)
+    return __rt_hash_hmac(0, d, b)
+}
+"#,
+        ),
+        (
+            "stdlib/compress/compress.finch",
+            r#"
+pub func probe(_ b: [UInt8]) -> [UInt8] {
+    let c: [UInt8] = __rt_compress(0, 6, b)
+    return __rt_decompress(0, 1024, c)
+}
+"#,
+        ),
+        (
+            "stdlib/regex/regex.finch",
+            r#"
+pub func probe(_ pat: String, _ text: String) -> Int {
+    let v: [UInt8] = __rt_regex_validate(pat, 0)
+    let m: Int = __rt_regex_is_match(pat, 0, text)
+    let fa: [UInt8] = __rt_regex_find_all(pat, 0, text, 10)
+    let cap: [UInt8] = __rt_regex_captures(pat, 0, text)
+    let rep: [UInt8] = __rt_regex_replace(pat, 0, text, "X", 0)
+    let sp: [UInt8] = __rt_regex_split(pat, 0, text, 0)
+    let _ = (v, fa, cap, rep, sp)
+    return m
+}
+"#,
+        ),
+        (
+            "stdlib/fs/fs.finch",
+            r#"
+pub func probe(_ p: String, _ b: [UInt8]) -> [UInt8] {
+    return __rt_fs_op(1, p, "", b, 0)
+}
+"#,
+        ),
+        (
+            "stdlib/tempfile/tempfile.finch",
+            r#"
+pub func probe(_ dir: String, _ b: [UInt8]) -> [UInt8] {
+    return __rt_fs_op(14, dir, "tmp-", b, 0)
+}
+"#,
+        ),
+        (
+            "stdlib/watch/watch.finch",
+            r#"
+pub func probe(_ w: [UInt8]) -> [UInt8] {
+    return __rt_watch_poll(w, 100)
+}
+"#,
+        ),
+        (
+            "stdlib/datetime/datetime.finch",
+            r#"
+pub func probe(_ tz: String) -> [UInt8] {
+    let now: [UInt8] = __rt_datetime_now_utc()
+    let _ = now
+    return __rt_datetime_tz_info(1, tz)
+}
+"#,
+        ),
+        (
+            "stdlib/sqlite/sqlite.finch",
+            r#"
+pub func probe(_ path: String, _ params: [UInt8]) -> [UInt8] {
+    let opened: [UInt8] = __rt_sqlite_open(path, 2)
+    let rows: [UInt8] = __rt_sqlite_query(1, "SELECT 1", params)
+    let closed: [UInt8] = __rt_sqlite_close(1)
+    let _ = (opened, closed)
+    return rows
+}
+"#,
+        ),
+        (
+            "stdlib/http/http.finch",
+            r#"
+pub func probe(_ url: String, _ wire: [UInt8]) -> [UInt8] {
+    return __rt_http_exchange("GET", url, wire)
+}
+"#,
+        ),
+    ];
+
+    for &(file_name, src) in cases {
+        let res = check_source(file_name, src);
+        assert!(
+            res.is_ok(),
+            "expected 0 errors checking standalone `{file_name}`, got:\n{}",
+            res.diagnostics
+                .diagnostics()
+                .iter()
+                .map(|d| render_plain(&res.source_map, d))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}

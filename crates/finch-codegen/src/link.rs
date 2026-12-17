@@ -222,7 +222,10 @@ pub fn link_objects(
     if options.link_system_libs {
         match options.target {
             SupportedTarget::MacOsArm64 => {
-                cmd.arg("-lSystem");
+                cmd.arg("-lSystem")
+                    .arg("-lsqlite3")
+                    .arg("-lcurl")
+                    .arg("-lz");
             }
             SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => {
                 cmd.arg("-lpthread").arg("-ldl").arg("-lm");

@@ -1,11 +1,11 @@
-/// Concurrent loopback HTTP/1.1 + strict `Json` telemetry microservice showcase.
+/// Concurrent loopback HTTP/1.1 + strict `json` telemetry microservice showcase.
 ///
 /// Architecture:
 /// - `io.Listener.bind("127.0.0.1:0")` wrapped in `scoped { ... } onExit: { listener.close() }`.
 /// - Real HTTP/1.1 request/response framing (`POST /ingest`, `GET /stats`, `GET /query?tag=...`)
 ///   with `Content-Length`, `Content-Type: application/json`, and line-delimited JSON payloads
 ///   served by per-connection green threads over `kqueue`-backed `Socket`s.
-/// - Strict `Json.decode` / `Json.encode` on synthesized `: Encode, Decode, Debug, Equatable`
+/// - Strict `json.decode` / `json.encode` on synthesized `: Encode, Decode, Debug, Equatable`
 ///   structs, returning `400 Bad Request` JSON `ErrorResponse` payloads for unknown keys,
 ///   duplicate keys, and invalid values.
 /// - `Mutex`-owned indexed state:
@@ -16,7 +16,7 @@
 /// - 12 concurrent HTTP client green threads sending valid + malformed JSON requests,
 ///   followed by typed JSON `GET /stats` and `GET /query?tag=...` verification.
 
-import Json
+import json
 import io
 import sync
 import tasks
@@ -226,12 +226,12 @@ func sendHttpRequest(
 }
 
 func handleIngest(_ body: String, store: TelemetryStore) -> (Int, String, String) {
-    let decoded: Result<TelemetryEvent, JsonError> = Json.decode(body)
+    let decoded: Result<TelemetryEvent, JsonError> = json.decode(body)
     match decoded {
         case let .ok(event) => {
             if event.latencyMs < 0 || event.service.isEmpty {
                 _ = store.rejectedCount.add(1)
-                let errJson = Json.encode(ErrorResponse(error: "invalidValue", detail: "negative latency or empty service")).unwrapOr("{}")
+                let errJson = json.encode(ErrorResponse(error: "invalidValue", detail: "negative latency or empty service")).unwrapOr("{}")
                 return (400, "Bad Request", errJson)
             }
 
@@ -262,13 +262,13 @@ func handleIngest(_ body: String, store: TelemetryStore) -> (Int, String, String
             _ = store.acceptedCount.add(1)
 
             let ack = IngestAck(status: "accepted", id: event.id, tagCount: cleanTags.count)
-            let ackJson = Json.encode(ack).unwrapOr("{}")
+            let ackJson = json.encode(ack).unwrapOr("{}")
             return (200, "OK", ackJson)
         }
         case let .err(err) => {
             _ = store.rejectedCount.add(1)
             let code = jsonErrorCode(err)
-            let errJson = Json.encode(ErrorResponse(error: code, detail: "strict json decode failed")).unwrapOr("{}")
+            let errJson = json.encode(ErrorResponse(error: code, detail: "strict json decode failed")).unwrapOr("{}")
             return (400, "Bad Request", errJson)
         }
     }
@@ -301,7 +301,7 @@ func handleStats(_ store: TelemetryStore) -> (Int, String, String) {
         uniqueTags: indexSnap.count,
         servicesSummary: summaryParts.join(",")
     )
-    let json = Json.encode(stats).unwrapOr("{}")
+    let json = json.encode(stats).unwrapOr("{}")
     return (200, "OK", json)
 }
 
@@ -316,7 +316,7 @@ func extractTagQuery(_ target: String) -> String {
 func handleQuery(_ target: String, store: TelemetryStore) -> (Int, String, String) {
     let tag = extractTagQuery(target)
     if tag.isEmpty {
-        let errJson = Json.encode(ErrorResponse(error: "missingQuery", detail: "expected /query?tag=<name>")).unwrapOr("{}")
+        let errJson = json.encode(ErrorResponse(error: "missingQuery", detail: "expected /query?tag=<name>")).unwrapOr("{}")
         return (400, "Bad Request", errJson)
     }
 
@@ -340,7 +340,7 @@ func handleQuery(_ target: String, store: TelemetryStore) -> (Int, String, Strin
         idsCsv: formatIntList(sortedIds),
         avgLatencyMs: avgLatency
     )
-    let json = Json.encode(reply).unwrapOr("{}")
+    let json = json.encode(reply).unwrapOr("{}")
     return (200, "OK", json)
 }
 
@@ -363,7 +363,7 @@ func handleHttpConnection(
             let (code, reason, json) = handleQuery(req.target, store: store)
             writeHttpJsonResponse(socket, statusCode: code, reason: reason, jsonBody: json)?
         } else {
-            let errJson = Json.encode(ErrorResponse(error: "notFound", detail: req.target)).unwrapOr("{}")
+            let errJson = json.encode(ErrorResponse(error: "notFound", detail: req.target)).unwrapOr("{}")
             writeHttpJsonResponse(socket, statusCode: 404, reason: "Not Found", jsonBody: errJson)?
         }
         return .ok(())
@@ -438,10 +438,10 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         tasks.yieldNow()
     }
     let event = buildEventForClient(cid)
-    let body = Json.encode(event).unwrapOr("{}")
+    let body = json.encode(event).unwrapOr("{}")
     let resp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: body)?
     assert(resp.statusCode == 200)
-    let ackRes: Result<IngestAck, JsonError> = Json.decode(resp.body)
+    let ackRes: Result<IngestAck, JsonError> = json.decode(resp.body)
     match ackRes {
         case let .ok(ack) => {
             assert(ack.status == "accepted")
@@ -456,7 +456,7 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         let badUnknown = "{\"id\":901,\"service\":\"auth\",\"latencyMs\":5,\"ok\":true,\"tags\":\"prod\",\"extraField\":1}"
         let badResp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: badUnknown)?
         assert(badResp.statusCode == 400)
-        let errRes: Result<ErrorResponse, JsonError> = Json.decode(badResp.body)
+        let errRes: Result<ErrorResponse, JsonError> = json.decode(badResp.body)
         match errRes {
             case let .ok(er) => assert(er.error == "unknownKey")
             case .err(_) => assert(false)
@@ -465,7 +465,7 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         let badDup = "{\"id\":902,\"i\\u0064\":903,\"service\":\"auth\",\"latencyMs\":5,\"ok\":true,\"tags\":\"prod\"}"
         let badResp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: badDup)?
         assert(badResp.statusCode == 400)
-        let errRes: Result<ErrorResponse, JsonError> = Json.decode(badResp.body)
+        let errRes: Result<ErrorResponse, JsonError> = json.decode(badResp.body)
         match errRes {
             case let .ok(er) => assert(er.error == "duplicateKey")
             case .err(_) => assert(false)
@@ -474,7 +474,7 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         let badVal = "{\"id\":904,\"service\":\"auth\",\"latencyMs\":\"not-an-int\",\"ok\":true,\"tags\":\"prod\"}"
         let badResp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: badVal)?
         assert(badResp.statusCode == 400)
-        let errRes: Result<ErrorResponse, JsonError> = Json.decode(badResp.body)
+        let errRes: Result<ErrorResponse, JsonError> = json.decode(badResp.body)
         match errRes {
             case let .ok(er) => assert(er.error == "invalidValue")
             case .err(_) => assert(false)
@@ -509,7 +509,7 @@ func runAllClients(port: Int) -> Result<(StatsResponse, QueryResponse, QueryResp
 
     let statsHttp = sendHttpRequest(port: port, method: "GET", target: "/stats", jsonBody: "")?
     assert(statsHttp.statusCode == 200)
-    let statsRes: Result<StatsResponse, JsonError> = Json.decode(statsHttp.body)
+    let statsRes: Result<StatsResponse, JsonError> = json.decode(statsHttp.body)
     var stats = StatsResponse(accepted: 0, rejected: 0, okEvents: 0, totalLatencyMs: 0, uniqueTags: 0, servicesSummary: "")
     match statsRes {
         case let .ok(s) => { stats = s }
@@ -518,7 +518,7 @@ func runAllClients(port: Int) -> Result<(StatsResponse, QueryResponse, QueryResp
 
     let criticalHttp = sendHttpRequest(port: port, method: "GET", target: "/query?tag=critical", jsonBody: "")?
     assert(criticalHttp.statusCode == 200)
-    let criticalRes: Result<QueryResponse, JsonError> = Json.decode(criticalHttp.body)
+    let criticalRes: Result<QueryResponse, JsonError> = json.decode(criticalHttp.body)
     var criticalQuery = QueryResponse(tag: "", matchCount: 0, idsCsv: "", avgLatencyMs: 0)
     match criticalRes {
         case let .ok(q) => { criticalQuery = q }
@@ -527,7 +527,7 @@ func runAllClients(port: Int) -> Result<(StatsResponse, QueryResponse, QueryResp
 
     let prodHttp = sendHttpRequest(port: port, method: "GET", target: "/query?tag=prod", jsonBody: "")?
     assert(prodHttp.statusCode == 200)
-    let prodRes: Result<QueryResponse, JsonError> = Json.decode(prodHttp.body)
+    let prodRes: Result<QueryResponse, JsonError> = json.decode(prodHttp.body)
     var prodQuery = QueryResponse(tag: "", matchCount: 0, idsCsv: "", avgLatencyMs: 0)
     match prodRes {
         case let .ok(q) => { prodQuery = q }
