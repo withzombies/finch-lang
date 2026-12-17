@@ -1,0 +1,1568 @@
+/// Sans-IO `rustls`-backed TLS 1.2/1.3 sessions, `TlsStream` (implementing
+/// `io.ByteTransport` with both immediate connect and mid-stream STARTTLS
+/// upgrade), `TlsConnector`, `TlsAcceptor`, and self-signed certificate
+/// generation (`SelfSignedIdentity`).
+
+import io
+import json
+
+// ---- Errors & metadata types ----
+
+/// Errors returned by TLS configuration, handshakes, and encrypted I/O.
+pub enum TlsError: Equatable, Debug {
+    /// Invalid certificate, key, or configuration parameter.
+    case invalidConfig(String)
+    /// TLS handshake failed (protocol mismatch, bad peer message, or unexpected EOF).
+    case handshakeFailed(String)
+    /// Peer certificate or hostname verification failed.
+    case certificateError(String)
+    /// Underlying byte transport I/O error.
+    case io(String)
+    /// The TLS session has already been closed.
+    case closed
+    /// Malformed wire frame or unexpected runtime state.
+    case protocolError(String)
+}
+
+impl Display for TlsError {
+    func description() -> String {
+        match self {
+            case let .invalidConfig(msg) => "tls invalid config: \(msg)"
+            case let .handshakeFailed(msg) => "tls handshake failed: \(msg)"
+            case let .certificateError(msg) => "tls certificate error: \(msg)"
+            case let .io(msg) => "tls io error: \(msg)"
+            case .closed => "tls session closed"
+            case let .protocolError(msg) => "tls protocol error: \(msg)"
+        }
+    }
+}
+
+/// Negotiated TLS protocol version.
+pub enum TlsVersion: Equatable, Hashable, Debug {
+    /// TLS 1.2 (RFC 5246).
+    case tls1_2
+    /// TLS 1.3 (RFC 8446).
+    case tls1_3
+    /// Handshake has not negotiated a version yet.
+    case unknown
+}
+
+impl Display for TlsVersion {
+    func description() -> String {
+        match self {
+            case .tls1_2 => "TLSv1.2"
+            case .tls1_3 => "TLSv1.3"
+            case .unknown => "TLS(unknown)"
+        }
+    }
+}
+
+/// A PEM-encoded X.509 certificate and private key pair.
+pub struct SelfSignedIdentity: Equatable, Debug {
+    /// PEM-encoded certificate chain (`-----BEGIN CERTIFICATE-----`).
+    pub let certPem: String
+    /// PEM-encoded private key (`-----BEGIN PRIVATE KEY-----`).
+    pub let keyPem: String
+}
+
+impl SelfSignedIdentity {
+    /// Generates a self-signed certificate valid for every SAN in `hostnames`
+    /// (for example `["localhost", "127.0.0.1"]`).
+    pub static func generate(_ hostnames: [String]) -> Result<SelfSignedIdentity, TlsError> {
+        if hostnames.isEmpty {
+            return .err(.invalidConfig("at least one hostname or IP SAN is required"))
+        }
+        return SelfSignedIdentity.generateCsv(hostnames.join(","))
+    }
+
+    /// Generates a self-signed certificate from a comma-separated list of SANs.
+    pub static func generateCsv(_ hostnamesCsv: String) -> Result<SelfSignedIdentity, TlsError> {
+        let trimmed = hostnamesCsv.trimmed()
+        if trimmed.isEmpty {
+            return .err(.invalidConfig("hostnamesCsv must not be empty"))
+        }
+        let wire = __rt_tls_self_signed_cert(trimmed)
+        let payload = tlsCheckWireOk(wire)?
+        var pos = 0
+        let certBytes = tlsReadLenU32Bytes(payload, pos)?
+        pos = certBytes.1
+        let keyBytes = tlsReadLenU32Bytes(payload, pos)?
+        guard let certPem = tlsDecodeUtf8(certBytes.0) else {
+            return .err(.protocolError("self-signed cert PEM is not valid UTF-8"))
+        }
+        guard let keyPem = tlsDecodeUtf8(keyBytes.0) else {
+            return .err(.protocolError("self-signed key PEM is not valid UTF-8"))
+        }
+        return .ok(SelfSignedIdentity(certPem: certPem, keyPem: keyPem))
+    }
+}
+
+// ---- Client & Server Configuration ----
+
+/// Immutable TLS client configuration (root CAs, ALPN, optional mTLS client identity).
+pub struct TlsClientConfig: Equatable, Debug {
+    /// Whether to load Mozilla's `webpki-roots` trust store.
+    pub let useWebpkiRoots: Bool
+    /// When `true`, skips server certificate and hostname verification (testing only).
+    pub let dangerAcceptInvalidCerts: Bool
+    /// Offered ALPN protocol identifiers in preference order (for example `["h2", "http/1.1"]`).
+    pub let alpnProtocols: [String]
+    /// Optional additional PEM-encoded root CA certificate(s).
+    pub let rootCaPem: String
+    /// Optional PEM-encoded client certificate chain for mutual TLS.
+    pub let clientCertPem: String
+    /// Optional PEM-encoded client private key for mutual TLS.
+    pub let clientKeyPem: String
+}
+
+impl TlsClientConfig {
+    /// Returns the default client configuration trusting Mozilla `webpki-roots`.
+    pub static func defaultWebpki() -> TlsClientConfig {
+        let emptyAlpn: [String] = []
+        return TlsClientConfig(
+            useWebpkiRoots: true,
+            dangerAcceptInvalidCerts: false,
+            alpnProtocols: emptyAlpn,
+            rootCaPem: "",
+            clientCertPem: "",
+            clientKeyPem: ""
+        )
+    }
+
+    /// Returns a copy that trusts the PEM-encoded root CA certificate(s) in `pem`.
+    pub func withRootCaPem(_ pem: String) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: pem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy that disables Mozilla `webpki-roots` (trusting only `rootCaPem`).
+    pub func withoutWebpkiRoots() -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: false,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy offering `protocols` for ALPN negotiation.
+    pub func withAlpn(_ protocols: [String]) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: protocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy configured with a client certificate and private key for mutual TLS.
+    pub func withClientIdentity(certPem: String, keyPem: String) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: certPem,
+            clientKeyPem: keyPem
+        )
+    }
+
+    /// Returns a copy that skips server certificate verification. Use only for local testing.
+    pub func insecureSkipVerify() -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: true,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Encodes this configuration into the binary wire format expected by `__rt_tls_client_new`.
+    pub func encodeWire() -> [UInt8] {
+        var flags = 0
+        if self.useWebpkiRoots {
+            flags = flags | 1
+        }
+        if self.dangerAcceptInvalidCerts {
+            flags = flags | 2
+        }
+        var out: [UInt8] = [UInt8(flags)]
+        out = out.appending(contentsOf: tlsEncodeAlpnWire(self.alpnProtocols))
+        out = tlsAppendLenU32Bytes(out, self.rootCaPem.utf8.toArray())
+        out = tlsAppendLenU32Bytes(out, self.clientCertPem.utf8.toArray())
+        out = tlsAppendLenU32Bytes(out, self.clientKeyPem.utf8.toArray())
+        return out
+    }
+}
+
+/// Immutable TLS server configuration (PEM certificate chain, private key, and ALPN).
+pub struct TlsServerConfig: Equatable, Debug {
+    /// PEM-encoded certificate chain.
+    pub let certPem: String
+    /// PEM-encoded private key.
+    pub let keyPem: String
+    /// Supported ALPN protocol identifiers in server preference order.
+    pub let alpnProtocols: [String]
+}
+
+impl TlsServerConfig {
+    /// Builds a server configuration from PEM-encoded certificate and private key strings.
+    pub static func fromPem(certPem: String, keyPem: String) -> TlsServerConfig {
+        let emptyAlpn: [String] = []
+        return TlsServerConfig(certPem: certPem, keyPem: keyPem, alpnProtocols: emptyAlpn)
+    }
+
+    /// Builds a server configuration from a generated `SelfSignedIdentity`.
+    pub static func fromIdentity(_ identity: SelfSignedIdentity) -> TlsServerConfig {
+        TlsServerConfig.fromPem(certPem: identity.certPem, keyPem: identity.keyPem)
+    }
+
+    /// Returns a copy supporting `protocols` for ALPN negotiation.
+    pub func withAlpn(_ protocols: [String]) -> TlsServerConfig {
+        TlsServerConfig(certPem: self.certPem, keyPem: self.keyPem, alpnProtocols: protocols)
+    }
+
+    /// Encodes the ALPN list into the binary wire format expected by `__rt_tls_server_new`.
+    pub func encodeAlpnWire() -> [UInt8] {
+        tlsEncodeAlpnWire(self.alpnProtocols)
+    }
+}
+
+// ---- Wire encoding / decoding helpers ----
+
+func tlsAppendU16BE(_ buf: [UInt8], _ val: Int) -> [UInt8] {
+    buf.appending(UInt8((val >> 8) & 255)).appending(UInt8(val & 255))
+}
+
+func tlsAppendU32BE(_ buf: [UInt8], _ val: Int) -> [UInt8] {
+    buf
+        .appending(UInt8((val >> 24) & 255))
+        .appending(UInt8((val >> 16) & 255))
+        .appending(UInt8((val >> 8) & 255))
+        .appending(UInt8(val & 255))
+}
+
+func tlsAppendLenU32Bytes(_ buf: [UInt8], _ data: [UInt8]) -> [UInt8] {
+    tlsAppendU32BE(buf, data.count).appending(contentsOf: data)
+}
+
+func tlsEncodeAlpnWire(_ protocols: [String]) -> [UInt8] {
+    var out: [UInt8] = []
+    out = tlsAppendU16BE(out, protocols.count)
+    for proto in protocols {
+        let raw = proto.utf8.toArray()
+        out = tlsAppendU16BE(out, raw.count).appending(contentsOf: raw)
+    }
+    return out
+}
+
+func tlsReadU16BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    if offset < 0 || offset + 2 > data.count {
+        return .err(.protocolError("truncated u16 in TLS wire response"))
+    }
+    let val = (Int(data[offset]) << 8) | Int(data[offset + 1])
+    return .ok((val, offset + 2))
+}
+
+func tlsReadU32BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    if offset < 0 || offset + 4 > data.count {
+        return .err(.protocolError("truncated u32 in TLS wire response"))
+    }
+    let b0 = Int(data[offset])
+    let b1 = Int(data[offset + 1])
+    let b2 = Int(data[offset + 2])
+    let b3 = Int(data[offset + 3])
+    let val = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    return .ok((val, offset + 4))
+}
+
+func tlsReadI64BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    if offset < 0 || offset + 8 > data.count {
+        return .err(.protocolError("truncated i64 in TLS wire response"))
+    }
+    var acc = UInt64(0)
+    var i = 0
+    while i < 8 {
+        acc = (acc << UInt64(8)) | UInt64(data[offset + i])
+        i += 1
+    }
+    return .ok((Int(acc), offset + 8))
+}
+
+func tlsReadLenU32Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
+    let hdr = tlsReadU32BE(data, offset)?
+    let len = hdr.0
+    let start = hdr.1
+    if len < 0 || start + len > data.count {
+        return .err(.protocolError("truncated length-prefixed slice in TLS wire response"))
+    }
+    return .ok((data.slice(start..<(start + len)), start + len))
+}
+
+func tlsReadLenU16Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
+    let hdr = tlsReadU16BE(data, offset)?
+    let len = hdr.0
+    let start = hdr.1
+    if len < 0 || start + len > data.count {
+        return .err(.protocolError("truncated u16 length-prefixed slice in TLS wire response"))
+    }
+    return .ok((data.slice(start..<(start + len)), start + len))
+}
+
+func tlsAsciiChar(_ code: Int) -> String {
+    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if code >= 32 && code <= 126 {
+        return table.slice(utf8: (code - 32)..<(code - 31)) ?? ""
+    }
+    if code == 9 {
+        return "\t"
+    }
+    if code == 10 {
+        return "\n"
+    }
+    if code == 13 {
+        return "\r"
+    }
+    return ""
+}
+
+func tlsHexDigit(_ nibble: Int) -> String {
+    let digits = "0123456789abcdef"
+    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
+}
+
+func tlsHex4(_ code: Int) -> String {
+    tlsHexDigit((code >> 12) & 15) + tlsHexDigit((code >> 8) & 15) + tlsHexDigit((code >> 4) & 15) + tlsHexDigit(code & 15)
+}
+
+func tlsJsonEscapeScalar(_ cp: Int) -> String {
+    if cp == 34 {
+        return "\\\""
+    }
+    if cp == 92 {
+        return "\\\\"
+    }
+    if cp >= 32 && cp <= 126 {
+        return tlsAsciiChar(cp)
+    }
+    if cp <= 65535 {
+        return "\\u" + tlsHex4(cp)
+    }
+    let adjusted = cp - 65536
+    let hi = 55296 + (adjusted >> 10)
+    let lo = 56320 + (adjusted & 1023)
+    return "\\u" + tlsHex4(hi) + "\\u" + tlsHex4(lo)
+}
+
+func tlsDecodeUtf8(_ bytes: [UInt8]) -> String? {
+    var simple = true
+    for b in bytes {
+        let c = Int(b)
+        if c >= 127 || (c < 32 && c != 9 && c != 10 && c != 13) {
+            simple = false
+            break
+        }
+    }
+    if simple {
+        var parts: [String] = []
+        for b in bytes {
+            parts = parts.appending(tlsAsciiChar(Int(b)))
+        }
+        return .some(parts.join(""))
+    }
+    var parts: [String] = ["\""]
+    var i = 0
+    let n = bytes.count
+    while i < n {
+        let b0 = Int(bytes[i])
+        var cp = 0
+        var width = 1
+        if b0 < 128 {
+            cp = b0
+        } else if b0 >= 194 && b0 <= 223 {
+            if i + 1 >= n {
+                return nil
+            }
+            let b1 = Int(bytes[i + 1])
+            if (b1 & 192) != 128 {
+                return nil
+            }
+            cp = ((b0 & 31) << 6) | (b1 & 63)
+            width = 2
+        } else if b0 >= 224 && b0 <= 239 {
+            if i + 2 >= n {
+                return nil
+            }
+            let b1 = Int(bytes[i + 1])
+            let b2 = Int(bytes[i + 2])
+            if (b1 & 192) != 128 || (b2 & 192) != 128 {
+                return nil
+            }
+            if b0 == 224 && b1 < 160 {
+                return nil
+            }
+            if b0 == 237 && b1 >= 160 {
+                return nil
+            }
+            cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+            width = 3
+        } else if b0 >= 240 && b0 <= 244 {
+            if i + 3 >= n {
+                return nil
+            }
+            let b1 = Int(bytes[i + 1])
+            let b2 = Int(bytes[i + 2])
+            let b3 = Int(bytes[i + 3])
+            if (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 {
+                return nil
+            }
+            if b0 == 240 && b1 < 144 {
+                return nil
+            }
+            if b0 == 244 && b1 >= 144 {
+                return nil
+            }
+            cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+            width = 4
+        } else {
+            return nil
+        }
+        parts = parts.appending(tlsJsonEscapeScalar(cp))
+        i += width
+    }
+    parts = parts.appending("\"")
+    let decoded: Result<String, JsonError> = json.decode(parts.join(""))
+    return match decoded {
+        case let .ok(s) => .some(s)
+        case .err(_) => nil
+    }
+}
+
+func tlsClassifyError(_ msg: String) -> TlsError {
+    let low = msg.lowercased()
+    if low.contains("cert") || low.contains("unknownissuer") || low.contains("notvalidforname") || low.contains("invalidcertificate") {
+        return .certificateError(msg)
+    }
+    if low.contains("invalid") && (low.contains("pem") || low.contains("key") || low.contains("server name") || low.contains("dns")) {
+        return .invalidConfig(msg)
+    }
+    return .handshakeFailed(msg)
+}
+
+func tlsCheckWireOk(_ wire: [UInt8]) -> Result<[UInt8], TlsError> {
+    if wire.isEmpty {
+        return .err(.protocolError("empty response from TLS runtime"))
+    }
+    if wire[0] == UInt8(1) {
+        return .ok(wire.slice(1..<wire.count))
+    }
+    let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    let msg = tlsDecodeUtf8(msgBytes) ?? "TLS runtime error code \(if wire.count > 1 { Int(wire[1]) } else { 0 })"
+    return .err(tlsClassifyError(msg))
+}
+
+func tlsIoErrorText(_ err: IOError) -> String {
+    match err {
+        case .closed => "closed"
+        case .unsupported => "unsupported"
+        case .notFound => "not found"
+        case let .other(msg) => msg
+    }
+}
+
+func tlsVersionFromCode(_ code: Int) -> TlsVersion {
+    match code {
+        case 12 => .tls1_2
+        case 13 => .tls1_3
+        case _ => .unknown
+    }
+}
+
+// ---- Sans-IO TlsSession ----
+
+/// Result of one sans-IO `TlsSession.feedCiphertext(_:)` step.
+pub struct TlsStepResult: Equatable, Debug {
+    /// Session state code: `0` = handshaking, `1` = ready, `2` = peer closed cleanly.
+    pub let state: Int
+    /// Outbound TLS records (handshake flights or alerts) that MUST be sent to the peer.
+    pub let outboundCiphertext: [UInt8]
+    /// Decrypted application plaintext received from the peer in this step.
+    pub let plaintext: [UInt8]
+}
+
+impl TlsStepResult {
+    /// Returns `true` when the TLS handshake has completed.
+    pub func isReady() -> Bool {
+        self.state == 1
+    }
+
+    /// Returns `true` when the peer sent a clean TLS `close_notify` alert.
+    pub func isPeerClosed() -> Bool {
+        self.state == 2
+    }
+}
+
+/// Snapshot of negotiated TLS session metadata.
+pub struct TlsSessionInfo: Equatable, Debug {
+    /// Session state code (`0` = handshaking, `1` = ready).
+    pub let state: Int
+    /// Negotiated protocol version (`.tls1_2`, `.tls1_3`, or `.unknown`).
+    pub let version: TlsVersion
+    /// Negotiated ALPN protocol identifier, if any.
+    pub let alpn: String?
+}
+
+/// Low-level sans-IO `rustls` state machine. Drives TLS handshakes and record
+/// encryption/decryption purely via byte slices with zero I/O assumptions.
+pub class TlsSession {
+    var sessionId: Int
+    var freed: Bool
+}
+
+impl TlsSession {
+    /// Creates a new TLS client state machine for `serverName`, returning the session and
+    /// the initial outbound `ClientHello` ciphertext bytes to transmit to the peer.
+    pub static func client(
+        serverName: String,
+        config: TlsClientConfig
+    ) -> Result<(TlsSession, [UInt8]), TlsError> {
+        if serverName.isEmpty {
+            return .err(.invalidConfig("serverName must not be empty"))
+        }
+        let wire = __rt_tls_client_new(serverName, config.encodeWire())
+        let payload = tlsCheckWireOk(wire)?
+        let idPair = tlsReadI64BE(payload, 0)?
+        let initialOut = payload.slice(idPair.1..<payload.count)
+        return .ok((TlsSession(sessionId: idPair.0, freed: false), initialOut))
+    }
+
+    /// Creates a new TLS server state machine using `config`.
+    pub static func server(config: TlsServerConfig) -> Result<TlsSession, TlsError> {
+        if config.certPem.isEmpty || config.keyPem.isEmpty {
+            return .err(.invalidConfig("server certPem and keyPem must not be empty"))
+        }
+        let wire = __rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
+        let payload = tlsCheckWireOk(wire)?
+        let idPair = tlsReadI64BE(payload, 0)?
+        return .ok(TlsSession(sessionId: idPair.0, freed: false))
+    }
+
+    /// Returns `true` once `close()` has freed the underlying runtime session.
+    pub func isClosed() -> Bool {
+        self.freed
+    }
+
+    /// Feeds encrypted bytes from the peer and drains any outbound handshake/alert
+    /// ciphertext and decrypted application plaintext.
+    pub func feedCiphertext(_ ciphertext: [UInt8]) -> Result<TlsStepResult, TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        let wire = __rt_tls_io(self.sessionId, 1, ciphertext)
+        let payload = tlsCheckWireOk(wire)?
+        if payload.isEmpty {
+            return .err(.protocolError("missing state byte in TLS step response"))
+        }
+        let state = Int(payload[0])
+        let outCipher = tlsReadLenU32Bytes(payload, 1)?
+        let plain = tlsReadLenU32Bytes(payload, outCipher.1)?
+        return .ok(TlsStepResult(state: state, outboundCiphertext: outCipher.0, plaintext: plain.0))
+    }
+
+    /// Encrypts application `plaintext` into outbound TLS record ciphertext.
+    pub func writePlaintext(_ plaintext: [UInt8]) -> Result<[UInt8], TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        if plaintext.isEmpty {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        let wire = __rt_tls_io(self.sessionId, 2, plaintext)
+        return tlsCheckWireOk(wire)
+    }
+
+    /// Queues a TLS `close_notify` alert and returns the resulting ciphertext to send.
+    pub func sendCloseNotify() -> Result<[UInt8], TlsError> {
+        if self.freed {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        let empty: [UInt8] = []
+        let wire = __rt_tls_io(self.sessionId, 3, empty)
+        return tlsCheckWireOk(wire)
+    }
+
+    /// Queries the current handshake state, negotiated TLS version, and ALPN protocol.
+    pub func info() -> Result<TlsSessionInfo, TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        let empty: [UInt8] = []
+        let wire = __rt_tls_io(self.sessionId, 4, empty)
+        let payload = tlsCheckWireOk(wire)?
+        if payload.count < 4 {
+            return .err(.protocolError("truncated TLS session info response"))
+        }
+        let state = Int(payload[0])
+        let version = tlsVersionFromCode(Int(payload[1]))
+        let alpnPair = tlsReadLenU16Bytes(payload, 2)?
+        let alpn: String? = if alpnPair.0.isEmpty { nil } else { tlsDecodeUtf8(alpnPair.0) }
+        return .ok(TlsSessionInfo(state: state, version: version, alpn: alpn))
+    }
+
+    /// Returns the negotiated TLS version, or `.unknown` if not yet established.
+    pub func negotiatedVersion() -> TlsVersion {
+        match self.info() {
+            case let .ok(i) => i.version
+            case .err(_) => .unknown
+        }
+    }
+
+    /// Returns the negotiated ALPN protocol string, or `nil` if none was negotiated.
+    pub func negotiatedAlpn() -> String? {
+        match self.info() {
+            case let .ok(i) => i.alpn
+            case .err(_) => nil
+        }
+    }
+
+    /// Frees the underlying `rustls` session handle idempotently.
+    pub func close() {
+        if !self.freed {
+            self.freed = true
+            let _ = __rt_tls_free(self.sessionId)
+        }
+    }
+}
+
+// ---- TlsStream (Immediate TLS + Mid-Stream STARTTLS Upgrade + ByteTransport) ----
+
+/// An encrypted TLS 1.2/1.3 duplex byte stream over an `io.Socket` or arbitrary
+/// `(readFn, writeFn, closeFn)` callbacks.
+///
+/// Supports both immediate TLS connections (`TlsStream.connect`) and mid-stream
+/// STARTTLS upgrades on an already-open plaintext socket (`TlsStream.upgradeClient`
+/// / `TlsStream.acceptServer`), and implements `io.ByteTransport`.
+pub class TlsStream {
+    let session: TlsSession
+    let readFn: (Int) -> Result<[UInt8], IOError>
+    let writeFn: ([UInt8]) -> Result<Void, IOError>
+    let closeFn: () -> Void
+    var plainBuf: [UInt8]
+    var peerClosed: Bool
+    var closed: Bool
+}
+
+func tlsWriteTransport(_ writeFn: ([UInt8]) -> Result<Void, IOError>, _ bytes: [UInt8]) -> Result<Void, TlsError> {
+    if bytes.isEmpty {
+        return .ok(())
+    }
+    return match writeFn(bytes) {
+        case .ok(_) => .ok(())
+        case let .err(e) => .err(.io(tlsIoErrorText(e)))
+    }
+}
+
+func tlsDriveHandshake(
+    _ session: TlsSession,
+    _ readFn: (Int) -> Result<[UInt8], IOError>,
+    _ writeFn: ([UInt8]) -> Result<Void, IOError>
+) -> Result<[UInt8], TlsError> {
+    var earlyPlain: [UInt8] = []
+    var ready = false
+    while !ready {
+        let chunkRes = readFn(16384)
+        var chunk: [UInt8] = []
+        match chunkRes {
+            case let .ok(b) => {
+                chunk = b
+            }
+            case let .err(e) => {
+                return .err(.io(tlsIoErrorText(e)))
+            }
+        }
+        if chunk.isEmpty {
+            return .err(.handshakeFailed("unexpected EOF during TLS handshake"))
+        }
+        let step = session.feedCiphertext(chunk)?
+        if !step.outboundCiphertext.isEmpty {
+            tlsWriteTransport(writeFn, step.outboundCiphertext)?
+        }
+        if !step.plaintext.isEmpty {
+            earlyPlain = earlyPlain.appending(contentsOf: step.plaintext)
+        }
+        if step.state == 1 {
+            ready = true
+        } else if step.state == 2 {
+            return .err(.handshakeFailed("peer closed connection during TLS handshake"))
+        }
+    }
+    return .ok(earlyPlain)
+}
+
+impl TlsStream {
+    /// Connects a TCP socket to `address` using default Mozilla `webpki-roots`,
+    /// completes a TLS client handshake for `serverName`, and returns the encrypted `TlsStream`.
+    pub static func connect(
+        _ address: String,
+        serverName: String
+    ) -> Result<TlsStream, TlsError> {
+        TlsStream.connect(address, serverName: serverName, config: TlsClientConfig.defaultWebpki())
+    }
+
+    /// Connects a TCP socket to `address`, completes a TLS client handshake for
+    /// `serverName` using `config`, and returns the encrypted `TlsStream`.
+    pub static func connect(
+        _ address: String,
+        serverName: String,
+        config: TlsClientConfig
+    ) -> Result<TlsStream, TlsError> {
+        let sockRes = io.Socket.connect(address)
+        match sockRes {
+            case let .ok(socket) => {
+                match TlsStream.upgradeClient(socket, serverName: serverName, config: config) {
+                    case let .ok(stream) => {
+                        return .ok(stream)
+                    }
+                    case let .err(e) => {
+                        socket.close()
+                        return .err(e)
+                    }
+                }
+            }
+            case let .err(e) => {
+                return .err(.io(tlsIoErrorText(e)))
+            }
+        }
+    }
+
+    /// Upgrades an existing open `io.Socket` (STARTTLS) using default `webpki-roots`.
+    pub static func upgradeClient(
+        _ socket: Socket,
+        serverName: String
+    ) -> Result<TlsStream, TlsError> {
+        TlsStream.upgradeClient(socket, serverName: serverName, config: TlsClientConfig.defaultWebpki())
+    }
+
+    /// Upgrades an existing open `io.Socket` (for example after a plaintext STARTTLS
+    /// greeting) into a client-side `TlsStream`.
+    pub static func upgradeClient(
+        _ socket: Socket,
+        serverName: String,
+        config: TlsClientConfig
+    ) -> Result<TlsStream, TlsError> {
+        TlsStream.upgradeClientWith(
+            serverName: serverName,
+            config: config,
+            readFn: { n in socket.read(maxBytes: n) },
+            writeFn: { b in socket.writeBytes(b) },
+            closeFn: { socket.close() }
+        )
+    }
+
+    /// Upgrades an existing open `io.Socket` into a server-side `TlsStream`.
+    pub static func acceptServer(
+        _ socket: Socket,
+        config: TlsServerConfig
+    ) -> Result<TlsStream, TlsError> {
+        TlsStream.acceptServerWith(
+            config: config,
+            readFn: { n in socket.read(maxBytes: n) },
+            writeFn: { b in socket.writeBytes(b) },
+            closeFn: { socket.close() }
+        )
+    }
+
+    /// Performs a client-side TLS handshake over arbitrary `(readFn, writeFn, closeFn)`
+    /// callbacks (supporting proxies, in-memory pipes, and STARTTLS upgrades).
+    pub static func upgradeClientWith(
+        serverName: String,
+        config: TlsClientConfig,
+        readFn: (Int) -> Result<[UInt8], IOError>,
+        writeFn: ([UInt8]) -> Result<Void, IOError>,
+        closeFn: () -> Void
+    ) -> Result<TlsStream, TlsError> {
+        let started = TlsSession.client(serverName: serverName, config: config)?
+        let session = started.0
+        let initialOut = started.1
+        match tlsWriteTransport(writeFn, initialOut) {
+            case .ok(_) => {}
+            case let .err(e) => {
+                session.close()
+                return .err(e)
+            }
+        }
+        match tlsDriveHandshake(session, readFn, writeFn) {
+            case let .ok(earlyPlain) => {
+                return .ok(TlsStream(
+                    session: session,
+                    readFn: readFn,
+                    writeFn: writeFn,
+                    closeFn: closeFn,
+                    plainBuf: earlyPlain,
+                    peerClosed: false,
+                    closed: false
+                ))
+            }
+            case let .err(e) => {
+                session.close()
+                return .err(e)
+            }
+        }
+    }
+
+    /// Performs a server-side TLS handshake over arbitrary `(readFn, writeFn, closeFn)`
+    /// callbacks.
+    pub static func acceptServerWith(
+        config: TlsServerConfig,
+        readFn: (Int) -> Result<[UInt8], IOError>,
+        writeFn: ([UInt8]) -> Result<Void, IOError>,
+        closeFn: () -> Void
+    ) -> Result<TlsStream, TlsError> {
+        let session = TlsSession.server(config: config)?
+        match tlsDriveHandshake(session, readFn, writeFn) {
+            case let .ok(earlyPlain) => {
+                return .ok(TlsStream(
+                    session: session,
+                    readFn: readFn,
+                    writeFn: writeFn,
+                    closeFn: closeFn,
+                    plainBuf: earlyPlain,
+                    peerClosed: false,
+                    closed: false
+                ))
+            }
+            case let .err(e) => {
+                session.close()
+                return .err(e)
+            }
+        }
+    }
+
+    /// Returns the negotiated TLS protocol version.
+    pub func negotiatedVersion() -> TlsVersion {
+        self.session.negotiatedVersion()
+    }
+
+    /// Returns the negotiated ALPN protocol identifier, if any.
+    pub func negotiatedAlpn() -> String? {
+        self.session.negotiatedAlpn()
+    }
+
+    /// Encrypts and writes UTF-8 `text` to the peer.
+    pub func writeString(_ text: String) -> Result<Void, IOError> {
+        self.writeAll(text.utf8.toArray())
+    }
+
+    /// Sends a TLS `close_notify` alert to the peer without closing the underlying transport.
+    pub func shutdown() -> Result<Void, TlsError> {
+        if self.closed {
+            return .ok(())
+        }
+        let alert = self.session.sendCloseNotify()?
+        let wf = self.writeFn
+        return tlsWriteTransport(wf, alert)
+    }
+
+    func pumpMorePlaintext() -> Result<Bool, IOError> {
+        if self.peerClosed {
+            return .ok(false)
+        }
+        let rf = self.readFn
+        let wf = self.writeFn
+        while self.plainBuf.isEmpty {
+            let chunk = rf(16384)?
+            if chunk.isEmpty {
+                self.peerClosed = true
+                return .ok(false)
+            }
+            match self.session.feedCiphertext(chunk) {
+                case let .ok(step) => {
+                    if !step.outboundCiphertext.isEmpty {
+                        wf(step.outboundCiphertext)?
+                    }
+                    if !step.plaintext.isEmpty {
+                        self.plainBuf = self.plainBuf.appending(contentsOf: step.plaintext)
+                    }
+                    if step.state == 2 {
+                        self.peerClosed = true
+                        return .ok(!self.plainBuf.isEmpty)
+                    }
+                }
+                case let .err(e) => {
+                    return .err(.other(e.description()))
+                }
+            }
+        }
+        return .ok(true)
+    }
+}
+
+impl ByteTransport for TlsStream {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        if maxBytes <= 0 {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        if self.plainBuf.isEmpty {
+            let gotMore = self.pumpMorePlaintext()?
+            if !gotMore && self.plainBuf.isEmpty {
+                let empty: [UInt8] = []
+                return .ok(empty)
+            }
+        }
+        let take = if self.plainBuf.count < maxBytes { self.plainBuf.count } else { maxBytes }
+        let out = self.plainBuf.slice(0..<take)
+        self.plainBuf = self.plainBuf.slice(take..<self.plainBuf.count)
+        return .ok(out)
+    }
+
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        if count <= 0 {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        var acc: [UInt8] = []
+        while acc.count < count {
+            let chunk = self.read(count - acc.count)?
+            if chunk.isEmpty {
+                return .err(.closed)
+            }
+            acc = acc.appending(contentsOf: chunk)
+        }
+        return .ok(acc)
+    }
+
+    func readLine() -> Result<String, IOError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        var scanFrom = 0
+        while true {
+            var i = scanFrom
+            while i < self.plainBuf.count {
+                if self.plainBuf[i] == UInt8(10) {
+                    var lineBytes = self.plainBuf.slice(0..<i)
+                    self.plainBuf = self.plainBuf.slice((i + 1)..<self.plainBuf.count)
+                    if !lineBytes.isEmpty && lineBytes[lineBytes.count - 1] == UInt8(13) {
+                        lineBytes = lineBytes.slice(0..<(lineBytes.count - 1))
+                    }
+                    guard let text = tlsDecodeUtf8(lineBytes) else {
+                        return .err(.other("invalid UTF-8 in TLS line"))
+                    }
+                    return .ok(text)
+                }
+                i += 1
+            }
+            if self.plainBuf.count > 1048576 {
+                return .err(.other("TLS line exceeds 1 MiB"))
+            }
+            scanFrom = self.plainBuf.count
+            let gotMore = self.pumpMorePlaintext()?
+            if !gotMore {
+                if self.plainBuf.isEmpty {
+                    return .err(.closed)
+                }
+                var lineBytes = self.plainBuf
+                let empty: [UInt8] = []
+                self.plainBuf = empty
+                if !lineBytes.isEmpty && lineBytes[lineBytes.count - 1] == UInt8(13) {
+                    lineBytes = lineBytes.slice(0..<(lineBytes.count - 1))
+                }
+                guard let text = tlsDecodeUtf8(lineBytes) else {
+                    return .err(.other("invalid UTF-8 in TLS line"))
+                }
+                return .ok(text)
+            }
+        }
+        return .err(.closed)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        match self.session.writePlaintext(bytes) {
+            case let .ok(cipher) => {
+                let wf = self.writeFn
+                return wf(cipher)
+            }
+            case let .err(e) => {
+                return .err(.other(e.description()))
+            }
+        }
+    }
+
+    func flush() -> Result<Void, IOError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        return .ok(())
+    }
+
+    func close() {
+        if !self.closed {
+            self.closed = true
+            match self.session.sendCloseNotify() {
+                case let .ok(alert) => {
+                    if !alert.isEmpty {
+                        let wf = self.writeFn
+                        let _ = wf(alert)
+                    }
+                }
+                case .err(_) => {}
+            }
+            self.session.close()
+            let cf = self.closeFn
+            cf()
+        }
+    }
+}
+
+/// Upgrades any `io.ByteTransport` (for example a `SocketTransport`, a SOCKS5/HTTP-CONNECT
+/// tunneled transport, or a `MemoryDuplexTransport`) to a client-side `TlsStream`.
+pub func upgradeTransportClient<T: ByteTransport>(
+    _ transport: T,
+    serverName: String,
+    config: TlsClientConfig
+) -> Result<TlsStream, TlsError> {
+    TlsStream.upgradeClientWith(
+        serverName: serverName,
+        config: config,
+        readFn: { n in transport.read(n) },
+        writeFn: { b in transport.writeAll(b) },
+        closeFn: { transport.close() }
+    )
+}
+
+/// Upgrades any `io.ByteTransport` to a server-side `TlsStream`.
+pub func acceptTransportServer<T: ByteTransport>(
+    _ transport: T,
+    config: TlsServerConfig
+) -> Result<TlsStream, TlsError> {
+    TlsStream.acceptServerWith(
+        config: config,
+        readFn: { n in transport.read(n) },
+        writeFn: { b in transport.writeAll(b) },
+        closeFn: { transport.close() }
+    )
+}
+
+// ---- TlsConnector & TlsAcceptor (Send wrappers) ----
+
+/// Reusable, `Send`-safe TLS client connector holding a `TlsClientConfig`.
+pub struct TlsConnector: Equatable, Debug {
+    /// Client TLS configuration applied to every outgoing connection.
+    pub let config: TlsClientConfig
+}
+
+impl TlsConnector {
+    /// Creates a `TlsConnector` using Mozilla `webpki-roots`.
+    pub static func defaultWebpki() -> TlsConnector {
+        TlsConnector(config: TlsClientConfig.defaultWebpki())
+    }
+
+    /// Dials `address` over TCP and completes a TLS handshake for `serverName`.
+    pub func connect(_ address: String, serverName: String) -> Result<TlsStream, TlsError> {
+        TlsStream.connect(address, serverName: serverName, config: self.config)
+    }
+
+    /// Upgrades an existing `io.Socket` (STARTTLS) using this connector's configuration.
+    pub func upgrade(_ socket: Socket, serverName: String) -> Result<TlsStream, TlsError> {
+        TlsStream.upgradeClient(socket, serverName: serverName, config: self.config)
+    }
+}
+
+/// Reusable, `Send`-safe TLS server acceptor holding a `TlsServerConfig`.
+pub struct TlsAcceptor: Equatable, Debug {
+    /// Server TLS configuration applied to every accepted connection.
+    pub let config: TlsServerConfig
+}
+
+impl TlsAcceptor {
+    /// Creates a `TlsAcceptor` from PEM certificate and private key strings.
+    pub static func fromPem(certPem: String, keyPem: String) -> TlsAcceptor {
+        TlsAcceptor(config: TlsServerConfig.fromPem(certPem: certPem, keyPem: keyPem))
+    }
+
+    /// Creates a `TlsAcceptor` from a generated `SelfSignedIdentity`.
+    pub static func fromIdentity(_ identity: SelfSignedIdentity) -> TlsAcceptor {
+        TlsAcceptor(config: TlsServerConfig.fromIdentity(identity))
+    }
+
+    /// Performs a server-side TLS handshake on an accepted `io.Socket`.
+    pub func accept(_ socket: Socket) -> Result<TlsStream, TlsError> {
+        TlsStream.acceptServer(socket, config: self.config)
+    }
+}
+
+// ---- Test helpers ----
+
+func tlsPumpHandshakeInMemory(
+    _ client: TlsSession,
+    _ initialClientHello: [UInt8],
+    _ server: TlsSession
+) -> Result<Void, TlsError> {
+    var cToS = initialClientHello
+    var sToC: [UInt8] = []
+    var clientReady = false
+    var serverReady = false
+    var rounds = 0
+    while !(clientReady && serverReady) {
+        if rounds > 32 {
+            return .err(.handshakeFailed("in-memory TLS handshake exceeded 32 rounds"))
+        }
+        rounds += 1
+        if !cToS.isEmpty {
+            let chunk = cToS
+            cToS = []
+            let step = server.feedCiphertext(chunk)?
+            if !step.outboundCiphertext.isEmpty {
+                sToC = sToC.appending(contentsOf: step.outboundCiphertext)
+            }
+            if step.isReady() {
+                serverReady = true
+            }
+        }
+        if !sToC.isEmpty {
+            let chunk = sToC
+            sToC = []
+            let step = client.feedCiphertext(chunk)?
+            if !step.outboundCiphertext.isEmpty {
+                cToS = cToS.appending(contentsOf: step.outboundCiphertext)
+            }
+            if step.isReady() {
+                clientReady = true
+            }
+        }
+    }
+    // Drain any final flight (e.g. TLS 1.3 NewSessionTicket or client Finished)
+    if !cToS.isEmpty {
+        let step = server.feedCiphertext(cToS)?
+        if !step.outboundCiphertext.isEmpty {
+            let _ = client.feedCiphertext(step.outboundCiphertext)?
+        }
+    }
+    if !sToC.isEmpty {
+        let _ = client.feedCiphertext(sToC)?
+    }
+    return .ok(())
+}
+
+// ---- Tests ----
+
+@Test
+func tlsClientConfigWireEncodingDefaultWebpki() {
+    let cfg = TlsClientConfig.defaultWebpki()
+    let wire = cfg.encodeWire()
+    // flags=1, alpn_count=0 (2B), ca_len=0 (4B), cert_len=0 (4B), key_len=0 (4B) => 15 bytes
+    #expect(wire.count == 15)
+    #expect(wire[0] == UInt8(1))
+    #expect(wire[1] == UInt8(0) && wire[2] == UInt8(0))
+}
+
+@Test
+func tlsClientConfigWireEncodingAlpnCaMtlsAndInsecure() {
+    let cfg = TlsClientConfig.defaultWebpki()
+        .withoutWebpkiRoots()
+        .insecureSkipVerify()
+        .withAlpn(["h2", "http/1.1"])
+        .withRootCaPem("CA")
+        .withClientIdentity(certPem: "CERT", keyPem: "KEY")
+    let wire = cfg.encodeWire()
+    // flags=2 (danger only, no webpki)
+    #expect(wire[0] == UInt8(2))
+    // alpn_count = 2
+    #expect(wire[1] == UInt8(0) && wire[2] == UInt8(2))
+    // first ALPN = "h2" (len 2)
+    #expect(wire[3] == UInt8(0) && wire[4] == UInt8(2))
+    #expect(wire[5] == UInt8(104) && wire[6] == UInt8(50))
+}
+
+@Test
+func tlsServerConfigAlpnWireEncoding() {
+    let cfg = TlsServerConfig.fromPem(certPem: "C", keyPem: "K").withAlpn(["h2"])
+    let wire = cfg.encodeAlpnWire()
+    #expect(wire == [UInt8(0), UInt8(1), UInt8(0), UInt8(2), UInt8(104), UInt8(50)])
+}
+
+@Test
+func tlsVersionAndErrorDisplayFormatting() {
+    #expect(TlsVersion.tls1_2.description() == "TLSv1.2")
+    #expect(TlsVersion.tls1_3.description() == "TLSv1.3")
+    #expect(TlsVersion.unknown.description() == "TLS(unknown)")
+    #expect(TlsError.closed.description() == "tls session closed")
+    #expect(TlsError.certificateError("bad").description().contains("bad"))
+}
+
+@Test
+func tlsSelfSignedCertGeneratesValidPemBlocks() {
+    let res = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])
+    match res {
+        case let .ok(id) => {
+            #expect(id.certPem.contains("-----BEGIN CERTIFICATE-----"))
+            #expect(id.certPem.contains("-----END CERTIFICATE-----"))
+            #expect(id.keyPem.contains("PRIVATE KEY-----"))
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(SelfSignedIdentity.generate([]).isErr)
+}
+
+func tlsTestInMemoryExchange() -> Result<(TlsVersion, String, String, Bool), TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])?
+    let clientCfg = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let serverCfg = TlsServerConfig.fromIdentity(id)
+    let started = TlsSession.client(serverName: "localhost", config: clientCfg)?
+    let client = started.0
+    let server = TlsSession.server(config: serverCfg)?
+    tlsPumpHandshakeInMemory(client, started.1, server)?
+    let ver = client.negotiatedVersion()
+
+    let c2sCipher = client.writePlaintext("hello from client".utf8.toArray())?
+    let sStep = server.feedCiphertext(c2sCipher)?
+    let sGot = tlsDecodeUtf8(sStep.plaintext) ?? ""
+
+    let s2cCipher = server.writePlaintext("reply from server".utf8.toArray())?
+    let cStep = client.feedCiphertext(s2cCipher)?
+    let cGot = tlsDecodeUtf8(cStep.plaintext) ?? ""
+
+    let closeAlert = client.sendCloseNotify()?
+    let closeStep = server.feedCiphertext(closeAlert)?
+    client.close()
+    server.close()
+    return .ok((ver, sGot, cGot, closeStep.isPeerClosed()))
+}
+
+func tlsTestInMemoryAlpn(
+    clientAlpn: [String],
+    serverAlpn: [String]
+) -> Result<(String?, String?), TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost"])?
+    let clientCfg = TlsClientConfig.defaultWebpki()
+        .withoutWebpkiRoots()
+        .withRootCaPem(id.certPem)
+        .withAlpn(clientAlpn)
+    let serverCfg = TlsServerConfig.fromIdentity(id).withAlpn(serverAlpn)
+    let started = TlsSession.client(serverName: "localhost", config: clientCfg)?
+    let server = TlsSession.server(config: serverCfg)?
+    tlsPumpHandshakeInMemory(started.0, started.1, server)?
+    let cAlpn = started.0.negotiatedAlpn()
+    let sAlpn = server.negotiatedAlpn()
+    started.0.close()
+    server.close()
+    return .ok((cAlpn, sAlpn))
+}
+
+func tlsTestHandshakeOutcome(
+    serverName: String,
+    clientCfg: TlsClientConfig,
+    serverCfg: TlsServerConfig
+) -> Result<TlsVersion, TlsError> {
+    let started = TlsSession.client(serverName: serverName, config: clientCfg)?
+    let server = TlsSession.server(config: serverCfg)?
+    let hs = tlsPumpHandshakeInMemory(started.0, started.1, server)
+    let ver = started.0.negotiatedVersion()
+    started.0.close()
+    server.close()
+    hs?
+    return .ok(ver)
+}
+
+func tlsTestLoopbackConnect() -> Result<(String, String?, TlsVersion), TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])?
+    let acceptor = TlsAcceptor(config: TlsServerConfig.fromIdentity(id).withAlpn(["h2"]))
+    let connector = TlsConnector(
+        config: TlsClientConfig.defaultWebpki()
+            .withoutWebpkiRoots()
+            .withRootCaPem(id.certPem)
+            .withAlpn(["h2"])
+    )
+    let ioRes: Result<(String, String?, TlsVersion), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let out: Result<(String, String?, TlsVersion), IOError> = withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(sock) => {
+                        match acceptor.accept(sock) {
+                            case let .ok(stream) => {
+                                match stream.readLine() {
+                                    case let .ok(line) => {
+                                        let _ = stream.writeString("tls:\(line)\n")
+                                    }
+                                    case .err(_) => {}
+                                }
+                                stream.close()
+                            }
+                            case .err(_) => sock.close()
+                        }
+                    }
+                    case .err(_) => {}
+                }
+            }
+            match connector.connect(addr, serverName: "localhost") {
+                case let .ok(stream) => {
+                    let alpn = stream.negotiatedAlpn()
+                    let ver = stream.negotiatedVersion()
+                    let replyRes: Result<String, IOError> = match stream.writeString("secret-ping\n") {
+                        case .ok(_) => stream.readLine()
+                        case let .err(e) => .err(e)
+                    }
+                    stream.close()
+                    let reply = replyRes?
+                    return .ok((reply, alpn, ver))
+                }
+                case let .err(e) => {
+                    return .err(.other(e.description()))
+                }
+            }
+        }
+        return out
+    })
+    return match ioRes {
+        case let .ok(v) => .ok(v)
+        case let .err(e) => .err(.io(tlsIoErrorText(e)))
+    }
+}
+
+func tlsTestLoopbackStartTls() -> Result<(String, String), TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])?
+    let serverCfg = TlsServerConfig.fromIdentity(id)
+    let clientCfg = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let ioRes: Result<(String, String), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let out: Result<(String, String), IOError> = withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(sock) => {
+                        let _ = sock.writeAll("220 ready\n")
+                        match sock.readLine() {
+                            case let .ok(cmd) => {
+                                if cmd == "STARTTLS" {
+                                    let _ = sock.writeAll("220 go ahead\n")
+                                    match TlsStream.acceptServer(sock, config: serverCfg) {
+                                        case let .ok(tlsSock) => {
+                                            match tlsSock.readLine() {
+                                                case let .ok(secret) => {
+                                                    let _ = tlsSock.writeString("ENC:\(secret)\n")
+                                                }
+                                                case .err(_) => {}
+                                            }
+                                            tlsSock.close()
+                                        }
+                                        case .err(_) => sock.close()
+                                    }
+                                } else {
+                                    sock.close()
+                                }
+                            }
+                            case .err(_) => sock.close()
+                        }
+                    }
+                    case .err(_) => {}
+                }
+            }
+            let sock = io.Socket.connect(addr)?
+            let banner = sock.readLine()?
+            sock.writeAll("STARTTLS\n")?
+            let goAhead = sock.readLine()?
+            if goAhead != "220 go ahead" {
+                sock.close()
+                return .err(.other("unexpected STARTTLS reply: \(goAhead)"))
+            }
+            match TlsStream.upgradeClient(sock, serverName: "localhost", config: clientCfg) {
+                case let .ok(tlsSock) => {
+                    let encReply: Result<String, IOError> = match tlsSock.writeString("AUTH secret-token\n") {
+                        case .ok(_) => tlsSock.readLine()
+                        case let .err(e) => .err(e)
+                    }
+                    tlsSock.close()
+                    let line = encReply?
+                    return .ok((banner, line))
+                }
+                case let .err(e) => {
+                    sock.close()
+                    return .err(.other(e.description()))
+                }
+            }
+        }
+        return out
+    })
+    return match ioRes {
+        case let .ok(v) => .ok(v)
+        case let .err(e) => .err(.io(tlsIoErrorText(e)))
+    }
+}
+
+func tlsTestLoopbackLargePayload() -> Result<Bool, TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost", "127.0.0.1"])?
+    let acceptor = TlsAcceptor.fromIdentity(id)
+    let connector = TlsConnector(
+        config: TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    )
+    var payload: [UInt8] = []
+    var i = 0
+    while i < 24576 {
+        payload = payload.appending(UInt8(i % 251))
+        i += 1
+    }
+    let expected = payload
+    let ioRes: Result<[UInt8], IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let out: Result<[UInt8], IOError> = withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(sock) => {
+                        match acceptor.accept(sock) {
+                            case let .ok(stream) => {
+                                match stream.readExact(24576) {
+                                    case let .ok(got) => {
+                                        let _ = stream.writeAll(got)
+                                    }
+                                    case .err(_) => {}
+                                }
+                                stream.close()
+                            }
+                            case .err(_) => sock.close()
+                        }
+                    }
+                    case .err(_) => {}
+                }
+            }
+            match connector.connect(addr, serverName: "localhost") {
+                case let .ok(stream) => {
+                    let echoed: Result<[UInt8], IOError> = match stream.writeAll(expected) {
+                        case .ok(_) => stream.readExact(24576)
+                        case let .err(e) => .err(e)
+                    }
+                    stream.close()
+                    return echoed
+                }
+                case let .err(e) => {
+                    return .err(.other(e.description()))
+                }
+            }
+        }
+        return out
+    })
+    return match ioRes {
+        case let .ok(back) => .ok(back == expected)
+        case let .err(e) => .err(.io(tlsIoErrorText(e)))
+    }
+}
+
+@Test
+func tlsInMemorySansIoHandshakeAndBidirectionalExchange() {
+    match tlsTestInMemoryExchange() {
+        case let .ok(quad) => {
+            #expect(quad.0 == .tls1_3 || quad.0 == .tls1_2)
+            #expect(quad.1 == "hello from client")
+            #expect(quad.2 == "reply from server")
+            #expect(quad.3)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tlsInMemoryAlpnH2Negotiation() {
+    let res = tlsTestInMemoryAlpn(clientAlpn: ["h2", "http/1.1"], serverAlpn: ["h2", "http/1.1"])
+    #expect(res == .ok((.some("h2"), .some("h2"))))
+}
+
+@Test
+func tlsInMemoryAlpnFallbackToHttp11() {
+    let res = tlsTestInMemoryAlpn(clientAlpn: ["h2", "http/1.1"], serverAlpn: ["http/1.1"])
+    #expect(res == .ok((.some("http/1.1"), .some("http/1.1"))))
+}
+
+@Test
+func tlsUntrustedSelfSignedCertRejectedWithoutCa() {
+    match SelfSignedIdentity.generate(["localhost"]) {
+        case let .ok(id) => {
+            let outcome = tlsTestHandshakeOutcome(
+                serverName: "localhost",
+                clientCfg: TlsClientConfig.defaultWebpki(),
+                serverCfg: TlsServerConfig.fromIdentity(id)
+            )
+            #expect(outcome.isErr)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tlsHostnameMismatchRejectedEvenWhenCaTrusted() {
+    match SelfSignedIdentity.generate(["localhost"]) {
+        case let .ok(id) => {
+            let outcome = tlsTestHandshakeOutcome(
+                serverName: "wrong.example.com",
+                clientCfg: TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem),
+                serverCfg: TlsServerConfig.fromIdentity(id)
+            )
+            #expect(outcome.isErr)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tlsInsecureSkipVerifyAcceptsSelfSignedCert() {
+    match SelfSignedIdentity.generate(["localhost"]) {
+        case let .ok(id) => {
+            match tlsTestHandshakeOutcome(
+                serverName: "any.example.com",
+                clientCfg: TlsClientConfig.defaultWebpki().insecureSkipVerify(),
+                serverCfg: TlsServerConfig.fromIdentity(id)
+            ) {
+                case let .ok(v) => #expect(v == .tls1_3 || v == .tls1_2)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tlsLoopbackSocketConnectAndEncryptedEcho() {
+    match tlsTestLoopbackConnect() {
+        case let .ok(triple) => {
+            #expect(triple.0 == "tls:secret-ping")
+            #expect(triple.1 == .some("h2"))
+            #expect(triple.2 == .tls1_3 || triple.2 == .tls1_2)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tlsLoopbackMidStreamStartTlsUpgradeAfterPlaintextGreeting() {
+    #expect(tlsTestLoopbackStartTls() == .ok(("220 ready", "ENC:AUTH secret-token")))
+}
+
+@Test
+func tlsLoopbackLargeMultiRecordPayload() {
+    #expect(tlsTestLoopbackLargePayload() == .ok(true))
+}
