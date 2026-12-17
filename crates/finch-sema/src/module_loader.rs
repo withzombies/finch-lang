@@ -666,10 +666,18 @@ pub fn load_package(
             continue;
         };
 
+        // Skip duplicating an embedded stdlib file only during single-module
+        // self-checking/testing (e.g. `finchc test stdlib/io/io.finch` or
+        // `check_directory("stdlib/io")`). In multi-module packages (such as
+        // opening the `stdlib/` workspace in `finch-lsp`), sibling modules like
+        // `stdlib.crypto` import `encoding` (`ModuleId::STD_ENCODING`), which
+        // still needs its embedded sources populated even though
+        // `stdlib.encoding` is also loaded as a user module.
+        let skip_duplicate_self_files = input.modules.len() == 1;
         let files_to_load: Vec<(&'static str, &'static str)> = embedded_files
             .iter()
             .copied()
-            .filter(|(_, src)| !input_sources.contains(*src))
+            .filter(|(_, src)| !skip_duplicate_self_files || !input_sources.contains(*src))
             .collect();
         if files_to_load.is_empty() {
             continue;
