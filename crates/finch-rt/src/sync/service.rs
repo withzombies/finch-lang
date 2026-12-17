@@ -1,7 +1,7 @@
 //! `Service<State>` actor mailbox with per-call typed reply slots, fallible
 //! startup + retry, self-call rejection, and `.unavailable` / `.closed` /
-//! `.outcomeUnknown` shutdown semantics (`book/state.md`, `book/sync.md`,
-//! `book/plan.md` lines 517–588).
+//! `.outcomeUnknown` shutdown semantics (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`, `guide/src/stdlib/sync.md`,
+//! historical design archive: `book/plan.md` lines 517–588).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use crate::sync::bridge::{CancelMaskGuard, Interruption, TaskId, WaiterHandle, s
 /// Default bounded mailbox capacity for a [`Service<State>`].
 pub const DEFAULT_MAILBOX_CAPACITY: usize = 64;
 
-/// Failure reasons returned by [`Service::call`] (`book/state.md#who-can-call-a-service`).
+/// Failure reasons returned by [`Service::call`] (`guide/src/stdlib/sync.md#servicestate-structured-actors`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
     /// Service is not yet ready, duplicate start was rejected, or owner
@@ -23,11 +23,11 @@ pub enum ServiceError {
     /// Service shut down before this request was dispatched (0 invocations).
     Closed,
     /// Service shut down **after** this request was dispatched to the owner
-    /// but **before** a reply was published (`book/state.md#did-the-service-run-my-request`).
+    /// but **before** a reply was published (`guide/src/stdlib/sync.md#error-types`).
     OutcomeUnknown,
 }
 
-/// Startup failure returned by [`Service::serve`] (`book/state.md#one-startup-contract`).
+/// Startup failure returned by [`Service::serve`] (`guide/src/stdlib/sync.md#servicestate-structured-actors`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupError<E> {
     /// Handle was already claimed, scope was closed, or shutdown won before
@@ -140,7 +140,7 @@ impl<R: Send + 'static> SlotControl for ReplySlot<R> {
 
     fn close_after_dispatch(&self) -> Option<WaiterHandle> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Preserve already-published reply (`book/state.md#did-the-service-run-my-request`).
+        // Preserve already-published reply (`guide/src/stdlib/sync.md#error-types`).
         if matches!(st.outcome, ReplySlotOutcome::Pending) {
             st.outcome = ReplySlotOutcome::OutcomeUnknown;
             st.waiter.take()
@@ -183,7 +183,7 @@ struct ServiceInner<State> {
 }
 
 /// Actor-style service handle (`Service<State>`) backed by a bounded mailbox
-/// and per-call typed reply slots (`book/state.md`, `book/sync.md`).
+/// and per-call typed reply slots (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`, `guide/src/stdlib/sync.md`).
 ///
 /// Cloning the handle produces an alias to the same mailbox. `Service<State>`
 /// is `Send + Sync` even when `State` is `!Send` (a task-local class), because
@@ -536,7 +536,7 @@ impl<State: 'static> Service<State> {
 
         if let Err(StartupError::Initialization(_)) = &outcome {
             // Join the failed owner BEFORE returning handle to `Idle` for retry
-            // (`book/state.md#fallible-startup`, `book/plan.md` line 557).
+            // (`guide/src/stdlib/sync.md#error-types`, historical design archive: `book/plan.md` line 557).
             {
                 let _mask = CancelMaskGuard::enter();
                 let _ = scope.join(owner_handle);
@@ -577,7 +577,7 @@ impl<State: 'static> Service<State> {
     /// Test-hooked variant of [`Self::call`] invoking `on_after_reply_ready`
     /// right before the caller checks its reply slot after parking (used to
     /// deterministically delay caller resumption after reply publication and
-    /// race it against shutdown, `book/plan.md` line 584).
+    /// race it against shutdown, historical design archive: `book/plan.md` line 584).
     pub fn call_with_hooks<R, H, F>(
         &self,
         on_before_read_reply: H,

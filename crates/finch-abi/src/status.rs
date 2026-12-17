@@ -1,7 +1,7 @@
 //! Calling-convention status tags, outcome record layout, and ABI constants.
 //!
 //! Finch functions use a 3-status cancellable calling convention
-//! (`book/mir.md`, `book/cranelift.md`):
+//! (historical design archive: `book/mir.md`, historical design archive: `book/cranelift.md`):
 //! - `0` (`CallStatus::Ok`): normal return
 //! - `1` (`CallStatus::Err`): propagated `Result` error
 //! - `2` (`CallStatus::Cancel`): cancellation or targeted `par let ...?` interruption
@@ -21,7 +21,7 @@ pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;
 /// 64-bit targets (AArch64 and x86-64 System V).
 pub const STACK_ALIGNMENT_BYTES: usize = 16;
 
-/// Default fixed green-thread stack size (64 KiB, `book/workers.md`).
+/// Default fixed green-thread stack size (64 KiB, `guide/src/green-threads.md`).
 pub const DEFAULT_TASK_STACK_BYTES: usize = 64 * 1024;
 
 /// Default guard-page size on macOS arm64 (Apple Silicon 16 KiB hardware page).
@@ -76,7 +76,7 @@ impl CallStatus {
 }
 
 /// Flag bit in `OutcomeHeader::flags`: cancellation carries a targeted
-/// `scope_id` from a failed `par let ...?` child (`book/mir.md`).
+/// `scope_id` from a failed `par let ...?` child (historical design archive: `book/mir.md`).
 pub const OUTCOME_FLAG_TARGETED_CANCEL: u8 = 1 << 0;
 
 /// Flag bit in `OutcomeHeader::flags`: the payload slot following this header
@@ -84,7 +84,7 @@ pub const OUTCOME_FLAG_TARGETED_CANCEL: u8 = 1 << 0;
 pub const OUTCOME_FLAG_PAYLOAD_INITIALIZED: u8 = 1 << 1;
 
 /// Fixed 16-byte header preceding out-of-line return payloads in heap outcome
-/// records (`book/cranelift.md#a-later-call-with-three-exits`).
+/// records (historical design archive: `book/cranelift.md#a-later-call-with-three-exits`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutcomeHeader {

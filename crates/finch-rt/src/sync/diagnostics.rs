@@ -1,5 +1,5 @@
 //! Observational lock stall & wait-cycle diagnostic dumper
-//! (`book/sync.md#debugging-a-stalled-task`, `book/plan.md` line 878).
+//! (`guide/src/stdlib/sync.md#mutext`, historical design archive: `book/plan.md` line 878).
 //!
 //! Tracks held mutexes, acquisition sites, hold/wait start timestamps, wait
 //! generations, and non-mutex wait reasons (such as slow sockets, service
@@ -254,14 +254,14 @@ impl LockDiagnostics {
     /// owner task -> ...` under a single consistent snapshot.
     ///
     /// Non-mutex waits (sockets, service calls, child joins) terminate the walk
-    /// and never produce false cycles (`book/sync.md`, `book/plan.md` line 880).
+    /// and never produce false cycles (`guide/src/stdlib/sync.md`, historical design archive: `book/plan.md` line 880).
     pub fn detect_cycles(&self) -> Vec<ConfirmedCycle> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         detect_cycles_in_state(&st)
     }
 
     /// Formats a human-readable diagnostic dump matching the style in
-    /// `book/sync.md#debugging-a-stalled-task`, evaluated at `now_ns`.
+    /// `guide/src/stdlib/sync.md#mutext`, evaluated at `now_ns`.
     pub fn format_task_lock_dump(&self, now_ns: u64, thresholds: DumpThresholds) -> String {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cycles = detect_cycles_in_state(&st);

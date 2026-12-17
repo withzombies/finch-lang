@@ -1,4 +1,4 @@
-//! Generic Copy-on-Write `Array` (`book/memory.md`, `book/counts.md`).
+//! Generic Copy-on-Write `Array` (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 //!
 //! Layout:
 //! - Empty array is represented by `EMPTY_BUFFER_HANDLE` (`null`).
@@ -19,7 +19,7 @@
 //!   place when capacity permits (leaving elements in their existing RC modes).
 //! - Incoming elements are copied & retained *before* resizing or mutating, so
 //!   pushing an element that aliases an entry in the same array across a
-//!   reallocation preserves its claim cleanly (`book/memory.md`).
+//!   reallocation preserves its claim cleanly (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 
@@ -564,7 +564,7 @@ pub(crate) unsafe fn array_set_in_place_kernel(
 ///
 /// Consumes one owned claim on `buf` and returns the resulting owned handle.
 /// Traps (aborts) if `index >= len`. Follows strict replacement ordering
-/// (`book/memory.md#what-cleanup-sees-during-assignment`): retains the new value
+/// (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`): retains the new value
 /// and installs it completely before releasing the displaced old element.
 ///
 /// # Safety
@@ -642,7 +642,7 @@ pub unsafe extern "C" fn rt_array_set(
 /// - When `buf` is unique and unpinned (lazily demoting `Shared(1) -> Local(1)`):
 ///   - Reuses `buf` in place if `len < cap`.
 ///   - Otherwise grows into a new buffer by moving elements without extra retains,
-///     while preserving any aliased incoming element (`book/memory.md`).
+///     while preserving any aliased incoming element (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 /// - When `buf` is shared or pinned (`foreign_borrows > 0`):
 ///   - Allocates a fresh `Local(1)` snapshot, retains copied elements, appends
 ///     the new element, and releases the caller's claim on `buf`.

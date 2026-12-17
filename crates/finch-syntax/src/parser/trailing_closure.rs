@@ -24,7 +24,7 @@ impl<'src> Parser<'src> {
     /// `label: { ... }` trailing closures, attaching them to `base`.
     ///
     /// Also diagnoses missing labels on subsequent trailing closures, e.g.
-    /// `retry { fetchPage(id) } { error in error.isTransient }` (`book/calls.md:118`).
+    /// `retry { fetchPage(id) } { error in error.isTransient }` (`guide/src/functions-and-closures.md:118`).
     pub(crate) fn parse_trailing_closures(&mut self, base: Expr, bag: &mut DiagnosticBag) -> Expr {
         let mut trailing_args = Vec::new();
 
@@ -253,7 +253,7 @@ impl<'src> Parser<'src> {
     /// (`{ user in ... }`, `{ _ in ... }`, `{ (x: Int) in ... }`).
     ///
     /// Used to diagnose accidental trailing closures in control-flow headers such as
-    /// `if users.contains { user in user.active } { print("found") }` (`book/calls.md:152`).
+    /// `if users.contains { user in user.active } { print("found") }` (`guide/src/functions-and-closures.md:152`).
     pub(crate) fn looks_like_closure_brace(&mut self, bag: &mut DiagnosticBag) -> bool {
         if !self.at(&TokenKind::LBrace) {
             return false;

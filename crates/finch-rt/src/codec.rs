@@ -1,7 +1,7 @@
 //! Native runtime `Json` (strict RFC 8259) and `Tiny` (`Name{k=v;}`) encoder,
 //! parser, and `Decoder`/`RecordDecoder` arena supporting both synthesized and
-//! handwritten `Encode`/`Decode` implementations (`book/encoding.md`,
-//! `book/decoding.md`, `book/reflection.md`).
+//! handwritten `Encode`/`Decode` implementations (`guide/src/stdlib/codecs.md#encode-and-decode`,
+//! `guide/src/stdlib/codecs.md#decoder-and-recorddecoder`, `guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

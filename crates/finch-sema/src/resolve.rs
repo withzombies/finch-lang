@@ -1,6 +1,6 @@
 //! Ordered-label callable identity resolution, default-argument overlap detection,
 //! prelude coexistence/ambiguity diagnostics, and stdlib/FFI suggestions
-//! (`book/calls.md`, `book/prelude.md`, `book/interop.md`).
+//! (`guide/src/functions-and-closures.md`, `guide/src/stdlib/prelude.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use crate::collect::{FuncSig, SemaContext};
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
 
 /// Known standard library function names for helpful import suggestions when
-/// called unqualified without an import (`book/prelude.md#lookup-and-diagnostics`).
+/// called unqualified without an import (`guide/src/stdlib/prelude.md#prelude-functions`).
 pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
         "merge"
@@ -56,7 +56,7 @@ pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static st
 
 /// Checks every module and inherent `impl` for duplicate `(base_name, labels)`
 /// signatures and overlapping callable label sequences created by default arguments
-/// or variadics (`book/calls.md#a-function-name-includes-its-labels`).
+/// or variadics (`guide/src/functions-and-closures.md#labels-are-part-of-the-name-no-type-overloading`).
 pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     // 1. Free functions per module
     for scope in ctx.modules.values() {
@@ -78,7 +78,7 @@ pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
             }
             by_base.entry(f.name.clone()).or_default().push(m);
         }
-        // Include synthesized `copy` if present on this struct (`book/calls.md#default-arguments-and-copying`)
+        // Include synthesized `copy` if present on this struct (`guide/src/structs-and-classes.md#memberwise-construction-and-synthesized-copy`)
         if let Some(s) = ctx.structs.get(&nom_def)
             && let Some(ops) = &s.synthesized_ops
             && by_base.contains_key("copy")
@@ -261,7 +261,7 @@ pub enum FreeCallResolution {
 }
 
 /// Resolves an unqualified call `base_name(arg_labels...)` in `mid` against local
-/// module declarations and the Finch prelude (`book/prelude.md#lookup-and-diagnostics`).
+/// module declarations and the Finch prelude (`guide/src/stdlib/prelude.md#prelude-functions`).
 pub fn resolve_unqualified_call(
     ctx: &mut SemaContext,
     mid: ModuleId,
@@ -305,7 +305,7 @@ pub fn resolve_unqualified_call(
         }
     }
 
-    // Ambiguous collision between local declaration and prelude (`book/prelude.md`)!
+    // Ambiguous collision between local declaration and prelude (`guide/src/stdlib/prelude.md`)!
     if !local_matches.is_empty() && !prelude_matches.is_empty() {
         let local_def = local_matches[0].0;
         let local_sig = &ctx.funcs[&local_def];
@@ -506,7 +506,7 @@ pub fn resolve_qualified_call(
         }
     }
 
-    // Check unselected Rust binding hints (`book/interop.md`)!
+    // Check unselected Rust binding hints (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)!
     if let Some(hint) = scope
         .unselected_hints
         .iter()
@@ -532,7 +532,7 @@ pub fn resolve_qualified_call(
 }
 
 /// Emits a precise label/arity mismatch diagnostic pointing at the offending argument
-/// and showing the candidate declaration(s) (`book/calls.md`).
+/// and showing the candidate declaration(s) (`guide/src/functions-and-closures.md`).
 pub fn emit_label_mismatch(
     ctx: &SemaContext,
     base_name: &str,

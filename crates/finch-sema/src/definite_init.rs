@@ -1,7 +1,7 @@
 //! Control-flow dataflow pass for definite initialization, single initialization
 //! of `let` bindings & fields, complete `init` field initialization without escaping
 //! partial `self`, `guard ... else` divergence, and missing returns
-//! (`book/construction.md`, `book/values.md`).
+//! (`guide/src/structs-and-classes.md`, `guide/src/enums-and-matching.md`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -153,7 +153,7 @@ pub fn check_function_definite_init(
     }
 
     // In explicit `init`, stored fields with declaration defaults are ALREADY initialized
-    // before the body runs (`book/construction.md#setting-a-private-let-once`).
+    // before the body runs (`guide/src/structs-and-classes.md#pattern-2-explicit-init`).
     let self_fields: Vec<InitState> = init_fields
         .iter()
         .map(|f| {
@@ -191,7 +191,7 @@ pub fn check_function_definite_init(
         if checker.is_init {
             checker.check_all_self_fields_init(&state, func.span);
         } else if func.ret_ty.is_never() {
-            // `-> Never` function cannot finish normally (`book/values.md#never-has-no-cases`).
+            // `-> Never` function cannot finish normally (`guide/src/error-handling.md#impossible-errors-with-never`).
             checker.bag.emit(
                 Diagnostic::error(format!(
                     "function `{}` returning `Never` cannot finish normally",

@@ -60,7 +60,7 @@ fn two_function_crate_selected_vs_whole_crate_and_generic_rejection() {
     let tmp = TempDir::new().expect("tempdir");
     let math_dir = tmp.path().join("math_rs");
 
-    // Step 1: Two-function scalar crate (`book/interop.md#a-minimal-adapter`, `book/plan.md` §1).
+    // Step 1: Two-function scalar crate (`guide/src/json-and-rust-interop.md#selected-exports-exports--`, historical design archive: `book/plan.md` §1).
     let two_fn_src = r#"
 pub fn add_ints(a: i64, b: i64) -> i64 {
     a + b
@@ -167,7 +167,7 @@ exports = "*"
         whole.shim_crate.lib_rs
     );
 
-    // Step 2: Add an unsupported generic export (`book/plan.md` §6 line 1112).
+    // Step 2: Add an unsupported generic export (historical design archive: `book/plan.md` §6 line 1112).
     let with_generic_src = format!(
         "{two_fn_src}\npub fn parse<T>(input: &str) -> Option<T> {{ let _ = input; None }}\n"
     );

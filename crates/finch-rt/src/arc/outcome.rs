@@ -1,5 +1,5 @@
 //! Heap outcome records for out-of-line cancellable call payloads
-//! (`book/cranelift.md#a-later-call-with-three-exits`).
+//! (historical design archive: `book/cranelift.md#a-later-call-with-three-exits`).
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::sync::atomic::{AtomicUsize, Ordering};

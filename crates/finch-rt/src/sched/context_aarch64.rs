@@ -1,7 +1,7 @@
 //! macOS arm64 (`aarch64-apple-darwin`) cooperative context switch & native stack trampoline.
 //!
 //! Saves and restores the full AArch64 AAPCS64 callee-saved register set across
-//! cooperative call-boundary switches (`book/workers.md#entering-and-leaving-a-stack`):
+//! cooperative call-boundary switches (`guide/src/green-threads.md`):
 //! - Stack pointer `sp`
 //! - General-purpose callee-saved registers `x19..=x28`
 //! - Frame pointer `x29` (`fp`) and link register `x30` (`lr`)

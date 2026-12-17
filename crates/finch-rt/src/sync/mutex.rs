@@ -1,7 +1,7 @@
 //! Task-owned [`Mutex<T>`] allowing arbitrary suspension while held,
 //! committed-grant cancellation handoff, and dead-lock-free 2..=10
 //! [`with_locks_slice`] / `with_locks_2`..`with_locks_10` acquisition
-//! (`book/sync.md`, `book/scoped.md`, `book/plan.md` lines 838–893).
+//! (`guide/src/stdlib/sync.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, historical design archive: `book/plan.md` lines 838–893).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,7 +109,7 @@ impl RawMutexCore {
     }
 
     /// Acquires this mutex following the committed-grant rule
-    /// (`book/scoped.md#cancelled-after-a-grant-but-before-resuming`):
+    /// (`guide/src/stdlib/prelude.md#scoped`):
     ///
     /// - If cancellation is already pending BEFORE assignment on the
     ///   uncontended path, returns `Err(MutexError::Interrupted)` with 0 grants
@@ -134,7 +134,7 @@ impl RawMutexCore {
         let me = hooks.current_task_id();
 
         // Check recursive acquisition BEFORE checking cancellation so self-lock
-        // bugs are always diagnosed immediately with both sites (`book/sync.md`).
+        // bugs are always diagnosed immediately with both sites (`guide/src/stdlib/sync.md`).
         {
             let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if st.owner == Some(me) {
@@ -256,7 +256,7 @@ impl RawMutexCore {
     /// Releases this mutex, either marking it free or handing ownership
     /// directly to the next live waiter and waking it **outside** the queue lock.
     ///
-    /// Bounded, non-parking, free of user callbacks (`book/scoped.md`).
+    /// Bounded, non-parking, free of user callbacks (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
     pub fn unlock(&self) {
         let me = scheduler_hooks().current_task_id();
         let next_wake = {
@@ -340,7 +340,7 @@ struct MutexInner<T> {
     value: StdMutex<T>,
 }
 
-/// Shareable handle to a task-owned Finch `Mutex<T>` (`book/sync.md`).
+/// Shareable handle to a task-owned Finch `Mutex<T>` (`guide/src/stdlib/sync.md`).
 ///
 /// Cloning the handle produces an alias to the same underlying mutex.
 pub struct Mutex<T> {
@@ -606,7 +606,7 @@ impl Drop for MultiMutexGuard<'_> {
 }
 
 /// Validates and acquires `2..=10` distinct mutex cores in ascending stable ID
-/// order (`book/sync.md#locking-several-mutexes`, `book/plan.md` lines 852–870).
+/// order (`guide/src/actors-locks-and-cleanup.md#deadlock-free-multi-locking-with-syncwithlocks`, historical design archive: `book/plan.md` lines 852–870).
 ///
 /// - Rejects `count < 2 || count > 10` before taking any lock.
 /// - Rejects duplicate handles/aliases before taking any lock.
@@ -743,7 +743,7 @@ macro_rules! define_with_locks_n {
         /// Locks the supplied distinct mutexes in global stable ID order,
         /// passes snapshots in caller argument order to `work`, installs all
         /// replacements atomically before unlocking, and unlocks in reverse
-        /// acquisition order (`book/sync.md#locking-several-mutexes`).
+        /// acquisition order (`guide/src/actors-locks-and-cleanup.md#deadlock-free-multi-locking-with-syncwithlocks`).
         #[allow(clippy::too_many_arguments)]
         pub fn $fn_name<$($ty: Clone + Send,)+ R, F>(
             $($param: &Mutex<$ty>,)+

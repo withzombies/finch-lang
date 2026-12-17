@@ -1,5 +1,5 @@
 //! Execution permit accounting, worker state machine, and `sysmon` background monitor
-//! (`book/workers.md#two-jobs-for-a-monitor`).
+//! (`guide/src/green-threads.md`).
 //!
 //! `sysmon` performs two jobs without requiring cooperation from stuck workers:
 //! 1. **Fairness**: flags tasks running longer than `fairness_quantum` (~10 ms default)
@@ -244,7 +244,7 @@ impl PermitPool {
     }
 }
 
-/// Lifecycle state of an OS worker (`book/workers.md#two-jobs-for-a-monitor`).
+/// Lifecycle state of an OS worker (`guide/src/green-threads.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerState {
     /// Parked without an execution permit waiting for runnable work.
@@ -296,7 +296,7 @@ impl Default for WorkerControl {
     }
 }
 
-/// Diagnostic snapshot of one worker for stall/task dumps (`book/workers.md`).
+/// Diagnostic snapshot of one worker for stall/task dumps (`guide/src/green-threads.md`).
 #[derive(Debug, Clone)]
 pub struct WorkerDump {
     pub worker_index: usize,

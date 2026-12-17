@@ -536,7 +536,7 @@ let profiles = Service<ProfileCache>()
         "cannot store a `Mutex`",
     );
 
-    // Reject invalid `weak var` declarations (`book/weak.md`)
+    // Reject invalid `weak var` declarations (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`)
     assert_reject(
         "class Bad { weak var count: Int? }\n",
         "optional class type",
@@ -637,7 +637,7 @@ func bad(_ subs: [Subscription]) {
         "unbounded `Drop` teardown",
     );
 
-    // Indirect `scoped(_:onExit:)` passed to higher-order `exercise(plain)` (`book/scoped.md`)!
+    // Indirect `scoped(_:onExit:)` passed to higher-order `exercise(plain)` (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`)!
     assert_ok(
         r#"
 let count = Atomic(0)

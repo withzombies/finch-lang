@@ -1,4 +1,4 @@
-//! Copy-on-Write validated UTF-8 `String` (`book/everyday.md`, `book/memory.md`).
+//! Copy-on-Write validated UTF-8 `String` (`guide/src/basics.md`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 //!
 //! Layout:
 //! - Empty string `""` is represented by `EMPTY_BUFFER_HANDLE` (`null`).
@@ -198,7 +198,7 @@ pub fn string_from_utf8(bytes: &[u8]) -> Result<*mut BufferHeader, Utf8Error> {
 /// Borrows the exact UTF-8 byte slice of a Finch `String` handle.
 ///
 /// Safely handles `EMPTY_BUFFER_HANDLE` (`null`) without ever constructing a
-/// Rust slice from a null pointer (`book/memory.md`).
+/// Rust slice from a null pointer (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// # Safety
 /// If `handle` is non-null, it must point to a valid, live Finch `String`
@@ -247,7 +247,7 @@ pub unsafe fn string_scalar_count(handle: *const BufferHeader) -> usize {
 /// Deterministic SipHash-1-3 over `bytes` keyed by `(k0, k1)`.
 ///
 /// Guarantees equal UTF-8 byte sequences produce identical 64-bit hashes across
-/// runs and platforms for a given `(k0, k1)` seed (`book/everyday.md`).
+/// runs and platforms for a given `(k0, k1)` seed (`guide/src/basics.md`).
 pub fn siphash_1_3(bytes: &[u8], k0: u64, k1: u64) -> u64 {
     #[inline(always)]
     fn sipround(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
@@ -305,7 +305,7 @@ pub fn siphash_1_3(bytes: &[u8], k0: u64, k1: u64) -> u64 {
 }
 
 /// Cursor stepping through extended grapheme clusters of a Finch `String`,
-/// yielding each cluster as an owned Finch `String` handle (`book/everyday.md`).
+/// yielding each cluster as an owned Finch `String` handle (`guide/src/basics.md`).
 pub struct StringGraphemeCursor {
     handle: *mut BufferHeader,
     byte_offset: usize,
@@ -419,7 +419,7 @@ pub unsafe extern "C" fn rt_string_byte_len(handle: *const BufferHeader) -> usiz
 /// Returns a pointer to the UTF-8 bytes of `handle`.
 ///
 /// For `EMPTY_BUFFER_HANDLE` (`null`), returns a non-null aligned dangling
-/// pointer safe for zero-length slices (`book/memory.md`).
+/// pointer safe for zero-length slices (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// # Safety
 /// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
@@ -502,7 +502,7 @@ pub unsafe extern "C" fn rt_string_concat(
 }
 
 /// Compares two Finch `String` handles for exact UTF-8 byte equality
-/// (`"\u{E9}" != "e\u{301}"`, `book/everyday.md#which-strings-are-equal`).
+/// (`"\u{E9}" != "e\u{301}"`, `guide/src/strings-and-collections.md#exact-byte-equality-and-explicit-normalization`).
 ///
 /// # Safety
 /// `lhs` and `rhs` must each be null or a valid, live Finch `String` `BufferHeader`.
@@ -560,7 +560,7 @@ pub unsafe extern "C" fn rt_string_hash(
     siphash_1_3(bytes, seed0, seed1)
 }
 
-/// Counts extended grapheme clusters in `handle` (`book/everyday.md#what-is-one-character`).
+/// Counts extended grapheme clusters in `handle` (`guide/src/strings-and-collections.md#grapheme-clusters-scalars-and-utf-8-bytes`).
 ///
 /// # Safety
 /// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
@@ -676,7 +676,7 @@ pub unsafe extern "C" fn rt_string_next_cluster(
 
 /// Performs a checked half-open UTF-8 byte slice `start..<end` requiring
 /// ordered, in-bounds endpoints on UTF-8 scalar boundaries
-/// (`book/everyday.md#slicing-at-a-byte-offset`).
+/// (`guide/src/strings-and-collections.md#no-integer-indexing--use-checked-sliceutf8`).
 ///
 /// Returns `true` and writes the owned slice handle to `*out_handle` when valid
 /// (empty valid ranges write `EMPTY_BUFFER_HANDLE` and return `true`). Returns
@@ -718,7 +718,7 @@ pub unsafe extern "C" fn rt_string_slice_utf8(
 
 /// Normalizes `handle` using the specified Unicode [`NormalizationForm`] tag
 /// (`0 = NFC`, `1 = NFD`, `2 = NFKC`, `3 = NFKD`) and returns a newly owned
-/// Finch `String` handle (`book/everyday.md#which-strings-are-equal`).
+/// Finch `String` handle (`guide/src/strings-and-collections.md#exact-byte-equality-and-explicit-normalization`).
 ///
 /// Traps (aborts) on an unknown `form` discriminant.
 ///

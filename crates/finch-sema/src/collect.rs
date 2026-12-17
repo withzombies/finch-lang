@@ -1,6 +1,6 @@
 //! Declaration collection, built-in/prelude seeding, type expression resolution,
-//! visibility checks, and struct memberwise `init`/`copy` synthesis (`book/calls.md`,
-//! `book/prelude.md`, `book/construction.md`).
+//! visibility checks, and struct memberwise `init`/`copy` synthesis (`guide/src/functions-and-closures.md`,
+//! `guide/src/stdlib/prelude.md`, `guide/src/structs-and-classes.md`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -102,7 +102,7 @@ pub struct FuncSig {
 
 impl FuncSig {
     /// Returns all callable label sequences this signature accepts when omitting
-    /// parameters that have default values (`book/calls.md#matching-the-blocks`).
+    /// parameters that have default values (`guide/src/functions-and-closures.md#multiple-trailing-closures`).
     pub fn callable_label_sequences(&self) -> Vec<Vec<Option<String>>> {
         let mut results = vec![Vec::new()];
         for p in &self.params {
@@ -1391,7 +1391,7 @@ impl SemaContext {
             vec![],
             false,
         );
-        // Service<State> is ALWAYS Send even when State is a task-local class (`book/markers.md`)!
+        // Service<State> is ALWAYS Send even when State is a task-local class (`guide/src/isolation-and-sending.md#value-sharing-with-send`)!
         self.seed_opaque(
             WellKnown::Service,
             ModuleId::PRELUDE,
@@ -1419,7 +1419,7 @@ impl SemaContext {
             vec![],
             false,
         );
-        // Socket & Listener are trusted Send handles (`book/resources.md#sharing-a-socket`)!
+        // Socket & Listener are trusted Send handles (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`)!
         self.seed_opaque(
             WellKnown::Socket,
             ModuleId::PRELUDE,
@@ -1438,7 +1438,7 @@ impl SemaContext {
             vec![],
             true,
         );
-        // Stream<T> is a lazy Iterable handle, Send when T: Send (`book/flows.md`, `book/merge.md`).
+        // Stream<T> is a lazy Iterable handle, Send when T: Send (`guide/src/actors-locks-and-cleanup.md#pull-based-and-concurrent-streams`, `guide/src/stdlib/streams.md#streamsmerge-2-way--collection-fan-in`).
         self.seed_opaque(
             WellKnown::Stream,
             ModuleId::PRELUDE,
@@ -1448,7 +1448,7 @@ impl SemaContext {
             vec![0],
             false,
         );
-        // File & Reader are task-local resource classes (`book/resources.md`)!
+        // File & Reader are task-local resource classes (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)!
         self.seed_opaque(
             WellKnown::File,
             ModuleId::PRELUDE,
@@ -1524,7 +1524,7 @@ impl SemaContext {
             }
         }
 
-        // ---- Prelude functions (`book/prelude.md`) ----
+        // ---- Prelude functions (`guide/src/stdlib/prelude.md`) ----
         // pub func print<T: Display>(_ value: T)
         let tp_print = self.alloc_type_param();
         self.seed_prelude_fn(
@@ -2337,7 +2337,7 @@ impl SemaContext {
             },
         );
 
-        // sync.withLocks (2..=10 mutexes, `book/sync.md#locking-several-mutexes`)
+        // sync.withLocks (2..=10 mutexes, `guide/src/actors-locks-and-cleanup.md#deadlock-free-multi-locking-with-syncwithlocks`)
         let lock_wks = [
             (2usize, WellKnown::SyncWithLocks2),
             (3, WellKnown::SyncWithLocks3),
@@ -3318,7 +3318,7 @@ impl SemaContext {
             ExitEffectSummary::default(),
         );
 
-        // Cancellation: cancel(), isCancelled() (NO `reset()` per `book/tasks.md#cancelling-several-operations-together`)
+        // Cancellation: cancel(), isCancelled() (NO `reset()` per `guide/src/green-threads.md#cancellation-boundaries-with-taskscancellation`)
         let cancel_safe = ExitEffectSummary {
             audited_safe: true,
             ..ExitEffectSummary::default()
@@ -4545,7 +4545,7 @@ impl SemaContext {
             ExitEffectSummary::default(),
         );
 
-        // ---- Built-in Result<T, E> methods (`book/errors.md#result-methods`) ----
+        // ---- Built-in Result<T, E> methods (`guide/src/error-handling.md#transforming-results-with-standard-methods`) ----
         let res_info = self.enums[&WellKnown::Result.def_id()].clone();
         let rt = Ty::Param {
             id: res_info.generics[0].id,
@@ -6941,7 +6941,7 @@ fn collect_impl(
         bag,
     );
 
-    // Enforce inherent `impl Type` ownership rule (`book/construction.md`, `book/traits.md`):
+    // Enforce inherent `impl Type` ownership rule (`guide/src/structs-and-classes.md`, `guide/src/traits-and-generics.md`):
     // ONLY the defining module of the underlying nominal type (resolving through typealias!)
     // may write an inherent `impl Type`.
     if trait_def.is_none()
@@ -7297,7 +7297,7 @@ fn collect_params(
     out
 }
 
-/// Resolves and validates a trailing `where` clause (`book/traits.md#limits-on-constraints`).
+/// Resolves and validates a trailing `where` clause (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`).
 /// Rejects direct bounds (`where T: Scored`) and direct parameter equalities (`where T == U`).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_where_clause(
@@ -7369,7 +7369,7 @@ pub fn resolve_where_clause(
     out
 }
 
-/// Validates that every `weak var` class property holds an optional `class` reference (`book/weak.md`).
+/// Validates that every `weak var` class property holds an optional `class` reference (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 fn validate_weak_fields(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     for cinfo in ctx.classes.values() {
         for f in &cinfo.fields {
@@ -7399,7 +7399,7 @@ fn validate_weak_fields(ctx: &SemaContext, bag: &mut DiagnosticBag) {
 }
 
 /// Computes synthesized memberwise `init` and `copy` for structs (and module-private
-/// memberwise `init` for classes) following `book/construction.md`.
+/// memberwise `init` for classes) following `guide/src/structs-and-classes.md`.
 fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
     let struct_ids: Vec<DefId> = ctx.structs.keys().copied().collect();
     for sid in struct_ids {
@@ -7648,7 +7648,7 @@ fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
     }
 }
 
-/// Checks that public signatures do not expose module-private nominal types (`book/calls.md#visibility-is-explicit`).
+/// Checks that public signatures do not expose module-private nominal types (`guide/src/modules-and-workspaces.md#directory-as-module-and-pub-visibility`).
 fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     // Public functions & methods
     for f in ctx.funcs.values() {

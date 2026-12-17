@@ -1,7 +1,7 @@
 //! Counting [`Semaphore`] conserving `available + held + in_transit == capacity`
-//! with committed-grant handoff (`book/sync.md#semaphore-handoff`,
-//! `book/scoped.md#cancelled-after-a-grant-but-before-resuming`,
-//! `book/plan.md` lines 812–822 & 886–893).
+//! with committed-grant handoff (`guide/src/stdlib/sync.md#semaphore-and-permitattempt`,
+//! `guide/src/stdlib/prelude.md#scoped`,
+//! historical design archive: `book/plan.md` lines 812–822 & 886–893).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -138,7 +138,7 @@ impl Semaphore {
     }
 
     /// Blocking (cancellably parking) permit acquisition with committed-grant
-    /// semantics (`book/scoped.md#cancelled-after-a-grant-but-before-resuming`).
+    /// semantics (`guide/src/stdlib/prelude.md#scoped`).
     ///
     /// Returns `Ok(PermitGuard)` once a permit is committed to the calling task
     /// (even if cancellation arrived after assignment and before resumption!).
@@ -148,7 +148,7 @@ impl Semaphore {
 
     /// Test-hooked variant of [`Self::acquire`] allowing deterministic
     /// cancellation injection right after uncontended assignment or right
-    /// between grant handoff and waiter resumption (`book/plan.md` line 812).
+    /// between grant handoff and waiter resumption (historical design archive: `book/plan.md` line 812).
     pub fn acquire_with_hooks<G, R>(
         &self,
         on_after_uncontended_assign: G,
@@ -297,7 +297,7 @@ impl Semaphore {
         result
     }
 
-    /// Scoped `gate.tryWithPermit { work }` helper (`book/scoped.md#a-busy-semaphore`).
+    /// Scoped `gate.tryWithPermit { work }` helper (`guide/src/actors-locks-and-cleanup.md#concurrency-limits-with-semaphore`).
     ///
     /// - Returns `Ok(None)` when busy (0 work calls, 0 releases).
     /// - When granted, arms cleanup BEFORE checking cancellation; if cancelled

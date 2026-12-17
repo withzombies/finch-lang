@@ -1,6 +1,6 @@
 //! Rust crate public API inventory extraction, explicit inventory manifests,
 //! two export policies (`exports = [...]` vs `exports = "*"`), and API snapshot
-//! comparison (`book/interop.md`).
+//! comparison (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -291,7 +291,7 @@ impl RustType {
             Self::Unsupported(raw) => {
                 if raw.contains("Fn") || raw.starts_with("fn") || raw.contains("extern") {
                     Err(format!(
-                        "callback parameter `{raw}` is rejected in the first FFI bridge (`book/ffi.md`)"
+                        "callback parameter `{raw}` is rejected in the first FFI bridge (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)"
                     ))
                 } else {
                     Err(format!("unsupported parameter type `{raw}`"))
@@ -687,7 +687,7 @@ impl RustFunctionItem {
         if self.is_async {
             return Err(UnsupportedItemInfo {
                 rust_path: self.rust_path.clone(),
-                reason: "`async fn` requires an explicit executor adapter (`book/interop.md`)"
+                reason: "`async fn` requires an explicit executor adapter (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)"
                     .to_string(),
                 suggestion,
             });
@@ -739,7 +739,7 @@ pub struct CrateInventory {
     pub unsupported_public_items: Vec<UnsupportedItemInfo>,
 }
 
-/// Explicit checked inventory manifest format (`book/interop.md#a-minimal-adapter`).
+/// Explicit checked inventory manifest format (`guide/src/json-and-rust-interop.md#selected-exports-exports--`).
 ///
 /// Serves both as a deterministic fixture format and as the fallback when source
 /// extraction cannot reconstruct a crate's public surface.
@@ -1320,7 +1320,7 @@ pub fn resolve_exports(
     })
 }
 
-/// Serializable API surface snapshot for tracking crate upgrades (`book/interop.md`).
+/// Serializable API surface snapshot for tracking crate upgrades (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiSnapshot {
     /// Rust crate name.

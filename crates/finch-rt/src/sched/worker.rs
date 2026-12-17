@@ -1,6 +1,6 @@
 //! M:N green-thread scheduler runtime, worker loops, work stealing, and C ABI entry points.
 //!
-//! Design invariants (`book/scheduler.md`, `book/workers.md`, `book/plan.md` Section 2):
+//! Design invariants (`guide/src/green-threads.md`, `guide/src/green-threads.md`, historical design archive: `book/plan.md` Section 2):
 //! - Fixed 64 KiB guarded stacks reclaimed ONLY from the worker's scheduler stack on exit.
 //! - Each worker has two synchronized local lanes:
 //!   - `stealable`: never-started tasks eligible for work stealing and `sysmon` rescue.
@@ -549,7 +549,7 @@ impl RuntimeInner {
     }
 
     fn next_task_for_worker(&self, worker: &WorkerSlot, tick: usize) -> Option<Arc<Task>> {
-        // Periodically check the global queue first to guarantee fairness (`book/workers.md`).
+        // Periodically check the global queue first to guarantee fairness (`guide/src/green-threads.md`).
         if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
             && let Some(t) = self.pop_global_batch(worker)
         {
@@ -900,7 +900,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
 
     let terminal = match entry_opt {
         Some(entry) => {
-            // Never allow Rust unwinding to cross a context switch (`book/scheduler.md`).
+            // Never allow Rust unwinding to cross a context switch (`guide/src/green-threads.md`).
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(entry)) {
                 Ok(()) => TaskTerminal::Completed,
                 Err(payload) => {
@@ -1029,7 +1029,7 @@ pub fn sleep_current_task(duration: Duration) -> bool {
         return false;
     };
 
-    // Recheck cancellation after publishing timer interest (`book/scheduler.md`).
+    // Recheck cancellation after publishing timer interest (`guide/src/green-threads.md`).
     if task.park.is_cancel_active() {
         rt.poller.cancel_timer(timer_token);
         let _ = task.park.abort_wait_before_switch(wait_gen);

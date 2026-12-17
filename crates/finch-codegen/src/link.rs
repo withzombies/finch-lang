@@ -1,8 +1,8 @@
 //! Mach-O / ELF object emission and host platform C compiler linker driver (`cc`/`clang`).
 //!
-//! Guarantees atomic output installation (`book/cranelift.md` lines 21–24) and
+//! Guarantees atomic output installation (historical design archive: `book/cranelift.md` lines 21–24) and
 //! clean diagnostics when `libfinch_rt.a`, wrapper archives, or symbols are missing
-//! (`book/plan.md` line 39).
+//! (historical design archive: `book/plan.md` line 39).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ pub struct LinkOptions {
     /// Extra raw flags passed to the platform linker driver.
     pub extra_flags: Vec<String>,
     /// Optional path where the primary `.o` object file is kept for inspection
-    /// (`book/compiler.md` line 57).
+    /// (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 57).
     pub keep_object: Option<PathBuf>,
     /// Linker driver command override (defaults to `cc` / `/usr/bin/cc`).
     pub driver: Option<String>,

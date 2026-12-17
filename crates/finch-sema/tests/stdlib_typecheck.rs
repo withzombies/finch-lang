@@ -214,7 +214,7 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
 
 #[test]
 fn book_exact_error_enum_variants_and_rejections() {
-    // CancellationError<E>: `.cancelled`, `.operation(E)` (`book/tasks.md` line 149)
+    // CancellationError<E>: `.cancelled`, `.operation(E)` (`guide/src/stdlib/tasks.md` line 149)
     assert_ok(
         r#"
 import tasks
@@ -254,7 +254,7 @@ func bad() -> TimeoutError<MyErr> {
         "has no case `.failed`",
     );
 
-    // Reject bare integer body in `tasks.withCancellation` and `stop.reset()` (`book/tasks.md`)
+    // Reject bare integer body in `tasks.withCancellation` and `stop.reset()` (`guide/src/stdlib/tasks.md`)
     assert_reject(
         r#"
 import tasks
@@ -276,7 +276,7 @@ func bad() {
         "has no method `reset()`",
     );
 
-    // Reject obsolete `.missingField` on DecodeError (`book/decoding.md` uses `.missingKey`)
+    // Reject obsolete `.missingField` on DecodeError (`guide/src/stdlib/codecs.md#decoder-and-recorddecoder` uses `.missingKey`)
     assert_reject(
         r#"
 func bad() -> DecodeError {
@@ -346,7 +346,7 @@ func bad(_ listener: Listener) {
 
 #[test]
 fn streams_and_sync_with_locks_boundaries() {
-    // Reject `streams.merge(names, scores)` and `streams.chain(names, scores)` (`book/merge.md`)
+    // Reject `streams.merge(names, scores)` and `streams.chain(names, scores)` (`guide/src/stdlib/streams.md#streamsmerge-2-way--collection-fan-in`)
     assert_reject(
         r#"
 import streams
@@ -382,7 +382,7 @@ func bad(_ a: [LocalItem], _ b: [LocalItem]) {
         "does not satisfy required bound `Send`",
     );
 
-    // Reject 1 mutex or 11 mutexes in `sync.withLocks` (`book/sync.md` lines 156 & 182)
+    // Reject 1 mutex or 11 mutexes in `sync.withLocks` (`guide/src/stdlib/sync.md` lines 156 & 182)
     assert_reject(
         r#"
 import sync

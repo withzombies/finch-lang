@@ -618,7 +618,7 @@ fn parse_bound_and_unbound_method_selectors() {
 
 #[test]
 fn parse_multiple_trailing_closures_with_outer_propagate() {
-    // From `book/plan.md` line 402: trailing `?` wraps the ENTIRE call!
+    // From historical design archive: `book/plan.md` line 402: trailing `?` wraps the ENTIRE call!
     let e = parse_single_expr(
         r#"retry(attempts: 3) {
             fetchPage(id)
@@ -665,7 +665,7 @@ fn parse_scoped_and_chained_methods_after_trailing_closure() {
         other => panic!("expected scoped Call, got {other:?}"),
     }
 
-    // Method chain across newline after trailing closure (`book/patterns-concurrency.md:245`)
+    // Method chain across newline after trailing closure (`guide/src/green-threads.md:245`)
     let chained = parse_single_expr(
         r#"profiles.call { cache in cache.lookup(for: profile.id) }
             .mapError { reason in AppError.service(reason) }?"#,

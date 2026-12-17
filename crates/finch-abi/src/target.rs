@@ -1,6 +1,6 @@
 //! Supported compilation targets and host/triple validation.
 //!
-//! Finch supports exactly three platforms in bring-up order (`book/plan.md`):
+//! Finch supports exactly three platforms in bring-up order (historical design archive: `book/plan.md`):
 //! 1. macOS arm64 (`aarch64-apple-darwin`, Mach-O, `kqueue`)
 //! 2. Linux arm64 (`aarch64-unknown-linux-gnu`, ELF, `epoll`)
 //! 3. Linux x86-64 (`x86_64-unknown-linux-gnu`, ELF, `epoll`)

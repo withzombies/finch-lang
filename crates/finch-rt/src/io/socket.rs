@@ -1,6 +1,6 @@
 //! Non-blocking TCP `Socket` & `Listener` built on macOS `kqueue` with independent
-//! read and write direction queues (`book/resources.md#sharing-a-socket`,
-//! `book/scheduler.md#sharing-a-poll-registration`).
+//! read and write direction queues (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`,
+//! `guide/src/files-and-networking.md`).
 //!
 //! Key guarantees:
 //! - Sockets are `Send + Sync` reference-counted handles (`Arc<SocketInner>`).
@@ -562,7 +562,7 @@ impl SocketInner {
                                 return Err(IoError::Closed);
                             }
 
-                            // `book/scheduler.md`: publish readiness interest, THEN recheck close,
+                            // `guide/src/green-threads.md`: publish readiness interest, THEN recheck close,
                             // cancellation, and retry the non-blocking op BEFORE sleeping!
                             if self.closed.load(Ordering::Acquire) {
                                 poller.disarm_waiter(*token, direction, wait_gen);

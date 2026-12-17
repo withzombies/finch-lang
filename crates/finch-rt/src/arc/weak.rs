@@ -1,4 +1,4 @@
-//! Weak reference control blocks and atomic upgrade/invalidation (`book/weak.md`).
+//! Weak reference control blocks and atomic upgrade/invalidation (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //!
 //! Each live target object that has ever had a weak reference stored against it
 //! lazily receives a heap-allocated [`WeakControlBlock`] recorded in a sharded
@@ -201,7 +201,7 @@ unsafe fn release_control_block(block: *mut WeakControlBlock) {
 /// Permanently invalidates any [`WeakControlBlock`] registered for `target`.
 ///
 /// Called on final strong release **before** `Drop.drop` runs, and for every
-/// member of a dead cycle **before** any member is freed (`book/weak.md`).
+/// member of a dead cycle **before** any member is freed (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 ///
 /// # Safety
 /// `target` must be a non-null `ObjHeader` pointer whose strong count has
@@ -366,7 +366,7 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
 }
 
 /// Releases a weak slot's control-block claim when the enclosing object or slot
-/// is torn down (`book/memory.md`).
+/// is torn down (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// # Safety
 /// `slot` must be either null (no-op) or a valid writable pointer to a weak slot.

@@ -1,5 +1,5 @@
 //! Versioned, fingerprinted Finch binding package summaries (`.meta`) and
-//! canonical C-ABI symbol / ownership contracts (`book/interop.md`, `book/ffi.md`).
+//! canonical C-ABI symbol / ownership contracts (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use core::fmt;
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use crate::inventory::{FinchType, ReceiverKind, ResolvedExports, RustType};
 use crate::manifest::ExportPolicy;
 use crate::naming::{MappedFunction, MappedPackage};
 
-/// Execution scheduling mode for a foreign Rust call (`book/ffi.md`).
+/// Execution scheduling mode for a foreign Rust call (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExecutionMode {
     /// Runs directly on the worker's native OS stack trampoline (`rt_ffi_call`).
@@ -21,7 +21,7 @@ pub enum ExecutionMode {
     Blocking,
 }
 
-/// Thread affinity contract for a foreign Rust call (`book/ffi.md`).
+/// Thread affinity contract for a foreign Rust call (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Affinity {
     /// May execute on any worker or blocking-pool thread.
@@ -219,7 +219,7 @@ impl ExportedFunctionSummary {
     }
 
     /// Returns `true` if this function matches the given owner, base name, and
-    /// ordered external argument labels (`book/calls.md`).
+    /// ordered external argument labels (`guide/src/functions-and-closures.md`).
     pub fn matches_call(
         &self,
         owner_type: Option<&str>,
@@ -288,7 +288,7 @@ pub struct BindingPackageSummary {
     #[serde(default)]
     pub functions: Vec<ExportedFunctionSummary>,
     /// Unselected public items in the Rust crate, retained as lookup hints for
-    /// `finch-sema` (`book/interop.md`).
+    /// `finch-sema` (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
     #[serde(default)]
     pub unselected_hints: Vec<UnselectedItemHint>,
 }
@@ -521,7 +521,7 @@ impl BindingPackageSummary {
     }
 
     /// Looks up an exported function by owner type, Finch base name, and ordered
-    /// external argument labels (`book/calls.md`).
+    /// external argument labels (`guide/src/functions-and-closures.md`).
     pub fn lookup_function(
         &self,
         owner_type: Option<&str>,

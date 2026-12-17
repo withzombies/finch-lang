@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{DefId, TypeParamId, WellKnown};
 
-/// Fixed-width integer type variants in Finch (`book/everyday.md#integer-arithmetic`).
+/// Fixed-width integer type variants in Finch (`guide/src/basics.md#checked-vs-wrapping-arithmetic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntKind {
     /// Primary signed 64-bit integer `Int`.

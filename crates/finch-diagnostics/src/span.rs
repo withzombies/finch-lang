@@ -154,6 +154,9 @@ impl Span {
     /// - If both are dummy, returns `Some(Span::DUMMY)`.
     /// - If they belong to two different real files, returns `None`.
     pub const fn merge(self, other: Self) -> Option<Self> {
+        if self.is_dummy() && other.is_dummy() {
+            return Some(Self::DUMMY);
+        }
         if self.is_dummy() {
             return Some(other);
         }

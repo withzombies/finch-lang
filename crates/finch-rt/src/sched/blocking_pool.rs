@@ -1,5 +1,5 @@
 //! Bounded OS thread pool for declared blocking FFI and disk/file operations
-//! (`book/workers.md`, `book/ffi.md#blocking-calls-and-callbacks`).
+//! (`guide/src/green-threads.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 //!
 //! Key safety & ownership invariants:
 //! - Bounded worker thread count and bounded pending queue capacity (no unbounded thread explosion).

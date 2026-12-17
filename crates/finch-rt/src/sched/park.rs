@@ -1,4 +1,4 @@
-//! Generation-counted task parking state machine (`book/scheduler.md`).
+//! Generation-counted task parking state machine (`guide/src/green-threads.md`).
 //!
 //! Solves the "dangerous interval before sleep" where readiness, cancellation,
 //! timeout, close, or a committed lock/semaphore grant arrives after a task
@@ -404,7 +404,7 @@ impl ParkStateMachine {
     /// Requests sticky task cancellation independently of the active wait generation.
     ///
     /// If cancellation is currently masked (`onExit` / drain), records the cause
-    /// without waking the masked wait (`book/scheduler.md#interrupting-a-wait`).
+    /// without waking the masked wait (`guide/src/green-threads.md`).
     pub fn request_cancel(&self, scope_id: u64) -> WakeDecision {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.record_cancel(scope_id);

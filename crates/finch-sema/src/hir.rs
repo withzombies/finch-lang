@@ -27,7 +27,7 @@ impl Vis {
 }
 
 /// Compile-time constant value produced by the constant expression evaluator
-/// for default arguments and module `let` bindings (`book/everyday.md`, `book/state.md`).
+/// for default arguments and module `let` bindings (`guide/src/basics.md`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConstValue {
     Void,
@@ -40,17 +40,17 @@ pub enum ConstValue {
     String(String),
     Tuple(Vec<ConstValue>),
     Nil,
-    /// Direct `Atomic(init)` module constructor (`book/state.md`).
+    /// Direct `Atomic(init)` module constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
     ModuleAtomic {
         init: i64,
     },
-    /// Direct `Service<State>()` module constructor (`book/state.md`).
+    /// Direct `Service<State>()` module constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
     ModuleService {
         state_ty: Ty,
     },
 }
 
-/// Inferred sharing and cycle reachability facts for a nominal type (`book/markers.md`).
+/// Inferred sharing and cycle reachability facts for a nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TypeFacts {
     /// Whether concrete instantiations with `Send` type parameters satisfy `Send`.
@@ -70,7 +70,7 @@ pub struct TypeFacts {
     pub cycle_path: Vec<String>,
 }
 
-/// Maximum number of times a callback parameter may be invoked (`book/closures.md`).
+/// Maximum number of times a callback parameter may be invoked (`guide/src/functions-and-closures.md#closures`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum MaxInvocations {
     /// Callback is never invoked.
@@ -101,7 +101,7 @@ impl MaxInvocations {
     }
 }
 
-/// Inferred interprocedural summary for one function/method parameter (`book/closures.md`, `book/scoped.md`).
+/// Inferred interprocedural summary for one function/method parameter (`guide/src/functions-and-closures.md#closures`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ParamSummary {
     /// Whether a closure passed to this parameter can outlive the call.
@@ -145,7 +145,7 @@ pub struct ExitViolationReason {
     pub call_chain: Vec<String>,
 }
 
-/// Inferred interprocedural exit-action safety summary for a function or closure (`book/scoped.md`).
+/// Inferred interprocedural exit-action safety summary for a function or closure (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExitEffectSummary {
     pub can_park: bool,
@@ -254,7 +254,7 @@ impl TypedPackage {
 }
 
 /// Counters and metrics recorded during semantic checking (including local
-/// associated-type inference scaling metrics from `book/plan.md`).
+/// associated-type inference scaling metrics from historical design archive: `book/plan.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemaMetrics {
     /// Number of times associated-type bindings were inferred for a conformance.
@@ -334,7 +334,7 @@ pub struct SynthesizedStructOps {
     pub init_def: DefId,
     /// DefId for synthesized `copy(...)` (if no explicit `init` exists).
     pub copy_def: DefId,
-    /// Visibility inferred by the 3-part rule (`book/construction.md#exporting-a-plain-record`).
+    /// Visibility inferred by the 3-part rule (`guide/src/structs-and-classes.md#visibility-rules-for-generated-operations`).
     pub vis: Vis,
     /// Field indices exposed in public `init`/`copy` signatures (omitting private fields).
     pub public_field_indices: Vec<usize>,
@@ -460,7 +460,7 @@ pub struct HirConformance {
     pub span: Span,
 }
 
-/// Module-level `let` binding in HIR (`book/state.md`).
+/// Module-level `let` binding in HIR (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 #[derive(Debug, Clone)]
 pub struct HirModuleLet {
     pub def_id: DefId,

@@ -251,6 +251,7 @@ fn lex_multiline_string(
 
     let mut parts: Vec<RawPart> = Vec::new();
     let mut current_lines: Vec<RawLine> = Vec::new();
+    let mut seg_start = cursor.pos();
     let mut cur_line = RawLine {
         starts_at_newline: true,
         byte_start: cursor.pos(),
@@ -351,7 +352,7 @@ fn lex_multiline_string(
                 current_lines.push(cur_line);
                 parts.push(RawPart::Text {
                     text: String::new(),
-                    line_spans: Vec::new(),
+                    line_spans: vec![(seg_start, esc_start)],
                     raw_lines: std::mem::take(&mut current_lines),
                 });
 
@@ -362,6 +363,7 @@ fn lex_multiline_string(
                     close_span: close_interp_span,
                 });
 
+                seg_start = cursor.pos();
                 cur_line = RawLine {
                     starts_at_newline: false,
                     byte_start: cursor.pos(),
@@ -408,7 +410,7 @@ fn lex_multiline_string(
     if !current_lines.is_empty() {
         parts.push(RawPart::Text {
             text: String::new(),
-            line_spans: Vec::new(),
+            line_spans: vec![(seg_start, close_start)],
             raw_lines: current_lines,
         });
     }
@@ -416,9 +418,7 @@ fn lex_multiline_string(
     // Apply closing-delimiter indentation stripping to all raw lines.
     for part in &mut parts {
         if let RawPart::Text {
-            text,
-            line_spans,
-            raw_lines,
+            text, raw_lines, ..
         } = part
         {
             for line in raw_lines.iter() {
@@ -441,8 +441,15 @@ fn lex_multiline_string(
                 if let Some(stripped) = line.leading_ws.strip_prefix(&indent_prefix) {
                     text.push_str(stripped);
                 } else {
-                    let err_end = line.byte_start + line.leading_ws.len().max(1);
-                    let clamped_end = err_end.min(cursor.source().len());
+                    let src = cursor.source();
+                    let err_end = if !line.leading_ws.is_empty() {
+                        line.byte_start + line.leading_ws.len()
+                    } else {
+                        src.get(line.byte_start..)
+                            .and_then(|s| s.chars().next())
+                            .map_or(line.byte_start, |ch| line.byte_start + ch.len_utf8())
+                    };
+                    let clamped_end = err_end.min(src.len());
                     bag.emit(
                         Diagnostic::error("insufficient indentation of line in multi-line string literal")
                             .with_code("E0005")
@@ -462,7 +469,6 @@ fn lex_multiline_string(
                     text.push('\n');
                 }
             }
-            line_spans.push((open_end, close_start));
         }
     }
 

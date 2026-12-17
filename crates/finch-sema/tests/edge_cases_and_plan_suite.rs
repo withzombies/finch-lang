@@ -1,5 +1,5 @@
 //! Additional targeted positive and **Reject** TDD tests mapped directly to
-//! `book/plan.md` Milestones 1–5 and remaining edge cases across all 9 sema deliverables.
+//! historical design archive: `book/plan.md` Milestones 1–5 and remaining edge cases across all 9 sema deliverables.
 
 use finch_sema::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ModuleInput, PackageInput,

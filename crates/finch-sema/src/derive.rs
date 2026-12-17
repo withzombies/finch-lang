@@ -1,5 +1,5 @@
 //! Compiler synthesis for `: Encode`, `: Decode`, `: Debug`, `: Equatable`,
-//! and `: Hashable` on concrete `struct` and `enum` declarations (`book/reflection.md`).
+//! and `: Hashable` on concrete `struct` and `enum` declarations (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
 //!
 //! Synthesized `impl` blocks are inserted **before** coherence checking so
 //! duplicate synthesized + handwritten conformances are diagnosed uniformly.
@@ -24,7 +24,7 @@ pub struct PendingSynthesisCheck {
 }
 
 /// Expands all `: Trait1, Trait2` synthesis lists on structs, classes, and enums
-/// into typed `ImplInfo` entries BEFORE coherence checking (`book/reflection.md#compiler-boundary`).
+/// into typed `ImplInfo` entries BEFORE coherence checking (`guide/src/stdlib/codecs.md#compiler-synthesis--encode-decode-debug`).
 pub fn expand_synthesized_traits(
     ctx: &mut SemaContext,
     bag: &mut DiagnosticBag,
@@ -91,7 +91,7 @@ pub fn expand_synthesized_traits(
                 continue;
             };
 
-            // Enforce `Decode` record eligibility (`book/reflection.md#which-records-can-request-decoding`).
+            // Enforce `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`).
             if wk == WellKnown::Decode && !check_decode_eligibility(ctx, &s, path.span, bag) {
                 continue;
             }
@@ -194,7 +194,7 @@ pub fn expand_synthesized_traits(
         }
     }
 
-    // 3. Classes: reject synthesis requests on classes (`book/reflection.md`).
+    // 3. Classes: reject synthesis requests on classes (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
     let class_ids: Vec<DefId> = ctx.classes.keys().copied().collect();
     for cid in class_ids {
         let c = ctx.classes[&cid].clone();
@@ -213,7 +213,7 @@ pub fn expand_synthesized_traits(
     pending
 }
 
-/// Checks `Decode` record eligibility (`book/reflection.md#which-records-can-request-decoding`):
+/// Checks `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`):
 /// - Must have a synthesized memberwise initializer (no explicit `init`).
 /// - Every stored field must be visible at the struct's visibility level
 ///   (for `pub struct`, every stored field must be `pub` even if it has a default!).
@@ -372,7 +372,7 @@ fn insert_synthesized_impl(
 }
 
 /// Verifies after coherence checking that every stored field / enum payload of a
-/// synthesized type conforms to the requested trait (`book/reflection.md#what-a-type-author-controls`).
+/// synthesized type conforms to the requested trait (`guide/src/json-and-rust-interop.md#validated-wrappers`).
 ///
 /// Visits all stored fields in declaration order (including private fields, skipping
 /// computed properties) and reports missing conformances at the offending field!

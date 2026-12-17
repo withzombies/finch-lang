@@ -75,9 +75,15 @@ pub fn proof_span_new_len_and_merge_invariants() {
     assert_eq!(span_b.len(), e2 - s2);
     assert_eq!(span_a.range(), (s1 as usize)..(e1 as usize));
 
-    // Dummy merge identity.
-    assert_eq!(Span::DUMMY.merge(span_a), Some(span_a));
-    assert_eq!(span_a.merge(Span::DUMMY), Some(span_a));
+    // Dummy merge identity (for real spans) and canonical dummy collapse (when both are dummy).
+    let expected_dummy_merge = if span_a.is_dummy() {
+        Some(Span::DUMMY)
+    } else {
+        Some(span_a)
+    };
+    assert_eq!(Span::DUMMY.merge(span_a), expected_dummy_merge);
+    assert_eq!(span_a.merge(Span::DUMMY), expected_dummy_merge);
+    assert_eq!(span_a.merge(span_b), span_b.merge(span_a));
 
     // Same-file vs cross-file merge invariants.
     match span_a.merge(span_b) {

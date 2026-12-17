@@ -30,8 +30,8 @@ pub use string::{
 };
 
 /// Pins a CoW buffer against in-place mutation, relocation, or lazy demotion
-/// while a foreign FFI call holds a raw pointer into its storage (`book/ffi.md`,
-/// `book/counts.md`).
+/// while a foreign FFI call holds a raw pointer into its storage (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`,
+/// `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// Null (`EMPTY_BUFFER_HANDLE`) is a safe no-op.
 ///

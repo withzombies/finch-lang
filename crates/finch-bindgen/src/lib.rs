@@ -1,6 +1,6 @@
 //! `finch.toml` Rust crate binding configuration parser, Rust public-API
 //! inventory extractor, Finch naming/label mapper, C-ABI `staticlib` shim
-//! generator, and versioned `.meta` binding summary builder (`book/interop.md`).
+//! generator, and versioned `.meta` binding summary builder (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 pub mod error;
 pub mod inventory;
@@ -53,7 +53,7 @@ pub struct GeneratedPackageBinding {
     pub summary: BindingPackageSummary,
     /// Companion Rust `staticlib` wrapper crate (`Cargo.toml` + `src/lib.rs`).
     pub shim_crate: GeneratedShimCrate,
-    /// Serializable API snapshot for upgrade diff tracking (`book/interop.md`).
+    /// Serializable API snapshot for upgrade diff tracking (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
     pub snapshot: ApiSnapshot,
 }
 

@@ -1,5 +1,5 @@
 //! Directory-as-module loading, single-file compilation support, external/Rust
-//! binding summaries, and acyclic import graph verification (`book/calls.md`, `book/interop.md`).
+//! binding summaries, and acyclic import graph verification (`guide/src/functions-and-closures.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -15,7 +15,7 @@ use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
 use crate::ty::Ty;
 
 /// Hint for an unselected public Rust item so `finch-sema` can diagnose it
-/// before linking (`book/interop.md`).
+/// before linking (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalUnselectedHint {
     pub finch_name: String,
@@ -282,7 +282,7 @@ pub fn embedded_stdlib_sources(
 }
 
 /// Loads all `.finch` files from a directory tree into a [`PackageInput`],
-/// applying Finch's directory-as-module rule (`book/calls.md#visibility-is-explicit`):
+/// applying Finch's directory-as-module rule (`guide/src/modules-and-workspaces.md#directory-as-module-and-pub-visibility`):
 /// - All `.finch` files directly inside a directory share one module scope.
 /// - Subdirectories are distinct modules (`sub`, `sub.nested`).
 pub fn load_directory_input(

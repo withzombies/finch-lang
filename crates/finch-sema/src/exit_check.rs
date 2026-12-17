@@ -1,5 +1,5 @@
 //! Transitive `onExit` (`scoped`, including indirect `scoped(_:onExit:)` function values)
-//! and `Drop.drop` verifier (`book/scoped.md#checking-exit-actions`, `book/resources.md`).
+//! and `Drop.drop` verifier (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`, `guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
 //!
 //! Rejects parking, blocking FFI, spawning, error propagation `?`, unbounded loops,
 //! recursion, open trait calls, unknown callbacks, unverified FFI, implicit drops of
@@ -175,7 +175,7 @@ fn analyze_block_effects(
             }
             HirStmtKind::Assign { target, value, .. } => {
                 // Check implicit drop of dynamically sized collection holding `Drop` elements
-                // (`subscriptions = []` in `onExit`, `book/scoped.md#when-an-assignment-releases-a-collection`)!
+                // (`subscriptions = []` in `onExit`, `guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`)!
                 if let HirAssignTarget::Local(loc) = target {
                     if ty_is_unbounded_drop_collection(ctx, &value.ty) {
                         sum.unbounded_drop = true;
@@ -406,7 +406,7 @@ fn analyze_expr_effects(
                     ..
                 } => {
                     // Open trait calls (`T: Finishable`, `any Finishable`) are rejected in exit actions
-                    // (`book/scoped.md#why-an-open-trait-is-insufficient`)!
+                    // (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`)!
                     sum.unknown_call = true;
                     sum.reasons.push(ExitViolationReason {
                         kind: ExitViolationKind::OpenTraitCall,
@@ -616,7 +616,7 @@ fn analyze_expr_effects(
 }
 
 /// Returns `true` if `ty` is a dynamically sized collection (`[T]`, `[K: V]`, `Set<T>`)
-/// whose element type contains a type with `Drop` (`book/scoped.md#when-an-assignment-releases-a-collection`).
+/// whose element type contains a type with `Drop` (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`).
 fn ty_is_unbounded_drop_collection(ctx: &SemaContext, ty: &Ty) -> bool {
     match ty {
         Ty::Array(elem) | Ty::Set(elem) => ty_has_drop(ctx, elem),
@@ -841,7 +841,7 @@ fn verify_expr_exit_sites(
                 }
 
                 // Case 2: Passing `scoped(_:onExit:)` (or an alias like `plain`) as a function value
-                // to a higher-order helper like `exercise(plain)` (`book/scoped.md#passing-scoped-as-a-function`)!
+                // to a higher-order helper like `exercise(plain)` (`guide/src/stdlib/prelude.md#scoped`)!
                 for (ai, a) in args.iter().enumerate() {
                     if let Some(exit_pos) = expr_is_scoped_fn_val(a, scoped_aliases) {
                         verify_higher_order_scoped_callee(
@@ -942,7 +942,7 @@ fn verify_expr_exit_sites(
 
 /// Checks a helper like `func exercise(_ run: (() -> Void, () -> Void) -> Void)` when called with
 /// `scoped(_:onExit:)` at parameter `param_idx`: verifies every call to `run(...)` inside `exercise`
-/// passes a verified exit-safe callback at `exit_pos` (`book/scoped.md#passing-scoped-as-a-function`)!
+/// passes a verified exit-safe callback at `exit_pos` (`guide/src/stdlib/prelude.md#scoped`)!
 fn verify_higher_order_scoped_callee(
     ctx: &SemaContext,
     summaries: &HashMap<DefId, ExitEffectSummary>,
@@ -1179,7 +1179,7 @@ fn check_exit_callback_expr(
 
 /// Verifies `impl Drop for Class` `drop()` hook:
 /// 1. Full `onExit` exit-safety checks (`summaries[m.def_id].is_exit_safe()`).
-/// 2. Prevents `self` resurrection (`book/resources.md#what-the-compiler-checks`):
+/// 2. Prevents `self` resurrection (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
 ///    allows `self.field` reads/calls, rejects passing/storing/returning/capturing bare `self`!
 fn verify_drop_hook(
     ctx: &SemaContext,

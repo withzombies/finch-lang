@@ -1,5 +1,5 @@
 //! Foreign Function Interface (FFI) native stack trampoline, borrow pinning,
-//! and blocking-pool dispatch (`book/ffi.md`, `book/workers.md`).
+//! and blocking-pool dispatch (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/green-threads.md`).
 //!
 //! Direct calls (`rt_ffi_call`):
 //! 1. Enter the worker's `InForeign(g)` boundary (no scheduler queue locks held).
@@ -38,7 +38,7 @@ pub struct FfiCallOutcome {
     pub cancelled: bool,
 }
 
-/// Heap-owned FFI call record matching `book/ffi.md#direct-call-on-a-native-stack`.
+/// Heap-owned FFI call record matching `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct FfiCallRecord {
@@ -150,7 +150,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
             }
         };
 
-        // Never unwind Rust frames across a Finch/C boundary (`book/ffi.md`).
+        // Never unwind Rust frames across a Finch/C boundary (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke)) {
             Ok(rc) => rc,
             Err(_) => std::process::abort(),
@@ -179,7 +179,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
 ///
 /// If the calling green thread is cancelled *before* the pool dispatches the job, the job
 /// is skipped and dropped once; if cancelled *after* dispatch, the pool worker retains all
-/// owned inputs until native execution finishes and drops them once (`book/ffi.md`).
+/// owned inputs until native execution finishes and drops them once (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 pub fn call_blocking_owned<T, F>(job: F) -> Result<T, BlockingError>
 where
     T: Send + 'static,

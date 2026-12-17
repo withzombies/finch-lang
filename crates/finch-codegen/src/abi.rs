@@ -33,7 +33,7 @@ pub enum OutcomeAllocation {
     #[default]
     StackSlot,
     /// Caller allocates via `rt_outcome_new(payload_size)` and frees via `rt_outcome_free(outcome)`
-    /// (`book/cranelift.md#a-later-call-with-three-exits`).
+    /// (historical design archive: `book/cranelift.md#a-later-call-with-three-exits`).
     Heap,
 }
 
@@ -41,7 +41,7 @@ pub enum OutcomeAllocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EntryMode {
     /// Emit C `main(argc, argv) -> i32` calling `rt_runtime_main(argc, argv, __finch_entry_trampoline)`
-    /// to boot the M:N green-thread runtime (`book/compiler.md`, `finch-rt`).
+    /// to boot the M:N green-thread runtime (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`, `finch-rt`).
     #[default]
     RuntimeMain,
     /// Emit C `main(argc, argv) -> i32` calling `__finch_entry_trampoline()` directly

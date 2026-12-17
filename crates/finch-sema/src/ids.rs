@@ -1,5 +1,5 @@
 //! Canonical semantic identifiers, well-known standard/prelude declaration IDs,
-//! and ordered-label callable keys (`book/calls.md`, `book/prelude.md`).
+//! and ordered-label callable keys (`guide/src/functions-and-closures.md`, `guide/src/stdlib/prelude.md`).
 
 use core::fmt;
 
@@ -51,7 +51,7 @@ define_sema_id!(
     /// class, enum, trait, associated type, type alias, module binding, or init).
     ///
     /// Compiler-recognized prelude and standard library declarations are checked
-    /// strictly by [`DefId`], never by bare source name (`book/prelude.md`).
+    /// strictly by [`DefId`], never by bare source name (`guide/src/stdlib/prelude.md`).
     DefId,
     "def#"
 );
@@ -114,7 +114,7 @@ impl ModuleId {
 }
 
 /// Well-known standard library and prelude declarations recognized strictly by
-/// canonical [`DefId`] identity (`book/prelude.md`, `book/scoped.md`, `book/traits.md`).
+/// canonical [`DefId`] identity (`guide/src/stdlib/prelude.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, `guide/src/traits-and-generics.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u32)]
 pub enum WellKnown {
@@ -287,7 +287,7 @@ pub enum WellKnown {
     SetCtor = 205,
     SetFromMethod = 206,
 
-    // ---- Codec trait methods (`book/encoding.md`, `book/decoding.md`) ----
+    // ---- Codec trait methods (`guide/src/stdlib/codecs.md#encode-and-decode`, `guide/src/stdlib/codecs.md#decoder-and-recorddecoder`) ----
     EncoderIntegerMethod = 210,
     EncoderStringMethod = 211,
     EncoderBooleanMethod = 212,
@@ -650,7 +650,7 @@ impl WellKnown {
     }
 
     /// Returns `true` if this well-known trait supports compiler synthesis on
-    /// concrete structs and enums (`book/reflection.md`).
+    /// concrete structs and enums (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
     pub const fn is_synthesizable_trait(self) -> bool {
         matches!(
             self,
@@ -660,7 +660,7 @@ impl WellKnown {
 
     /// Returns `true` if this well-known operation is an audited bounded,
     /// non-suspending runtime primitive safe inside `onExit` and `Drop.drop`
-    /// (`book/scoped.md#what-the-runtime-can-do-during-cleanup`).
+    /// (`guide/src/stdlib/intro.md#exit-action-onexit-and-drop-safety-contracts`).
     pub const fn is_audited_exit_safe(self) -> bool {
         matches!(
             self,
@@ -759,7 +759,7 @@ impl WellKnown {
 }
 
 /// Canonical ordered-label callable identity `(BaseName, Vec<Option<String>>)`
-/// (`book/calls.md#a-function-name-includes-its-labels`).
+/// (`guide/src/functions-and-closures.md#labels-are-part-of-the-name-no-type-overloading`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CallableKey {
     /// Base function or method name (e.g. `find`, `scoped`, `print`).

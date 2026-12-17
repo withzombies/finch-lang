@@ -2,8 +2,8 @@
 //! `par let ...?` failure signalling, competing-failure arbitration, and
 //! masked `drain`.
 //!
-//! Implements the runtime semantics specified in `book/tasks.md`,
-//! `book/parallel.md`, and `book/plan.md`.
+//! Implements the runtime semantics specified in `guide/src/stdlib/tasks.md`,
+//! `guide/src/green-threads.md#structured-parallelism-with-par-let`, and historical design archive: `book/plan.md`.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,7 +86,7 @@ impl Payload {
     }
 }
 
-/// Terminal or in-progress outcome of a registered child task (`book/tasks.md`).
+/// Terminal or in-progress outcome of a registered child task (`guide/src/stdlib/tasks.md`).
 #[derive(Debug)]
 pub enum ChildOutcome {
     Pending,
@@ -110,7 +110,7 @@ pub enum JoinOutcome {
 }
 
 /// Diagnostic record for secondary failures that arrived after `first_error`
-/// was already claimed (`book/parallel.md#scope-exit-and-failure`).
+/// was already claimed (`guide/src/green-threads.md#failure-propagation-and-immediate-sibling-cancellation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecondaryErrorInfo {
     Parent,
@@ -136,7 +136,7 @@ enum FirstErrorSlot {
     Child {
         child_id: u64,
         /// Populated only when the winning child finishes cleanup and publishes
-        /// its terminal outcome (`book/plan.md` line 494).
+        /// its terminal outcome (historical design archive: `book/plan.md` line 494).
         payload: Option<Payload>,
     },
 }
@@ -201,7 +201,7 @@ impl ChildContext {
 
     /// Signals a `par let ...?` failure immediately, cancelling unfinished
     /// siblings and interrupting the parent **before** this child runs its
-    /// cleanup (`book/tasks.md`, `book/parallel.md`, `book/plan.md` line 494).
+    /// cleanup (`guide/src/stdlib/tasks.md`, `guide/src/green-threads.md#structured-parallelism-with-par-let`, historical design archive: `book/plan.md` line 494).
     ///
     /// The actual error payload is NOT published to the parent until the child
     /// finishes cleanup and returns from its entry closure.
@@ -812,7 +812,7 @@ impl Scope {
 
     /// Closes admission, cancels unfinished children, masks cancellation while
     /// waiting for `live_count == 0`, resolves the winning scope outcome, and
-    /// drops any unused child payloads (`book/tasks.md`, `book/parallel.md`).
+    /// drops any unused child payloads (`guide/src/stdlib/tasks.md`, `guide/src/green-threads.md#structured-parallelism-with-par-let`).
     pub fn drain(&self) -> ScopeExitOutcome {
         // Mask cancellation while draining so every child finishes cleanup
         // before this scope returns.
@@ -822,7 +822,7 @@ impl Scope {
         // cancel all unfinished children and nested child scopes outside the lock.
         // On normal `withScope` exit (`!scope_cancelled`), wait for all started and
         // queued `scope.spawn` children to finish naturally without spuriously
-        // cancelling them (`book/parallel.md`). Registered `cancel_hooks` (e.g.
+        // cancelling them (`guide/src/green-threads.md#structured-parallelism-with-par-let`). Registered `cancel_hooks` (e.g.
         // `Service::serve` owner shutdown) still fire on scope exit so owned
         // services stop cleanly.
         let (child_tasks, nested_scopes, cancel_hooks) = {
@@ -919,7 +919,7 @@ impl Scope {
         hooks.consume_targeted_interrupt(self.id);
 
         // Ancestor cancellation overrides both normal exit and local failures
-        // (`book/parallel.md#scope-exit-and-failure`).
+        // (`guide/src/green-threads.md#failure-propagation-and-immediate-sibling-cancellation`).
         if let Some(outer_intr) = self.has_outer_interruption() {
             drop(winning_error);
             return ScopeExitOutcome::Interrupted(outer_intr);

@@ -722,7 +722,7 @@ pub fn proof_codec_length_prefix_roundtrip_and_overflow_rejection() {
     }
 }
 
-/// 17. Strict record decoder ALWAYS rejects duplicate keys (`DuplicateKey`), matching `book/reflection.md`.
+/// 17. Strict record decoder ALWAYS rejects duplicate keys (`DuplicateKey`), matching `guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_codec_strict_record_rejects_duplicate_keys() {
     let schema = [
@@ -744,7 +744,7 @@ pub fn proof_codec_strict_record_rejects_duplicate_keys() {
     check(decode_strict_record(&schema, &entries) == Err(RecordDecodeError::DuplicateKey));
 }
 
-/// 18. Strict record decoder ALWAYS rejects unknown keys (`UnknownKey`), matching `book/reflection.md`.
+/// 18. Strict record decoder ALWAYS rejects unknown keys (`UnknownKey`), matching `guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_codec_strict_record_rejects_unknown_keys() {
     let schema = [
@@ -793,7 +793,7 @@ pub fn proof_codec_null_allowed_iff_optional() {
     }
 }
 
-/// 20. Missing key is permitted if and only if the field has a declared default (`book/reflection.md`).
+/// 20. Missing key is permitted if and only if the field has a declared default (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_codec_missing_key_allowed_iff_has_default() {
     let field0_has_default = any_bool();

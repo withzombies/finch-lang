@@ -1,5 +1,5 @@
 //! Versioned, fingerprinted `.meta` module summaries for separate compilation
-//! and incremental invalidation (`book/compiler.md#separate-compilation-and-incremental-builds`).
+//! and incremental invalidation (`guide/src/modules-and-workspaces.md`).
 //!
 //! Four structured sections matching the book specification:
 //! 1. [`MetaIdentity`]: format & compiler versions, ABI version, package/module IDs,
@@ -479,7 +479,7 @@ impl ModuleSummary {
     }
 
     /// Returns `true` if changes between `old` and `self` require re-checking downstream
-    /// importers (`book/compiler.md#separate-compilation-and-incremental-builds`).
+    /// importers (`guide/src/modules-and-workspaces.md`).
     ///
     /// Editing a private function body that does not alter exported types, signatures,
     /// `Send`/cycle facts, callback summaries, exit summaries, or generic/default templates

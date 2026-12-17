@@ -128,7 +128,7 @@ fn outcome_records_allocate_aligned_payload_and_free_cleanly() {
 }
 
 // ===========================================================================
-// 3. Screen / Token replacement order + weak invalidation + Drop (`book/memory.md`)
+// 3. Screen / Token replacement order + weak invalidation + Drop (`guide/src/stdlib/intro.md#value-vs-reference-semantics`)
 // ===========================================================================
 
 #[repr(C)]
@@ -291,7 +291,7 @@ fn screen_token_replacement_order_weak_invalidation_and_drop() {
 }
 
 // ===========================================================================
-// 4. 100,000-node linked list iterative drop on small stack (`book/memory.md`)
+// 4. 100,000-node linked list iterative drop on small stack (`guide/src/stdlib/intro.md#value-vs-reference-semantics`)
 // ===========================================================================
 
 static LIST_DROP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -380,7 +380,7 @@ fn drop_100k_node_linked_list_iteratively_without_stack_overflow() {
 }
 
 // ===========================================================================
-// 5. Weak reference address reuse & concurrent upgrade-vs-drop race (`book/weak.md`)
+// 5. Weak reference address reuse & concurrent upgrade-vs-drop race (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`)
 // ===========================================================================
 
 static SIMPLE_CLASS_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -531,7 +531,7 @@ fn concurrent_shared_arc_and_weak_load_vs_final_release_race() {
 }
 
 // ===========================================================================
-// 6. Promotion (diamond + exclusive send leaves) & Lazy CoW Demotion (`book/counts.md`)
+// 6. Promotion (diamond + exclusive send leaves) & Lazy CoW Demotion (`guide/src/stdlib/intro.md#value-vs-reference-semantics`)
 // ===========================================================================
 
 #[repr(C)]
@@ -667,7 +667,7 @@ fn lazy_cow_demotion_last_owner_foreign_borrow_and_republication() {
 
     let ops = array_elem_ops_rc();
 
-    // SAFETY: Follows `book/counts.md#one-reader-finishes-then-the-writer-appends`.
+    // SAFETY: Follows `guide/src/stdlib/intro.md#value-vs-reference-semantics`.
     unsafe {
         // Allocate array of Strings with spare capacity (cap = 4).
         let mut arr = rt_array_new(4, &ops);
@@ -770,7 +770,7 @@ fn lazy_cow_demotion_last_owner_foreign_borrow_and_republication() {
 }
 
 // ===========================================================================
-// 7. Per-task Bacon–Rajan cycle collector (`book/cycles.md`)
+// 7. Per-task Bacon–Rajan cycle collector (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`)
 // ===========================================================================
 
 #[repr(C)]
@@ -902,7 +902,7 @@ fn cycle_collector_reclaims_ring_invalidates_weak_and_runs_acyclic_drop_post_swe
 
     // Test: `A ⇄ B -> Subscription (Drop) -> Slot <- Publisher`, plus two edges from ring
     // to Subscription (`A.aux = sub`, `B.aux = sub`), plus a shared String S, plus weak links to A & B!
-    // SAFETY: Builds the exact graph from `book/cycles.md#an-acyclic-resource-owned-by-a-cycle`.
+    // SAFETY: Builds the exact graph from `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`.
     unsafe {
         let slot_obj = rt_alloc_obj(&SUB_SLOT_DESC);
         let slot = &*slot_obj
@@ -1134,7 +1134,7 @@ fn cycle_collector_regression_cases_live_ring_self_loop_chained_rings_and_array_
 }
 
 // ===========================================================================
-// 8. CoW UTF-8 String tests (`book/everyday.md`, `book/plan.md`)
+// 8. CoW UTF-8 String tests (`guide/src/basics.md`, historical design archive: `book/plan.md`)
 // ===========================================================================
 
 #[test]
@@ -1189,7 +1189,7 @@ fn string_utf8_validation_exact_equality_hash_normalization_graphemes_and_slice(
         assert_eq!(string_as_str(lig_nfkc), "fi");
         assert_eq!(string_as_str(lig_nfkd), "fi");
 
-        // Mixed text grapheme test (`book/everyday.md#what-is-one-character`):
+        // Mixed text grapheme test (`guide/src/strings-and-collections.md#grapheme-clusters-scalars-and-utf-8-bytes`):
         // "e\u{301}👩🏽‍💻" -> 2 clusters, 6 scalars, 18 bytes!
         let mixed = string_from_str("e\u{301}👩🏽‍💻");
         assert_eq!(rt_string_cluster_count(mixed), 2);
@@ -1213,7 +1213,7 @@ fn string_utf8_validation_exact_equality_hash_normalization_graphemes_and_slice(
         let rejoined = rt_string_concat(c1, c2);
         assert!(rt_string_eq(rejoined, mixed));
 
-        // Checked `slice(utf8:)` (`book/everyday.md#slicing-at-a-byte-offset`)
+        // Checked `slice(utf8:)` (`guide/src/strings-and-collections.md#no-integer-indexing--use-checked-sliceutf8`)
         let mut out = EMPTY_BUFFER_HANDLE;
         // "e\u{301}": 0..<1 -> Some("e"), 0..<2 -> None
         assert!(rt_string_slice_utf8(b, 0, 1, &mut out));
@@ -1278,7 +1278,7 @@ fn string_utf8_validation_exact_equality_hash_normalization_graphemes_and_slice(
 }
 
 // ===========================================================================
-// 9. CoW Array, Dictionary, and Set tests (`book/memory.md`, `book/everyday.md`)
+// 9. CoW Array, Dictionary, and Set tests (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/basics.md`)
 // ===========================================================================
 
 #[test]
@@ -1289,7 +1289,7 @@ fn cow_array_trace_aliased_push_across_resize_pop_and_slice() {
     let int_ops = array_elem_ops_copy::<i64>();
     let rc_ops = array_elem_ops_rc();
 
-    // SAFETY: Replays `book/memory.md#a-copy-on-write-trace` and aliased resize.
+    // SAFETY: Replays `guide/src/stdlib/intro.md#value-vs-reference-semantics` and aliased resize.
     unsafe {
         // `let a = [1, 2]; var b = a; b = b.appending(3);`
         let mut a = EMPTY_BUFFER_HANDLE;
@@ -1338,7 +1338,7 @@ fn cow_array_trace_aliased_push_across_resize_pop_and_slice() {
         rt_rc_dec(b.cast::<ObjHeader>());
         rt_rc_dec(sliced.cast::<ObjHeader>());
 
-        // Aliased element across resize (`book/memory.md#concrete-buffer-layout-experiment`):
+        // Aliased element across resize (`guide/src/stdlib/intro.md#value-vs-reference-semantics`):
         // Create full capacity-2 array `[s0, s1]`, then push `arr[0]` onto `arr` triggering grow!
         let mut s_arr = rt_array_new(2, &rc_ops);
         let s0 = string_from_str("aliased-zero");
@@ -1378,7 +1378,7 @@ fn cow_dictionary_optional_values_some_nil_vs_none_and_stress() {
     let _guard = lock_telemetry();
     let snap = TelemetrySnapshot::capture();
 
-    // `Dictionary<String, Int?>` (`book/everyday.md#dictionary-writes-and-removal`)
+    // `Dictionary<String, Int?>` (`guide/src/strings-and-collections.md#distinguishing-nil-values-from-absent-keys-k-v`)
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct OptInt {
@@ -1395,7 +1395,7 @@ fn cow_dictionary_optional_values_some_nil_vs_none_and_stress() {
     };
     let ops = dict_ops_string_key(opt_int_ops);
 
-    // SAFETY: Replays exact `scores: [String: Int?]` trace from `book/everyday.md`.
+    // SAFETY: Replays exact `scores: [String: Int?]` trace from `guide/src/basics.md`.
     unsafe {
         let mut scores = EMPTY_BUFFER_HANDLE;
         let ada = string_from_str("Ada");

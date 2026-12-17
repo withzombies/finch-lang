@@ -644,7 +644,7 @@ func main() {
         "does not conform to `Send`",
     );
 
-    // Reject `struct EmptyCursor` implementing standard `Cursor` (`book/iteration.md`)!
+    // Reject `struct EmptyCursor` implementing standard `Cursor` (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`)!
     assert_reject(
         r#"
 struct EmptyCursor {}
@@ -655,7 +655,7 @@ impl Cursor for EmptyCursor {
         "only a `class` can implement the standard `Cursor` trait",
     );
 
-    // Reject `impl Drop for Struct` (`book/resources.md`)!
+    // Reject `impl Drop for Struct` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)!
     assert_reject(
         r#"
 struct Token { let id: Int }

@@ -106,7 +106,7 @@ impl<'src> Parser<'src> {
         self.skip_stray_doc_comments();
         let start = self.cur_span();
 
-        // Reject `weak` on local variables (`book/weak.md:132`)
+        // Reject `weak` on local variables (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var:132`)
         if let Some(weak_span) = self.eat_kw(Keyword::Weak) {
             bag.emit(
                 Diagnostic::error("`weak` is only allowed on stored class properties")

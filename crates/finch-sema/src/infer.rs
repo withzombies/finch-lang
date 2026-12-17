@@ -1,6 +1,6 @@
 //! Bidirectional type inference, constant expression evaluator, expression/statement
-//! checking, and HIR construction (`book/everyday.md`, `book/values.md`, `book/errors.md`,
-//! `book/construction.md`, `book/iteration.md`, `book/state.md`).
+//! checking, and HIR construction (`guide/src/basics.md`, `guide/src/enums-and-matching.md`, `guide/src/error-handling.md`,
+//! `guide/src/structs-and-classes.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -367,7 +367,7 @@ pub fn check_all_bodies(
 }
 
 // ============================================================================
-// Constant Expression Evaluator (`book/everyday.md`, `book/state.md`)
+// Constant Expression Evaluator (`guide/src/basics.md`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)
 // ============================================================================
 
 fn eval_all_module_lets_and_defaults(ctx: &mut SemaContext, bag: &mut DiagnosticBag) {
@@ -1326,7 +1326,7 @@ impl<'a> FnChecker<'a> {
                 else_body,
             } => {
                 // In `guard let x else { ... }`, the `else` block sees the ORIGINAL outer `x`,
-                // while code AFTER `guard` sees the shadowed unwrapped `x` (`book/values.md`)!
+                // while code AFTER `guard` sees the shadowed unwrapped `x` (`guide/src/enums-and-matching.md`)!
                 let mut hir_conds = Vec::new();
                 let mut post_bindings: Vec<(String, LocalId)> = Vec::new();
 
@@ -1433,7 +1433,7 @@ impl<'a> FnChecker<'a> {
             } => {
                 let hir_iter = self.check_expr(iterable, None);
                 // `for` is the ONLY construct that implicitly supplies a traversal `Scope`
-                // to `Iterable.cursor(in:)` (`book/iteration.md#where-the-loop-scope-comes-from`).
+                // to `Iterable.cursor(in:)` (`guide/src/stdlib/prelude.md#iterable-and-cursor`).
                 let (conf_id, cursor_ty, item_ty) =
                     self.resolve_for_iterable(&hir_iter.ty, iterable.span);
                 self.scopes.push(HashMap::new());
@@ -1723,7 +1723,7 @@ impl<'a> FnChecker<'a> {
                                 let is_init_self = self.func_kind == FuncKind::Init
                                     && matches!(receiver.kind, ExprKind::SelfVal);
                                 if !is_init_self {
-                                    // Check struct receiver mutability (`book/construction.md`, `book/values.md`)!
+                                    // Check struct receiver mutability (`guide/src/structs-and-classes.md`, `guide/src/enums-and-matching.md`)!
                                     if matches!(receiver.kind, ExprKind::SelfVal) {
                                         self.bag.emit(
                                             Diagnostic::error(format!(
@@ -1893,7 +1893,7 @@ impl<'a> FnChecker<'a> {
                         let idx_hir = self.check_expr(index, Some(&k));
                         self.check_assignable(&k, &idx_hir.ty, index.span, "dictionary key");
                         // Dictionary write takes `V` directly (NOT `V?`!), so `counts["Ada"] = nil`
-                        // is rejected when `V` is non-optional (`book/everyday.md#dictionary-writes-and-removal`)!
+                        // is rejected when `V` is non-optional (`guide/src/strings-and-collections.md#distinguishing-nil-values-from-absent-keys-k-v`)!
                         (
                             HirAssignTarget::Index {
                                 receiver: Box::new(rec_hir),
@@ -2723,7 +2723,7 @@ impl<'a> FnChecker<'a> {
             ExprKind::Index { receiver, index } => self.check_index(receiver, index, span),
             ExprKind::Propagate(inner) => {
                 // Propagate `?` supplies the enclosing function's error type `E` as expected context!
-                // (`book/state.md#when-does-startup-need-an-annotation`)!
+                // (`guide/src/actors-locks-and-cleanup.md#actors-with-servicestate`)!
                 let enclosing_err = match &self.ret_ty {
                     Ty::Result { err, .. } => Some((**err).clone()),
                     _ => None,
@@ -3462,7 +3462,7 @@ impl<'a> FnChecker<'a> {
 
         // Check bound method value (`self.acquire`, `tracer.startSpan`, `sub.drop`)!
         if let Some(nom) = rec_ty.nominal_def() {
-            // Check `Drop.drop` bound method prohibition (`book/resources.md`)!
+            // Check `Drop.drop` bound method prohibition (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)!
             if field.name == "drop"
                 && satisfies_trait(self.ctx, &rec_ty, WellKnown::Drop.def_id(), &self.where_env)
             {
@@ -3653,7 +3653,7 @@ impl<'a> FnChecker<'a> {
         let rec = self.check_expr(receiver, None);
         let rec_ty = self.where_env.normalize(self.ctx, &rec.ty);
 
-        // Strict separation of `?.` vs `Result` `?` (`book/errors.md#where-question-marks-collide`)!
+        // Strict separation of `?.` vs `Result` `?` (`guide/src/error-handling.md#chaining-after-`)!
         if matches!(rec_ty, Ty::Result { .. }) {
             let mname = match member {
                 OptionalMember::Field(f) => f.name.clone(),
@@ -3702,7 +3702,7 @@ impl<'a> FnChecker<'a> {
         };
 
         // Resolve member on `inner_ty`, then flatten `Optional` (`String` -> `String?`,
-        // `String?` -> `String?`, `String??` -> `String??`, `book/values.md#optional-chaining`)!
+        // `String?` -> `String?`, `String??` -> `String??`, `guide/src/enums-and-matching.md#4-optional-chaining-`)!
         match member {
             OptionalMember::TupleIndex {
                 index,
@@ -3861,7 +3861,7 @@ impl<'a> FnChecker<'a> {
             Ty::Dict(k, v) => {
                 let idx = self.check_expr(index, Some(&k));
                 self.check_assignable(&k, &idx.ty, index.span, "dictionary key");
-                // Dictionary lookup ALWAYS returns `V?` (`book/everyday.md`)!
+                // Dictionary lookup ALWAYS returns `V?` (`guide/src/basics.md`)!
                 HirExpr {
                     kind: HirExprKind::Index {
                         receiver: Box::new(rec),
@@ -4044,7 +4044,7 @@ impl<'a> FnChecker<'a> {
             });
         }
 
-        // Also handle implicit omitted `Void` parameter in `scoped(acquire: self.acquire) { ... }` (`book/scoped.md`)!
+        // Also handle implicit omitted `Void` parameter in `scoped(acquire: self.acquire) { ... }` (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`)!
         if params.is_empty()
             && let Some(eps) = exp_params
             && eps.len() == 1
@@ -4509,7 +4509,7 @@ impl<'a> FnChecker<'a> {
                 );
             }
 
-            // C3. Static method on generic type parameter `T.decode(from: reader)` (`book/traits.md#static-trait-methods`)!
+            // C3. Static method on generic type parameter `T.decode(from: reader)` (`guide/src/traits-and-generics.md#static-trait-methods`)!
             if let ExprKind::Ident(tp_ident) = &receiver.kind
                 && self.lookup_local(&tp_ident.name).is_none()
                 && let Some(&tp_id) = self.tp_scope.get(&tp_ident.name)
@@ -5000,7 +5000,7 @@ impl<'a> FnChecker<'a> {
         arg_spans: &[Span],
         span: Span,
     ) -> HirExpr {
-        // Unwrap typealias preserving original nominal owner (`book/conformance.md`)!
+        // Unwrap typealias preserving original nominal owner (`guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`)!
         let mut targs = type_args.to_vec();
         if let Some(ta) = self.ctx.type_aliases.get(&tdef).cloned() {
             let mut subst = HashMap::new();
@@ -5032,7 +5032,7 @@ impl<'a> FnChecker<'a> {
             return self.check_builtin_opaque_ctor(wk, &targs, args, span);
         }
 
-        // 1. Check explicit `init` declarations first (`book/construction.md`)!
+        // 1. Check explicit `init` declarations first (`guide/src/structs-and-classes.md`)!
         if let Some(inits) = self.ctx.explicit_inits.get(&tdef).cloned()
             && !inits.is_empty()
         {
@@ -5079,7 +5079,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 2. Synthesized struct memberwise `init` (`book/construction.md`)!
+        // 2. Synthesized struct memberwise `init` (`guide/src/structs-and-classes.md`)!
         if let Some(s) = self.ctx.structs.get(&tdef).cloned() {
             let Some(ops) = s.synthesized_ops.clone() else {
                 self.bag.emit(
@@ -5116,7 +5116,7 @@ impl<'a> FnChecker<'a> {
                 };
             }
 
-            // Visible fields for this caller: external callers only see `pub` fields (`book/construction.md`)!
+            // Visible fields for this caller: external callers only see `pub` fields (`guide/src/structs-and-classes.md`)!
             let visible_fields: Vec<&crate::collect::FieldInfo> = if is_external {
                 s.fields.iter().filter(|f| f.vis.is_pub()).collect()
             } else {
@@ -5247,7 +5247,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 3. Synthesized class memberwise `init` (ALWAYS module-private, `book/construction.md`)!
+        // 3. Synthesized class memberwise `init` (ALWAYS module-private, `guide/src/structs-and-classes.md`)!
         if let Some(c) = self.ctx.classes.get(&tdef).cloned() {
             if c.module_id != self.module_id {
                 self.bag.emit(
@@ -6122,7 +6122,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 0. Forbid direct / generic / existential calls to `Drop.drop()` (`book/resources.md`, `book/traits.md`)!
+        // 0. Forbid direct / generic / existential calls to `Drop.drop()` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`, `guide/src/traits-and-generics.md`)!
         if method.name == "drop"
             && arg_labels.is_empty()
             && satisfies_trait(self.ctx, &rec_ty, WellKnown::Drop.def_id(), &self.where_env)
@@ -6141,7 +6141,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 1. Special handling for synthesized struct `copy(...)` (`book/construction.md#synthesized-copy`)!
+        // 1. Special handling for synthesized struct `copy(...)` (`guide/src/structs-and-classes.md#memberwise-construction-and-synthesized-copy`)!
         if method.name == "copy" {
             if let Ty::Class { def, .. } = &rec_ty
                 && !self
@@ -6356,7 +6356,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 5. Special helpful diagnostic for `source.cursor()` when `source: Iterable` declares `cursor(in:)` (`book/iteration.md`)!
+        // 5. Special helpful diagnostic for `source.cursor()` when `source: Iterable` declares `cursor(in:)` (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`)!
         if method.name == "cursor"
             && arg_labels.is_empty()
             && satisfies_trait(
@@ -6382,7 +6382,7 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // 6. Check unselected Rust FFI method hints (`book/interop.md`)!
+        // 6. Check unselected Rust FFI method hints (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)!
         if let Some(nom) = rec_ty.nominal_def()
             && let Some(owner_mod) = self.ctx.def_module(nom)
             && let Some(scope) = self.ctx.modules.get(&owner_mod)
@@ -6895,7 +6895,7 @@ impl<'a> FnChecker<'a> {
         }
 
         // 3. Check non-closure arguments first so their types refine generic parameters
-        // before checking trailing closures (`book/calls.md#matching-the-blocks`)!
+        // before checking trailing closures (`guide/src/functions-and-closures.md#multiple-trailing-closures`)!
         let mut checked_args: Vec<Option<HirExpr>> = vec![None; args.len()];
         for (ai, &pi) in param_mapping.iter().enumerate() {
             if matches!(args[ai].value.kind, ExprKind::Closure { .. }) {
@@ -6985,7 +6985,7 @@ impl<'a> FnChecker<'a> {
         }
 
         // 6. Verify every generic parameter of `sig` was resolved (catching unannotated
-        // `let ready = scope.serve(owner) { .ok(ProfileCache()) }`, `book/state.md`)!
+        // `let ready = scope.serve(owner) { .ok(ProfileCache()) }`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)!
         let mut resolved_targs = Vec::with_capacity(sig.generics.len());
         for gp in &sig.generics {
             let bound_ty = subst.get(&gp.id).cloned();

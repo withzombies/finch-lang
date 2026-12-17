@@ -30,7 +30,7 @@ pub struct TimerHandle(pub u64);
 /// A generation-counted wait registration belonging to a specific task.
 ///
 /// The generation prevents stale wakes from a retired wait from accidentally
-/// waking a subsequent park on the same task (`book/scheduler.md`).
+/// waking a subsequent park on the same task (`guide/src/green-threads.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WaiterHandle {
     pub task_id: TaskId,
@@ -141,7 +141,7 @@ pub trait SchedulerHooks: Send + Sync + 'static {
 }
 
 /// Clock abstraction supporting both the real scheduler monotonic clock and
-/// deterministic fake clocks in tests (`book/plan.md` lines 878 & 990).
+/// deterministic fake clocks in tests (historical design archive: `book/plan.md` lines 878 & 990).
 pub trait Clock: Send + Sync {
     /// Current monotonic time in nanoseconds.
     fn now_ns(&self) -> u64;

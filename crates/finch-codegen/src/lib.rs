@@ -2,8 +2,8 @@
 //! host platform linker driver for Finch (`aarch64-apple-darwin` primary,
 //! `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`).
 //!
-//! See `book/compiler.md`, `book/cranelift.md`, `book/mir.md`, `book/counts.md`,
-//! and `book/ffi.md` for design specifications.
+//! See `guide/src/getting-started.md#running-single-file-scripts-with-finchc`, historical design archive: `book/cranelift.md`, historical design archive: `book/mir.md`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`,
+//! and `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml` for design specifications.
 
 pub mod abi;
 pub mod descriptors;

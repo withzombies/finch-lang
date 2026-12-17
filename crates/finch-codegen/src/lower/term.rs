@@ -303,7 +303,7 @@ fn lower_call(
         None => None,
     };
 
-    // Evaluate all user arguments left-to-right (`book/mir.md`).
+    // Evaluate all user arguments left-to-right (historical design archive: `book/mir.md`).
     let mut lowered_args = Vec::with_capacity(args.len());
     for arg in args {
         let (val, ty) = fl.eval_operand(fb, arg, span)?;
@@ -2726,7 +2726,7 @@ fn dispatch_three_exit(
         fb.ins().trap(TRAP_INVALID_CALL_STATUS);
     }
 
-    // Invalid status (>= 3): trap (`book/cranelift.md` line 122).
+    // Invalid status (>= 3): trap (historical design archive: `book/cranelift.md` line 122).
     fb.switch_to_block(bb_invalid);
     fb.ins().trap(TRAP_INVALID_CALL_STATUS);
     Ok(())

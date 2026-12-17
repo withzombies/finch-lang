@@ -1,5 +1,5 @@
 //! Maranget pattern usefulness matrix exhaustiveness & reachability checker
-//! (`book/values.md`, `book/errors.md`, `book/state.md`).
+//! (`guide/src/enums-and-matching.md`, `guide/src/error-handling.md`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 //!
 //! Handles nested enums (`Result<User?, E>`), 0-case `Never`, tuples, booleans,
 //! `|` or-patterns, literals (open domains), guards, and reports concrete missing

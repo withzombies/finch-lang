@@ -1,6 +1,6 @@
 //! ARC allocation, bi-modal Local/Shared reference counting, publication
 //! promotion, lazy CoW demotion, and global allocation telemetry
-//! (`book/memory.md`, `book/counts.md`).
+//! (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::collections::{HashMap, HashSet};
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
 
 /// Deallocates raw object storage **without** invoking `Drop.drop` or
 /// `destroy_fields` (used on failed/partial construction rollback where the
-/// compiler already released initialized fields, `book/resources.md`).
+/// compiler already released initialized fields, `guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
 ///
 /// Passing null is a safe no-op.
 ///
@@ -539,7 +539,7 @@ pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
 
 /// Releases one strong claim on a potentially cyclic object (`can_cycle`),
 /// recording non-final local releases as purple suspects in the current task's
-/// suspect list (`book/cycles.md`). Null is a safe no-op.
+/// suspect list (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`). Null is a safe no-op.
 ///
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
@@ -553,7 +553,7 @@ pub unsafe extern "C" fn rt_rc_dec_cyclic(obj: *mut ObjHeader) {
 /// Returns `true` if `obj` is non-null and its strong reference count is
 /// currently `1` (either `Local(1)` or `Shared(1)`), using `Acquire` ordering.
 ///
-/// Never demotes `obj` (`book/counts.md#check-on-demand`).
+/// Never demotes `obj` (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// # Safety
 /// If `obj` is non-null, the caller must hold a live strong reference to `obj`.
@@ -569,13 +569,13 @@ pub unsafe extern "C" fn rt_rc_is_unique(obj: *const ObjHeader) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Lazy CoW Buffer Demotion (`book/counts.md#check-on-demand`)
+// Lazy CoW Buffer Demotion (`guide/src/stdlib/intro.md#value-vs-reference-semantics`)
 // ---------------------------------------------------------------------------
 
 /// Checks whether private CoW buffer `buf` is exclusively owned with zero active
 /// foreign borrows and, if it is in `Shared(1)` (`-1`) mode, lazily demotes the
 /// outer buffer to `Local(1)` (`+1`) while leaving all child elements in their
-/// own modes (`book/counts.md#demotion-and-regained-uniqueness`).
+/// own modes (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// Returns `true` iff `buf` is non-null, unpinned, unbuffered, and now in
 /// `Local(1)` mode ready for in-place mutation.
@@ -618,7 +618,7 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Publication Promotion (`book/counts.md#promotion-at-publication`)
+// Publication Promotion (`guide/src/isolation-and-sending.md`)
 // ---------------------------------------------------------------------------
 
 extern "C" fn push_child_to_worklist(child: *mut ObjHeader, ctx: *mut u8) {
@@ -684,7 +684,7 @@ pub(crate) unsafe fn flip_local_header_to_shared(obj: *mut ObjHeader) {
 
 /// Promotes `root` and all reachable local strong descendants to `Shared`
 /// (atomic negative count) mode using a two-phase iterative worklist DFS
-/// (`book/counts.md#promotion-at-publication`).
+/// (`guide/src/isolation-and-sending.md`).
 ///
 /// Already-shared subtrees are skipped, diamonds are visited and converted
 /// exactly once, and discovery completes before any count word is flipped so
@@ -758,8 +758,8 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
 
 /// Promotes all reachable `SHAREABLE` (`Send`) local descendants of an
 /// exclusively transferred (`sending`) local graph while keeping non-shareable
-/// local nodes in `Local` mode (`book/counts.md#mixed-graphs-and-exclusive-sends`,
-/// `book/handoff.md`).
+/// local nodes in `Local` mode (`guide/src/isolation-and-sending.md`,
+/// `guide/src/stdlib/prelude.md#scoped`).
 ///
 /// # Safety
 /// If `root` is non-null, the caller must hold a live strong reference to `root`

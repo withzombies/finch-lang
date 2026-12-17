@@ -1,6 +1,6 @@
 //! Internal bounded and rendezvous [`Channel<T>`] with atomic
 //! `Pending -> Committed | Rejected` ownership transitions and single-drop
-//! cleanup (`book/handoff.md#queue-commitment-and-cancellation`).
+//! cleanup (`guide/src/stdlib/prelude.md#scoped`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use crate::sync::bridge::{Interruption, WaiterHandle, scheduler_hooks};
 ///
 /// The unsent value is returned to the sending task (or dropped once on the
 /// sending task if ignored), guaranteeing single-drop ownership on the sender
-/// side when a send is rejected (`book/handoff.md`).
+/// side when a send is rejected (`guide/src/stdlib/prelude.md#scoped`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChannelSendError<T> {
     /// Channel was closed before the send committed.
@@ -103,7 +103,7 @@ impl<T: Send> Channel<T> {
     }
 
     /// Sends `value` into the channel with a single atomic `Pending ->
-    /// Committed | Rejected` transition (`book/handoff.md`).
+    /// Committed | Rejected` transition (`guide/src/stdlib/prelude.md#scoped`).
     ///
     /// - Once committed (paired with a receiver or placed in the buffer),
     ///   cancellation cannot retract the message.
@@ -213,7 +213,7 @@ impl<T: Send> Channel<T> {
     /// If a sender commits a value into this receiver's slot before withdrawal,
     /// the receiver adopts the value even if cancellation arrived concurrently;
     /// if the receiver then propagates cancellation, it drops the value once on
-    /// its own task (`book/handoff.md`).
+    /// its own task (`guide/src/stdlib/prelude.md#scoped`).
     pub fn recv(&self) -> Result<T, ChannelRecvError> {
         let hooks = scheduler_hooks();
         if let Some(intr) = hooks.check_interruption() {
@@ -272,7 +272,7 @@ impl<T: Send> Channel<T> {
                     {
                         // Even if cancellation arrived after commitment, the value
                         // belongs to this receiver; if cancelled, drop it once here
-                        // and propagate cancellation (`book/handoff.md`).
+                        // and propagate cancellation (`guide/src/stdlib/prelude.md#scoped`).
                         if let Some(intr) = hooks.check_interruption() {
                             drop(r);
                             drop(st);

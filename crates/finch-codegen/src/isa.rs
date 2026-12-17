@@ -1,6 +1,6 @@
 //! Target validation and Cranelift ISA / `ObjectModule` configuration.
 //!
-//! Enforces Finch's three-platform policy (`book/plan.md#exactly-three-supported-platforms`)
+//! Enforces Finch's three-platform policy (`guide/src/getting-started.md`)
 //! upfront before Cranelift ISA selection:
 //! 1. macOS arm64 (`aarch64-apple-darwin`, Mach-O)
 //! 2. Linux arm64 (`aarch64-unknown-linux-gnu`, ELF)
@@ -42,7 +42,7 @@ impl OptLevel {
 }
 
 /// Validates a target triple string via [`SupportedTarget::parse_triple`] before
-/// any Cranelift ISA lookup occurs (`book/plan.md` line 22).
+/// any Cranelift ISA lookup occurs (historical design archive: `book/plan.md` line 22).
 pub fn validate_target_triple(triple: &str) -> Result<SupportedTarget, CodegenError> {
     SupportedTarget::parse_triple(triple).map_err(CodegenError::UnsupportedTarget)
 }

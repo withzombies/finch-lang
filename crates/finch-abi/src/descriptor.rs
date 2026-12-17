@@ -12,14 +12,14 @@ use crate::header::ObjHeader;
 pub type VisitCallbackFn = extern "C" fn(child: *mut ObjHeader, ctx: *mut u8);
 
 /// User-defined `Drop.drop` hook invoked once on final strong release after
-/// weak invalidation and before field teardown (`book/resources.md`).
+/// weak invalidation and before field teardown (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
 pub type DropHookFn = extern "C" fn(payload: *mut u8);
 
 /// Compiler-generated field teardown routine releasing owned child claims.
 pub type DestroyFieldsFn = extern "C" fn(payload: *mut u8);
 
 /// Compiler-generated strong-reference enumerator for cycle collection and
-/// publication graph discovery (`book/counts.md`).
+/// publication graph discovery (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 pub type VisitStrongFn = extern "C" fn(payload: *mut u8, callback: VisitCallbackFn, ctx: *mut u8);
 
 /// Compiler-generated promotion routine switching reachable local children to
@@ -227,7 +227,7 @@ impl WitnessTable {
 }
 
 /// Two-word boxed existential representation for `any Trait` / `any Trait & Send`
-/// (`book/traits.md`).
+/// (`guide/src/traits-and-generics.md`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExistentialBox {

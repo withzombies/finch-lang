@@ -1,6 +1,6 @@
 //! Startup runtime flag parsing (`--finch-par-map-default=N`) and argument splitting.
 //!
-//! Per `book/plan.md` (Bounded map test):
+//! Per historical design archive: `book/plan.md` (Bounded map test):
 //! - Default `parMap` concurrency limit is `1024` when omitted.
 //! - `--finch-par-map-default=N` sets the process-wide default for omitted `limit:`
 //!   arguments (including values above `1024`).

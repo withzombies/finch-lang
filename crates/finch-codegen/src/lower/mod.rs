@@ -1,6 +1,6 @@
 //! MIR-to-Cranelift lowering orchestrator (`mod.rs`, `func.rs`, `rvalue.rs`, `stmt.rs`, `term.rs`).
 //!
-//! Lowering follows the module-level two-phase contract (`book/compiler.md` line 50):
+//! Lowering follows the module-level two-phase contract (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 50):
 //! 1. Declare all MIR functions, runtime imports, foreign imports, and static
 //!    descriptors (`TypeDesc`, `WitnessTable`, closure envs, `ElemOps`) upfront.
 //! 2. Lower each `MirFunction` with `FunctionBuilder`, verify its CLIF IR with
@@ -174,7 +174,7 @@ impl<'a> ModuleCodegen<'a> {
             clif_dumps: Vec::new(),
         };
 
-        // Phase 1: Declare all MIR functions upfront (`book/compiler.md` line 50).
+        // Phase 1: Declare all MIR functions upfront (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 50).
         cg.declare_all_mir_functions()?;
 
         // Phase 2: Declare static string literals and all referenced external/runtime imports.

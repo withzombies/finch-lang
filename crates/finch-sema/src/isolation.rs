@@ -1,6 +1,6 @@
 //! Derived `Send` facts, Tarjan SCC cycle reachability (`can_cycle` / `reaches_cycle`),
-//! module-level state validation (`book/state.md`), and region-based CFG isolation
-//! dataflow for `sending T` transfers (`book/isolation.md`, `book/markers.md`, `book/weak.md`).
+//! module-level state validation (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`), and region-based CFG isolation
+//! dataflow for `sending T` transfers (`guide/src/isolation-and-sending.md`, `guide/src/isolation-and-sending.md#value-sharing-with-send`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -22,7 +22,7 @@ use crate::ty::Ty;
 
 /// Computes `TypeFacts` (`is_send`, `can_cycle`, `reaches_cycle`, `has_drop`) for all
 /// nominal user types via Tarjan SCC over strong storage edges (excluding `weak var`),
-/// validates `Drop` acyclicity, and checks module-level state rules (`book/state.md`).
+/// validates `Drop` acyclicity, and checks module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 pub fn derive_type_facts_and_check_module_state(
     ctx: &mut SemaContext,
     hir_modules: &BTreeMap<ModuleId, HirModule>,
@@ -42,7 +42,7 @@ pub fn derive_type_facts_and_check_module_state(
     let node_set: HashSet<DefId> = nodes.iter().copied().collect();
 
     // 2. Build strong storage edge graph: DefId -> Vec<(Option<DefId>, field_label, conservative_cycle)>
-    // `weak var` edges are EXCLUDED from strong cycles (`book/weak.md`).
+    // `weak var` edges are EXCLUDED from strong cycles (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
     let mut strong_edges: HashMap<DefId, Vec<(DefId, String)>> = HashMap::new();
     let mut direct_opaque_cycle: HashMap<DefId, Vec<String>> = HashMap::new();
 
@@ -160,7 +160,7 @@ pub fn derive_type_facts_and_check_module_state(
         .filter_map(|c| c.target_ty.nominal_def())
         .collect();
 
-    // 6. Derive `Send` for every user nominal type (`book/markers.md`).
+    // 6. Derive `Send` for every user nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
     let mut is_send_map: HashMap<DefId, bool> = HashMap::new();
     let mut send_cond_map: HashMap<DefId, Vec<usize>> = HashMap::new();
     let mut non_send_reason: HashMap<DefId, Option<String>> = HashMap::new();
@@ -218,7 +218,7 @@ pub fn derive_type_facts_and_check_module_state(
         );
     }
 
-    // 8. Validate `Drop` acyclicity requirement (`book/resources.md#what-the-compiler-checks`):
+    // 8. Validate `Drop` acyclicity requirement (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
     // `reaches_cycle` MUST be `false` for every class implementing `Drop`!
     for conf in &ctx.conformances {
         if conf.trait_def == WellKnown::Drop.def_id()
@@ -243,7 +243,7 @@ pub fn derive_type_facts_and_check_module_state(
         }
     }
 
-    // 9. Validate module-level state rules (`book/state.md`)!
+    // 9. Validate module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)!
     check_module_level_state(ctx, hir_modules, bag);
 }
 
@@ -284,7 +284,7 @@ fn collect_strong_ty_edges(
                 collect_strong_ty_edges(&f.ty, label, node_set, edges, opaque_reasons);
             }
         }
-        // Existentials & closures may conceal cyclic objects conservatively (`book/markers.md`).
+        // Existentials & closures may conceal cyclic objects conservatively (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
         Ty::Existential { .. } => {
             opaque_reasons.push(format!("{label} (erased existential `any`)"));
         }
@@ -494,7 +494,7 @@ fn check_field_ty_send(
     }
 }
 
-/// Validates module-level state rules (`book/state.md`):
+/// Validates module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`):
 /// - Forbids module `var`.
 /// - Restricts module `let` to `Send` compile-time constants OR direct `Atomic(...)` / `Service<State>()` constructors.
 /// - Rejects module `Mutex`, classes, hidden `Mutex` in structs, and runtime/fallible/spawning initializers!
@@ -520,7 +520,7 @@ fn check_module_level_state(
                 continue;
             }
 
-            // Allowed form 1: direct `Atomic(const)` or `Service<State>()` constructor (`book/state.md`)
+            // Allowed form 1: direct `Atomic(const)` or `Service<State>()` constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)
             if is_direct_allowed_module_handle(&ml.init) {
                 continue;
             }
@@ -649,7 +649,7 @@ fn ty_contains_def(ctx: &SemaContext, ty: &Ty, target: DefId) -> bool {
 }
 
 // ============================================================================
-// Part 2: Region-Based CFG Isolation Dataflow (`book/isolation.md`, `book/weak.md`)
+// Part 2: Region-Based CFG Isolation Dataflow (`guide/src/isolation-and-sending.md`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`)
 // ============================================================================
 
 /// Region state at a program point for one function body.
@@ -911,7 +911,7 @@ impl<'a> RegionChecker<'a> {
                         }
                     }
                     HirAssignTarget::Field { receiver, .. } => {
-                        // Storing into a field (including `weak var`! `book/weak.md`) merges
+                        // Storing into a field (including `weak var`! `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`) merges
                         // the receiver's region with the stored value's region!
                         let rec_roots = self.check_expr(receiver, state);
                         for &rr in &rec_roots {
@@ -963,7 +963,7 @@ impl<'a> RegionChecker<'a> {
                 self.check_block(else_body, &mut else_state);
             }
             HirStmtKind::While { conditions, body } => {
-                // Iterate loop body twice to catch sending the same object across iterations (`book/isolation.md`)!
+                // Iterate loop body twice to catch sending the same object across iterations (`guide/src/isolation-and-sending.md`)!
                 let mut loop_state = state.clone();
                 for _ in 0..2 {
                     let mut iter_state = loop_state.clone();
@@ -1163,7 +1163,7 @@ impl<'a> RegionChecker<'a> {
                 args,
             } => {
                 // Special handling for prelude `scoped` so `onExit:` captures are protected
-                // against `sending` transfers inside the `scoped` body (`book/closures.md`, `book/isolation.md`)!
+                // against `sending` transfers inside the `scoped` body (`guide/src/functions-and-closures.md#closures`, `guide/src/isolation-and-sending.md`)!
                 let is_prelude_scoped = matches!(
                     target,
                     CallTarget::Direct { def_id, .. }
@@ -1277,7 +1277,7 @@ impl<'a> RegionChecker<'a> {
                 }
 
                 // Also reject overlap between any `sending` argument and any non-`sending` argument
-                // or receiver in the same call (`book/isolation.md#a-conservative-checker`)!
+                // or receiver in the same call (`guide/src/isolation-and-sending.md#reading-compiler-isolation-diagnostics`)!
                 if !sent_regions.is_empty() {
                     let mut reported_overlap = HashSet::new();
                     for (r, arg_span) in non_sending_with_spans {

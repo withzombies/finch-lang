@@ -445,7 +445,7 @@ impl<'src> Parser<'src> {
 
             // Member access `.field` or tuple index `.0` (allowed across newlines!)
             if self.at(&TokenKind::Dot) {
-                // Enforce `book/errors.md`: parentheses required around `expr?` before `.member`
+                // Enforce `guide/src/error-handling.md`: parentheses required around `expr?` before `.member`
                 if matches!(expr.kind, ExprKind::Propagate(_)) {
                     let dot_span = self.cur_span();
                     bag.emit(

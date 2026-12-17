@@ -1,4 +1,4 @@
-//! CLIF IR snapshot & structural verification tests matching `book/cranelift.md`.
+//! CLIF IR snapshot & structural verification tests matching historical design archive: `book/cranelift.md`.
 
 use finch_abi::{TypeFlags, symbols};
 use finch_codegen::{
@@ -142,7 +142,7 @@ fn clif_snapshot_diamond_cfg_produces_block_argument() {
 
 #[test]
 fn clif_snapshot_optimized_array_sum_loop_shape() {
-    // Matches `book/cranelift.md#an-array-cursor-as-a-loop`:
+    // Matches historical design archive: `book/cranelift.md#an-array-cursor-as-a-loop`:
     // entry -> header(index, total) with checked_add, back-edge PollCheck, and zero cursor allocation.
     let mut m = MirModule::new("array_sum_loop");
     let mut b = MirBuilder::new_function(
@@ -287,7 +287,7 @@ fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
         TypeFlags::SHAREABLE,
     );
 
-    // Caller invoking via WitnessTable slot 0 with heap outcome records (`book/cranelift.md`)
+    // Caller invoking via WitnessTable slot 0 with heap outcome records (historical design archive: `book/cranelift.md`)
     let mut bc = MirBuilder::new_function(
         FuncId::new(1),
         "call_witness",
@@ -343,7 +343,7 @@ fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
 
 #[test]
 fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
-    // Matches `book/cranelift.md` line 176:
+    // Matches historical design archive: `book/cranelift.md` line 176:
     // "two sends differing only in `reaches_cycle`"
     let mut m = MirModule::new("handoff_clif");
 

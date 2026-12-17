@@ -1,4 +1,4 @@
-//! Local associated-type inference (`book/compiler.md#keeping-associated-type-inference-local`),
+//! Local associated-type inference (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`),
 //! `where`-clause equivalence groups, and bounded cached projection normalization.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -305,7 +305,7 @@ impl WhereEnv {
     }
 
     /// Normalizes associated type projections using known conformances and `where` equalities,
-    /// with cycle detection and bounded work limit (`book/compiler.md`).
+    /// with cycle detection and bounded work limit (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
     pub fn normalize(&self, ctx: &SemaContext, ty: &Ty) -> Ty {
         let mut in_progress = HashSet::new();
         let mut work = 0usize;
@@ -545,7 +545,7 @@ fn trait_has_super(ctx: &SemaContext, trait_def: DefId, target: DefId) -> bool {
 }
 
 /// Infers all associated-type bindings **once** for a single trait conformance
-/// strictly from explicitly declared `impl` method signatures (`book/compiler.md#keeping-associated-type-inference-local`).
+/// strictly from explicitly declared `impl` method signatures (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`).
 ///
 /// - Never inspects method bodies or call sites.
 /// - Omitted default methods supply zero evidence.
@@ -579,7 +579,7 @@ pub fn infer_assoc_bindings(
     for &req_id in &tinfo.methods {
         let req_sig = ctx.funcs[&req_id].clone();
         let Some(&impl_mid) = impl_methods_by_key.get(&req_sig.callable_key) else {
-            // Omitted default method supplies NO evidence (`book/traits.md#infer-the-binding-once`).
+            // Omitted default method supplies NO evidence (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`).
             continue;
         };
         let impl_sig = ctx.funcs[&impl_mid].clone();

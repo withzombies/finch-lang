@@ -1,5 +1,5 @@
 //! Companion Rust `staticlib` C-ABI wrapper crate generator (`Cargo.toml` +
-//! `src/lib.rs`) for `[rust.<pkg>]` imports (`book/interop.md`, `book/ffi.md`).
+//! `src/lib.rs`) for `[rust.<pkg>]` imports (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use core::fmt::Write as _;
 use std::fs;

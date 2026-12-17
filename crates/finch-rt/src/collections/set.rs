@@ -1,4 +1,4 @@
-//! Open-addressed Copy-on-Write `Set<T>` (`book/everyday.md`, `book/memory.md`).
+//! Open-addressed Copy-on-Write `Set<T>` (`guide/src/basics.md`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 //!
 //! Shares the same single-allocation linear-probing + backward-shift deletion
 //! architecture as `Dictionary<K, V>`, storing only `states: [u8; cap]` and

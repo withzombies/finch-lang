@@ -7,7 +7,7 @@
 /// Traps on checked `Atomic<Int>` signed 64-bit integer overflow without
 /// storing a wrapped value.
 // INTENTIONAL FINCH TRAP: checked Atomic<Int> signed 64-bit arithmetic overflow
-// traps without storing a wrapped value (book/values.md, book/state.md#what-should-atomic-addition-return).
+// traps without storing a wrapped value (guide/src/enums-and-matching.md, guide/src/stdlib/sync.md#atomicint).
 #[cold]
 #[inline(never)]
 #[allow(clippy::panic)]

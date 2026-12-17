@@ -1,6 +1,6 @@
 //! Rust `snake_case` to Finch `camelCase` name mapping, external argument label
 //! assignment, rename overrides, and callable collision detection
-//! (`book/calls.md`, `book/interop.md`).
+//! (`guide/src/functions-and-closures.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::BTreeMap;
 
@@ -133,7 +133,7 @@ pub struct MappedFunction {
 
 impl MappedFunction {
     /// Returns the canonical Finch callable key string, e.g. `Regex.isMatch(_:)`
-    /// or `firstWord(_:)` (`book/calls.md`).
+    /// or `firstWord(_:)` (`guide/src/functions-and-closures.md`).
     pub fn canonical_callable_key(&self) -> String {
         let labels: String = self
             .params
@@ -263,7 +263,7 @@ pub fn map_package_names(
                 .map(|l| if l == "_" { None } else { Some(l.clone()) })
                 .collect()
         } else {
-            // Default per `book/interop.md`: unlabeled `_` for all parameters.
+            // Default per `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`: unlabeled `_` for all parameters.
             vec![None; func.params.len()]
         };
 

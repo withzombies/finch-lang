@@ -1,5 +1,5 @@
 //! macOS `kqueue` reactor (`EVFILT_READ`, `EVFILT_WRITE`, `EVFILT_TIMER`, `EVFILT_USER`)
-//! and deterministic `FakePoller` test driver (`book/scheduler.md#how-to-falsify-the-design`).
+//! and deterministic `FakePoller` test driver (`guide/src/green-threads.md`).
 //!
 //! Descriptor slots use stable `(slot_index, open_gen)` tokens packed into `kevent.udata`
 //! so closing an FD and immediately reusing the same OS descriptor number can never wake
@@ -713,7 +713,7 @@ impl Drop for KqueuePoller {
 }
 
 /// Deterministic fake poller for falsifying the wait/parking/close/FD-reuse state machine
-/// (`book/scheduler.md#how-to-falsify-the-design`).
+/// (`guide/src/green-threads.md`).
 pub struct FakePoller {
     slots: Mutex<SlotTable>,
     delivered_events: AtomicUsize,

@@ -1,6 +1,6 @@
 //! Heap object and Copy-on-Write buffer headers shared between codegen and `finch-rt`.
 //!
-//! Layout (`book/counts.md`):
+//! Layout (`guide/src/stdlib/intro.md#value-vs-reference-semantics`):
 //! - `ObjHeader` is 16 bytes on 64-bit targets:
 //!   - `count: AtomicIsize` — positive (`+n`) for task-local count `n`, negative
 //!     (`-n`) for shared atomic count `n`, zero (`0`) for dead/deallocating.
@@ -195,7 +195,7 @@ impl ObjHeader {
 
     /// Returns `true` if the strong reference count is exactly 1 (either
     /// `Local(1)` or `Shared(1)`), using `Acquire` ordering to synchronize with
-    /// prior remote releases (`book/counts.md`).
+    /// prior remote releases (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
     pub fn is_unique(&self) -> bool {
         let word = self.count.load(Ordering::Acquire);
         word == 1 || word == -1
@@ -278,7 +278,7 @@ pub struct BufferHeader {
     /// Allocated capacity in elements (or UTF-8 bytes for `String`).
     pub cap: usize,
     /// Count of active pinned FFI borrows prohibiting in-place mutation,
-    /// relocation, or lazy demotion (`book/ffi.md`, `book/counts.md`).
+    /// relocation, or lazy demotion (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
     pub foreign_borrows: AtomicUsize,
 }
 

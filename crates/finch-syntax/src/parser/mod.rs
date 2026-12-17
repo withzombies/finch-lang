@@ -287,7 +287,7 @@ impl<'src> Parser<'src> {
                 }
             }
             // In Swift/Finch, argument labels like `for:`, `in:`, `where:`, `case:` are legal
-            // (see `book/calls.md`: `readScore(for id: Int)`, `cursor(in: scope)`).
+            // (see `guide/src/functions-and-closures.md`: `readScore(for id: Int)`, `cursor(in: scope)`).
             TokenKind::Kw(kw)
                 if matches!(
                     kw,

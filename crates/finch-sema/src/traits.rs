@@ -1,6 +1,6 @@
 //! Trait coherence checking, built-in trait rules (`Cursor`, `Drop`, `Send`),
 //! default & static trait method validation, conditional conformance overlap checking,
-//! and existential (`any Trait`) object-safety (`book/traits.md`, `book/conformance.md`).
+//! and existential (`any Trait`) object-safety (`guide/src/traits-and-generics.md`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,7 +34,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         }
         let trait_name = ctx.def_name(trait_def);
 
-        // 1. Forbid manual `impl Send for T` (`book/markers.md`).
+        // 1. Forbid manual `impl Send for T` (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
         if trait_def == WellKnown::Send.def_id() {
             bag.emit(
                 Diagnostic::error(
@@ -46,7 +46,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             continue;
         }
 
-        // 2. Special `DefId` rule: standard `Cursor` requires a `class` receiver (`book/iteration.md`).
+        // 2. Special `DefId` rule: standard `Cursor` requires a `class` receiver (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`).
         if trait_def == WellKnown::Cursor.def_id() && !matches!(imp.target_ty, Ty::Class { .. }) {
             bag.emit(
                 Diagnostic::error(format!(
@@ -62,7 +62,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             continue;
         }
 
-        // 3. Special `DefId` rule: standard `Drop` requires a `class` in its defining module (`book/resources.md`).
+        // 3. Special `DefId` rule: standard `Drop` requires a `class` in its defining module (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
         if trait_def == WellKnown::Drop.def_id() {
             match imp.target_ty {
                 Ty::Class { def, .. } => {
@@ -95,7 +95,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             }
         }
 
-        // 4. Package coherence (orphan) rule (`book/traits.md#a-small-coherence-rule`, `book/conformance.md`):
+        // 4. Package coherence (orphan) rule (`guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`):
         // The package defining EITHER the trait OR the nominal target type may write `impl Trait for Type`.
         let trait_pkg = ctx.def_package(trait_def);
         let target_pkg = imp.target_nominal.and_then(|d| ctx.def_package(d));
@@ -146,7 +146,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             continue;
         }
 
-        // 6. Infer associated-type bindings ONCE per conformance (`book/compiler.md`).
+        // 6. Infer associated-type bindings ONCE per conformance (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
         let assoc_bindings = infer_assoc_bindings(ctx, imp, trait_def, bag);
 
         // 7. Validate required & default methods and build `method_impls`.
@@ -229,7 +229,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
 }
 
 /// Checks whether two `impl` target types can match a common concrete instantiation
-/// (conservative structural unification for disjoint conditional conformances, `book/conformance.md`).
+/// (conservative structural unification for disjoint conditional conformances, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Param { .. }, _) | (_, Ty::Param { .. }) => true,
@@ -297,7 +297,7 @@ fn validate_conformance_methods(
         let req = &ctx.funcs[&req_id];
         if let Some(&impl_mid) = impl_by_key.get(&req.callable_key) {
             let impl_sig = &ctx.funcs[&impl_mid];
-            // 1. Check static vs instance dispatch (`book/traits.md#static-trait-methods`).
+            // 1. Check static vs instance dispatch (`guide/src/traits-and-generics.md#static-trait-methods`).
             if req.is_static != impl_sig.is_static {
                 let msg = if req.is_static {
                     format!(
@@ -710,7 +710,7 @@ pub fn satisfies_trait(ctx: &SemaContext, ty: &Ty, trait_def: DefId, where_env: 
         return true;
     }
 
-    // 1. `Send` is compiler-derived (`book/markers.md`)!
+    // 1. `Send` is compiler-derived (`guide/src/isolation-and-sending.md#value-sharing-with-send`)!
     if trait_def == WellKnown::Send.def_id() {
         return is_ty_send(ctx, &norm, where_env);
     }
@@ -738,7 +738,7 @@ pub fn satisfies_trait(ctx: &SemaContext, ty: &Ty, trait_def: DefId, where_env: 
     find_conformance(ctx, &norm, trait_def, where_env).is_some()
 }
 
-/// Checks derived `Send` conformance for any semantic type (`book/markers.md`).
+/// Checks derived `Send` conformance for any semantic type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
 pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
     let norm = where_env.normalize(ctx, ty);
     match &norm {
@@ -935,7 +935,7 @@ fn satisfies_builtin_trait(
 }
 
 /// Checks whether a trait method may be dispatched dynamically through an existential
-/// (`any Trait`) (`book/traits.md#where-the-concrete-type-lives`, `book/conformance.md`).
+/// (`any Trait`) (`guide/src/traits-and-generics.md#dynamic-dispatch-with-any-trait`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 ///
 /// Rejects:
 /// - `static` trait methods (`any Decode`)

@@ -1,7 +1,7 @@
 //! Interprocedural fixed-point callback summary inference, closure capture analysis,
 //! stored-closure value-level sharing proofs, consuming (`sending`) capture invocation
 //! bounds, pending `par let` capture resolution, and `Scope` non-escape verification
-//! (`book/closures.md`, `book/parallel.md`, `book/scoped.md`).
+//! (`guide/src/functions-and-closures.md#closures`, `guide/src/green-threads.md#structured-parallelism-with-par-let`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,7 +18,7 @@ use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
 /// Value-level sharing status for a local holding a closure or struct containing closures
-/// (`book/closures.md#sharing-a-stored-closure`).
+/// (`guide/src/functions-and-closures.md#capturing-values-in-closures`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValueShareProof {
     /// Proven safe to share across tasks (e.g. `Job(run: { answer })`, capture-free closure).
@@ -1030,7 +1030,7 @@ impl<'a> ClosureEnforcer<'a> {
                             MaxInvocations::Many,
                             in_loop,
                         );
-                        // Storing a `Scope` into a class/struct field is forbidden (`book/iteration.md`)!
+                        // Storing a `Scope` into a class/struct field is forbidden (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`)!
                         self.check_escape_scope_val(value);
                     }
                     HirAssignTarget::Index {
@@ -1275,7 +1275,7 @@ impl<'a> ClosureEnforcer<'a> {
                         };
                     } else if is_var_local {
                         if ctx_crosses_task {
-                            // Direct read of shareable `var` snapshots at admission (`book/closures.md`)!
+                            // Direct read of shareable `var` snapshots at admission (`guide/src/functions-and-closures.md#closures`)!
                             cap.mode = CaptureMode::ByValueSnapshot;
                             if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
                                 self.bag.emit(
@@ -1344,7 +1344,7 @@ impl<'a> ClosureEnforcer<'a> {
                     }
                 }
 
-                // 5. Consuming (`sending`) capture invocation bound check (`book/closures.md#giving-away-a-capture`)!
+                // 5. Consuming (`sending`) capture invocation bound check (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`)!
                 let mut cgrp = None;
                 if let Some((cname, cspan)) = consumes_outer {
                     if ctx_max_inv == MaxInvocations::Many || in_loop {
@@ -1574,7 +1574,7 @@ impl<'a> ClosureEnforcer<'a> {
                     let _ =
                         self.check_expr(eb, ctx_escapes, ctx_crosses_task, ctx_max_inv, in_loop);
                 }
-                // Merge value-level sharing proofs across branches (`book/closures.md#sharing-a-stored-closure`)!
+                // Merge value-level sharing proofs across branches (`guide/src/functions-and-closures.md#capturing-values-in-closures`)!
                 for (loc, p_then) in after_then {
                     let merged = match self.value_share.get(&loc) {
                         Some(p_else) => p_then.join(p_else),

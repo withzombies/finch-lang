@@ -1,4 +1,4 @@
-//! Per-task Bacon–Rajan trial-deletion cycle collector (`book/cycles.md`).
+//! Per-task Bacon–Rajan trial-deletion cycle collector (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //!
 //! Each task owns a [`TaskSuspectList`] (embeddable directly in a `Task` struct
 //! or accessed via the thread-local default). Non-final local releases of
@@ -13,7 +13,7 @@
 //!    external root; mark it and all locally reachable gray nodes `Black`.
 //! 3. **White**: remaining gray nodes form the dead cycle set. Mark all of them
 //!    `White` and dead (`count = 0`), then invalidate **all** weak links to the
-//!    entire white set before freeing any member (`book/weak.md`).
+//!    entire white set before freeing any member (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //! 4. **Sweep**: collect every outgoing edge leaving the white set (including
 //!    edges to `Shared` objects, live `Black` nodes, and acyclic `Drop`
 //!    resources) into `pending_releases`, free every white node's raw storage,
@@ -21,7 +21,7 @@
 //! 5. **Post-sweep releases**: release every queued outgoing claim through
 //!    ordinary `rt_rc_dec` **after** the sweep has finished, ensuring **zero
 //!    user code (`Drop.drop`) ever executes during the collector sweep**
-//!    (`book/resources.md#user-defined-cleanup`).
+//!    (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -99,7 +99,7 @@ pub(crate) unsafe fn suspect_classify_white_header(obj: *mut ObjHeader) -> bool 
 }
 
 /// Default suspect buffer threshold suggesting a safe-point collection sweep
-/// (`book/cycles.md#candidate-lifecycle`).
+/// (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 pub const DEFAULT_CYCLE_THRESHOLD: usize = 128;
 
 /// Per-task suspect buffer and trial-deletion cycle collector state.
@@ -251,7 +251,7 @@ impl TaskSuspectList {
     }
 
     /// Repeatedly sweeps suspects and drains pending releases until both are
-    /// completely empty (`book/handoff.md#site-selection-in-mir`).
+    /// completely empty (`guide/src/stdlib/prelude.md#scoped`).
     ///
     /// Returns the total number of cyclic objects reclaimed across all passes.
     ///
@@ -279,7 +279,7 @@ impl TaskSuspectList {
 ///
 /// Stops at `Shared` objects (`count < 0`), dead objects (`count == 0`), and
 /// acyclic `Drop`-bearing resources (`has_drop && !reaches_cycle`) per
-/// `book/cycles.md#an-acyclic-resource-owned-by-a-cycle`.
+/// `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`.
 ///
 /// # Safety
 /// `obj` must be a valid non-null `ObjHeader` pointer.
@@ -612,7 +612,7 @@ impl TaskSuspectList {
 }
 
 /// Repeatedly collects cycles on the current thread until no suspects or pending
-/// releases remain (`book/handoff.md`).
+/// releases remain (`guide/src/stdlib/prelude.md#scoped`).
 ///
 /// # Safety
 /// Same exclusive task-local preconditions as [`collect_cycles_current`].
@@ -653,7 +653,7 @@ pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> us
 }
 
 /// C ABI entry point draining all suspects and pending outgoing releases until
-/// empty (used before cross-task publication / transfer, `book/handoff.md`).
+/// empty (used before cross-task publication / transfer, `guide/src/stdlib/prelude.md#scoped`).
 ///
 /// Returns the total number of cyclic objects reclaimed.
 ///

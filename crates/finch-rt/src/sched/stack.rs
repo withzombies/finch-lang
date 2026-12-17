@@ -1,6 +1,6 @@
 //! Fixed guarded task stacks allocated via `mmap` with a `PROT_NONE` guard page.
 //!
-//! Per `book/workers.md` and `book/scheduler.md`:
+//! Per `guide/src/green-threads.md` and `guide/src/green-threads.md`:
 //! - Default usable stack size is 64 KiB (`finch_abi::DEFAULT_TASK_STACK_BYTES`).
 //! - On macOS arm64 (Apple Silicon), hardware page size is 16 KiB
 //!   (`finch_abi::GUARD_PAGE_BYTES_MACOS_ARM64`), placed as a `PROT_NONE` guard page

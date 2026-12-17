@@ -33,7 +33,7 @@ impl fmt::Display for UnsupportedItemInfo {
 /// shims and `.meta` summaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindgenError {
-    /// Target platform validation failed (`book/plan.md`).
+    /// Target platform validation failed (historical design archive: `book/plan.md`).
     UnsupportedTarget(TargetError),
     /// Filesystem I/O failure.
     Io {

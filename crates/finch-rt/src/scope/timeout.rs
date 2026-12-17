@@ -1,7 +1,7 @@
 //! Nested same-task `withTimeout` boundary (`tasks.withTimeout`) and
 //! `rt_scope_with_timeout` C ABI export.
 //!
-//! Follows `book/tasks.md`, `book/patterns-reliability.md`, and `book/plan.md`
+//! Follows `guide/src/stdlib/tasks.md`, `guide/src/actors-locks-and-cleanup.md`, and historical design archive: `book/plan.md`
 //! lines 975–998:
 //! - Runs the body on the **calling task** (preserving `current_task_id()`).
 //! - First outcome publication wins: a result published before the timer

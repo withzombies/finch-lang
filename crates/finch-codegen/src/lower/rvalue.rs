@@ -482,7 +482,7 @@ fn lower_binary(
 
     match op {
         // -------------------------------------------------------------------
-        // Checked trapping integer arithmetic (ALL build modes, `book/cranelift.md`)
+        // Checked trapping integer arithmetic (ALL build modes, historical design archive: `book/cranelift.md`)
         // -------------------------------------------------------------------
         BinaryOp::Add => {
             let signed = is_signed_int(&lhs_ty);

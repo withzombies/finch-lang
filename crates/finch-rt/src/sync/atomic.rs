@@ -1,5 +1,5 @@
-//! Sequentially consistent checked `Atomic<Int>` (`book/state.md`,
-//! `book/parallel.md#what-other-tasks-can-observe`, `book/plan.md` line 500).
+//! Sequentially consistent checked `Atomic<Int>` (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`,
+//! `guide/src/green-threads.md#structured-parallelism-with-par-let`, historical design archive: `book/plan.md` line 500).
 //!
 //! All public operations use `Ordering::SeqCst`. `add` returns the **new**
 //! `i64` and `fetch_add` returns the **previous** `i64`, checking signed
@@ -20,7 +20,7 @@ pub struct AtomicOverflowError {
 /// Shareable handle to a sequentially consistent checked `Int` (`i64`) counter.
 ///
 /// Cloning the handle produces an alias pointing to the same underlying atomic
-/// counter (`book/state.md#one-root-many-independent-instances`).
+/// counter (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 #[derive(Clone, Debug)]
 pub struct AtomicInt {
     inner: Arc<AtomicI64>,
@@ -45,7 +45,7 @@ impl AtomicInt {
     }
 
     /// Atomically adds `delta`, checking signed overflow before storing, and
-    /// returns the **new** value (`book/state.md#what-should-atomic-addition-return`).
+    /// returns the **new** value (`guide/src/stdlib/sync.md#atomicint`).
     ///
     /// Panics on signed `i64` overflow without storing a wrapped value.
     pub fn add(&self, delta: i64) -> i64 {
@@ -56,7 +56,7 @@ impl AtomicInt {
     }
 
     /// Atomically adds `delta`, checking signed overflow before storing, and
-    /// returns the **previous** value (`book/state.md#what-should-atomic-addition-return`).
+    /// returns the **previous** value (`guide/src/stdlib/sync.md#atomicint`).
     ///
     /// Panics on signed `i64` overflow without storing a wrapped value.
     pub fn fetch_add(&self, delta: i64) -> i64 {
@@ -82,7 +82,7 @@ impl AtomicInt {
     }
 
     /// Deterministic test hook for forcing CAS retries and post-CAS pauses
-    /// (`book/plan.md` lines 508–512).
+    /// (historical design archive: `book/plan.md` lines 508–512).
     ///
     /// `before_cas(attempt_index, observed_current)` runs right before each
     /// `compare_exchange` attempt; `after_cas(prev, next)` runs immediately

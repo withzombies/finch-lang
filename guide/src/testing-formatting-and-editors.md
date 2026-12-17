@@ -1,6 +1,6 @@
 # Testing, Formatting, and Editor Setup
 
-Finch ships with built-in testing (`@Test` and `#expect`), an official lossless formatter (`finch fmt`), a Language Server Protocol server (`finch-lsp`), and first-class editor support for **RustRover**, **IntelliJ IDEA**, **Vim**, and **Neovim**.
+Finch ships with built-in testing (`@Test` and `#expect`), a Markdown documentation test runner (`finch doctest`), an official lossless formatter (`finch fmt`), a Language Server Protocol server (`finch-lsp`), and first-class editor support for **Visual Studio Code**, **RustRover**, **IntelliJ IDEA**, **Vim**, and **Neovim**.
 
 ## Writing tests with `@Test` and `#expect`
 
@@ -63,6 +63,23 @@ finchc test tests/metrics_api.finch
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
 
+### Verifying Markdown examples with `finch doctest`
+
+Like Rust's `rustdoc` / `mdbook test`, Finch can extract and type-check every ` ```finch ` code block inside your Markdown documentation:
+
+```sh
+# Check every finch block under guide/src (parse + sema + MIR verification)
+finch doctest guide/src
+
+# Check and natively execute runnable examples (asserting exit code 0)
+finch doctest guide/src --run
+
+# Check a single Markdown file directly with finchc
+finchc doctest README.md
+```
+
+Fenced blocks support Rust-book-style modifiers (`finch`, `finch,no_run`, `finch,compile_fail`, `finch,ignore`) and `# `-prefixed hidden setup lines that are compiled during `finch doctest` while staying hidden in rendered mdBook pages (without affecting Finch `#if` or `#expect` directives).
+
 ## Formatting code with `finch fmt`
 
 `finch fmt` formats `.finch` source files into canonical Finch style (4-space indentation, consistent operator/label/generic spacing, single trailing newline) while preserving comments (`//`, `///`, nested `/* ... */`), multiline and raw strings, and inactive `#if` conditional compilation branches verbatim.
@@ -99,6 +116,22 @@ Install `finch-lsp` into `~/.cargo/bin/finch-lsp` (or alongside `finch`):
 ```sh
 cargo install --path crates/finch-lsp
 ```
+
+## Editor setup: Visual Studio Code
+
+The repository ships a zero-dependency VS Code extension under `editors/vscode/`:
+
+- **Syntax highlighting & Markdown fences:** Exact Finch TextMate grammar (`source.finch`) plus a Markdown injection grammar so ` ```finch ` code blocks inside `.md` files highlight automatically.
+- **Official Finch bird icons & language configuration:** Light and dark `.finch` file icons, bracket matching, auto-closing pairs, and automatic `///` doc-comment continuation on Enter.
+- **Built-in `finch-lsp` client:** Connects directly to `finch-lsp` over stdio (no `npm install` required) for live diagnostics, hover, go-to-definition (including jumping into `[rust.*]` bridge sources), find references, document/workspace symbols, completions, and signature help.
+
+Install the extension (and build/install `finch-lsp` into `~/.cargo/bin/finch-lsp`) from the repository root:
+
+```sh
+./editors/vscode/install.sh
+```
+
+The installer deploys into `~/.vscode/extensions/` (and Cursor / VS Code Insiders / VSCodium if present). Reload VS Code, open any `.finch` file, and use **Finch: Restart Language Server** from the Command Palette if you rebuild `finch-lsp`. Configure `finch.lsp.path` or `finch.lsp.enable` in VS Code settings as needed.
 
 ## Editor setup: RustRover and IntelliJ IDEA
 

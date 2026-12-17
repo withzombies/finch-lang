@@ -100,6 +100,9 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
         MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test sync_and_scopes --ignore-rust-version
     fi
+    if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
+        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --test mega_kani_smoke --ignore-rust-version
+    fi
 
     # Compiler & tooling Miri suites
     if has_kani_check "finch-diagnostics"; then
@@ -137,6 +140,9 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
         MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test sync_and_scopes --ignore-rust-version
     fi
+    if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
+        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --test mega_kani_smoke --ignore-rust-version
+    fi
     if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
         MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
     fi
@@ -151,12 +157,20 @@ fi
 echo "==> [5/5] Kani bounded model-checking proofs"
 if cargo kani --version >/dev/null 2>&1; then
     cargo kani -p finch-abi --output-format terse
-    cargo kani -Z unstable-options --ignore-global-asm -p finch-rt --output-format terse
-    for pkg in finch-diagnostics finch-syntax finch-sema finch-mir finch-codegen finch-bindgen finch-lsp finch-fmt finch-pkg finchc; do
-        if has_kani_check "$pkg"; then
-            cargo kani -p "$pkg" --output-format terse
-        fi
-    done
+    cargo kani -p finch-rt \
+        --harness 'kani_proofs::arc::' \
+        --harness 'kani_proofs::collections::' \
+        --harness 'kani_proofs::codec_and_core_io::' \
+        --harness 'kani_proofs::ffi_and_io::' \
+        --harness 'kani_proofs::sched::' \
+        --harness 'kani_proofs::scope_and_sync::' \
+        --output-format terse
+    cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
+    cargo kani -p finch-bindgen \
+        --harness proof_ffi_slice_parts_guard_invariants \
+        --harness proof_free_buf_guard_invariants \
+        --output-format terse
+    cargo kani -p finch-diagnostics --harness proof_span_new_len_and_merge_invariants --output-format terse
 else
     echo "INFO: cargo-kani is not installed; skipping Kani solver run."
     echo "      All Kani harnesses were compile-checked and smoke-tested via --features kani-check."

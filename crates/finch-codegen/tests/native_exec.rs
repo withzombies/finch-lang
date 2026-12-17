@@ -358,7 +358,7 @@ fn native_milestone1_add_19_23_prints_42_both_entry_modes() {
     let rt_dir = TempDir::new().unwrap();
     let mock_rt = build_mock_runtime_archive(rt_dir.path());
 
-    // Build Milestone 1 program (`book/compiler.md`):
+    // Build Milestone 1 program (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`):
     //   func add(_ a: Int, _ b: Int) -> Int { return a + b }
     //   func main() { let answer = add(19, 23); print(answer) }
     let mut m = MirModule::new("hello_42");

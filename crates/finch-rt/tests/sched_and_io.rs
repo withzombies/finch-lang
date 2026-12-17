@@ -377,7 +377,7 @@ fn multi_worker_barrier_and_hundreds_of_tasks_with_single_terminal_outcome() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. FakePoller race matrix (`book/scheduler.md#how-to-falsify-the-design`)
+// 3. FakePoller race matrix (`guide/src/green-threads.md`)
 // ---------------------------------------------------------------------------
 
 // SAFETY: Placeholder `TaskEntryFn` for `FakePoller` tests that never context-switch into the task.
@@ -883,7 +883,7 @@ fn sysmon_releasable_race_conserves_permits_and_respects_spare_worker_limit() {
     assert_eq!(cstats.in_use_permits, 0);
 
     // Test 3: Cancellation requested while caller is pinned in a handed-off foreign call
-    // (`book/workers.md` line 146) is observed cleanly after invariants & permit are restored!
+    // (`guide/src/green-threads.md` line 146) is observed cleanly after invariants & permit are restored!
     let rt_cancel = Runtime::with_config(RuntimeConfig {
         worker_permits: 1,
         max_spare_workers: 1,
@@ -1142,7 +1142,7 @@ fn ffi_blocking_cancellation_retains_owned_args_until_native_completion_and_borr
         *observed_err.lock().unwrap(),
         Some(Err(BlockingError::Cancelled))
     );
-    // Crucial `book/ffi.md` invariant: owned argument MUST still be live until native finishes!
+    // Crucial `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml` invariant: owned argument MUST still be live until native finishes!
     assert_eq!(dropped_count.load(Ordering::Acquire), 0);
 
     // Let native job finish -> owned argument is dropped exactly once!
@@ -1226,7 +1226,7 @@ fn rt_runtime_main_validates_par_map_flag_and_ignores_args_after_double_dash() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Shared `Socket` & `Listener` dual-direction queues (`book/resources.md`)
+// 6. Shared `Socket` & `Listener` dual-direction queues (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1243,7 +1243,7 @@ fn shared_socket_ping_pong_42_without_cross_direction_deadlock() {
     let port = listener.local_port();
     assert_ne!(port, 0);
 
-    // Peer waits for "ping" BEFORE replying with byte 42 (`book/resources.md#sharing-a-socket`).
+    // Peer waits for "ping" BEFORE replying with byte 42 (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`).
     let peer = rt
         .spawn(move || {
             let conn = listener.accept().expect("accept");
@@ -1315,7 +1315,7 @@ fn shared_socket_competing_one_byte_reads_and_cancelled_waiter_handoff() {
     })
     .expect("boot runtime");
 
-    // Part A: Two competing 1-byte reads receive one distinct byte each (`book/resources.md`).
+    // Part A: Two competing 1-byte reads receive one distinct byte each (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
     let (sock, peer) = Socket::pair().expect("socketpair");
     let s1 = sock.clone();
     let s2 = sock.clone();
@@ -1492,13 +1492,13 @@ fn file_shared_offset_independent_pread_readers_close_invalidation_and_pipe_reje
     wf.close();
     assert_eq!(wf.native_close_count(), 1);
 
-    // Open and verify shared stream offset across aliases (`book/resources.md#one-file-several-references`).
+    // Open and verify shared stream offset across aliases (`guide/src/files-and-networking.md#reading-files-and-independent-readers`).
     let file = File::open(path, libc::O_RDONLY, 0).expect("open ro");
     let alias = file.clone();
     assert_eq!(alias.read_line().unwrap().as_deref(), Some("line-one"));
 
     // Create two independent readers AFTER advancing the file, with tiny 4-byte buffers
-    // to cross read-ahead buffer boundaries (`book/resources.md#acceptance-tests`).
+    // to cross read-ahead buffer boundaries (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`).
     let mut reader_a = file.reader_with_capacity(4).expect("reader a");
     let mut reader_b = file.reader_with_capacity(4).expect("reader b");
 

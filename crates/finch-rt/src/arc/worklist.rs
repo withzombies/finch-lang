@@ -1,4 +1,4 @@
-//! Heap-backed iterative destruction worklist (`book/memory.md#cycles-and-latency`).
+//! Heap-backed iterative destruction worklist (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //!
 //! Dropping deeply nested object graphs (such as a 100,000-node linked list on
 //! a 64 KiB green-thread stack) must never overflow the native call stack.
@@ -7,7 +7,7 @@
 //! instead of recursing.
 //!
 //! For each dead object popped from the worklist, destruction follows the exact
-//! book order (`book/resources.md#when-the-hook-runs`):
+//! book order (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
 //! 1. Unlink from the task's cycle-collector suspect list if buffered.
 //! 2. Invalidate weak references (`invalidate_weak_for`) **before** `Drop.drop`.
 //! 3. Run `TypeDesc.drop_hook` once (if present).

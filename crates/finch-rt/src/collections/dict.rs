@@ -1,5 +1,5 @@
-//! Open-addressed Copy-on-Write `Dictionary<K, V>` (`book/everyday.md`,
-//! `book/memory.md`, `book/counts.md`).
+//! Open-addressed Copy-on-Write `Dictionary<K, V>` (`guide/src/basics.md`,
+//! `guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 //!
 //! Layout:
 //! - Empty dictionary is represented by `EMPTY_BUFFER_HANDLE` (`null`).
@@ -517,7 +517,7 @@ pub(crate) unsafe fn dict_insert_owned_in_place(
 }
 
 /// Collects raw `(key_ptr, val_ptr)` pairs for all occupied entries in `buf`
-/// (unordered, `book/everyday.md#unordered-enumeration`).
+/// (unordered, `guide/src/strings-and-collections.md#make-ordering-explicit`).
 ///
 /// # Safety
 /// `buf` must be null or a valid, live `Dict` buffer whose entries stay alive
@@ -848,7 +848,7 @@ pub(crate) unsafe fn dict_backward_shift_remove(
 
 /// Removes `key_ptr` from `buf` using Copy-on-Write semantics, consuming one
 /// owned claim on `buf` and returning the replacement handle
-/// (`book/everyday.md#dictionary-writes-and-removal`).
+/// (`guide/src/strings-and-collections.md#distinguishing-nil-values-from-absent-keys-k-v`).
 ///
 /// Removing a missing key leaves `buf` unchanged with zero allocation.
 ///

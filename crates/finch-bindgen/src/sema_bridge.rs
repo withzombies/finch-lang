@@ -1,6 +1,6 @@
 //! Bridge between `finch-bindgen` (`BindingPackageSummary`, `shim_gen`) and
 //! `finch-sema` (`ExternalModuleSummary`), plus cached `cargo build` wrapper
-//! staticlib compilation (`book/interop.md`, `book/plan.md`).
+//! staticlib compilation (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, historical design archive: `book/plan.md`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,7 +32,7 @@ use crate::{GeneratedPackageBinding, generate_package_binding_from_dir};
 ///   and consuming-handle transfer flags.
 /// - [`ExternalUnselectedHint`] entries so calling an unselected public Rust
 ///   function or method produces a compile-time **Reject** diagnostic with the
-///   exact `finch.toml` export suggestion **before** linking (`book/plan.md` §1).
+///   exact `finch.toml` export suggestion **before** linking (historical design archive: `book/plan.md` §1).
 pub fn binding_summary_to_external_module(
     summary: &BindingPackageSummary,
 ) -> ExternalModuleSummary {
@@ -602,7 +602,7 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
             ok_out.diagnostics.diagnostics()
         );
 
-        // Reject case (`book/plan.md` line 43): calling unselected `math.multiplyInts(6, 7)`
+        // Reject case (historical design archive: `book/plan.md` line 43): calling unselected `math.multiplyInts(6, 7)`
         // fails type-checking BEFORE linking with the exact `finch.toml` hint!
         let bad_pkg = PackageInput {
             package_name: "app".to_string(),

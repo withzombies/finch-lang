@@ -1,12 +1,12 @@
 //! Shareable permanent idempotent [`Cancellation`] handle and
-//! [`with_cancellation`] boundary (`book/tasks.md#cancelling-several-operations-together`).
+//! [`with_cancellation`] boundary (`guide/src/green-threads.md#cancellation-boundaries-with-taskscancellation`).
 
 use std::sync::{Arc, Mutex};
 
 use crate::scope::scope::Scope;
 use crate::sync::bridge::Interruption;
 
-/// Error returned by [`with_cancellation`] (`book/tasks.md#cancelling-one-operation`).
+/// Error returned by [`with_cancellation`] (`guide/src/stdlib/tasks.md#taskswithcancellation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancellationError<E> {
     /// The local [`Cancellation`] handle cancelled this operation.
@@ -42,7 +42,7 @@ struct CancellationState {
 ///
 /// Intentionally provides **no** `reset()` method: create a fresh handle for
 /// replacement work so delayed requests through an old copy cannot affect new
-/// operations (`book/tasks.md#cancelling-several-operations-together`).
+/// operations (`guide/src/green-threads.md#cancellation-boundaries-with-taskscancellation`).
 #[derive(Clone)]
 pub struct Cancellation {
     inner: Arc<Mutex<CancellationState>>,
@@ -185,7 +185,7 @@ where
     };
 
     // Cancel any leftover children inside the cancellation boundary and drain
-    // with cancellation masked (`book/tasks.md`).
+    // with cancellation masked (`guide/src/stdlib/tasks.md`).
     boundary.cancel();
     let drain_exit = boundary.drain();
     boundary.end();

@@ -1,4 +1,4 @@
-//! Reference-counted `File` and independent positional `FileReader` (`book/resources.md`).
+//! Reference-counted `File` and independent positional `FileReader` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
 //!
 //! Guarantees:
 //! - `File` aliases share one open descriptor and one stream offset (`File::read`, `File::read_line`).
@@ -376,7 +376,7 @@ impl File {
         Ok(())
     }
 
-    /// Creates an independent positional `FileReader` starting at byte `0` (`book/resources.md`).
+    /// Creates an independent positional `FileReader` starting at byte `0` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
     ///
     /// Returns `Err(IoError::Unsupported)` on pipes/FIFOs before consuming any input.
     pub fn reader(&self) -> Result<FileReader, IoError> {
@@ -423,7 +423,7 @@ impl File {
     }
 }
 
-/// Independent positional reader retaining the underlying `File` (`book/resources.md`).
+/// Independent positional reader retaining the underlying `File` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
 pub struct FileReader {
     file: File,
     file_offset: u64,
@@ -453,7 +453,7 @@ impl FileReader {
     /// Reads up to `out.len()` bytes using this reader's independent positional cursor.
     ///
     /// Explicitly closing the parent `File` makes this return `Err(IoError::Closed)` even when
-    /// unread bytes remain buffered (`book/resources.md#independent-read-positions`).
+    /// unread bytes remain buffered (`guide/src/files-and-networking.md#independent-positional-readers`).
     pub fn read(&mut self, out: &mut [u8]) -> Result<usize, IoError> {
         if self.file.is_closed() {
             return Err(IoError::Closed);

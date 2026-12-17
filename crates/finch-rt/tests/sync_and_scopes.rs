@@ -1,7 +1,7 @@
 //! Comprehensive deterministic & concurrency acceptance test suite for
 //! `finch_rt::scope` and `finch_rt::sync`, covering the Wave 1 runtime
-//! invariants from `book/tasks.md`, `book/parallel.md`, `book/scoped.md`,
-//! `book/state.md`, `book/sync.md`, `book/handoff.md`, and `book/plan.md`.
+//! invariants from `guide/src/stdlib/tasks.md`, `guide/src/green-threads.md#structured-parallelism-with-par-let`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
+//! `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`, `guide/src/stdlib/sync.md`, `guide/src/stdlib/prelude.md#scoped`, and historical design archive: `book/plan.md`.
 
 #![allow(
     clippy::unwrap_used,
@@ -104,12 +104,12 @@ impl Drop for DropTracker {
 }
 
 // ===========================================================================
-// 1. Atomic<Int> Tests (`book/state.md`, `book/parallel.md`, `book/plan.md`)
+// 1. Atomic<Int> Tests (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`, `guide/src/green-threads.md#structured-parallelism-with-par-let`, historical design archive: `book/plan.md`)
 // ===========================================================================
 
 #[test]
 fn atomic_counter_table_and_aliases() {
-    // Table from `book/state.md#what-should-atomic-addition-return`:
+    // Table from `guide/src/stdlib/sync.md#atomicint`:
     let a = AtomicInt::new(10);
     assert_eq!(a.add(4), 14);
     assert_eq!(a.read(), 14);
@@ -153,7 +153,7 @@ fn atomic_counter_table_and_aliases() {
 
 #[test]
 fn atomic_cas_retry_and_post_cas_pause() {
-    // Exact acceptance test from `book/plan.md` lines 508–512:
+    // Exact acceptance test from historical design archive: `book/plan.md` lines 508–512:
     // Start at 10; change 10 -> 11 before first CAS attempt to add 4;
     // pause after successful retry (15) while counter advances to 16;
     // verify `add` returns 15 and `fetch_add` returns 11.
@@ -237,7 +237,7 @@ fn atomic_checked_overflow_never_stores_wrapped_value() {
 
 #[test]
 fn atomic_sequential_consistency_forbids_zero_zero() {
-    // `book/parallel.md#what-other-tasks-can-observe` & `book/plan.md` line 481.
+    // `guide/src/green-threads.md#structured-parallelism-with-par-let` & historical design archive: `book/plan.md` line 481.
     run_in_fresh_task(|_| {
         let iters = if cfg!(miri) { 8 } else { 400 };
         for _ in 0..iters {
@@ -300,12 +300,12 @@ fn c_abi_atomic_operations() {
 }
 
 // ===========================================================================
-// 2. Structured Scopes & `par let ...?` (`book/tasks.md`, `book/parallel.md`)
+// 2. Structured Scopes & `par let ...?` (`guide/src/stdlib/tasks.md`, `guide/src/green-threads.md#structured-parallelism-with-par-let`)
 // ===========================================================================
 
 #[test]
 fn par_let_question_mark_cancels_sibling_while_parent_joins_left() {
-    // `book/parallel.md#why-the-wait-order-matters`:
+    // `guide/src/green-threads.md#failure-propagation-and-immediate-sibling-cancellation`:
     // Left child is parked on a wait; parent is joining left; right child fails
     // with `?` -> left is cancelled immediately, parent wakes & drains, returns
     // right child's error.
@@ -384,7 +384,7 @@ fn par_let_without_question_mark_keeps_err_as_data() {
 
 #[test]
 fn par_let_failure_interrupts_parent_parked_two_helpers_deep() {
-    // `book/parallel.md#what-if-the-parent-is-waiting-elsewhere`:
+    // `guide/src/green-threads.md#failure-propagation-and-immediate-sibling-cancellation`:
     // Parent spawns `par let value = lookup()?`, then parks inside two nested
     // helper calls on an unrelated wait; failing child wakes parent immediately
     // with targeted scope interruption, runs helper cleanups inside out, and
@@ -439,7 +439,7 @@ fn par_let_failure_interrupts_parent_parked_two_helpers_deep() {
 
 #[test]
 fn parent_waits_for_child_cleanup_before_reading_error_payload() {
-    // `book/plan.md` line 494: Pause child between failure notification and
+    // historical design archive: `book/plan.md` line 494: Pause child between failure notification and
     // cleanup; require parent to wait for terminal publication before reading
     // the error, observing cleanup counter == 1.
     run_in_fresh_task(|_| {
@@ -691,12 +691,12 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
 }
 
 // ===========================================================================
-// 3. Grouped `Cancellation` & `with_cancellation` (`book/tasks.md`)
+// 3. Grouped `Cancellation` & `with_cancellation` (`guide/src/stdlib/tasks.md`)
 // ===========================================================================
 
 #[test]
 fn grouped_cancellation_handle_races_and_skips_later_calls() {
-    // `book/plan.md` line 964: two parked reads with one handle + alias;
+    // historical design archive: `book/plan.md` line 964: two parked reads with one handle + alias;
     // concurrent cancels; hold one drain open while the other finishes;
     // later call skips body; zero leaked registrations!
     run_in_fresh_task(|_| {
@@ -769,7 +769,7 @@ fn grouped_cancellation_handle_races_and_skips_later_calls() {
         );
 
         // Now release Op 1's drain and wait for Op 1 to report before exiting scope
-        // (`book/tasks.md` line 243: `waitForBothReports()`).
+        // (`guide/src/stdlib/tasks.md` line 243: `waitForBothReports()`).
         hold_drain_1.set();
         op1_done.wait();
         assert!(matches!(scope.drain(), ScopeExitOutcome::Normal));
@@ -862,7 +862,7 @@ fn cancellation_preserves_published_result_while_cancelling_peer() {
 }
 
 // ===========================================================================
-// 4. Same-Task `with_timeout` & FakeClock Races (`book/plan.md` lines 975–998)
+// 4. Same-Task `with_timeout` & FakeClock Races (historical design archive: `book/plan.md` lines 975–998)
 // ===========================================================================
 
 #[test]
@@ -1166,7 +1166,7 @@ fn mutex_read_update_with_lock_and_suspension_while_held() {
 
 #[test]
 fn mutex_grant_before_resumption_conserves_ownership_and_admits_b() {
-    // `book/plan.md` line 812 & `book/scoped.md#cancelled-after-a-grant-but-before-resuming`:
+    // historical design archive: `book/plan.md` line 812 & `guide/src/stdlib/prelude.md#scoped`:
     // Holder releases -> grants to A; pause A right after grant before resuming;
     // cancel A + inject duplicate wakes; verify B cannot take grant while A paused;
     // resume A -> 0 body calls for A, 1 release by A, B admitted!
@@ -1422,7 +1422,7 @@ fn with_locks_2_through_10_validation_order_and_concurrency() {
         );
         assert_eq!(mj.read().unwrap(), 11);
 
-        // Concurrent opposite-direction `moveOne` + `moveAndRecord` (`book/sync.md`, `book/plan.md` line 860).
+        // Concurrent opposite-direction `moveOne` + `moveAndRecord` (`guide/src/stdlib/sync.md`, historical design archive: `book/plan.md` line 860).
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum Transfer {
             Moved,
@@ -1522,7 +1522,7 @@ fn with_locks_2_through_10_validation_order_and_concurrency() {
 
 #[test]
 fn partial_acquisition_cancellation_across_all_10_positions() {
-    // `book/plan.md` line 864: for EVERY position 0..10 in a 10-lock call,
+    // historical design archive: `book/plan.md` line 864: for EVERY position 0..10 in a 10-lock call,
     // cancel right after granting that step -> all acquired locks (including
     // the new grant!) unlock in reverse order, 0 closure calls, all 10 free!
     let mutexes: Vec<Mutex<i32>> = (0..10).map(Mutex::new).collect();
@@ -1572,7 +1572,7 @@ fn partial_acquisition_cancellation_across_all_10_positions() {
 
 #[test]
 fn lock_diagnostics_long_hold_vs_wait_no_false_socket_cycle_and_real_cycle() {
-    // `book/plan.md` line 878 & `book/sync.md#debugging-a-stalled-task`.
+    // historical design archive: `book/plan.md` line 878 & `guide/src/stdlib/sync.md#mutext`.
     let clock = Arc::new(FakeClock::new(1000));
     let diag = Arc::new(LockDiagnostics::new());
 
@@ -1740,7 +1740,7 @@ fn c_abi_mutex_single_and_multi() {
 }
 
 // ===========================================================================
-// 6. `Semaphore` Conservation & Grant-Before-Resumption (`book/plan.md`)
+// 6. `Semaphore` Conservation & Grant-Before-Resumption (historical design archive: `book/plan.md`)
 // ===========================================================================
 
 #[test]
@@ -1908,7 +1908,7 @@ fn c_abi_semaphore_operations() {
 }
 
 // ===========================================================================
-// 7. Internal `Channel` (`book/handoff.md`)
+// 7. Internal `Channel` (`guide/src/stdlib/prelude.md#scoped`)
 // ===========================================================================
 
 #[test]
@@ -1999,7 +1999,7 @@ fn c_abi_channel_drop_on_reject_vs_transfer_on_recv() {
 #[test]
 fn service_startup_retry_duplicate_task_local_state_and_self_call() {
     // Task-local `!Send` state (`Rc<RefCell<...>>`) proving `State` never leaves
-    // its owner task (`book/state.md#what-crosses-the-mailbox`).
+    // its owner task (`guide/src/stdlib/sync.md#servicestate-structured-actors`).
     struct ProfileCache {
         owner_tid: TaskId,
         entries: Rc<RefCell<HashMap<i64, String>>>,
@@ -2131,7 +2131,7 @@ fn service_startup_retry_duplicate_task_local_state_and_self_call() {
 
 #[test]
 fn service_lost_reply_closed_outcome_unknown_preserved_reply_and_abandoned_drop() {
-    // `book/plan.md` lines 570–588:
+    // historical design archive: `book/plan.md` lines 570–588:
     // 1. Shutdown before dispatch (both waiting for capacity and queued) -> `.closed` (0 invocations).
     // 2. Shutdown after dispatch before reply -> `.outcomeUnknown`, late reply dropped ONCE!
     // 3. Reply published BEFORE shutdown with delayed caller resumption -> preserved `Ok(reply)`!

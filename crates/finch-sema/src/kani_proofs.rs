@@ -695,7 +695,7 @@ pub fn proof_type_facts_send_class_never_send() {
     let f0_send = any_bool();
     let f1_send = any_bool();
     let is_class = true;
-    // Classes have shared identity and are never Send across tasks (`book/isolation.md`).
+    // Classes have shared identity and are never Send across tasks (`guide/src/isolation-and-sending.md`).
     let derived_send = !is_class && f0_send && f1_send;
     kani_assert(!derived_send);
 }

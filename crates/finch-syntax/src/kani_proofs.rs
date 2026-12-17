@@ -292,10 +292,9 @@ fn proof_lex_arbitrary_utf8_4_totality_and_span_bounds() {
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let (tokens, _bag) = lex_str(src);
-        let monotonic = !src.contains("\"\"\"");
         kani_assert(
-            check_lex_span_invariants(src, &tokens, monotonic),
-            "4-byte arbitrary UTF-8 lexing must obey span invariants",
+            check_lex_span_invariants(src, &tokens, true),
+            "4-byte arbitrary UTF-8 lexing must obey monotonic span invariants",
         );
     }
 }
@@ -309,10 +308,9 @@ fn proof_lex_arbitrary_utf8_6_totality_and_span_bounds() {
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let (tokens, _bag) = lex_str(src);
-        let monotonic = !src.contains("\"\"\"");
         kani_assert(
-            check_lex_span_invariants(src, &tokens, monotonic),
-            "6-byte arbitrary UTF-8 lexing must obey span invariants",
+            check_lex_span_invariants(src, &tokens, true),
+            "6-byte arbitrary UTF-8 lexing must obey monotonic span invariants",
         );
     }
 }
@@ -333,17 +331,16 @@ fn proof_lex_arbitrary_ascii_8_totality_and_span_bounds() {
         && let Ok(src) = core::str::from_utf8(slice)
     {
         let (tokens, _bag) = lex_str(src);
-        let monotonic = !src.contains("\"\"\"");
         kani_assert(
-            check_lex_span_invariants(src, &tokens, monotonic),
-            "8-byte arbitrary ASCII lexing must obey span invariants",
+            check_lex_span_invariants(src, &tokens, true),
+            "8-byte arbitrary ASCII lexing must obey monotonic span invariants",
         );
     }
 }
 
-/// 5. Non-multiline inputs up to 6 bytes strictly satisfy monotonic non-overlapping spans.
+/// 5. All inputs (including multiline interpolated strings) strictly satisfy monotonic non-overlapping spans.
 #[cfg_attr(kani, kani::proof)]
-fn proof_lex_non_multiline_spans_monotonic_non_overlapping() {
+fn proof_lex_all_spans_monotonic_non_overlapping() {
     const ALPHABET: [u8; 16] = [
         b'a', b'0', b' ', b'\n', b'+', b'&', b'.', b'?', b'/', b'*', b'#', b'"', b'\\', b'(', b')',
         b'_',
@@ -361,12 +358,60 @@ fn proof_lex_non_multiline_spans_monotonic_non_overlapping() {
     if let Some(slice) = buf.get(..len)
         && let Ok(src) = core::str::from_utf8(slice)
     {
-        assume(!src.contains("\"\"\""));
         let (tokens, _bag) = lex_str(src);
         kani_assert(
             check_lex_span_invariants(src, &tokens, true),
-            "non-multiline spans must be strictly monotonic and non-overlapping",
+            "all token spans must be strictly monotonic and non-overlapping",
         );
+    }
+}
+
+/// 5b. Multiline interpolated strings emit monotonic non-overlapping segment spans,
+/// and under-indented multibyte UTF-8 lines emit `E0005` spans aligned to UTF-8 boundaries.
+#[cfg_attr(kani, kani::proof)]
+fn proof_lex_multiline_interp_spans_and_multibyte_e0005_boundary() {
+    let pick = any_usize_below(3);
+    let interp_src = match pick {
+        0 => "\"\"\"\na\\(x)\n\"\"\"",
+        1 => "\"\"\"\n  hi \\(name)!\n  bye \\(other)\n  \"\"\"",
+        _ => "\"\"\"\n\\(a)mid\\(b)\n\"\"\"",
+    };
+    let (tokens, bag) = lex_str(interp_src);
+    kani_assert(
+        !bag.has_errors(),
+        "valid multiline interpolated string must lex cleanly",
+    );
+    kani_assert(
+        check_lex_span_invariants(interp_src, &tokens, true),
+        "multiline interpolated string spans must be monotonic and non-overlapping",
+    );
+
+    let bad_indent = match pick {
+        0 => "\"\"\"\né\n    \"\"\"",
+        1 => "\"\"\"\n🦀\n    \"\"\"",
+        _ => "\"\"\"\n日本語\n  \"\"\"",
+    };
+    let (err_tokens, err_bag) = lex_str(bad_indent);
+    kani_assert(
+        has_diag_code(&err_bag, "E0005"),
+        "under-indented multibyte multiline line must emit E0005",
+    );
+    kani_assert(
+        check_lex_span_invariants(bad_indent, &err_tokens, true),
+        "under-indented multibyte multiline tokens must obey span invariants",
+    );
+    for diag in err_bag.diagnostics() {
+        for label in &diag.labels {
+            let s = label.span.start.0 as usize;
+            let e = label.span.end.0 as usize;
+            kani_assert(
+                s <= e
+                    && e <= bad_indent.len()
+                    && bad_indent.is_char_boundary(s)
+                    && bad_indent.is_char_boundary(e),
+                "E0005 diagnostic label span must land on UTF-8 char boundaries",
+            );
+        }
     }
 }
 
@@ -1866,7 +1911,8 @@ mod smoke_tests {
             proof_lex_arbitrary_utf8_4_totality_and_span_bounds();
             proof_lex_arbitrary_utf8_6_totality_and_span_bounds();
             proof_lex_arbitrary_ascii_8_totality_and_span_bounds();
-            proof_lex_non_multiline_spans_monotonic_non_overlapping();
+            proof_lex_all_spans_monotonic_non_overlapping();
+            proof_lex_multiline_interp_spans_and_multibyte_e0005_boundary();
             proof_lex_leading_whitespace_and_newline_flags();
             proof_lex_unknown_ascii_chars_emit_e0000();
             proof_lex_multibyte_utf8_identifiers_and_strings();

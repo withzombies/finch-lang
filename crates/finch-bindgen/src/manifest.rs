@@ -1,8 +1,8 @@
 //! `finch.toml` package manifest parser and upfront target validation.
 //!
 //! Parses `[package]`, `[dependencies]`, and `[rust.<pkg_name>]` sections per
-//! `book/interop.md` and validates [`SupportedTarget`] before loading or
-//! generating any Rust wrapper (`book/plan.md`).
+//! `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml` and validates [`SupportedTarget`] before loading or
+//! generating any Rust wrapper (historical design archive: `book/plan.md`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -87,7 +87,7 @@ pub struct DetailedDependency {
 }
 
 /// Export policy declared in `[rust.<pkg_name>].exports`
-/// (`book/interop.md#one-package-declaration-two-export-policies`).
+/// (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportPolicy {
     /// Whole-crate export (`exports = "*"`): binds every public item or fails
@@ -181,7 +181,7 @@ impl RustPackageConfig {
 
 /// Validates a target triple upfront (or detects the current host target when
 /// `target_triple` is `None`), rejecting unsupported OS/arch pairs before
-/// selecting an ISA or loading any Rust wrapper (`book/plan.md`).
+/// selecting an ISA or loading any Rust wrapper (historical design archive: `book/plan.md`).
 pub fn validate_target(target_triple: Option<&str>) -> Result<SupportedTarget, BindgenError> {
     match target_triple {
         Some(triple) => SupportedTarget::parse_triple(triple).map_err(BindgenError::from),
