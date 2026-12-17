@@ -18,6 +18,20 @@ pub const fn align_up(offset: usize, align: usize) -> usize {
     (offset + mask) & !mask
 }
 
+/// Checked alignment-rounding helper returning `None` if `align` is not a
+/// non-zero power of two or if rounding `offset` up would overflow `usize`.
+#[inline]
+pub const fn checked_align_up(offset: usize, align: usize) -> Option<usize> {
+    if align == 0 || !align.is_power_of_two() {
+        return None;
+    }
+    let mask = align - 1;
+    match offset.checked_add(mask) {
+        Some(sum) => Some(sum & !mask),
+        None => None,
+    }
+}
+
 /// Pointer width in bytes on all supported Finch targets (macOS arm64, Linux arm64, Linux x86-64).
 pub const PTR_SIZE: usize = 8;
 /// Pointer alignment in bytes on all supported Finch targets.
@@ -591,4 +605,175 @@ fn pack_bytes_into_lanes(size: usize) -> Vec<types::Type> {
 /// Returns `true` if `ty` contains any `MirType` slot that owns an ARC heap claim.
 pub fn type_has_arc_slots(module: &MirModule, ty: &MirType) -> bool {
     ty.needs_arc(module)
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, OUTCOME_HEADER_SIZE, SupportedTarget};
+    use finch_diagnostics::Span;
+    use finch_mir::{ClassKind, EnumVariantDef, FieldDef, FuncId, MirBuilder, MirModule, MirType};
+
+    use super::*;
+    use crate::abi::{FuncAbiMode, compute_func_abi};
+
+    #[test]
+    fn layout_align_up_and_checked_overflow_boundaries() {
+        for align in [1usize, 2, 4, 8, 16, 64] {
+            for offset in [0usize, 1, 2, 3, 7, 8, 15, 16, 17, 63, 64] {
+                let aligned = align_up(offset, align);
+                assert!(aligned >= offset);
+                assert!(aligned - offset < align);
+                assert_eq!(aligned % align, 0);
+                assert_eq!(align_up(aligned, align), aligned);
+                assert_eq!(checked_align_up(offset, align), Some(aligned));
+            }
+            let max_safe = usize::MAX - (align - 1);
+            assert_eq!(
+                checked_align_up(max_safe, align),
+                Some(align_up(max_safe, align))
+            );
+            if align > 1 {
+                assert_eq!(checked_align_up(max_safe + 1, align), None);
+                assert_eq!(checked_align_up(usize::MAX, align), None);
+            }
+        }
+        assert_eq!(checked_align_up(0, 0), None);
+        assert_eq!(checked_align_up(0, 3), None);
+        assert_eq!(checked_align_up(0, 6), None);
+    }
+
+    #[test]
+    fn layout_struct_tuple_enum_class_and_three_exit_invariants() {
+        let mut module = MirModule::new("layout_unit");
+
+        let sid = module.add_struct(
+            "Triple",
+            vec![
+                FieldDef::immutable("a", MirType::Bool),
+                FieldDef::immutable("b", MirType::i32()),
+                FieldDef::immutable("c", MirType::i64()),
+            ],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+
+        let eid = module.add_enum(
+            "Choice",
+            vec![
+                EnumVariantDef::new(0, "empty", vec![]),
+                EnumVariantDef::new(1, "pair", vec![MirType::u8(), MirType::i64()]),
+                EnumVariantDef::new(2, "triple", vec![MirType::Struct(sid)]),
+            ],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+
+        let never_id = module.add_enum("Never", vec![], true, false, false, Span::DUMMY);
+
+        let cid = module.add_class(
+            "BoxedNode",
+            vec![
+                FieldDef::immutable("tag", MirType::u8()),
+                FieldDef::weak("next", MirType::Enum(eid)),
+                FieldDef::immutable("value", MirType::Struct(sid)),
+            ],
+            false,
+            false,
+            false,
+            false,
+            ClassKind::User,
+            Span::DUMMY,
+        );
+
+        let mut cache = LayoutCache::build(&module);
+
+        // Struct: non-overlapping aligned fields, total_size % align == 0.
+        let sl = cache.struct_layout(&module, sid).clone();
+        assert_eq!(sl.align, 8);
+        assert_eq!(sl.size % sl.align, 0);
+        for w in sl.fields.windows(2) {
+            assert!(w[0].offset + w[0].size <= w[1].offset);
+        }
+        for f in &sl.fields {
+            assert_eq!(f.offset % f.align, 0);
+            assert!(f.offset + f.size <= sl.size);
+        }
+
+        // Tuple matches struct layout for identical fields.
+        let tl = cache.tuple_layout(&module, &[MirType::Bool, MirType::i32(), MirType::i64()]);
+        assert_eq!(tl.size, sl.size);
+        assert_eq!(tl.align, sl.align);
+
+        // Tagged enum: tag [0..4) never overlaps payload, payload aligned, total fits all variants.
+        let el = cache.enum_layout(&module, eid).clone();
+        assert!(el.has_tag);
+        assert_eq!(el.tag_offset, 0);
+        assert!(el.payload_offset >= 4);
+        assert_eq!(el.size % el.align, 0);
+        for v in &el.variants {
+            assert!(v.end_offset <= el.size);
+            for f in &v.fields {
+                assert!(f.offset >= el.payload_offset);
+                assert_eq!(f.offset % f.align, 0);
+                assert!(f.offset + f.size <= v.end_offset);
+            }
+            for w in v.fields.windows(2) {
+                assert!(w[0].offset + w[0].size <= w[1].offset);
+            }
+        }
+
+        // Empty enum `Never` is zero-sized without tag.
+        let nl = cache.enum_layout(&module, never_id).clone();
+        assert!(!nl.has_tag);
+        assert_eq!(nl.size, 0);
+        assert_eq!(nl.align, 1);
+
+        // Class: payload starts at or after ObjHeader, weak field is 8-byte pointer.
+        let cl = cache.class_layout(&module, cid).clone();
+        assert!(cl.payload_offset >= OBJ_HEADER_SIZE);
+        assert_eq!(cl.payload_offset % cl.payload_align, 0);
+        assert!(cl.alloc_align >= OBJ_HEADER_ALIGN);
+        assert_eq!(cl.alloc_size % cl.alloc_align, 0);
+        assert!(cl.payload_offset + cl.payload_size <= cl.alloc_size);
+        assert!(cl.fields[1].is_weak);
+        assert_eq!(cl.fields[1].size, PTR_SIZE);
+        assert_eq!(cl.fields[1].align, PTR_ALIGN);
+        assert_eq!(
+            cl.field_offset_from_obj(0),
+            Some(cl.payload_offset + cl.fields[0].offset)
+        );
+
+        // Boxed value and closure env layouts.
+        let boxed = cache.boxed_value_layout(&module, &MirType::Struct(sid));
+        assert!(boxed.payload_offset >= OBJ_HEADER_SIZE);
+        assert_eq!(boxed.alloc_size % boxed.alloc_align, 0);
+
+        let env = cache.closure_env_layout(&module, &[MirType::Bool, MirType::i64()]);
+        assert!(env.payload_offset >= OBJ_HEADER_SIZE);
+        assert_eq!(env.alloc_size % env.alloc_align, 0);
+
+        // ThreeExit OutcomeHeader total buffer size is >= 16, 16-byte aligned, fits ret & err.
+        let mut fb = MirBuilder::new_function(
+            FuncId::new(0),
+            "fallible",
+            vec![],
+            MirType::Struct(sid),
+            Span::DUMMY,
+        );
+        fb.func_mut().is_cancellable = true;
+        fb.func_mut().error_ty = Some(MirType::Enum(eid));
+        let fid = module.add_function(fb.finish());
+        if let Some(func) = module.function(fid) {
+            let abi = compute_func_abi(&module, func, &mut cache, SupportedTarget::MacOsArm64);
+            assert_eq!(abi.mode, FuncAbiMode::ThreeExit);
+            assert!(abi.outcome_total_size >= OUTCOME_HEADER_SIZE);
+            assert_eq!(abi.outcome_total_size % 16, 0);
+            assert!(OUTCOME_HEADER_SIZE + abi.ret_size <= abi.outcome_total_size);
+            assert!(OUTCOME_HEADER_SIZE + abi.err_size <= abi.outcome_total_size);
+        }
+    }
 }

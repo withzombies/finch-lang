@@ -9,6 +9,8 @@ pub mod abi;
 pub mod descriptors;
 pub mod error;
 pub mod isa;
+#[cfg(any(kani, feature = "kani-check"))]
+pub mod kani_proofs;
 pub mod layout;
 pub mod link;
 pub mod lower;

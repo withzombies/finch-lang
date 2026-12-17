@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Cranelift native object code generator and platform linker driver for Finch."
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-diagnostics.workspace = true

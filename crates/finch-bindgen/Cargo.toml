@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Rust crate C-ABI wrapper generator and finch.toml interop bindings for Finch."
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-diagnostics.workspace = true

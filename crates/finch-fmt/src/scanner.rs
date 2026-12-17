@@ -669,4 +669,21 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn lossless_scan_and_format_with_utf8_raw_strings_and_directives() {
+        let sample = "#if os(macOS)\n/// café 🦀 doc\nfunc greet() -> String {\n    let a = ##\"raw \"# 🦀\"##\n    return a\n}\n#endif\n";
+        let items = scan(sample);
+        let reconstructed: String = items.iter().map(|i| i.text).collect();
+        assert_eq!(reconstructed, sample);
+
+        if let Ok(outcome) =
+            crate::format_source("test.finch", sample, &crate::FormatConfig::default())
+        {
+            assert!(outcome.formatted.contains("##\"raw \"# 🦀\"##"));
+            assert!(outcome.formatted.contains("/// café 🦀 doc"));
+        } else {
+            assert_eq!(reconstructed, "");
+        }
+    }
 }

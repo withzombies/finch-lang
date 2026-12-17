@@ -4,6 +4,8 @@
 
 pub mod error;
 pub mod inventory;
+#[cfg(any(kani, feature = "kani-check"))]
+pub mod kani_proofs;
 pub mod manifest;
 pub mod naming;
 pub mod sema_bridge;

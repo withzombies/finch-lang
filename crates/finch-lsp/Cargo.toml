@@ -14,6 +14,9 @@ path = "src/lib.rs"
 name = "finch-lsp"
 path = "src/main.rs"
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-bindgen.workspace = true
