@@ -1,4 +1,855 @@
-/// Standard library `hash` module placeholder.
-pub func _placeholder() -> Bool {
-    return true
+/// Composable non-cryptographic and cryptographic hashing and keyed MAC
+/// primitives (`ByteHasher`, `FastHasher64`, `MacAlgorithm`).
+///
+/// Includes pure-Finch IEEE 802.3 `Crc32`, `Fnv1a64`, and `XxHash64`, plus
+/// Rust-backed `Sha256`, `Sha384`, `Sha512`, `Blake3`, `HmacSha256`,
+/// `HmacSha512`, and `Blake3KeyedMac` with constant-time MAC verification.
+
+import encoding
+import mem
+
+// ---- Core Composable Traits ----
+
+/// Composable digest contract producing a fixed-length byte digest over input bytes.
+pub trait ByteHasher: Send {
+    /// Computes the raw digest bytes for `data`.
+    func digest(_ data: [UInt8]) -> [UInt8]
+    /// Returns the canonical lowercase algorithm identifier (for example `"sha256"`).
+    func algorithmName() -> String
+}
+
+/// Composable non-cryptographic 64-bit hash contract.
+pub trait FastHasher64: Send {
+    /// Computes a 64-bit hash value for `data`.
+    func hash64(_ data: [UInt8]) -> UInt64
+}
+
+/// Composable keyed message authentication code (MAC) contract with constant-time verification.
+pub trait MacAlgorithm: Send {
+    /// Computes a MAC tag over `data` under `key`.
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String>
+    /// Verifies `expectedTag` against the MAC of `data` under `key` in constant time.
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool
+}
+
+// ---- Polymorphic Trait Helpers ----
+
+/// Computes the raw digest of `data` using any `ByteHasher` implementation.
+pub func digestWith<H: ByteHasher>(_ data: [UInt8], using hasher: H) -> [UInt8] {
+    hasher.digest(data)
+}
+
+/// Computes the lowercase hexadecimal digest of `data` using any `ByteHasher` implementation.
+pub func digestHexWith<H: ByteHasher>(_ data: [UInt8], using hasher: H) -> String {
+    encoding.encodeHex(hasher.digest(data))
+}
+
+/// Computes a 64-bit hash of `data` using any `FastHasher64` implementation.
+pub func hash64With<H: FastHasher64>(_ data: [UInt8], using hasher: H) -> UInt64 {
+    hasher.hash64(data)
+}
+
+/// Computes a keyed MAC over `data` using any `MacAlgorithm` implementation.
+pub func computeMacWith<M: MacAlgorithm>(
+    key: [UInt8],
+    data: [UInt8],
+    using mac: M
+) -> Result<[UInt8], String> {
+    mac.computeMac(key: key, data: data)
+}
+
+/// Verifies `expectedTag` for `data` under `key` using any `MacAlgorithm` implementation.
+pub func verifyMacWith<M: MacAlgorithm>(
+    key: [UInt8],
+    data: [UInt8],
+    expectedTag: [UInt8],
+    using mac: M
+) -> Bool {
+    mac.verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+// ---- Internal Binary & Wire Helpers ----
+
+func makeU64(hi: Int, lo: Int) -> UInt64 {
+    (UInt64(hi) << UInt64(32)) | UInt64(lo)
+}
+
+func u32ToBytesBE(_ value: UInt32) -> [UInt8] {
+    let u = UInt64(value)
+    return [
+        UInt8((u >> UInt64(24)) & UInt64(0xFF)),
+        UInt8((u >> UInt64(16)) & UInt64(0xFF)),
+        UInt8((u >> UInt64(8)) & UInt64(0xFF)),
+        UInt8(u & UInt64(0xFF)),
+    ]
+}
+
+func u64ToBytesBE(_ value: UInt64) -> [UInt8] {
+    [
+        UInt8((value >> UInt64(56)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(48)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(40)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(32)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(24)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(16)) & UInt64(0xFF)),
+        UInt8((value >> UInt64(8)) & UInt64(0xFF)),
+        UInt8(value & UInt64(0xFF)),
+    ]
+}
+
+func readU32LE(_ data: [UInt8], at offset: Int) -> UInt64 {
+    let b0 = UInt64(data[offset])
+    let b1 = UInt64(data[offset + 1])
+    let b2 = UInt64(data[offset + 2])
+    let b3 = UInt64(data[offset + 3])
+    return b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
+}
+
+func readU64LE(_ data: [UInt8], at offset: Int) -> UInt64 {
+    let lo = readU32LE(data, at: offset)
+    let hi = readU32LE(data, at: offset + 4)
+    return lo | (hi << UInt64(32))
+}
+
+func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
+    let ascii = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
+    var parts: [String] = []
+    for b in bytes {
+        let code = Int(b)
+        if code < 128 {
+            parts = parts.appending(ascii.slice(utf8: code..<(code + 1)) ?? "?")
+        } else {
+            parts = parts.appending("?")
+        }
+    }
+    return parts.join("")
+}
+
+func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
+    if wire.isEmpty {
+        return .err("empty runtime response")
+    }
+    if wire[0] == UInt8(1) {
+        return .ok(wire.slice(1..<wire.count))
+    }
+    if wire.count < 2 {
+        return .err("malformed runtime error response")
+    }
+    let msgBytes = wire.slice(2..<wire.count)
+    let msg = decodeAsciiLossy(msgBytes)
+    if msg.isEmpty {
+        return .err("mac computation failed (code \(Int(wire[1])))")
+    }
+    return .err(msg)
+}
+
+// ---- Non-Cryptographic Fast Hashes (Pure Finch) ----
+
+/// IEEE 802.3 CRC-32 checksum (polynomial `0xEDB88320`, reflected).
+pub struct Crc32: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Crc32 {
+    /// Creates an IEEE 802.3 `Crc32` hasher.
+    pub static func ieee() -> Crc32 {
+        Crc32(tag: 0)
+    }
+
+    /// Computes the IEEE 802.3 32-bit CRC checksum of `data`.
+    pub func checksum(_ data: [UInt8]) -> UInt32 {
+        crc32(data)
+    }
+}
+
+impl ByteHasher for Crc32 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        u32ToBytesBE(crc32(data))
+    }
+
+    func algorithmName() -> String {
+        "crc32"
+    }
+}
+
+/// Computes the IEEE 802.3 CRC-32 checksum of `data` (`"123456789"` -> `0xCBF43926`).
+pub func crc32(_ data: [UInt8]) -> UInt32 {
+    var crc = UInt32(0xFFFFFFFF)
+    let poly = UInt32(0xEDB88320)
+    for b in data {
+        crc = crc ^ UInt32(b)
+        var bit = 0
+        while bit < 8 {
+            if (crc & UInt32(1)) != UInt32(0) {
+                crc = (crc >> UInt32(1)) ^ poly
+            } else {
+                crc = crc >> UInt32(1)
+            }
+            bit += 1
+        }
+    }
+    return crc ^ UInt32(0xFFFFFFFF)
+}
+
+/// Computes the IEEE 802.3 CRC-32 checksum of `data` formatted as 8 lowercase hex characters.
+pub func crc32Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(u32ToBytesBE(crc32(data)))
+}
+
+/// 64-bit FNV-1a non-cryptographic hash function.
+pub struct Fnv1a64: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Fnv1a64 {
+    /// Creates a standard 64-bit FNV-1a hasher.
+    pub static func standard() -> Fnv1a64 {
+        Fnv1a64(tag: 0)
+    }
+}
+
+impl FastHasher64 for Fnv1a64 {
+    func hash64(_ data: [UInt8]) -> UInt64 {
+        fnv1a64(data)
+    }
+}
+
+impl ByteHasher for Fnv1a64 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        u64ToBytesBE(fnv1a64(data))
+    }
+
+    func algorithmName() -> String {
+        "fnv1a64"
+    }
+}
+
+/// Computes the 64-bit FNV-1a hash of `data`.
+pub func fnv1a64(_ data: [UInt8]) -> UInt64 {
+    var hash = makeU64(hi: 0xCBF29CE4, lo: 0x84222325)
+    let prime = makeU64(hi: 0x00000100, lo: 0x000001B3)
+    for b in data {
+        hash = hash ^ UInt64(b)
+        hash = hash &* prime
+    }
+    return hash
+}
+
+func rotl64(_ x: UInt64, by r: Int) -> UInt64 {
+    (x << UInt64(r)) | (x >> UInt64(64 - r))
+}
+
+func xxh64Round(_ acc: UInt64, _ input: UInt64) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime2 = makeU64(hi: 0xC2B2AE3D, lo: 0x27D4EB4F)
+    let next = acc &+ (input &* prime2)
+    return rotl64(next, by: 31) &* prime1
+}
+
+func xxh64MergeRound(_ acc: UInt64, _ val: UInt64) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime4 = makeU64(hi: 0x85EBCA77, lo: 0xC2B2AE63)
+    let v = xxh64Round(UInt64(0), val)
+    return ((acc ^ v) &* prime1) &+ prime4
+}
+
+/// Official xxHash64 fast non-cryptographic 64-bit hasher with configurable seed.
+pub struct XxHash64: Equatable, Debug {
+    /// 64-bit seed value (default `0`).
+    pub let seed: UInt64 = 0
+}
+
+impl XxHash64 {
+    /// Creates an `XxHash64` hasher with seed `0`.
+    pub static func defaultSeed() -> XxHash64 {
+        XxHash64(seed: UInt64(0))
+    }
+
+    /// Creates an `XxHash64` hasher with the given `seed`.
+    pub static func withSeed(_ seed: UInt64) -> XxHash64 {
+        XxHash64(seed: seed)
+    }
+}
+
+impl FastHasher64 for XxHash64 {
+    func hash64(_ data: [UInt8]) -> UInt64 {
+        xxhash64(data, seed: self.seed)
+    }
+}
+
+impl ByteHasher for XxHash64 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        u64ToBytesBE(xxhash64(data, seed: self.seed))
+    }
+
+    func algorithmName() -> String {
+        "xxhash64"
+    }
+}
+
+/// Computes the official xxHash64 hash of `data` with optional 64-bit `seed` (default `0`).
+pub func xxhash64(_ data: [UInt8], seed: UInt64 = 0) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime2 = makeU64(hi: 0xC2B2AE3D, lo: 0x27D4EB4F)
+    let prime3 = makeU64(hi: 0x165667B1, lo: 0x9E3779F9)
+    let prime4 = makeU64(hi: 0x85EBCA77, lo: 0xC2B2AE63)
+    let prime5 = makeU64(hi: 0x27D4EB2F, lo: 0x165667C5)
+
+    let len = data.count
+    var pos = 0
+    var h = UInt64(0)
+
+    if len >= 32 {
+        var v1 = (seed &+ prime1) &+ prime2
+        var v2 = seed &+ prime2
+        var v3 = seed
+        var v4 = seed &- prime1
+
+        while pos + 32 <= len {
+            v1 = xxh64Round(v1, readU64LE(data, at: pos))
+            v2 = xxh64Round(v2, readU64LE(data, at: pos + 8))
+            v3 = xxh64Round(v3, readU64LE(data, at: pos + 16))
+            v4 = xxh64Round(v4, readU64LE(data, at: pos + 24))
+            pos += 32
+        }
+
+        h = ((rotl64(v1, by: 1) &+ rotl64(v2, by: 7)) &+ rotl64(v3, by: 12)) &+ rotl64(v4, by: 18)
+        h = xxh64MergeRound(h, v1)
+        h = xxh64MergeRound(h, v2)
+        h = xxh64MergeRound(h, v3)
+        h = xxh64MergeRound(h, v4)
+    } else {
+        h = seed &+ prime5
+    }
+
+    h = h &+ UInt64(len)
+
+    while pos + 8 <= len {
+        let k1 = xxh64Round(UInt64(0), readU64LE(data, at: pos))
+        h = h ^ k1
+        h = (rotl64(h, by: 27) &* prime1) &+ prime4
+        pos += 8
+    }
+
+    if pos + 4 <= len {
+        h = h ^ (readU32LE(data, at: pos) &* prime1)
+        h = (rotl64(h, by: 23) &* prime2) &+ prime3
+        pos += 4
+    }
+
+    while pos < len {
+        h = h ^ (UInt64(data[pos]) &* prime5)
+        h = rotl64(h, by: 11) &* prime1
+        pos += 1
+    }
+
+    // Final avalanche
+    h = h ^ (h >> UInt64(33))
+    h = h &* prime2
+    h = h ^ (h >> UInt64(29))
+    h = h &* prime3
+    h = h ^ (h >> UInt64(32))
+    return h
+}
+
+// ---- Cryptographic Digests (Rust-Backed) ----
+
+/// FIPS 180-4 SHA-256 cryptographic digest (32-byte output).
+pub struct Sha256: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha256 {
+    /// Creates a `Sha256` hasher instance.
+    pub static func new() -> Sha256 {
+        Sha256(tag: 0)
+    }
+}
+
+impl ByteHasher for Sha256 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        __rt_hash_digest(0, data)
+    }
+
+    func algorithmName() -> String {
+        "sha256"
+    }
+}
+
+/// FIPS 180-4 SHA-384 cryptographic digest (48-byte output).
+pub struct Sha384: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha384 {
+    /// Creates a `Sha384` hasher instance.
+    pub static func new() -> Sha384 {
+        Sha384(tag: 0)
+    }
+}
+
+impl ByteHasher for Sha384 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        __rt_hash_digest(1, data)
+    }
+
+    func algorithmName() -> String {
+        "sha384"
+    }
+}
+
+/// FIPS 180-4 SHA-512 cryptographic digest (64-byte output).
+pub struct Sha512: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha512 {
+    /// Creates a `Sha512` hasher instance.
+    pub static func new() -> Sha512 {
+        Sha512(tag: 0)
+    }
+}
+
+impl ByteHasher for Sha512 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        __rt_hash_digest(2, data)
+    }
+
+    func algorithmName() -> String {
+        "sha512"
+    }
+}
+
+/// BLAKE3 cryptographic hash function (32-byte default output).
+pub struct Blake3: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Blake3 {
+    /// Creates a `Blake3` hasher instance.
+    pub static func new() -> Blake3 {
+        Blake3(tag: 0)
+    }
+}
+
+impl ByteHasher for Blake3 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        __rt_hash_digest(3, data)
+    }
+
+    func algorithmName() -> String {
+        "blake3"
+    }
+}
+
+/// Computes the 32-byte SHA-256 digest of `data`.
+pub func sha256(_ data: [UInt8]) -> [UInt8] {
+    __rt_hash_digest(0, data)
+}
+
+/// Computes the 64-character lowercase hexadecimal SHA-256 digest of `data`.
+pub func sha256Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha256(data))
+}
+
+/// Computes the 48-byte SHA-384 digest of `data`.
+pub func sha384(_ data: [UInt8]) -> [UInt8] {
+    __rt_hash_digest(1, data)
+}
+
+/// Computes the 96-character lowercase hexadecimal SHA-384 digest of `data`.
+pub func sha384Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha384(data))
+}
+
+/// Computes the 64-byte SHA-512 digest of `data`.
+pub func sha512(_ data: [UInt8]) -> [UInt8] {
+    __rt_hash_digest(2, data)
+}
+
+/// Computes the 128-character lowercase hexadecimal SHA-512 digest of `data`.
+pub func sha512Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha512(data))
+}
+
+/// Computes the 32-byte BLAKE3 digest of `data`.
+pub func blake3(_ data: [UInt8]) -> [UInt8] {
+    __rt_hash_digest(3, data)
+}
+
+/// Computes the 64-character lowercase hexadecimal BLAKE3 digest of `data`.
+pub func blake3Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(blake3(data))
+}
+
+// ---- Keyed MAC Algorithms (Rust-Backed + Constant-Time Verify) ----
+
+/// RFC 2104 / RFC 4231 HMAC-SHA256 (32-byte authentication tag).
+pub struct HmacSha256: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl HmacSha256 {
+    /// Creates an `HmacSha256` MAC algorithm instance.
+    pub static func new() -> HmacSha256 {
+        HmacSha256(tag: 0)
+    }
+}
+
+impl MacAlgorithm for HmacSha256 {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(__rt_hash_hmac(0, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+/// RFC 2104 / RFC 4231 HMAC-SHA512 (64-byte authentication tag).
+pub struct HmacSha512: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl HmacSha512 {
+    /// Creates an `HmacSha512` MAC algorithm instance.
+    pub static func new() -> HmacSha512 {
+        HmacSha512(tag: 0)
+    }
+}
+
+impl MacAlgorithm for HmacSha512 {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(__rt_hash_hmac(1, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+/// Keyed BLAKE3 MAC requiring an exact 32-byte key (32-byte authentication tag).
+pub struct Blake3KeyedMac: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Blake3KeyedMac {
+    /// Creates a `Blake3KeyedMac` MAC algorithm instance.
+    pub static func new() -> Blake3KeyedMac {
+        Blake3KeyedMac(tag: 0)
+    }
+}
+
+impl MacAlgorithm for Blake3KeyedMac {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(__rt_hash_hmac(2, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+/// Computes the 32-byte HMAC-SHA256 tag over `data` using `key`.
+pub func hmacSha256(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+    HmacSha256().computeMac(key: key, data: data)
+}
+
+/// Computes the 64-character lowercase hex HMAC-SHA256 tag over `data` using `key`.
+pub func hmacSha256Hex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
+    let tag = hmacSha256(key: key, data: data)?
+    return .ok(encoding.encodeHex(tag))
+}
+
+/// Verifies an HMAC-SHA256 `expectedTag` in constant time.
+pub func verifyHmacSha256(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    HmacSha256().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+/// Computes the 64-byte HMAC-SHA512 tag over `data` using `key`.
+pub func hmacSha512(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+    HmacSha512().computeMac(key: key, data: data)
+}
+
+/// Computes the 128-character lowercase hex HMAC-SHA512 tag over `data` using `key`.
+pub func hmacSha512Hex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
+    let tag = hmacSha512(key: key, data: data)?
+    return .ok(encoding.encodeHex(tag))
+}
+
+/// Verifies an HMAC-SHA512 `expectedTag` in constant time.
+pub func verifyHmacSha512(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    HmacSha512().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+/// Computes the 32-byte keyed BLAKE3 MAC over `data` using a 32-byte `key`.
+pub func blake3Keyed(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+    Blake3KeyedMac().computeMac(key: key, data: data)
+}
+
+/// Computes the 64-character lowercase hex keyed BLAKE3 MAC over `data` using a 32-byte `key`.
+pub func blake3KeyedHex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
+    let tag = blake3Keyed(key: key, data: data)?
+    return .ok(encoding.encodeHex(tag))
+}
+
+/// Verifies a keyed BLAKE3 `expectedTag` in constant time.
+pub func verifyBlake3Keyed(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    Blake3KeyedMac().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+// ---- Unit Tests (22 @Test cases) ----
+
+func repeatByte(_ byte: UInt8, count: Int) -> [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < count {
+        out = out.appending(byte)
+        i += 1
+    }
+    return out
+}
+
+@Test
+func sha256EmptyAndAbcNistVectors() {
+    #expect(sha256([]).count == 32)
+    #expect(sha256Hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    #expect(sha256Hex("abc".utf8.toArray()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+}
+
+@Test
+func sha256MultiBlockNistVector() {
+    let input = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8.toArray()
+    #expect(sha256Hex(input) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+}
+
+@Test
+func sha384NistVectors() {
+    #expect(sha384([]).count == 48)
+    #expect(sha384Hex([]) == "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
+    #expect(sha384Hex("abc".utf8.toArray()) == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+}
+
+@Test
+func sha512NistVectors() {
+    #expect(sha512([]).count == 64)
+    #expect(sha512Hex([]) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")
+    #expect(sha512Hex("abc".utf8.toArray()) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+}
+
+@Test
+func blake3OfficialVectors() {
+    #expect(blake3([]).count == 32)
+    #expect(blake3Hex([]) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+    #expect(blake3Hex("abc".utf8.toArray()) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")
+}
+
+@Test
+func hmacSha256Rfc4231TestCase1() {
+    let key = repeatByte(UInt8(0x0B), count: 20)
+    let data = "Hi There".utf8.toArray()
+    match hmacSha256Hex(key: key, data: data) {
+        case let .ok(hex) => #expect(hex == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hmacSha256Rfc4231TestCase2() {
+    let key = "Jefe".utf8.toArray()
+    let data = "what do ya want for nothing?".utf8.toArray()
+    match hmacSha256Hex(key: key, data: data) {
+        case let .ok(hex) => #expect(hex == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hmacSha512Rfc4231TestCase2() {
+    let key = "Jefe".utf8.toArray()
+    let data = "what do ya want for nothing?".utf8.toArray()
+    match hmacSha512Hex(key: key, data: data) {
+        case let .ok(hex) => #expect(hex == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hmacSha256VerifyAcceptsValidAndRejectsTamperedTag() {
+    let key = "signing-secret".utf8.toArray()
+    let data = "important payload".utf8.toArray()
+    match hmacSha256(key: key, data: data) {
+        case let .ok(tag) => {
+            #expect(verifyHmacSha256(key: key, data: data, expectedTag: tag))
+            // Tamper with a single bit in the tag
+            let badTag = tag.replacing(at: 0, with: tag[0] ^ UInt8(1))
+            #expect(!verifyHmacSha256(key: key, data: data, expectedTag: badTag))
+            // Tamper with the message
+            #expect(!verifyHmacSha256(key: key, data: "important payloaD".utf8.toArray(), expectedTag: tag))
+            // Truncated tag rejected
+            #expect(!verifyHmacSha256(key: key, data: data, expectedTag: tag.slice(0..<16)))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hmacSha512VerifyAcceptsValidAndRejectsTamperedKey() {
+    let key = "alpha-key".utf8.toArray()
+    let wrongKey = "beta-key".utf8.toArray()
+    let data = "message-body".utf8.toArray()
+    match hmacSha512(key: key, data: data) {
+        case let .ok(tag) => {
+            #expect(tag.count == 64)
+            #expect(verifyHmacSha512(key: key, data: data, expectedTag: tag))
+            #expect(!verifyHmacSha512(key: wrongKey, data: data, expectedTag: tag))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func blake3KeyedMacValidAndInvalidKeyLengths() {
+    let key32 = repeatByte(UInt8(0x42), count: 32)
+    let data = "blake3-keyed-test".utf8.toArray()
+    match blake3Keyed(key: key32, data: data) {
+        case let .ok(tag) => {
+            #expect(tag.count == 32)
+            #expect(verifyBlake3Keyed(key: key32, data: data, expectedTag: tag))
+            let flipped = tag.replacing(at: 31, with: tag[31] ^ UInt8(0x80))
+            #expect(!verifyBlake3Keyed(key: key32, data: data, expectedTag: flipped))
+        }
+        case .err(_) => #expect(false)
+    }
+    // Wrong key length must return an error and fail verification
+    let shortKey = repeatByte(UInt8(0x42), count: 16)
+    #expect(blake3Keyed(key: shortKey, data: data).isErr)
+    #expect(!verifyBlake3Keyed(key: shortKey, data: data, expectedTag: repeatByte(UInt8(0), count: 32)))
+}
+
+@Test
+func crc32IeeeStandardVector123456789() {
+    #expect(crc32("123456789".utf8.toArray()) == UInt32(0xCBF43926))
+    #expect(crc32Hex("123456789".utf8.toArray()) == "cbf43926")
+}
+
+@Test
+func crc32EmptyAndQuickBrownFoxVectors() {
+    #expect(crc32([]) == UInt32(0))
+    #expect(crc32("The quick brown fox jumps over the lazy dog".utf8.toArray()) == UInt32(0x414FA339))
+    #expect(Crc32.ieee().algorithmName() == "crc32")
+}
+
+@Test
+func fnv1a64OfficialTestVectors() {
+    #expect(fnv1a64([]) == makeU64(hi: 0xCBF29CE4, lo: 0x84222325))
+    #expect(fnv1a64("a".utf8.toArray()) == makeU64(hi: 0xAF63DC4C, lo: 0x8601EC8C))
+    #expect(fnv1a64("foobar".utf8.toArray()) == makeU64(hi: 0x85944171, lo: 0xF73967E8))
+}
+
+@Test
+func fnv1a64SensitivityAndTraitConformance() {
+    let h1 = hash64With("finch".utf8.toArray(), using: Fnv1a64.standard())
+    let h2 = hash64With("fincH".utf8.toArray(), using: Fnv1a64.standard())
+    #expect(h1 != h2)
+    #expect(Fnv1a64.standard().algorithmName() == "fnv1a64")
+    #expect(Fnv1a64.standard().digest("a".utf8.toArray()).count == 8)
+}
+
+@Test
+func xxhash64EmptyAndShortVectors() {
+    #expect(xxhash64([]) == makeU64(hi: 0xEF46DB37, lo: 0x51D8E999))
+    #expect(xxhash64("abc".utf8.toArray()) == makeU64(hi: 0x44BC2CF5, lo: 0xAD770999))
+}
+
+@Test
+func xxhash64MultiStripeLongVector() {
+    // 43-byte input exercises 32-byte 4-lane stripe loop + 8-byte chunk + 3 single bytes
+    let fox = "The quick brown fox jumps over the lazy dog".utf8.toArray()
+    #expect(xxhash64(fox) == makeU64(hi: 0x0B242D36, lo: 0x1FDA71BC))
+}
+
+@Test
+func xxhash64FourByteChunkAndSeedVariation() {
+    // 36-byte input exercises 32-byte stripe + 4-byte tail path
+    let input = "123456789012345678901234567890123456".utf8.toArray()
+    let h0 = xxhash64(input, seed: UInt64(0))
+    let h1 = xxhash64(input, seed: UInt64(42))
+    #expect(h0 != h1)
+    #expect(XxHash64.withSeed(UInt64(42)).hash64(input) == h1)
+    #expect(XxHash64.defaultSeed().algorithmName() == "xxhash64")
+}
+
+@Test
+func polymorphicByteHasherSwapAcrossAlgorithms() {
+    let msg = "abc".utf8.toArray()
+    let s256 = digestHexWith(msg, using: Sha256.new())
+    let s384 = digestHexWith(msg, using: Sha384.new())
+    let s512 = digestHexWith(msg, using: Sha512.new())
+    let b3 = digestHexWith(msg, using: Blake3.new())
+    let c32 = digestHexWith("123456789".utf8.toArray(), using: Crc32.ieee())
+    let xxh = digestWith(msg, using: XxHash64.defaultSeed())
+
+    #expect(s256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    #expect(s384.utf8.count == 96)
+    #expect(s512.utf8.count == 128)
+    #expect(b3 == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")
+    #expect(c32 == "cbf43926")
+    #expect(xxh.count == 8)
+    #expect(Sha256.new().algorithmName() == "sha256")
+    #expect(Sha384.new().algorithmName() == "sha384")
+    #expect(Sha512.new().algorithmName() == "sha512")
+    #expect(Blake3.new().algorithmName() == "blake3")
+}
+
+@Test
+func polymorphicFastHasher64Swap() {
+    let data = "fast-hash-polymorphism".utf8.toArray()
+    let f = hash64With(data, using: Fnv1a64.standard())
+    let x = hash64With(data, using: XxHash64.defaultSeed())
+    #expect(f != x)
+    #expect(f == fnv1a64(data))
+    #expect(x == xxhash64(data))
+}
+
+@Test
+func polymorphicMacAlgorithmSwap() {
+    let key32 = repeatByte(UInt8(0x11), count: 32)
+    let data = "authenticated-frame".utf8.toArray()
+
+    match computeMacWith(key: key32, data: data, using: HmacSha256.new()) {
+        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: HmacSha256.new()))
+        case .err(_) => #expect(false)
+    }
+    match computeMacWith(key: key32, data: data, using: HmacSha512.new()) {
+        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: HmacSha512.new()))
+        case .err(_) => #expect(false)
+    }
+    match computeMacWith(key: key32, data: data, using: Blake3KeyedMac.new()) {
+        case let .ok(tag) => #expect(verifyMacWith(key: key32, data: data, expectedTag: tag, using: Blake3KeyedMac.new()))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func deterministicEmptyInputAcrossAllAlgorithms() {
+    let empty: [UInt8] = []
+    #expect(sha256(empty).count == 32)
+    #expect(sha384(empty).count == 48)
+    #expect(sha512(empty).count == 64)
+    #expect(blake3(empty).count == 32)
+    #expect(crc32(empty) == UInt32(0))
+    #expect(fnv1a64(empty) == makeU64(hi: 0xCBF29CE4, lo: 0x84222325))
+    #expect(xxhash64(empty) == makeU64(hi: 0xEF46DB37, lo: 0x51D8E999))
+    #expect(hmacSha256(key: [], data: []).isOk)
+    #expect(hmacSha512(key: [], data: []).isOk)
 }

@@ -1,4 +1,803 @@
-/// Standard library `regex` module placeholder.
-pub func _placeholder() -> Bool {
-    return true
+/// Linear-time Rust-backed regular expressions (`TextPattern`, `Regex`,
+/// `RegexOptions`, `Match`, `Capture`, `Captures`, `escape`).
+///
+/// Backed by the Rust `regex` automaton engine via `finch-rt` with bounded
+/// compiled-pattern caching, guaranteed linear-time execution (immune to
+/// catastrophic backtracking / ReDoS), full UTF-8 Unicode support, and named
+/// capture groups.
+
+import bytes
+import json
+
+// ---- Error & Options ----
+
+/// Errors returned when compiling a regular expression pattern.
+pub enum RegexError: Equatable, Debug {
+    /// Regular expression pattern had invalid syntax or exceeded compile limits.
+    case invalidPattern(String)
+}
+
+impl Display for RegexError {
+    func description() -> String {
+        match self {
+            case let .invalidPattern(msg) => "invalid regular expression: \(msg)"
+        }
+    }
+}
+
+/// Compilation options controlling matching behavior of a `Regex`.
+pub struct RegexOptions: Equatable, Debug {
+    /// Case-insensitive Unicode matching (`(?i)`).
+    pub let caseInsensitive: Bool = false
+    /// Multi-line mode where `^` and `$` match start/end of each line (`(?m)`).
+    pub let multiLine: Bool = false
+    /// Allow `.` to match `\n` newline characters (`(?s)`).
+    pub let dotMatchesNewline: Bool = false
+}
+
+impl RegexOptions {
+    /// Returns default options (`caseInsensitive: false, multiLine: false, dotMatchesNewline: false`).
+    pub static func defaults() -> RegexOptions {
+        RegexOptions(caseInsensitive: false, multiLine: false, dotMatchesNewline: false)
+    }
+
+    func toFlagBits() -> Int {
+        var bits = 0
+        if self.caseInsensitive {
+            bits = bits | 1
+        }
+        if self.multiLine {
+            bits = bits | 2
+        }
+        if self.dotMatchesNewline {
+            bits = bits | 4
+        }
+        return bits
+    }
+}
+
+// ---- Match & Capture Types ----
+
+/// A single non-overlapping match span inside the searched UTF-8 string.
+pub struct Match: Equatable, Debug {
+    /// Inclusive UTF-8 byte start offset in the searched string.
+    pub let start: Int
+    /// Exclusive UTF-8 byte end offset in the searched string.
+    pub let end: Int
+    /// Matched substring slice.
+    pub let text: String
+    /// Length of the matched slice in UTF-8 bytes (`end - start`).
+    pub var byteLength: Int { self.end - self.start }
+}
+
+/// A single matched capture group (positional or named).
+pub struct Capture: Equatable, Debug {
+    /// Capture group index (`0` for the entire match, `1..` for parenthesized groups).
+    pub let index: Int
+    /// Optional capture group name (`(?P<name>...)`), or `nil` for unnamed groups.
+    pub let name: String?
+    /// Inclusive UTF-8 byte start offset in the searched string.
+    pub let start: Int
+    /// Exclusive UTF-8 byte end offset in the searched string.
+    pub let end: Int
+    /// Matched substring for this capture group.
+    pub let text: String
+    /// Length of the captured slice in UTF-8 bytes (`end - start`).
+    pub var byteLength: Int { self.end - self.start }
+}
+
+/// All capture groups produced by matching a `Regex` against a string.
+pub struct Captures: Equatable, Debug {
+    /// Full match (`group 0`).
+    pub let fullMatch: Match
+    /// All capture groups indexed by group number (`0` is full match; unmatched optional groups are `nil`).
+    pub let groups: [Capture?]
+}
+
+impl Captures {
+    /// Returns the total number of capture group slots (including group `0`).
+    pub func groupCount() -> Int {
+        self.groups.count
+    }
+
+    /// Returns the capture group at `index`, or `nil` if out of range or unmatched.
+    pub func get(_ index: Int) -> Capture? {
+        if index < 0 || index >= self.groups.count {
+            return nil
+        }
+        return self.groups[index]
+    }
+
+    /// Returns the matched text of capture group `index`, or `nil` if unmatched.
+    pub func textAt(_ index: Int) -> String? {
+        guard let cap = self.get(index) else {
+            return nil
+        }
+        return .some(cap.text)
+    }
+
+    /// Returns the matched capture group with the given `name`, or `nil` if absent or unmatched.
+    pub func named(_ name: String) -> Capture? {
+        for slot in self.groups {
+            if let cap = slot {
+                if let gname = cap.name {
+                    if gname == name {
+                        return .some(cap)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns the matched text of the named capture group `name`, or `nil` if absent or unmatched.
+    pub func namedText(_ name: String) -> String? {
+        guard let cap = self.named(name) else {
+            return nil
+        }
+        return .some(cap.text)
+    }
+}
+
+// ---- Composable TextPattern Trait ----
+
+/// Composable pattern-matching contract over UTF-8 strings.
+pub trait TextPattern: Send {
+    /// Returns `true` if this pattern matches anywhere inside `text`.
+    func isMatch(_ text: String) -> Bool
+    /// Returns the first non-overlapping `Match` in `text`, or `nil` if none exists.
+    func findFirst(_ text: String) -> Match?
+}
+
+/// Tests whether `pattern` matches `text` for any `TextPattern` implementation.
+pub func matchesPattern<P: TextPattern>(_ text: String, using pattern: P) -> Bool {
+    pattern.isMatch(text)
+}
+
+/// Finds the first match of `pattern` in `text` for any `TextPattern` implementation.
+pub func findFirstWith<P: TextPattern>(_ text: String, using pattern: P) -> Match? {
+    pattern.findFirst(text)
+}
+
+// ---- Internal UTF-8 & Wire Decoding Helpers ----
+
+func asciiChar(_ code: Int) -> String {
+    let table = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
+    return table.slice(utf8: code..<(code + 1)) ?? "?"
+}
+
+func hex4(_ n: Int) -> String {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    return digits[(n >> 12) & 0xF] + digits[(n >> 8) & 0xF] + digits[(n >> 4) & 0xF] + digits[n & 0xF]
+}
+
+func unicodeScalarToString(_ cp: Int) -> String {
+    if cp < 0 || cp > 1114111 {
+        return "?"
+    }
+    if cp >= 55296 && cp <= 57343 {
+        return "?"
+    }
+    if cp < 128 {
+        return asciiChar(cp)
+    }
+    if cp <= 65535 {
+        let lit = "\"\\u" + hex4(cp) + "\""
+        let decoded: Result<String, JsonError> = json.decode(lit)
+        return match decoded {
+            case let .ok(s) => s
+            case .err(_) => "?"
+        }
+    }
+    let adjusted = cp - 65536
+    let hi = 55296 + (adjusted >> 10)
+    let lo = 56320 + (adjusted & 1023)
+    let lit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
+    let decoded: Result<String, JsonError> = json.decode(lit)
+    return match decoded {
+        case let .ok(s) => s
+        case .err(_) => "?"
+    }
+}
+
+func decodeUtf8Bytes(_ raw: [UInt8]) -> String {
+    var parts: [String] = []
+    var i = 0
+    while i < raw.count {
+        let b0 = Int(raw[i])
+        if b0 < 128 {
+            parts = parts.appending(asciiChar(b0))
+            i += 1
+        } else if b0 >= 194 && b0 <= 223 && i + 1 < raw.count {
+            let b1 = Int(raw[i + 1])
+            let cp = ((b0 & 31) << 6) | (b1 & 63)
+            parts = parts.appending(unicodeScalarToString(cp))
+            i += 2
+        } else if b0 >= 224 && b0 <= 239 && i + 2 < raw.count {
+            let b1 = Int(raw[i + 1])
+            let b2 = Int(raw[i + 2])
+            let cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+            parts = parts.appending(unicodeScalarToString(cp))
+            i += 3
+        } else if b0 >= 240 && b0 <= 244 && i + 3 < raw.count {
+            let b1 = Int(raw[i + 1])
+            let b2 = Int(raw[i + 2])
+            let b3 = Int(raw[i + 3])
+            let cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+            parts = parts.appending(unicodeScalarToString(cp))
+            i += 4
+        } else {
+            parts = parts.appending("?")
+            i += 1
+        }
+    }
+    return parts.join("")
+}
+
+func resOk<T, E>(_ r: Result<T, E>) -> T? {
+    match r {
+        case let .ok(v) => .some(v)
+        case .err(_) => nil
+    }
+}
+
+func parseValidateWire(_ wire: [UInt8]) -> Result<(Int, [String?]), RegexError> {
+    if wire.isEmpty {
+        return .err(.invalidPattern("empty runtime response"))
+    }
+    if wire[0] != UInt8(1) {
+        let msg = if wire.count >= 2 { decodeUtf8Bytes(wire.slice(2..<wire.count)) } else { "invalid regex pattern" }
+        return .err(.invalidPattern(msg))
+    }
+    let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
+    guard let groupCountU32 = resOk(reader.readU32BE()) else {
+        return .err(.invalidPattern("malformed regex metadata"))
+    }
+    let groupCount = Int(groupCountU32)
+    var names: [String?] = []
+    var i = 0
+    while i < groupCount {
+        guard let hasName = resOk(reader.readU8()) else {
+            return .err(.invalidPattern("malformed regex group metadata"))
+        }
+        guard let nameLenU16 = resOk(reader.readU16BE()) else {
+            return .err(.invalidPattern("malformed regex group name length"))
+        }
+        let nameLen = Int(nameLenU16)
+        if hasName == UInt8(1) {
+            guard let nameBytes = resOk(reader.readExact(nameLen)) else {
+                return .err(.invalidPattern("truncated regex group name"))
+            }
+            names = names.appending(.some(decodeUtf8Bytes(nameBytes)))
+        } else {
+            names = names.appending(nil)
+        }
+        i += 1
+    }
+    return .ok((groupCount, names))
+}
+
+// ---- Compiled Regex ----
+
+/// Compiled linear-time regular expression backed by the Rust `regex` engine.
+pub struct Regex: Equatable, Debug {
+    let pat: String
+    let flagBits: Int
+    let numGroups: Int
+    let names: [String?]
+}
+
+impl Regex {
+    /// Compiles `pattern` with default options (`RegexOptions.defaults()`).
+    pub static func compile(_ pattern: String) -> Result<Regex, RegexError> {
+        Regex.compileWith(pattern, options: RegexOptions.defaults())
+    }
+
+    /// Compiles `pattern` with explicit `options`.
+    pub static func compileWith(
+        _ pattern: String,
+        options: RegexOptions
+    ) -> Result<Regex, RegexError> {
+        let bits = options.toFlagBits()
+        let wire = __rt_regex_validate(pattern, bits)
+        let meta = parseValidateWire(wire)?
+        return .ok(Regex(pat: pattern, flagBits: bits, numGroups: meta.0, names: meta.1))
+    }
+
+    /// Returns the original source pattern string.
+    pub func pattern() -> String {
+        self.pat
+    }
+
+    /// Returns the total number of capture groups (including group `0`, the full match).
+    pub func groupCount() -> Int {
+        self.numGroups
+    }
+
+    /// Returns the list of capture group names indexed by group number (`nil` for unnamed groups).
+    pub func groupNames() -> [String?] {
+        self.names
+    }
+
+    /// Finds non-overlapping matches in `text` (`maxMatches == 0` returns all matches).
+    pub func findAll(_ text: String, maxMatches: Int = 0) -> [Match] {
+        let limit = if maxMatches < 0 { 0 } else { maxMatches }
+        let wire = __rt_regex_find_all(self.pat, self.flagBits, text, limit)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return []
+        }
+        let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
+        guard let countU32 = resOk(reader.readU32BE()) else {
+            return []
+        }
+        let count = Int(countU32)
+        var out: [Match] = []
+        var i = 0
+        while i < count {
+            guard let startU64 = resOk(reader.readU64BE()) else {
+                break
+            }
+            guard let endU64 = resOk(reader.readU64BE()) else {
+                break
+            }
+            let start = Int(startU64)
+            let end = Int(endU64)
+            let sliceText = text.slice(utf8: start..<end) ?? ""
+            out = out.appending(Match(start: start, end: end, text: sliceText))
+            i += 1
+        }
+        return out
+    }
+
+    /// Finds the first match of this regex in `text` and returns all capture groups.
+    pub func captures(_ text: String) -> Captures? {
+        let wire = __rt_regex_captures(self.pat, self.flagBits, text)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return nil
+        }
+        if wire[1] == UInt8(0) {
+            return nil
+        }
+        let reader = bytes.ByteReader.fromBytes(wire.slice(2..<wire.count))
+        guard let countU32 = resOk(reader.readU32BE()) else {
+            return nil
+        }
+        let count = Int(countU32)
+        var groups: [Capture?] = []
+        var fullMatch = Match(start: 0, end: 0, text: "")
+        var i = 0
+        while i < count {
+            guard let present = resOk(reader.readU8()) else {
+                return nil
+            }
+            guard let startU64 = resOk(reader.readU64BE()) else {
+                return nil
+            }
+            guard let endU64 = resOk(reader.readU64BE()) else {
+                return nil
+            }
+            guard let nameLenU16 = resOk(reader.readU16BE()) else {
+                return nil
+            }
+            let start = Int(startU64)
+            let end = Int(endU64)
+            let nameLen = Int(nameLenU16)
+            var gname: String? = nil
+            if nameLen > 0 {
+                guard let nameBytes = resOk(reader.readExact(nameLen)) else {
+                    return nil
+                }
+                gname = .some(decodeUtf8Bytes(nameBytes))
+            }
+            if present == UInt8(1) {
+                let sliceText = text.slice(utf8: start..<end) ?? ""
+                let cap = Capture(index: i, name: gname, start: start, end: end, text: sliceText)
+                groups = groups.appending(.some(cap))
+                if i == 0 {
+                    fullMatch = Match(start: start, end: end, text: sliceText)
+                }
+            } else {
+                groups = groups.appending(nil)
+            }
+            i += 1
+        }
+        return .some(Captures(fullMatch: fullMatch, groups: groups))
+    }
+
+    /// Replaces the first match in `text` with `replacement` (supporting `$1`, `${name}`, `$$`).
+    pub func replaceFirst(_ text: String, with replacement: String) -> String {
+        let wire = __rt_regex_replace(self.pat, self.flagBits, text, replacement, 1)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return text
+        }
+        return decodeUtf8Bytes(wire.slice(1..<wire.count))
+    }
+
+    /// Replaces all non-overlapping matches in `text` with `replacement` (supporting `$1`, `${name}`, `$$`).
+    pub func replaceAll(_ text: String, with replacement: String) -> String {
+        let wire = __rt_regex_replace(self.pat, self.flagBits, text, replacement, 0)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return text
+        }
+        return decodeUtf8Bytes(wire.slice(1..<wire.count))
+    }
+
+    /// Splits `text` by matches of this regex (`limit == 0` returns all parts; `limit > 0` caps parts at `limit`).
+    pub func split(_ text: String, limit: Int = 0) -> [String] {
+        let maxParts = if limit < 0 { 0 } else { limit }
+        let wire = __rt_regex_split(self.pat, self.flagBits, text, maxParts)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return [text]
+        }
+        let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
+        guard let countU32 = resOk(reader.readU32BE()) else {
+            return [text]
+        }
+        let count = Int(countU32)
+        var out: [String] = []
+        var i = 0
+        while i < count {
+            guard let partLenU32 = resOk(reader.readU32BE()) else {
+                break
+            }
+            guard let partBytes = resOk(reader.readExact(Int(partLenU32))) else {
+                break
+            }
+            out = out.appending(decodeUtf8Bytes(partBytes))
+            i += 1
+        }
+        return out
+    }
+}
+
+impl TextPattern for Regex {
+    func isMatch(_ text: String) -> Bool {
+        __rt_regex_is_match(self.pat, self.flagBits, text) == 1
+    }
+
+    func findFirst(_ text: String) -> Match? {
+        let found = self.findAll(text, maxMatches: 1)
+        if found.isEmpty {
+            return nil
+        }
+        return .some(found[0])
+    }
+}
+
+// ---- Regex Literal Escaping ----
+
+func isRegexMetaByte(_ b: Int) -> Bool {
+    // \ . + * ? ( ) | [ ] { } ^ $ # & - ~
+    return b == 92 || b == 46 || b == 43 || b == 42 || b == 63 || b == 40 || b == 41 || b == 124 || b == 91 || b == 93 || b == 123 || b == 125 || b == 94 || b == 36 || b == 35 || b == 38 || b == 45 || b == 126
+}
+
+/// Escapes all regular expression metacharacters in `literal` so it matches verbatim.
+pub func escape(_ literal: String) -> String {
+    let raw = literal.utf8.toArray()
+    var out: [UInt8] = []
+    for b in raw {
+        if isRegexMetaByte(Int(b)) {
+            out = out.appending(UInt8(92))
+        }
+        out = out.appending(b)
+    }
+    return decodeUtf8Bytes(out)
+}
+
+// ---- Unit Tests (22 @Test cases) ----
+
+func mustCompile(_ pat: String) -> Regex {
+    guard let re = resOk(Regex.compile(pat)) else {
+        precondition(false)
+        return Regex(pat: "", flagBits: 0, numGroups: 1, names: [nil])
+    }
+    return re
+}
+
+@Test
+func compileValidAndRejectInvalidPatterns() {
+    match Regex.compile("[a-z]+") {
+        case let .ok(re) => {
+            #expect(re.pattern() == "[a-z]+")
+            #expect(re.groupCount() == 1)
+            #expect(re.groupNames().count == 1)
+        }
+        case .err(_) => #expect(false)
+    }
+    match Regex.compile("[unclosed") {
+        case .ok(_) => #expect(false)
+        case let .err(e) => #expect(e.description().contains("invalid regular expression"))
+    }
+    #expect(Regex.compile("(?P<bad").isErr)
+    #expect(Regex.compile("*invalid").isErr)
+}
+
+@Test
+func isMatchAndFindFirstBasicOperations() {
+    let re = mustCompile("[0-9]+")
+    #expect(re.isMatch("order #4291 confirmed"))
+    #expect(!re.isMatch("no digits here"))
+
+    match re.findFirst("order #4291 confirmed 99") {
+        case let .some(m) => {
+            #expect(m.text == "4291")
+            #expect(m.start == 7)
+            #expect(m.end == 11)
+            #expect(m.byteLength == 4)
+        }
+        case .none => #expect(false)
+    }
+    #expect(re.findFirst("no digits").isNone)
+}
+
+@Test
+func findAllUnlimitedAndMaxMatchesLimit() {
+    let re = mustCompile("[a-z]+")
+    let all = re.findAll("one 2 two 3 three 4 four")
+    #expect(all.count == 4)
+    #expect(all[0].text == "one")
+    #expect(all[1].text == "two")
+    #expect(all[2].text == "three")
+    #expect(all[3].text == "four")
+
+    let firstTwo = re.findAll("one 2 two 3 three 4 four", maxMatches: 2)
+    #expect(firstTwo.count == 2)
+    #expect(firstTwo[0].text == "one")
+    #expect(firstTwo[1].text == "two")
+}
+
+@Test
+func namedCaptureGroupsIsoDateExtraction() {
+    let re = mustCompile("(?P<year>\\d{4})-(?P<month>\\d{2})-(?P<day>\\d{2})")
+    #expect(re.groupCount() == 4)
+    let names = re.groupNames()
+    #expect(names[0].isNone)
+    #expect(names[1] == .some("year"))
+    #expect(names[2] == .some("month"))
+    #expect(names[3] == .some("day"))
+
+    match re.captures("release: 2026-12-17T00:00Z") {
+        case let .some(caps) => {
+            #expect(caps.fullMatch.text == "2026-12-17")
+            #expect(caps.fullMatch.byteLength == 10)
+            #expect(caps.textAt(0) == .some("2026-12-17"))
+            #expect(caps.textAt(1) == .some("2026"))
+            #expect(caps.textAt(2) == .some("12"))
+            #expect(caps.textAt(3) == .some("17"))
+            #expect(caps.namedText("year") == .some("2026"))
+            #expect(caps.namedText("month") == .some("12"))
+            #expect(caps.namedText("day") == .some("17"))
+            #expect(caps.named("missing").isNone)
+            #expect(caps.get(99).isNone)
+        }
+        case .none => #expect(false)
+    }
+}
+
+@Test
+func optionalUnmatchedCaptureGroupsYieldNil() {
+    let re = mustCompile("(?P<scheme>https?)://(?P<host>[a-z.]+)(:(?P<port>\\d+))?")
+    match re.captures("https://finch.dev") {
+        case let .some(caps) => {
+            #expect(caps.namedText("scheme") == .some("https"))
+            #expect(caps.namedText("host") == .some("finch.dev"))
+            #expect(caps.named("port").isNone)
+            #expect(caps.namedText("port").isNone)
+            #expect(caps.get(3).isNone)
+        }
+        case .none => #expect(false)
+    }
+    match re.captures("http://localhost:8080") {
+        case let .some(caps) => {
+            #expect(caps.namedText("port") == .some("8080"))
+        }
+        case .none => #expect(false)
+    }
+}
+
+@Test
+func capturesReturnsNilOnNoMatch() {
+    let re = mustCompile("(?P<id>\\d+)")
+    #expect(re.captures("no-digits-here").isNone)
+}
+
+@Test
+func unicodeUtf8MatchingAndByteOffsets() {
+    let text = "café 🚀 日本語 2026"
+    let re = mustCompile("日本語")
+    #expect(re.isMatch(text))
+    match re.findFirst(text) {
+        case let .some(m) => {
+            #expect(m.text == "日本語")
+            // "café " = 6 bytes, "🚀 " = 5 bytes => start = 11, len = 9 bytes
+            #expect(m.start == 11)
+            #expect(m.end == 20)
+            #expect(m.byteLength == 9)
+        }
+        case .none => #expect(false)
+    }
+}
+
+@Test
+func unicodeNamedCapturesAndWordClasses() {
+    let re = mustCompile("(?P<greeting>\\p{L}+), (?P<target>\\p{L}+)!")
+    match re.captures("Привет, мир! Bonjour, café!") {
+        case let .some(caps) => {
+            #expect(caps.namedText("greeting") == .some("Привет"))
+            #expect(caps.namedText("target") == .some("мир"))
+        }
+        case .none => #expect(false)
+    }
+}
+
+@Test
+func replaceFirstAndReplaceAllWithPositionalExpansion() {
+    let re = mustCompile("(\\w+)=(\\d+)")
+    let input = "a=1 b=2 c=3"
+    #expect(re.replaceFirst(input, with: "$2:$1") == "1:a b=2 c=3")
+    #expect(re.replaceAll(input, with: "$2:$1") == "1:a 2:b 3:c")
+}
+
+@Test
+func replaceAllWithNamedGroupExpansionAndDollarEscape() {
+    let re = mustCompile("(?P<year>\\d{4})-(?P<month>\\d{2})-(?P<day>\\d{2})")
+    let out = re.replaceAll("dates: 2026-12-17 and 2027-01-05", with: "${day}/${month}/${year}")
+    #expect(out == "dates: 17/12/2026 and 05/01/2027")
+
+    let priceRe = mustCompile("USD (\\d+)")
+    #expect(priceRe.replaceAll("cost USD 50", with: "$$$1") == "cost $50")
+}
+
+@Test
+func replaceAllPreservesUnicodeCharacters() {
+    let re = mustCompile("world")
+    #expect(re.replaceAll("hello world 🌍", with: "café 🚀") == "hello café 🚀 🌍")
+}
+
+@Test
+func caseInsensitiveFlagOption() {
+    let opts = RegexOptions(caseInsensitive: true, multiLine: false, dotMatchesNewline: false)
+    match Regex.compileWith("finch", options: opts) {
+        case let .ok(re) => {
+            #expect(re.isMatch("FINCH"))
+            #expect(re.isMatch("FinCh"))
+            let all = re.findAll("Finch FINCH finch")
+            #expect(all.count == 3)
+        }
+        case .err(_) => #expect(false)
+    }
+    let sensitive = mustCompile("finch")
+    #expect(!sensitive.isMatch("FINCH"))
+}
+
+@Test
+func multiLineFlagOptionForLineAnchors() {
+    let opts = RegexOptions(caseInsensitive: false, multiLine: true, dotMatchesNewline: false)
+    match Regex.compileWith("^[a-z]+$", options: opts) {
+        case let .ok(re) => {
+            let matches = re.findAll("alpha\n123\nbeta\ngamma")
+            #expect(matches.count == 3)
+            #expect(matches[0].text == "alpha")
+            #expect(matches[1].text == "beta")
+            #expect(matches[2].text == "gamma")
+        }
+        case .err(_) => #expect(false)
+    }
+    let single = mustCompile("^[a-z]+$")
+    #expect(!single.isMatch("alpha\nbeta"))
+}
+
+@Test
+func dotMatchesNewlineFlagOption() {
+    let opts = RegexOptions(caseInsensitive: false, multiLine: false, dotMatchesNewline: true)
+    match Regex.compileWith("start.+end", options: opts) {
+        case let .ok(re) => {
+            #expect(re.isMatch("start\nmiddle\nend"))
+        }
+        case .err(_) => #expect(false)
+    }
+    let defaultDot = mustCompile("start.+end")
+    #expect(!defaultDot.isMatch("start\nmiddle\nend"))
+}
+
+@Test
+func combinedFlagsCaseInsensitiveMultiLineAndDotMatchesNewline() {
+    let opts = RegexOptions(caseInsensitive: true, multiLine: true, dotMatchesNewline: true)
+    match Regex.compileWith("^begin.*end$", options: opts) {
+        case let .ok(re) => {
+            #expect(re.isMatch("BEGIN\nline2\nEND"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func splitUnlimitedAndWithLimit() {
+    let re = mustCompile("[,;\\s]+")
+    let all = re.split("a, b;  c,d")
+    #expect(all.count == 4)
+    #expect(all[0] == "a")
+    #expect(all[1] == "b")
+    #expect(all[2] == "c")
+    #expect(all[3] == "d")
+
+    let limited = re.split("a, b;  c,d", limit: 2)
+    #expect(limited.count == 2)
+    #expect(limited[0] == "a")
+    #expect(limited[1] == "b;  c,d")
+}
+
+@Test
+func splitPreservesUnicodeAndEmptyParts() {
+    let re = mustCompile(":")
+    let parts = re.split("café::🚀:")
+    #expect(parts.count == 4)
+    #expect(parts[0] == "café")
+    #expect(parts[1] == "")
+    #expect(parts[2] == "🚀")
+    #expect(parts[3] == "")
+}
+
+@Test
+func escapeMatchesLiteralMetacharactersVerbatim() {
+    let literal = "a+b*(c)?[0-9]{2}^$.|\\"
+    let escaped = escape(literal)
+    match Regex.compile("^" + escaped + "$") {
+        case let .ok(re) => {
+            #expect(re.isMatch(literal))
+            #expect(!re.isMatch("aaab(c)55"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func linearTimeExecutionOnPathologicalRedosInput() {
+    // Classic catastrophic backtracking pattern `(a+)+b` on a long run of `a`s
+    let re = mustCompile("(a+)+b")
+    let pathological = "a".repeating(400)
+    #expect(!re.isMatch(pathological))
+    #expect(re.isMatch(pathological + "b"))
+}
+
+@Test
+func polymorphicTextPatternTraitHelpers() {
+    let re = mustCompile("finch-[0-9]+")
+    #expect(matchesPattern("build finch-2026 ok", using: re))
+    #expect(!matchesPattern("build rust-2026 ok", using: re))
+    match findFirstWith("v1 finch-77 v2 finch-88", using: re) {
+        case let .some(m) => #expect(m.text == "finch-77")
+        case .none => #expect(false)
+    }
+}
+
+@Test
+func emptyPatternAndZeroLengthMatches() {
+    let re = mustCompile("")
+    #expect(re.isMatch(""))
+    #expect(re.isMatch("abc"))
+    let matches = re.findAll("ab")
+    #expect(matches.count == 3)
+    #expect(matches[0].byteLength == 0)
+}
+
+@Test
+func captureGroupByteLengthAndIndexMetadata() {
+    let re = mustCompile("(?P<word>[a-z]+)")
+    match re.captures("123 hello 456") {
+        case let .some(caps) => {
+            match caps.named("word") {
+                case let .some(c) => {
+                    #expect(c.index == 1)
+                    #expect(c.name == .some("word"))
+                    #expect(c.start == 4)
+                    #expect(c.end == 9)
+                    #expect(c.byteLength == 5)
+                    #expect(c.text == "hello")
+                }
+                case .none => #expect(false)
+            }
+        }
+        case .none => #expect(false)
+    }
 }
