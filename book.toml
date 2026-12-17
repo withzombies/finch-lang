@@ -1,8 +1,8 @@
 [book]
-title = "Designing Finch"
-description = "A proposed language for native applications with lightweight tasks, value types, and compile-time checks for data races."
+title = "The Finch Programming Language"
+description = "The official user guide to writing concurrent, memory-safe native applications and libraries in Finch."
 language = "en"
-src = "book"
+src = "guide/src"
 
 [build]
 build-dir = "target/book"

@@ -1,0 +1,154 @@
+# Typed Errors with `Result` and `?`
+
+Finch represents recoverable errors as ordinary values of type `Result<T, E>`. There are no exceptions and no `try`, `catch`, `throw`, or `throws` keywords.
+
+## `Result<T, E>`
+
+Both type parameters are always written explicitly: `T` is the success value and `E` is the error type. Construct results with `.ok(value)` and `.err(error)`:
+
+```finch
+pub enum ParsePortError: Equatable, Debug {
+    case empty
+    case outOfRange(Int)
+}
+
+pub func validatePort(_ raw: Int) -> Result<Int, ParsePortError> {
+    if raw < 1 || raw > 65535 {
+        return .err(.outOfRange(raw))
+    }
+    return .ok(raw)
+}
+```
+
+When a function returns `Result<T, E>`, the caller sees every failure mode right in the signature and can inspect it with `match`:
+
+```finch
+match validatePort(8080) {
+    case let .ok(port) => print("listening on :\(port)")
+    case .err(.empty) => print("no port supplied")
+    case let .err(.outOfRange(bad)) => print("invalid port: \(bad)")
+}
+```
+
+## Propagating errors with postfix `?`
+
+In functions that themselves return `Result<U, E>`, postfix `?` unwraps `.ok(value)` or returns `.err(error)` immediately to the caller:
+
+```finch
+struct Endpoint {
+    let host: String
+    let port: Int
+}
+
+func buildEndpoint(host: String, rawPort: Int) -> Result<Endpoint, ParsePortError> {
+    if host.isEmpty {
+        return .err(.empty)
+    }
+    let port = validatePort(rawPort)?
+    return .ok(Endpoint(host: host, port: port))
+}
+```
+
+### Chaining after `?`
+
+Finch keeps optional chaining (`?.`) and result propagation (`?`) visually distinct. To access a property or call a method on the unwrapped value of a `Result`, parenthesize the propagation expression:
+
+```finch
+func userName(for id: Int) -> Result<String, DbError> {
+    let name = (fetchUser(id)?).name
+    return .ok(name)
+}
+```
+
+Each `?` unwraps exactly one `Result` layer. If an expression returns `Result<Result<T, E>, E>`, apply `?` once per layer or flatten explicitly.
+
+### Propagation in parallel work (`par let`)
+
+When you place `?` on a `par let` binding:
+
+```finch
+func quote(for trip: Trip) -> Result<Int, CostError> {
+    par let air = flight(trip)?
+    par let room = hotel(trip)?
+    return .ok(air + room)
+}
+```
+
+If `hotel(trip)` fails while `flight(trip)` is still running, `?` immediately requests cancellation of the sibling task and wakes the parent — even before `air` is read — and waits for all sibling cleanup to finish before returning the error. Without `?`, `par let` leaves the `Result` as ordinary data for you to inspect later.
+
+## Transforming results with standard methods
+
+`Result<T, E>` provides four combinators in the standard library for concise, readable error pipelines:
+
+- **`map`** — transforms the `.ok` value while leaving `.err` untouched.
+- **`mapError`** — converts one error type into another across module boundaries.
+- **`andThen`** — chains another fallible operation returning `Result<U, E>`.
+- **`unwrapOr`** — extracts the `.ok` value or falls back to a default.
+
+```finch
+pub enum ConfigError: Equatable, Debug {
+    case badPort(ParsePortError)
+    case readFailed(String)
+}
+
+func loadPort(_ raw: Int) -> Result<Int, ConfigError> {
+    validatePort(raw).mapError { err in ConfigError.badPort(err) }
+}
+
+func describePort(_ raw: Int) -> String {
+    let formatted = validatePort(raw)
+        .map { port in "port=\(port)" }
+        .unwrapOr("port=default")
+    return formatted
+}
+```
+
+### Mapping error layers explicitly
+
+Finch does not perform implicit error conversions on `?`. When a function calls subsystems with different error enums (for example, `IOError` and `JsonError`), wrap them in a domain error enum and map explicitly with `.mapError`:
+
+```finch
+pub enum LoadError: Equatable, Debug {
+    case io(IOError)
+    case json(JsonError)
+}
+
+func loadSettings(from path: String) -> Result<Settings, LoadError> {
+    let text = readTextFile(path).mapError { e in LoadError.io(e) }?
+    let settings: Settings = Json.decode(text).mapError { e in LoadError.json(e) }?
+    return .ok(settings)
+}
+```
+
+This makes every error conversion searchable and keeps stack boundaries clear.
+
+## Impossible errors with `Never`
+
+The standard library defines an empty enum called `Never` that has **no cases** and therefore cannot be constructed.
+
+`Never` is used wherever a generic API accepts an error type parameter, but your particular operation cannot fail — for example, a `Service` factory whose initialization is infallible:
+
+```finch
+func makeCache() -> Result<ProfileCache, Never> {
+    .ok(ProfileCache(entries: [:]))
+}
+```
+
+Notice two handy rules about `Never`:
+
+1. A function returning `Result<T, Never>` still returns `.ok(value)`.
+2. The compiler understands **transitive uninhabited exhaustiveness**: in a `match` on `Result<Int, Never>`, you only need to write the `.ok` arm — the `.err` case cannot happen. Similarly, when matching `StartupError<Never>`, you do not need to write an arm for `.initialization(_)` because no `Never` value can exist (in fact, writing an unreachable arm for an uninhabited case is rejected by the compiler).
+
+```finch
+func unwrapInfallible(_ res: Result<Int, Never>) -> Int {
+    return match res {
+        case let .ok(value) => value
+    }
+}
+```
+
+## Recoverable errors vs. programmer bugs
+
+Use `Result<T, E>` for anything that can fail at runtime due to input, I/O, networking, cancellation, or external services. Reserve `assert(_:)` and `precondition(_:)` from the prelude for internal invariants and programmer bugs that should trap immediately rather than propagate.
+
+With Part II complete, you know the core language! Move on to Part III to work with text and data structures in [UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md).

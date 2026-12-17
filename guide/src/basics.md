@@ -1,0 +1,215 @@
+# Variables, Types, and Control Flow
+
+Finch is statically typed with local type inference. You declare explicit types on function signatures and type fields, and let the compiler infer types inside function bodies.
+
+## Bindings: `let` and `var`
+
+Prefer `let` for values that do not change. Use `var` when a local variable needs to be reassigned:
+
+```finch
+func main() {
+    let maxRetries = 3
+    let serviceName: String = "billing"
+
+    var attempt = 0
+    attempt += 1
+
+    print("\(serviceName): attempt \(attempt) of \(maxRetries)")
+}
+```
+
+Trying to reassign a `let` binding is a compile-time error. Finch separates statements by newlines (semicolons `;` are optional for putting two short statements on one line), and automatically continues expressions across lines inside `(...)`, `[...]`, after binary operators, commas, `:`, `->`, `=>`, or before leading `.` / `?.` method chains.
+
+Use `_` to discard a value intentionally:
+
+```finch
+let _ = computeTemporaryChecksum()
+```
+
+## Primitive types and arithmetic
+
+Finch provides fixed-width numeric types, booleans, and `Void` (written `()`):
+
+| Type | Meaning |
+| --- | --- |
+| `Int` | Default 64-bit signed integer (`Int64`) |
+| `Int8`, `Int16`, `Int32`, `Int64` | Explicit-width signed integers |
+| `UInt` | Default 64-bit unsigned integer (`UInt64`) |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | Explicit-width unsigned integers |
+| `Float64` | 64-bit IEEE 754 floating-point number |
+| `Bool` | `true` or `false` |
+| `Void` | Empty unit value `()` |
+
+Numeric literals support `_` separators for readability and `0x` (hex), `0b` (binary), and `0o` (octal) prefixes:
+
+```finch
+let budget = 1_000_000
+let mask: UInt8 = 0b1101_0010
+let colorHex: UInt32 = 0xFE_82_44
+let permissions: UInt16 = 0o755
+let ratio: Float64 = 0.75
+```
+
+### Explicit conversions
+
+Finch never performs silent numeric widening or narrowing. Mixing different numeric types in an expression is rejected at compile time so precision loss and sign bugs cannot slip in unnoticed:
+
+```finch
+let count: Int = 10
+let offset: Int32 = 4
+
+// Compile-time error: cannot add `Int` and `Int32` implicitly
+// let bad = count + offset
+
+// Explicit conversion makes the intent clear:
+let total = count + Int(offset)
+```
+
+### Checked vs. wrapping arithmetic
+
+Ordinary arithmetic operators (`+`, `-`, `*`, `/`, `%`, and compound assignments `+=`, `-=`, `*=`, `/=`, `%=`) are **checked**. Signed or unsigned overflow, division by zero, and `Int.min / -1` trap cleanly instead of silently wrapping.
+
+When you genuinely want modular two's-complement arithmetic — such as in hash functions, checksums, or ring-buffer indices — use the explicit wrapping operators `&+`, `&-`, and `&*`:
+
+```finch
+func mixHash(_ state: UInt64, _ word: UInt64) -> UInt64 {
+    let combined = state &+ word
+    return combined &* 0x9E37_79B9_7F4A_7C15
+}
+```
+
+Integer types also support bitwise operators: `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<<` (left shift), and `>>` (right shift).
+
+## Tuples
+
+Tuples group a small, fixed sequence of values without declaring a named `struct`. Access elements by positional index (`.0`, `.1`, …) or destructure them with `let`:
+
+```finch
+func divideWithRemainder(_ dividend: Int, by divisor: Int) -> (Int, Int) {
+    (dividend / divisor, dividend % divisor)
+}
+
+func main() {
+    let result = divideWithRemainder(17, by: 5)
+    print("quotient=\(result.0), remainder=\(result.1)")
+
+    let (quotient, remainder) = result
+    print("\(quotient) * 5 + \(remainder) == 17")
+}
+```
+
+Tuples work well for local, short-lived pairings. When a data shape appears in a public API or carries domain meaning, prefer a named `struct` (see [Structs, Synthesized `copy`, and Classes](structs-and-classes.md)).
+
+## Ranges
+
+Finch has two range operators:
+
+- **Half-open range (`0..<n`)** — includes `0` through `n - 1` (empty when `n <= 0`).
+- **Closed range (`0...n`)** — includes both `0` and `n`.
+
+```finch
+var sum = 0
+for i in 1...5 {
+    sum += i
+}
+assert(sum == 15)
+
+var indices: [Int] = []
+for i in 0..<3 {
+    indices = indices.appending(i)
+}
+// indices == [0, 1, 2]
+```
+
+## Control flow
+
+### `if`, `else if`, and `else`
+
+Conditions must be `Bool` (Finch does not treat integers or optionals as truthy). Parentheses around the condition are omitted, and braces are always required:
+
+```finch
+func classifyLatency(_ ms: Int) -> String {
+    if ms < 50 {
+        return "fast"
+    } else if ms < 250 {
+        return "normal"
+    } else {
+        return "slow"
+    }
+}
+```
+
+### `guard` for early exit
+
+Use `guard` to assert a precondition and return (or `break` / `continue`) early on the failure path. This keeps the happy path unindented:
+
+```finch
+func validatePort(_ port: Int) -> Bool {
+    guard port >= 1 && port <= 65535 else {
+        return false
+    }
+    return true
+}
+```
+
+In [Enums, Optionals, and Pattern Matching](enums-and-matching.md), you will see `guard let`, which unwraps optionals with the same flat structure.
+
+### `while` and `for ... in` loops
+
+Use `while` for condition-driven loops and `for ... in` to iterate over ranges, arrays, strings, sets, maps, and streams:
+
+```finch
+var remaining = 3
+while remaining > 0 {
+    print("countdown: \(remaining)")
+    remaining -= 1
+}
+
+let names = ["Ada", "Grace", "Lin"]
+for name in names {
+    if name == "Grace" {
+        continue
+    }
+    print("hello \(name)")
+}
+```
+
+`break` exits the innermost loop immediately, and `continue` advances to the next iteration. When iterating over a producer stream, breaking early cleanly drains the producer before leaving the loop.
+
+## Comments
+
+Finch supports three comment styles:
+
+```finch
+// Single-line comment
+
+/// Documentation comment attached to the following declaration.
+/// Used by `finch-lsp` hover popups and documentation tools.
+func square(_ n: Int) -> Int {
+    /* Block comments /* can be nested cleanly */ so you can
+       comment out larger blocks without syntax errors. */
+    n * n
+}
+```
+
+## Conditional compilation with `#if`
+
+When you need platform-specific code, use compile-time `#if`, `#elseif`, `#else`, and `#endif` directives with `os(...)` and `arch(...)` predicates combined via `&&`, `||`, and `!`:
+
+```finch
+func platformTag() -> String {
+    #if os(macOS) && arch(arm64)
+        return "macos-arm64"
+    #elseif os(Linux) && arch(arm64)
+        return "linux-arm64"
+    #elseif os(Linux) && arch(x86_64)
+        return "linux-x86_64"
+    #else
+        return "other"
+    #endif
+}
+```
+
+Supported predicates are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`. Inactive branches are skipped during type checking, while `finch fmt` preserves all branches verbatim.
+
+Next, learn how Finch names functions with ordered argument labels and handles closures in [Functions, Argument Labels, and Closures](functions-and-closures.md).

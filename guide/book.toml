@@ -1,0 +1,13 @@
+[book]
+title = "The Finch Programming Language"
+description = "The official user guide to writing concurrent, memory-safe native applications and libraries in Finch."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../target/guide"
+create-missing = false
+
+[output.html]
+theme = "../theme"
+additional-css = ["../assets/finch/palette/finch.css", "../theme/finch.css"]
