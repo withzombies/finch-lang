@@ -92,10 +92,8 @@ pub const fn aligned_payload_offset(header_size: usize, payload_align: usize) ->
         "payload alignment must be a non-zero power of two"
     );
     let mask = payload_align - 1;
-    match header_size.checked_add(mask) {
-        Some(sum) => sum & !mask,
-        None => panic!("payload offset overflow"),
-    }
+    assert!(header_size <= usize::MAX - mask, "payload offset overflow");
+    (header_size + mask) & !mask
 }
 
 /// Packs an 8-byte-aligned `*const TypeDesc` with a `CycleColor` and `buffered`
@@ -534,7 +532,10 @@ mod tests {
             header: BufferHeader::new_local(&SAMPLE_DESC, 2, 2),
             elems: [19, 23],
         };
-        let hdr_ptr = core::ptr::addr_of_mut!(inline.header);
+        // Obtain a pointer with provenance over the entire `InlineIntBuffer`
+        // allocation (not narrowed to `inline.header`), matching how heap
+        // allocations expose `BufferHeader` followed by trailing payload bytes.
+        let hdr_ptr = core::ptr::addr_of_mut!(inline).cast::<BufferHeader>();
         // SAFETY: `inline` is `#[repr(C)]` with `elems: [i64; 2]` immediately
         // after `BufferHeader` at 8-byte alignment (`BufferHeader::data_offset(8) == 40`).
         unsafe {

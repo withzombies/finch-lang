@@ -128,8 +128,9 @@ where
     // Always cancel/retire the timer so no live timers remain after exit.
     clock.cancel_timer(timer_handle);
 
-    // Always drain children spawned inside the timed scope with cancellation
-    // masked before returning either outcome.
+    // Cancel any leftover children inside the timed boundary and drain with
+    // cancellation masked before returning either outcome.
+    boundary.cancel();
     let drain_exit = boundary.drain();
     boundary.end();
 

@@ -31,22 +31,25 @@ pub enum ChannelRecvError {
     Interrupted(Interruption),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HandoffState {
-    Pending,
+enum SenderState<T> {
+    Pending(T),
     Committed,
+    Rejected(T),
+}
+
+enum ReceiverState<T> {
+    Pending,
+    Committed(T),
     Rejected,
 }
 
 struct PendingSender<T> {
-    value: Option<T>,
-    state: HandoffState,
+    state: SenderState<T>,
     waiter: WaiterHandle,
 }
 
 struct PendingReceiver<T> {
-    slot: Option<T>,
-    state: HandoffState,
+    state: ReceiverState<T>,
     waiter: WaiterHandle,
 }
 
@@ -123,8 +126,8 @@ impl<T: Send> Channel<T> {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
                 FastPath::Closed(value)
-            } else if let Some(recv_wake) = try_pair_with_receiver(&mut st, value) {
-                match recv_wake {
+            } else {
+                match try_pair_with_receiver(&mut st, value) {
                     Ok(wake) => FastPath::Committed {
                         wake_recv: Some(wake),
                     },
@@ -135,8 +138,7 @@ impl<T: Send> Channel<T> {
                         } else {
                             let waiter = hooks.create_waiter();
                             let entry = Arc::new(Mutex::new(PendingSender {
-                                value: Some(returned_val),
-                                state: HandoffState::Pending,
+                                state: SenderState::Pending(returned_val),
                                 waiter,
                             }));
                             st.senders.push_back(Arc::clone(&entry));
@@ -144,8 +146,6 @@ impl<T: Send> Channel<T> {
                         }
                     }
                 }
-            } else {
-                unreachable!()
             }
         };
 
@@ -166,31 +166,38 @@ impl<T: Send> Channel<T> {
 
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut s = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match s.state {
-                HandoffState::Committed => {
+            match &s.state {
+                SenderState::Committed => {
                     return Ok(());
                 }
-                HandoffState::Rejected => {
-                    let val = s
-                        .value
-                        .take()
-                        .expect("rejected sender must still own value");
-                    return Err(ChannelSendError::Closed(val));
-                }
-                HandoffState::Pending => {
-                    if st.closed {
-                        s.state = HandoffState::Rejected;
-                        let val = s.value.take().expect("pending sender must own value");
-                        drop(s);
-                        st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
+                SenderState::Rejected(_) => {
+                    if let SenderState::Rejected(val) =
+                        std::mem::replace(&mut s.state, SenderState::Committed)
+                    {
                         return Err(ChannelSendError::Closed(val));
                     }
+                    return Ok(());
+                }
+                SenderState::Pending(_) => {
+                    if st.closed {
+                        if let SenderState::Pending(val) =
+                            std::mem::replace(&mut s.state, SenderState::Committed)
+                        {
+                            drop(s);
+                            st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
+                            return Err(ChannelSendError::Closed(val));
+                        }
+                        return Ok(());
+                    }
                     if let Some(intr) = hooks.check_interruption() {
-                        s.state = HandoffState::Rejected;
-                        let val = s.value.take().expect("pending sender must own value");
-                        drop(s);
-                        st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
-                        return Err(ChannelSendError::Interrupted(intr, val));
+                        if let SenderState::Pending(val) =
+                            std::mem::replace(&mut s.state, SenderState::Committed)
+                        {
+                            drop(s);
+                            st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
+                            return Err(ChannelSendError::Interrupted(intr, val));
+                        }
+                        return Ok(());
                     }
                     // Spurious wake while still pending: re-arm waiter.
                     let fresh = hooks.create_waiter();
@@ -233,8 +240,7 @@ impl<T: Send> Channel<T> {
             } else {
                 let waiter = hooks.create_waiter();
                 let entry = Arc::new(Mutex::new(PendingReceiver {
-                    slot: None,
-                    state: HandoffState::Pending,
+                    state: ReceiverState::Pending,
                     waiter,
                 }));
                 st.receivers.push_back(Arc::clone(&entry));
@@ -259,32 +265,36 @@ impl<T: Send> Channel<T> {
 
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut r = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match r.state {
-                HandoffState::Committed => {
-                    let val = r.slot.take().expect("committed receiver must hold value");
-                    // Even if cancellation arrived after commitment, the value
-                    // belongs to this receiver; if cancelled, drop it once here
-                    // and propagate cancellation (`book/handoff.md`).
-                    if let Some(intr) = hooks.check_interruption() {
-                        drop(r);
-                        drop(st);
-                        drop(val);
-                        return Err(ChannelRecvError::Interrupted(intr));
+            match &r.state {
+                ReceiverState::Committed(_) => {
+                    if let ReceiverState::Committed(val) =
+                        std::mem::replace(&mut r.state, ReceiverState::Rejected)
+                    {
+                        // Even if cancellation arrived after commitment, the value
+                        // belongs to this receiver; if cancelled, drop it once here
+                        // and propagate cancellation (`book/handoff.md`).
+                        if let Some(intr) = hooks.check_interruption() {
+                            drop(r);
+                            drop(st);
+                            drop(val);
+                            return Err(ChannelRecvError::Interrupted(intr));
+                        }
+                        return Ok(val);
                     }
-                    return Ok(val);
-                }
-                HandoffState::Rejected => {
                     return Err(ChannelRecvError::Closed);
                 }
-                HandoffState::Pending => {
+                ReceiverState::Rejected => {
+                    return Err(ChannelRecvError::Closed);
+                }
+                ReceiverState::Pending => {
                     if st.closed {
-                        r.state = HandoffState::Rejected;
+                        r.state = ReceiverState::Rejected;
                         drop(r);
                         st.receivers.retain(|item| !Arc::ptr_eq(item, &entry));
                         return Err(ChannelRecvError::Closed);
                     }
                     if let Some(intr) = hooks.check_interruption() {
-                        r.state = HandoffState::Rejected;
+                        r.state = ReceiverState::Rejected;
                         drop(r);
                         st.receivers.retain(|item| !Arc::ptr_eq(item, &entry));
                         return Err(ChannelRecvError::Interrupted(intr));
@@ -314,15 +324,18 @@ impl<T: Send> Channel<T> {
             let mut wakes = Vec::new();
             while let Some(sender) = st.senders.pop_front() {
                 let mut s = sender.lock().unwrap_or_else(|e| e.into_inner());
-                if s.state == HandoffState::Pending {
-                    s.state = HandoffState::Rejected;
+                if matches!(s.state, SenderState::Pending(_))
+                    && let SenderState::Pending(val) =
+                        std::mem::replace(&mut s.state, SenderState::Committed)
+                {
+                    s.state = SenderState::Rejected(val);
                     wakes.push(s.waiter);
                 }
             }
             while let Some(recv) = st.receivers.pop_front() {
                 let mut r = recv.lock().unwrap_or_else(|e| e.into_inner());
-                if r.state == HandoffState::Pending {
-                    r.state = HandoffState::Rejected;
+                if matches!(r.state, ReceiverState::Pending) {
+                    r.state = ReceiverState::Rejected;
                     wakes.push(r.waiter);
                 }
             }
@@ -336,19 +349,15 @@ impl<T: Send> Channel<T> {
     }
 }
 
-fn try_pair_with_receiver<T>(
-    st: &mut ChannelState<T>,
-    value: T,
-) -> Option<Result<WaiterHandle, T>> {
+fn try_pair_with_receiver<T>(st: &mut ChannelState<T>, value: T) -> Result<WaiterHandle, T> {
     while let Some(front) = st.receivers.pop_front() {
         let mut r = front.lock().unwrap_or_else(|e| e.into_inner());
-        if r.state == HandoffState::Pending {
-            r.slot = Some(value);
-            r.state = HandoffState::Committed;
-            return Some(Ok(r.waiter));
+        if matches!(r.state, ReceiverState::Pending) {
+            r.state = ReceiverState::Committed(value);
+            return Ok(r.waiter);
         }
     }
-    Some(Err(value))
+    Err(value)
 }
 
 fn promote_waiting_sender_to_buffer<T>(st: &mut ChannelState<T>) -> Option<WaiterHandle> {
@@ -357,9 +366,10 @@ fn promote_waiting_sender_to_buffer<T>(st: &mut ChannelState<T>) -> Option<Waite
     }
     while let Some(front) = st.senders.pop_front() {
         let mut s = front.lock().unwrap_or_else(|e| e.into_inner());
-        if s.state == HandoffState::Pending {
-            let val = s.value.take().expect("pending sender must own value");
-            s.state = HandoffState::Committed;
+        if matches!(s.state, SenderState::Pending(_))
+            && let SenderState::Pending(val) =
+                std::mem::replace(&mut s.state, SenderState::Committed)
+        {
             let wake = s.waiter;
             drop(s);
             st.buffer.push_back(val);
@@ -372,9 +382,10 @@ fn promote_waiting_sender_to_buffer<T>(st: &mut ChannelState<T>) -> Option<Waite
 fn take_from_waiting_sender<T>(st: &mut ChannelState<T>) -> Option<(T, WaiterHandle)> {
     while let Some(front) = st.senders.pop_front() {
         let mut s = front.lock().unwrap_or_else(|e| e.into_inner());
-        if s.state == HandoffState::Pending {
-            let val = s.value.take().expect("pending sender must own value");
-            s.state = HandoffState::Committed;
+        if matches!(s.state, SenderState::Pending(_))
+            && let SenderState::Pending(val) =
+                std::mem::replace(&mut s.state, SenderState::Committed)
+        {
             return Some((val, s.waiter));
         }
     }
@@ -507,5 +518,31 @@ pub unsafe fn rt_channel_free(channel: *mut RtChannel) {
     if !channel.is_null() {
         // SAFETY: Caller transfers ownership from `rt_channel_new`.
         unsafe { drop(Box::from_raw(channel)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_recovers_from_poisoned_mutex_and_returns_rejected_values() {
+        let ch = Channel::<u64>::new(2);
+        let inner = Arc::clone(&ch.inner);
+        let _ = std::thread::spawn(move || {
+            let _g = inner.lock().unwrap();
+            panic!("poison channel mutex");
+        })
+        .join();
+        assert!(ch.inner.is_poisoned());
+
+        assert_eq!(ch.capacity(), 2);
+        assert!(!ch.is_closed());
+        assert_eq!(ch.send(10), Ok(()));
+        assert_eq!(ch.recv(), Ok(10));
+        ch.close();
+        assert!(ch.is_closed());
+        assert_eq!(ch.send(99), Err(ChannelSendError::Closed(99)));
+        assert_eq!(ch.recv(), Err(ChannelRecvError::Closed));
     }
 }

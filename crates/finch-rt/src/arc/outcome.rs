@@ -15,12 +15,9 @@ pub fn live_outcomes() -> usize {
 }
 
 /// Computes the exact allocation layout for an outcome record with `payload_size` bytes.
-fn outcome_layout(payload_size: u32) -> Layout {
-    let total = OUTCOME_HEADER_SIZE
-        .checked_add(payload_size as usize)
-        .expect("outcome allocation size overflow");
-    Layout::from_size_align(total, STACK_ALIGNMENT_BYTES)
-        .expect("invalid outcome allocation layout")
+fn outcome_layout(payload_size: u32) -> Option<Layout> {
+    let total = OUTCOME_HEADER_SIZE.checked_add(payload_size as usize)?;
+    Layout::from_size_align(total, STACK_ALIGNMENT_BYTES).ok()
 }
 
 /// Returns a mutable pointer to the payload region immediately following `header`.
@@ -42,7 +39,10 @@ pub unsafe fn outcome_payload_ptr(header: *mut OutcomeHeader) -> *mut u8 {
 /// [`rt_outcome_free`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader {
-    let layout = outcome_layout(payload_size);
+    let Some(layout) = outcome_layout(payload_size) else {
+        eprintln!("finch runtime trap: outcome allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() >= OUTCOME_HEADER_SIZE == 16 > 0` and alignment is 16.
     let raw = unsafe { alloc_zeroed(layout) };
     if raw.is_null() {
@@ -73,7 +73,10 @@ pub unsafe extern "C" fn rt_outcome_free(outcome: *mut OutcomeHeader) {
     }
     // SAFETY: Caller guarantees `outcome` is a live allocation from `rt_outcome_new`.
     let payload_size = unsafe { (*outcome).payload_size };
-    let layout = outcome_layout(payload_size);
+    let Some(layout) = outcome_layout(payload_size) else {
+        eprintln!("finch runtime trap: outcome allocation size overflow");
+        std::process::abort();
+    };
     let prev = LIVE_OUTCOMES.fetch_sub(1, Ordering::Release);
     debug_assert!(prev > 0, "outcome free underflow");
     // SAFETY: `outcome` was allocated with `outcome_layout(payload_size)` via

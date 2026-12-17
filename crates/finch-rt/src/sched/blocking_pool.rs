@@ -95,7 +95,7 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
         wait_gen: u64,
         on_enqueue: EnqueueCallback,
     ) -> bool {
-        let mut comp = self.completion.lock().expect("job completion poisoned");
+        let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
         if comp.done {
             return true;
         }
@@ -109,7 +109,7 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
 
     /// Clears a previously registered green-thread waiter (e.g. on cancellation).
     pub fn clear_task_waiter(&self) {
-        let mut comp = self.completion.lock().expect("job completion poisoned");
+        let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
         comp.waiter = None;
     }
 
@@ -117,16 +117,16 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
     pub fn take_result(&self) -> Option<T> {
         self.completion
             .lock()
-            .expect("job completion poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .result
             .take()
     }
 
     /// Blocks an OS thread until the job completes and takes its result.
     pub fn wait_blocking(&self) -> Option<T> {
-        let mut comp = self.completion.lock().expect("job completion poisoned");
+        let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
         while !comp.done {
-            comp = self.cv.wait(comp).expect("job completion poisoned");
+            comp = self.cv.wait(comp).unwrap_or_else(|e| e.into_inner());
         }
         comp.result.take()
     }
@@ -134,7 +134,7 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
     fn finish(&self, value: Option<T>) {
         self.state.store(JOB_COMPLETED, Ordering::Release);
         let waiter = {
-            let mut comp = self.completion.lock().expect("job completion poisoned");
+            let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
             comp.result = value;
             comp.done = true;
             self.cv.notify_all();
@@ -236,7 +236,7 @@ impl BlockingPool {
 
         let should_spawn = {
             let (lock, cv) = &*self.queue;
-            let mut q = lock.lock().expect("blocking pool queue poisoned");
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             if q.shutdown {
                 return Err(BlockingError::ShutDown);
             }
@@ -256,7 +256,7 @@ impl BlockingPool {
     }
 
     fn maybe_spawn_worker(&self) {
-        let mut workers = self.workers.lock().expect("blocking pool workers poisoned");
+        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         if workers.len() >= self.max_threads {
             return;
         }
@@ -267,9 +267,9 @@ impl BlockingPool {
             let (lock, cv) = &*queue;
             loop {
                 let next_job = {
-                    let mut q = lock.lock().expect("blocking pool queue poisoned");
+                    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
                     while q.jobs.is_empty() && !q.shutdown {
-                        q = cv.wait(q).expect("blocking pool queue poisoned");
+                        q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
                     if let Some(job) = q.jobs.pop_front() {
                         Some(job)
@@ -308,12 +308,12 @@ impl BlockingPool {
     pub fn shutdown(&self) {
         {
             let (lock, cv) = &*self.queue;
-            let mut q = lock.lock().expect("blocking pool queue poisoned");
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             q.shutdown = true;
             cv.notify_all();
         }
         let handles: Vec<_> = {
-            let mut workers = self.workers.lock().expect("blocking pool workers poisoned");
+            let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *workers)
         };
         for handle in handles {

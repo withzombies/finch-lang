@@ -238,7 +238,11 @@ impl RawMutexCore {
                     current_waiter = fresh;
                 }
                 WaiterState::Withdrawn => {
-                    unreachable!("waiter cannot be withdrawn by another task");
+                    return Err(MutexError::Interrupted(
+                        hooks
+                            .check_interruption()
+                            .unwrap_or(Interruption::Cancelled),
+                    ));
                 }
             }
         }
@@ -582,6 +586,13 @@ impl<'a> MultiMutexGuard<'a> {
     /// global total-order consistency).
     pub fn acquired_ids(&self) -> Vec<u64> {
         self.acquired.iter().map(|c| c.id()).collect()
+    }
+
+    /// Disarms the guard without unlocking the acquired mutexes while freeing
+    /// the guard's internal tracking vector cleanly (used by C ABI
+    /// `rt_mutex_lock_multi`, where release is handled by `rt_mutex_unlock_multi`).
+    pub fn disarm(mut self) {
+        self.acquired.clear();
     }
 }
 
@@ -943,9 +954,9 @@ pub unsafe extern "C" fn rt_mutex_lock_multi(mutexes: *const *mut RtMutex, count
 
     match acquire_multi_cores(&cores, "<ffi.rt_mutex_lock_multi>") {
         Ok(guard) => {
-            // Keep locks held across FFI return; caller releases via
-            // `rt_mutex_unlock_multi`.
-            std::mem::forget(guard);
+            // Keep locks held across FFI return without leaking `guard`'s `Vec`;
+            // caller releases via `rt_mutex_unlock_multi`.
+            guard.disarm();
             CallStatus::Ok.as_u8()
         }
         Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),

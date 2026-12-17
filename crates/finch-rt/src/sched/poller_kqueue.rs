@@ -128,7 +128,10 @@ impl SlotTable {
                 open_gen: next_gen,
             }
         } else {
-            let idx = u32::try_from(self.slots.len()).expect("poller slot table overflow");
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                eprintln!("finch runtime fatal: poller slot table overflow");
+                std::process::abort();
+            };
             self.slots.push(DescriptorSlot {
                 fd,
                 open_gen: 1,
@@ -263,7 +266,10 @@ impl KqueuePoller {
 
     /// Registers a non-blocking OS file descriptor, returning its generation-checked token.
     pub fn register_fd(&self, fd: RawFd) -> PollToken {
-        self.slots.lock().expect("slot table poisoned").allocate(fd)
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allocate(fd)
     }
 
     /// Arms a level-triggered oneshot `EVFILT_READ` or `EVFILT_WRITE` wait for `token`.
@@ -276,7 +282,7 @@ impl KqueuePoller {
         on_enqueue: EnqueueCallback,
     ) -> Result<(), PollError> {
         let fd = {
-            let mut table = self.slots.lock().expect("slot table poisoned");
+            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = table.slot_mut(token).ok_or(PollError::Closed)?;
             let waiter = RegisteredWaiter {
                 task,
@@ -300,7 +306,7 @@ impl KqueuePoller {
             flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
             fflags: 0,
             data: 0,
-            udata: token.to_u64() as *mut libc::c_void,
+            udata: core::ptr::without_provenance_mut(token.to_u64() as usize),
         };
 
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
@@ -317,7 +323,7 @@ impl KqueuePoller {
         if rc < 0 {
             let err = io::Error::last_os_error();
             // Clear the stored waiter on registration error.
-            let mut table = self.slots.lock().expect("slot table poisoned");
+            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(slot) = table.slot_mut(token) {
                 match direction {
                     PollDirection::Read => {
@@ -352,7 +358,7 @@ impl KqueuePoller {
         direction: PollDirection,
         expected_wait_gen: u64,
     ) {
-        let mut table = self.slots.lock().expect("slot table poisoned");
+        let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = table.slot_mut(token) {
             match direction {
                 PollDirection::Read => {
@@ -380,7 +386,11 @@ impl KqueuePoller {
     /// Closes a descriptor token, retiring both directions, deleting active kqueue filters,
     /// and waking any parked read/write waiters with `WakeReason::Closed`.
     pub fn close_token(&self, token: PollToken) {
-        let closed_info = self.slots.lock().expect("slot table poisoned").close(token);
+        let closed_info = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close(token);
 
         if let Some((fd, read_w, write_w)) = closed_info {
             let deletes = [
@@ -454,7 +464,7 @@ impl KqueuePoller {
         let id = self.next_timer_id.fetch_add(1, Ordering::Relaxed);
         self.timers
             .lock()
-            .expect("timer map poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, action);
 
         // Use microsecond precision (`NOTE_USECONDS`) clamped to >= 1us so short timers fire crisply.
@@ -465,7 +475,7 @@ impl KqueuePoller {
             flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
             fflags: libc::NOTE_USECONDS,
             data: micros,
-            udata: id as *mut libc::c_void,
+            udata: core::ptr::without_provenance_mut(id as usize),
         };
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
         let rc = unsafe {
@@ -480,7 +490,10 @@ impl KqueuePoller {
         };
         if rc < 0 {
             let err = io::Error::last_os_error();
-            self.timers.lock().expect("timer map poisoned").remove(&id);
+            self.timers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             return Err(PollError::Os(err));
         }
         Ok(TimerToken { id })
@@ -491,7 +504,7 @@ impl KqueuePoller {
         let removed = self
             .timers
             .lock()
-            .expect("timer map poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&token.id);
         if removed.is_some() {
             let change = libc::kevent {
@@ -591,7 +604,7 @@ impl KqueuePoller {
                     let action = self
                         .timers
                         .lock()
-                        .expect("timer map poisoned")
+                        .unwrap_or_else(|e| e.into_inner())
                         .remove(&timer_id);
                     if let Some(action) = action {
                         self.delivered_events.fetch_add(1, Ordering::Relaxed);
@@ -606,14 +619,14 @@ impl KqueuePoller {
                     }
                 }
                 libc::EVFILT_READ | libc::EVFILT_WRITE => {
-                    let token = PollToken::from_u64(ev.udata as u64);
+                    let token = PollToken::from_u64(ev.udata.addr() as u64);
                     let direction = if ev.filter == libc::EVFILT_READ {
                         PollDirection::Read
                     } else {
                         PollDirection::Write
                     };
                     let waiter = {
-                        let mut table = self.slots.lock().expect("slot table poisoned");
+                        let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(slot) = table.slot_mut(token) {
                             match direction {
                                 PollDirection::Read => slot.read_waiter.take(),
@@ -687,7 +700,7 @@ impl FakePoller {
     pub fn register_fd(&self, fd: RawFd) -> PollToken {
         self.slots
             .lock()
-            .expect("fake slot table poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .allocate(fd)
     }
 
@@ -704,7 +717,7 @@ impl FakePoller {
         on_enqueue: EnqueueCallback,
     ) -> Result<Option<WakeDecision>, PollError> {
         let immediate = {
-            let mut table = self.slots.lock().expect("fake slot table poisoned");
+            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = table.slot_mut(token).ok_or(PollError::Closed)?;
             let waiter = RegisteredWaiter {
                 task,
@@ -753,7 +766,7 @@ impl FakePoller {
         direction: PollDirection,
         expected_wait_gen: u64,
     ) {
-        let mut table = self.slots.lock().expect("fake slot table poisoned");
+        let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = table.slot_mut(token) {
             match direction {
                 PollDirection::Read => {
@@ -793,7 +806,7 @@ impl FakePoller {
         reason: WakeReason,
     ) -> WakeDecision {
         let waiter = {
-            let mut table = self.slots.lock().expect("fake slot table poisoned");
+            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             let Some(slot) = table.slot_mut(token) else {
                 self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
                 return WakeDecision::IgnoredStale;
@@ -831,7 +844,7 @@ impl FakePoller {
         let closed_info = self
             .slots
             .lock()
-            .expect("fake slot table poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .close(token);
         if let Some((_fd, read_w, write_w)) = closed_info {
             if let Some(w) = read_w {
@@ -871,7 +884,7 @@ impl FakePoller {
     pub fn active_waiter_count(&self) -> usize {
         self.slots
             .lock()
-            .expect("fake slot table poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .active_waiter_count()
     }
 }

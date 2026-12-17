@@ -121,10 +121,10 @@ impl Task {
         // SAFETY: `task` was just created and has not been published to any queue yet;
         // we hold exclusive access to `stack` and `context`.
         unsafe {
-            let stack_ref = (*task.stack.get())
-                .as_ref()
-                .expect("fresh task must own a stack");
-            *task.context.get() = CpuContext::init_for_task(stack_ref, trampoline_entry, task_raw);
+            if let Some(stack_ref) = (*task.stack.get()).as_ref() {
+                *task.context.get() =
+                    CpuContext::init_for_task(stack_ref, trampoline_entry, task_raw);
+            }
         }
 
         Ok(task)
@@ -238,7 +238,7 @@ impl Task {
             "invariant violation: task {:?} published terminal outcome more than once",
             self.id
         );
-        let mut slot = self.completion.lock().expect("completion lock poisoned");
+        let mut slot = self.completion.lock().unwrap_or_else(|e| e.into_inner());
         slot.terminal = Some(outcome);
         self.completion_cv.notify_all();
     }
@@ -250,21 +250,23 @@ impl Task {
 
     /// Blocks an external OS thread until this task finishes and returns its terminal outcome.
     pub fn wait_blocking(&self) -> TaskTerminal {
-        let mut slot = self.completion.lock().expect("completion lock poisoned");
-        while slot.terminal.is_none() {
+        let mut slot = self.completion.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(terminal) = slot.terminal.clone() {
+                return terminal;
+            }
             slot = self
                 .completion_cv
                 .wait(slot)
-                .expect("completion lock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
         }
-        slot.terminal.clone().expect("terminal set")
     }
 
     /// Returns the terminal outcome if the task has already completed.
     pub fn try_terminal(&self) -> Option<TaskTerminal> {
         self.completion
             .lock()
-            .expect("completion lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .terminal
             .clone()
     }

@@ -371,21 +371,27 @@ struct OpenedRecord {
     visited: HashSet<String>,
 }
 
+/// Owned `Send` wrapper for a heap-allocated child [`RtCodecHandle`] preserving
+/// strict pointer provenance across arena storage and teardown.
+struct OwnedCodecHandle(*mut RtCodecHandle);
+
+// SAFETY: Every `OwnedCodecHandle` wraps a unique `Box::into_raw` allocation owned
+// exclusively by its parent `CodecDoc` arena and freed once on root teardown.
+unsafe impl Send for OwnedCodecHandle {}
+
 struct CodecDoc {
     nodes: Vec<CodecNode>,
     opened_records: Vec<OpenedRecord>,
-    /// Arena keeping child `RtCodecHandle` allocations pinned until root teardown
-    /// (stored as raw pointer addresses so `CodecDoc` remains `Send`).
-    child_handles: Vec<usize>,
+    /// Arena keeping child `RtCodecHandle` allocations pinned until root teardown.
+    child_handles: Vec<OwnedCodecHandle>,
 }
 
 impl Drop for CodecDoc {
     fn drop(&mut self) {
-        for addr in self.child_handles.drain(..) {
-            let ptr = addr as *mut RtCodecHandle;
-            // SAFETY: Every address in `child_handles` was allocated with `Box::into_raw`
-            // exclusively by this `CodecDoc` and is freed exactly once here.
-            unsafe { drop(Box::from_raw(ptr)) };
+        for handle in self.child_handles.drain(..) {
+            // SAFETY: Every pointer in `child_handles` was allocated with `Box::into_raw`
+            // exclusively by this `CodecDoc` and is freed at most once.
+            unsafe { drop(Box::from_raw(handle.0)) };
         }
     }
 }
@@ -994,7 +1000,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     let h = unsafe { &*dec };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
     let expected_name = unsafe { read_finch_str(name) };
-    let mut doc = h.doc.lock().expect("codec doc poisoned");
+    let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     let is_valid_obj = match doc.nodes.get(h.index) {
         Some(CodecNode::Object { type_name, .. }) => {
             !matches!(type_name, Some(actual) if !expected_name.is_empty() && actual != &expected_name)
@@ -1015,7 +1021,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
         doc: Arc::clone(&h.doc),
         index: rec_idx,
     }));
-    doc.child_handles.push(rec_ptr as usize);
+    doc.child_handles.push(OwnedCodecHandle(rec_ptr));
     if !out_rec.is_null() {
         // SAFETY: Caller guarantees `out_rec` is writable when non-null.
         unsafe { *out_rec = rec_ptr };
@@ -1041,7 +1047,7 @@ pub unsafe extern "C" fn rt_codec_dec_integer(
     }
     // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
     let h = unsafe { &*dec };
-    let doc = h.doc.lock().expect("codec doc poisoned");
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     match doc.nodes.get(h.index) {
         Some(CodecNode::Int(n)) => {
             if !out_val.is_null() {
@@ -1076,7 +1082,7 @@ pub unsafe extern "C" fn rt_codec_dec_string(
     }
     // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
     let h = unsafe { &*dec };
-    let doc = h.doc.lock().expect("codec doc poisoned");
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     match doc.nodes.get(h.index) {
         Some(CodecNode::Str(s)) => {
             let out = alloc_finch_str(s);
@@ -1112,7 +1118,7 @@ pub unsafe extern "C" fn rt_codec_dec_boolean(
     }
     // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
     let h = unsafe { &*dec };
-    let doc = h.doc.lock().expect("codec doc poisoned");
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     match doc.nodes.get(h.index) {
         Some(CodecNode::Bool(b)) => {
             if !out_val.is_null() {
@@ -1140,7 +1146,7 @@ pub unsafe extern "C" fn rt_codec_dec_is_null(dec: *mut RtCodecHandle) -> u8 {
     }
     // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
     let h = unsafe { &*dec };
-    let doc = h.doc.lock().expect("codec doc poisoned");
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     u8::from(matches!(doc.nodes.get(h.index), Some(CodecNode::Null)))
 }
 
@@ -1162,7 +1168,7 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
     let h = unsafe { &*rec };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
     let key = unsafe { read_finch_str(name) };
-    let mut doc = h.doc.lock().expect("codec doc poisoned");
+    let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     let Some(opened) = doc.opened_records.get_mut(h.index) else {
         return std::ptr::null_mut();
     };
@@ -1180,7 +1186,7 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
         doc: Arc::clone(&h.doc),
         index: cidx,
     }));
-    doc.child_handles.push(child_ptr as usize);
+    doc.child_handles.push(OwnedCodecHandle(child_ptr));
     child_ptr
 }
 
@@ -1200,7 +1206,7 @@ pub unsafe extern "C" fn rt_codec_dec_check_unknown(
     }
     // SAFETY: Caller guarantees `root_dec` is a live `RtCodecHandle`.
     let h = unsafe { &*root_dec };
-    let doc = h.doc.lock().expect("codec doc poisoned");
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     for opened in &doc.opened_records {
         if let Some(CodecNode::Object { keys, .. }) = doc.nodes.get(opened.node_idx) {
             for k in keys {
@@ -1225,5 +1231,123 @@ pub unsafe extern "C" fn rt_codec_dec_free(root_dec: *mut RtCodecHandle) {
         return;
     }
     // SAFETY: Caller transfers ownership of `root_dec` allocated by `rt_codec_parse_*`.
-    unsafe { drop(Box::from_raw(root_dec)) };
+    let root = unsafe { Box::from_raw(root_dec) };
+    // Break the `CodecDoc -> child RtCodecHandle -> Arc<Mutex<CodecDoc>>` reference
+    // cycle deterministically before dropping `root` so zero arena memory leaks.
+    let children = {
+        let mut doc = root.doc.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut doc.child_handles)
+    };
+    for child in children {
+        // SAFETY: Every pointer in `child_handles` was created by `Box::into_raw`
+        // for this document arena and is reclaimed exactly once here.
+        unsafe { drop(Box::from_raw(child.0)) };
+    }
+    drop(root);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collections::string::string_from_str;
+    use finch_abi::EMPTY_BUFFER_HANDLE;
+
+    #[test]
+    fn codec_handles_null_and_empty_inputs_without_panicking() {
+        let mut out_rec: *mut RtCodecHandle = std::ptr::null_mut();
+        let mut out_err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+        let mut out_int: i64 = 0;
+        let mut out_str: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+        let mut out_bool: u8 = 0;
+
+        // SAFETY: Null decoder handles and valid out pointers are explicitly supported.
+        unsafe {
+            assert_eq!(
+                rt_codec_dec_record(
+                    std::ptr::null_mut(),
+                    EMPTY_BUFFER_HANDLE,
+                    &mut out_rec,
+                    &mut out_err,
+                ),
+                DEC_ERR_INVALID_VALUE
+            );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
+            assert_eq!(
+                rt_codec_dec_integer(std::ptr::null_mut(), &mut out_int, &mut out_err),
+                DEC_ERR_INVALID_VALUE
+            );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
+            assert_eq!(
+                rt_codec_dec_string(std::ptr::null_mut(), &mut out_str, &mut out_err),
+                DEC_ERR_INVALID_VALUE
+            );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
+            assert_eq!(
+                rt_codec_dec_boolean(std::ptr::null_mut(), &mut out_bool, &mut out_err),
+                DEC_ERR_INVALID_VALUE
+            );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
+            assert_eq!(rt_codec_dec_is_null(std::ptr::null_mut()), 0);
+            assert!(
+                rt_codec_rec_field_decoder(std::ptr::null_mut(), EMPTY_BUFFER_HANDLE).is_null()
+            );
+            assert_eq!(
+                rt_codec_dec_check_unknown(std::ptr::null_mut(), &mut out_err),
+                DEC_OK
+            );
+            rt_codec_dec_free(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn codec_recovers_from_poisoned_document_mutex() {
+        let input = string_from_str(r#"{"x": 42, "ok": true, "s": "hi"}"#);
+        let mut root_dec: *mut RtCodecHandle = std::ptr::null_mut();
+        let mut err_msg: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+
+        // SAFETY: `input` is a live Finch String handle and out pointers are valid.
+        let status = unsafe { rt_codec_parse_json(input, &mut root_dec, &mut err_msg) };
+        assert_eq!(status, DEC_OK);
+        assert!(!root_dec.is_null());
+
+        // Poison the document's internal Mutex on a separate thread.
+        // SAFETY: `root_dec` is a valid live handle returned by `rt_codec_parse_json`.
+        let doc_arc = unsafe { Arc::clone(&(*root_dec).doc) };
+        let _ = std::thread::spawn(move || {
+            let _guard = doc_arc.lock().unwrap();
+            panic!("intentional poison for codec recovery test");
+        })
+        .join();
+        // SAFETY: `root_dec` is still live.
+        assert!(unsafe { (*root_dec).doc.is_poisoned() });
+
+        let rec_name = string_from_str("Payload");
+        let mut rec: *mut RtCodecHandle = std::ptr::null_mut();
+        let mut int_val: i64 = 0;
+        // SAFETY: All handles are live and out pointers are valid.
+        unsafe {
+            assert_eq!(
+                rt_codec_dec_record(root_dec, rec_name, &mut rec, &mut err_msg),
+                DEC_OK
+            );
+            assert!(!rec.is_null());
+            let key_x = string_from_str("x");
+            let x_dec = rt_codec_rec_field_decoder(rec, key_x);
+            assert!(!x_dec.is_null());
+            assert_eq!(rt_codec_dec_is_null(x_dec), 0);
+            assert_eq!(
+                rt_codec_dec_integer(x_dec, &mut int_val, &mut err_msg),
+                DEC_OK
+            );
+            assert_eq!(int_val, 42);
+            rt_codec_dec_free(root_dec);
+            crate::arc::header::rt_rc_dec(key_x.cast());
+            crate::arc::header::rt_rc_dec(rec_name.cast());
+            crate::arc::header::rt_rc_dec(input.cast());
+        }
+    }
 }

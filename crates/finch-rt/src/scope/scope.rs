@@ -710,11 +710,13 @@ impl Scope {
                     return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
                 }
 
-                let slot = inner
+                let Some(slot) = inner
                     .children
                     .iter_mut()
                     .find(|c| c.child_id == handle.child_id)
-                    .expect("unknown child handle in scope");
+                else {
+                    return JoinOutcome::Cancelled;
+                };
 
                 if slot.finished {
                     slot.outcome_taken = true;
@@ -816,28 +818,37 @@ impl Scope {
         // before this scope returns.
         let _mask = CancelMaskGuard::enter();
 
-        // Close admission and cancel already-running stragglers / nested scopes outside lock.
-        // When the scope was NOT explicitly cancelled (`!inner.cancelled`), leave unstarted
-        // fire-and-complete children (`!slot.started`) uncancelled so they still
-        // execute and complete before `withScope` returns (`book/parallel.md`).
+        // Close admission. When the scope was explicitly cancelled (`scope_cancelled`),
+        // cancel all unfinished children and nested child scopes outside the lock.
+        // On normal `withScope` exit (`!scope_cancelled`), wait for all started and
+        // queued `scope.spawn` children to finish naturally without spuriously
+        // cancelling them (`book/parallel.md`). Registered `cancel_hooks` (e.g.
+        // `Service::serve` owner shutdown) still fire on scope exit so owned
+        // services stop cleanly.
         let (child_tasks, nested_scopes, cancel_hooks) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.admission_open = false;
             let scope_cancelled = inner.cancelled;
             let mut child_tasks = Vec::new();
-            for slot in &mut inner.children {
-                if !slot.finished && (scope_cancelled || slot.started) {
-                    slot.cancelled = true;
-                    if let Some(tid) = slot.task_id {
-                        child_tasks.push(tid);
+            if scope_cancelled {
+                for slot in &mut inner.children {
+                    if !slot.finished {
+                        slot.cancelled = true;
+                        if let Some(tid) = slot.task_id {
+                            child_tasks.push(tid);
+                        }
                     }
                 }
             }
-            let nested_scopes: Vec<Arc<Scope>> = inner
-                .child_scopes
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect();
+            let nested_scopes: Vec<Arc<Scope>> = if scope_cancelled {
+                inner
+                    .child_scopes
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let cancel_hooks = std::mem::take(&mut inner.cancel_hooks);
             (child_tasks, nested_scopes, cancel_hooks)
         };
@@ -1373,4 +1384,57 @@ pub unsafe extern "C" fn rt_par_join_raw(task: *mut RtParTask, out_value: *mut u
     let mut raw_scope = RtScope { scope: boxed.scope };
     // SAFETY: `raw_scope` and `boxed.child` are valid live handles for this join.
     unsafe { rt_task_join(&mut raw_scope, boxed.child, out_value) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn scope_normal_drain_waits_for_started_children_without_cancelling_them() {
+        let started = Arc::new(Barrier::new(4));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let res = with_scope(None, |scope| {
+            for _ in 0..3 {
+                let b = Arc::clone(&started);
+                let fin = Arc::clone(&finished);
+                let canc = Arc::clone(&cancelled);
+                scope.spawn(move |ctx| {
+                    b.wait();
+                    std::thread::sleep(Duration::from_millis(10));
+                    if ctx.is_cancelled() || scheduler_hooks().check_interruption().is_some() {
+                        canc.store(true, Ordering::SeqCst);
+                    }
+                    fin.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+            // Wait until every child is actively running (`slot.started == true`),
+            // then return normally without cancelling the scope.
+            started.wait();
+            77usize
+        });
+
+        assert_eq!(res.unwrap(), 77);
+        assert!(!cancelled.load(Ordering::SeqCst));
+        assert_eq!(finished.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn scope_drain_fires_cancel_hooks_on_normal_exit() {
+        let hook_fired = Arc::new(AtomicBool::new(false));
+        let hf = Arc::clone(&hook_fired);
+        let res = with_scope(None, |scope| {
+            scope.register_on_cancel(Arc::new(move || {
+                hf.store(true, Ordering::SeqCst);
+            }));
+            "ok"
+        });
+        assert_eq!(res.unwrap(), "ok");
+        assert!(hook_fired.load(Ordering::SeqCst));
+    }
 }

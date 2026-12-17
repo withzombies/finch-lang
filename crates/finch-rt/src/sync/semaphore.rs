@@ -223,7 +223,9 @@ impl Semaphore {
                     current_waiter = fresh;
                 }
                 SemWaiterState::Withdrawn => {
-                    unreachable!("waiter cannot be withdrawn by another task");
+                    return Err(hooks
+                        .check_interruption()
+                        .unwrap_or(Interruption::Cancelled));
                 }
             }
         }

@@ -60,14 +60,10 @@ impl NormalizationForm {
 
 /// Computes the exact allocation layout for a string buffer of byte capacity `cap`
 /// (including one trailing NUL byte).
-fn string_buffer_layout(cap: usize) -> Layout {
+fn string_buffer_layout(cap: usize) -> Option<Layout> {
     let data_offset = BufferHeader::data_offset(1);
-    let total = data_offset
-        .checked_add(cap)
-        .and_then(|n| n.checked_add(1))
-        .expect("string buffer allocation size overflow");
-    Layout::from_size_align(total, core::mem::align_of::<BufferHeader>())
-        .expect("invalid string buffer layout")
+    let total = data_offset.checked_add(cap)?.checked_add(1)?;
+    Layout::from_size_align(total, core::mem::align_of::<BufferHeader>()).ok()
 }
 
 /// Destructor and storage deallocator for `String` CoW buffers (`VARIABLE_SIZE`).
@@ -80,7 +76,10 @@ extern "C" fn string_destroy_and_dealloc(payload: *mut u8) {
     // allocated via `string_buffer_layout(cap)`.
     unsafe {
         let cap = (*buf).cap;
-        let layout = string_buffer_layout(cap);
+        let Some(layout) = string_buffer_layout(cap) else {
+            eprintln!("finch runtime trap: corrupted string buffer layout");
+            std::process::abort();
+        };
         record_deallocation();
         dealloc(payload, layout);
     }
@@ -124,7 +123,10 @@ pub fn string_from_str(s: &str) -> *mut BufferHeader {
 
     let bytes = s.as_bytes();
     let len = bytes.len();
-    let layout = string_buffer_layout(len);
+    let Some(layout) = string_buffer_layout(len) else {
+        eprintln!("finch runtime trap: string buffer allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() >= BUFFER_HEADER_SIZE + 2 > 0` with valid alignment.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
@@ -421,11 +423,14 @@ pub unsafe extern "C" fn rt_string_concat(
     }
 
     ensure_string_free_hook_registered();
-    let total_len = a
-        .len()
-        .checked_add(b.len())
-        .expect("string concatenation length overflow");
-    let layout = string_buffer_layout(total_len);
+    let Some(total_len) = a.len().checked_add(b.len()) else {
+        eprintln!("finch runtime trap: string concatenation length overflow");
+        std::process::abort();
+    };
+    let Some(layout) = string_buffer_layout(total_len) else {
+        eprintln!("finch runtime trap: string buffer allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() > 0` with valid alignment.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {

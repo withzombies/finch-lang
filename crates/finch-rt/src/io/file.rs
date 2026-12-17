@@ -82,7 +82,7 @@ impl FileInner {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let raw_fd = self.fd.write().expect("file fd rwlock poisoned").take();
+        let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(fd) = raw_fd {
             // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
             unsafe {
@@ -155,11 +155,11 @@ impl File {
         let inner = Arc::clone(&self.inner);
         let max_len = buf.len();
         let data = call_blocking_owned(move || {
-            let _stream = inner.stream_lock.lock().expect("file stream_lock poisoned");
+            let _stream = inner.stream_lock.lock().unwrap_or_else(|e| e.into_inner());
             if inner.is_closed() {
                 return Err(IoError::Closed);
             }
-            let fd_guard = inner.fd.read().expect("file fd rwlock poisoned");
+            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
@@ -224,7 +224,7 @@ impl File {
             if inner.is_closed() {
                 return Err(IoError::Closed);
             }
-            let fd_guard = inner.fd.read().expect("file fd rwlock poisoned");
+            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
@@ -268,11 +268,11 @@ impl File {
         let inner = Arc::clone(&self.inner);
         let owned = buf.to_vec();
         call_blocking_owned(move || {
-            let _stream = inner.stream_lock.lock().expect("file stream_lock poisoned");
+            let _stream = inner.stream_lock.lock().unwrap_or_else(|e| e.into_inner());
             if inner.is_closed() {
                 return Err(IoError::Closed);
             }
-            let fd_guard = inner.fd.read().expect("file fd rwlock poisoned");
+            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
@@ -319,7 +319,7 @@ impl File {
             return Err(IoError::Closed);
         }
         {
-            let fd_guard = self.inner.fd.read().expect("file fd rwlock poisoned");
+            let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
@@ -555,4 +555,79 @@ pub unsafe extern "C" fn rt_file_close(handle: *mut c_void) -> i32 {
     let file = unsafe { Box::from_raw(handle.cast::<File>()) };
     file.close();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_rejects_nul_bytes_invalid_utf8_and_null_c_abi_args_without_panicking() {
+        // Embedded NUL byte in path returns Err(InvalidInput) instead of panicking.
+        let err = File::open("bad\0path.txt", libc::O_RDONLY, 0)
+            .err()
+            .expect("embedded NUL must fail");
+        assert_eq!(err, IoError::InvalidInput);
+
+        // SAFETY: C ABI functions explicitly validate null / empty / invalid UTF-8 inputs.
+        unsafe {
+            assert!(rt_file_open(std::ptr::null(), 4, libc::O_RDONLY, 0).is_null());
+            assert!(rt_file_open(b"abc".as_ptr(), 0, libc::O_RDONLY, 0).is_null());
+            let invalid_utf8: [u8; 2] = [0xFF, 0xFE];
+            assert!(rt_file_open(invalid_utf8.as_ptr(), 2, libc::O_RDONLY, 0).is_null());
+            let with_nul = b"dir/a\0b";
+            assert!(rt_file_open(with_nul.as_ptr(), with_nul.len(), libc::O_RDONLY, 0).is_null());
+
+            let mut buf = [0u8; 4];
+            assert!(rt_file_read(std::ptr::null_mut(), buf.as_mut_ptr(), 4) < 0);
+            assert!(rt_file_pread(std::ptr::null_mut(), 0, buf.as_mut_ptr(), 4) < 0);
+            assert!(rt_file_write(std::ptr::null_mut(), buf.as_ptr(), 4) < 0);
+            assert_eq!(rt_file_close(std::ptr::null_mut()), 0);
+        }
+    }
+
+    #[test]
+    fn file_recovers_from_poisoned_stream_and_fd_locks() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "finch_rt_poison_file_{}_{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let file = File::open(&path, libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC, 0o600).unwrap();
+        file.write_all(b"hello").unwrap();
+
+        // Poison both `stream_lock` and `fd` RwLock via panicking threads.
+        let inner_for_stream = Arc::clone(&file.inner);
+        let _ = std::thread::spawn(move || {
+            let _g = inner_for_stream.stream_lock.lock().unwrap();
+            panic!("poison stream_lock");
+        })
+        .join();
+        let inner_for_fd = Arc::clone(&file.inner);
+        let _ = std::thread::spawn(move || {
+            let _g = inner_for_fd.fd.write().unwrap();
+            panic!("poison fd rwlock");
+        })
+        .join();
+
+        assert!(file.inner.stream_lock.is_poisoned());
+        assert!(file.inner.fd.is_poisoned());
+
+        // Operations must recover from poison without panicking.
+        let mut buf = [0u8; 5];
+        let n = file.pread(0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"hello");
+
+        let mut reader = file.reader().unwrap();
+        let mut rbuf = [0u8; 5];
+        let rn = reader.read(&mut rbuf).unwrap();
+        assert_eq!(&rbuf[..rn], b"hello");
+
+        file.close();
+        assert!(file.is_closed());
+        let _ = std::fs::remove_file(&path);
+    }
 }

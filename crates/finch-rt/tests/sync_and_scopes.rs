@@ -3,6 +3,13 @@
 //! invariants from `book/tasks.md`, `book/parallel.md`, `book/scoped.md`,
 //! `book/state.md`, `book/sync.md`, `book/handoff.md`, and `book/plan.md`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -2518,8 +2525,36 @@ fn with_scope_drains_children_before_return() {
         assert_eq!(res.unwrap(), "ok");
         assert_eq!(counter.read(), 8);
 
-        // 2. Unjoined stragglers spawned in `with_scope` are cancelled and
-        // completely drained before `with_scope` returns (no surviving child).
+        // 2. Normal `with_scope` exit (`!scope_cancelled`) waits for already-started
+        // `scope.spawn` children to complete WITHOUT spuriously cancelling them!
+        let started_normal = Arc::new(Barrier::new(5));
+        let completed_uncancelled = AtomicInt::new(0);
+        let saw_spurious_cancel = Arc::new(AtomicBool::new(false));
+        let res_normal = with_scope(None, |scope| {
+            for _ in 0..4 {
+                let b = Arc::clone(&started_normal);
+                let done = completed_uncancelled.clone();
+                let spurious = Arc::clone(&saw_spurious_cancel);
+                scope.spawn(move |ctx| {
+                    // Synchronize so all 4 children are guaranteed `slot.started == true`
+                    // before the parent body returns normally and enters `Scope::drain()`.
+                    b.wait();
+                    thread::sleep(Duration::from_millis(15));
+                    if ctx.is_cancelled() || scheduler_hooks().check_interruption().is_some() {
+                        spurious.store(true, Ordering::SeqCst);
+                    }
+                    let _ = done.add(1);
+                });
+            }
+            started_normal.wait();
+            "normal_done"
+        });
+        assert_eq!(res_normal.unwrap(), "normal_done");
+        assert!(!saw_spurious_cancel.load(Ordering::SeqCst));
+        assert_eq!(completed_uncancelled.read(), 4);
+
+        // 3. Explicitly cancelled `with_scope` cancels unjoined stragglers and
+        // completely drains them before returning (no surviving child).
         let started = Arc::new(Barrier::new(5));
         let cleaned = AtomicInt::new(0);
         let res2 = with_scope(None, |scope| {
@@ -2533,6 +2568,7 @@ fn with_scope_drains_children_before_return() {
                 });
             }
             started.wait();
+            scope.cancel();
             "drained"
         });
         assert_eq!(res2.unwrap(), "drained");
@@ -2772,7 +2808,7 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         CallStatus::Ok.as_u8()
     }
 
-    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: usize) -> u8 {
+    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: *mut u8) -> u8 {
         WORK_ENTERED.store(true, Ordering::SeqCst);
         while !ALLOW_WORK_FINISH.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(2));
@@ -2791,7 +2827,7 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         CallStatus::Ok.as_u8()
     }
 
-    unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: usize) -> u8 {
+    unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: *mut u8) -> u8 {
         panic!("work closure must not run on closed/idle service");
     }
 
@@ -2854,16 +2890,23 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         };
         assert_eq!(serve_st, CallStatus::Ok.as_u8());
 
+        struct SendPtr<T>(*mut T);
+        // SAFETY: Test transfers pointers to live `RtService` and shared ARC env across threads.
+        unsafe impl<T> Send for SendPtr<T> {}
+
         #[inline(never)]
-        fn call_on_inner_stack_frame(svc_addr: usize, env_addr: usize) -> u8 {
+        fn call_on_inner_stack_frame(
+            svc_ptr: *mut finch_rt::sync::RtService,
+            env_ptr: *mut u8,
+        ) -> u8 {
             let mut stack_reply = [0xAAu8; 32];
             let mut stack_err: u8 = 0;
-            // SAFETY: `svc_addr` and `env_addr` are valid live pointers for this call.
+            // SAFETY: `svc_ptr` and `env_ptr` are valid live pointers for this call.
             unsafe {
                 rt_service_call_closure(
-                    svc_addr as *mut _,
+                    svc_ptr,
                     slow_work,
-                    env_addr as *mut u8,
+                    env_ptr,
                     0,
                     stack_reply.as_mut_ptr(),
                     stack_reply.len(),
@@ -2877,8 +2920,8 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         // SAFETY: `work_env` is a valid live ARC header.
         unsafe { rt_make_shared(work_env) };
 
-        let svc_addr = svc as usize;
-        let env_addr = work_env as usize;
+        let svc_send = SendPtr(svc);
+        let env_send = SendPtr(work_env.cast::<u8>());
         let caller_tid_box = Arc::new(StdMutex::new(None::<TaskId>));
         let caller_tid_clone = Arc::clone(&caller_tid_box);
         let caller_done = Signal::new();
@@ -2887,9 +2930,11 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         let caller_status_clone = Arc::clone(&caller_status);
 
         let caller_handle = thread::spawn(move || {
+            let svc_send = svc_send;
+            let env_send = env_send;
             run_in_fresh_task(|tid| {
                 *caller_tid_clone.lock().unwrap() = Some(tid);
-                let st = call_on_inner_stack_frame(svc_addr, env_addr);
+                let st = call_on_inner_stack_frame(svc_send.0, env_send.0);
                 // Scrub inner stack frame immediately after returning early!
                 let mut scrub = [0x55u8; 1024];
                 std::hint::black_box(&mut scrub);

@@ -135,21 +135,17 @@ struct ArrayMeta {
 const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
 const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
 
-fn compute_array_layout(cap: usize, ops: ElemOps) -> (usize, Layout) {
+fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
     assert!(
         ops.elem_align != 0 && ops.elem_align.is_power_of_two(),
         "array element alignment must be a non-zero power of two"
     );
     let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.elem_align);
     let data_offset = aligned_payload_offset(ARRAY_PREFIX_SIZE, ops.elem_align);
-    let elem_bytes = cap
-        .checked_mul(ops.elem_size)
-        .expect("array capacity byte size overflow");
-    let total_size = data_offset
-        .checked_add(elem_bytes)
-        .expect("array allocation size overflow");
-    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid array layout");
-    (data_offset, layout)
+    let elem_bytes = cap.checked_mul(ops.elem_size)?;
+    let total_size = data_offset.checked_add(elem_bytes)?;
+    let layout = Layout::from_size_align(total_size, alloc_align).ok()?;
+    Some((data_offset, layout))
 }
 
 /// # Safety
@@ -202,8 +198,10 @@ pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     let bh = buf.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Array` buffer with initialized `ArrayMeta`.
     let meta = unsafe { *array_meta_ptr(bh) };
-    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
-        .expect("corrupted array layout metadata");
+    let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
+        eprintln!("finch runtime trap: corrupted array layout metadata");
+        std::process::abort();
+    };
     record_deallocation();
     // SAFETY: `bh` was allocated with `layout` via the global allocator.
     unsafe {
@@ -308,7 +306,10 @@ pub(crate) unsafe fn with_aligned_temp<R>(
         let mut buf = StackBuf([core::mem::MaybeUninit::uninit(); 128]);
         f(buf.0.as_mut_ptr().cast::<u8>())
     } else {
-        let layout = Layout::from_size_align(size, align).expect("invalid temp slot layout");
+        let Ok(layout) = Layout::from_size_align(size, align) else {
+            eprintln!("finch runtime trap: invalid temp slot layout");
+            std::process::abort();
+        };
         // SAFETY: `size > 0` and `align` is a valid power of two.
         let raw = unsafe { alloc(layout) };
         if raw.is_null() {
@@ -337,7 +338,10 @@ fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut
         return EMPTY_BUFFER_HANDLE;
     }
     ensure_array_free_hooks_registered();
-    let (data_offset, layout) = compute_array_layout(cap, ops);
+    let Some((data_offset, layout)) = compute_array_layout(cap, ops) else {
+        eprintln!("finch runtime trap: array allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() >= ARRAY_PREFIX_SIZE > 0`.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
@@ -365,7 +369,7 @@ pub fn array_new_cyclic(cap: usize, ops: ElemOps) -> *mut BufferHeader {
 }
 
 #[inline]
-fn next_growth_cap(current_cap: usize, required: usize) -> usize {
+pub(crate) fn next_growth_cap(current_cap: usize, required: usize) -> usize {
     let doubled = current_cap.saturating_mul(2).max(4);
     doubled.max(required)
 }
@@ -620,8 +624,15 @@ pub unsafe extern "C" fn rt_array_push(
                 }
             } else {
                 // Shared or pinned -> CoW copy with element retains.
+                // Preserve `cap` whenever `len < cap` so repeated aliased CoW pushes
+                // (e.g. `self.items = self.items.appending(x)`) only double capacity
+                // when actually full, avoiding O(2^n) capacity blowup.
                 let desc = desc_for_existing_or_default(buf);
-                let new_cap = next_growth_cap(cap, len + 1);
+                let new_cap = if len < cap {
+                    cap
+                } else {
+                    next_growth_cap(cap, len + 1)
+                };
                 let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
                 let new_meta = *array_meta_ptr(new_buf);
                 for i in 0..len {
@@ -798,4 +809,51 @@ pub unsafe extern "C" fn rt_array_slice(
         (*new_buf).len = slice_len;
     }
     new_buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arc::header::rt_rc_inc;
+
+    #[test]
+    fn repeated_aliased_cow_push_does_not_exponentially_grow_capacity() {
+        let ops = array_elem_ops_copy::<i64>();
+        let mut field = EMPTY_BUFFER_HANDLE;
+
+        // Simulate `self.items = self.items.appending(i)` 64 times:
+        // retain `field` (rc = 2) before `rt_array_push`, then release old `field` after overwrite.
+        for i in 0..64i64 {
+            // SAFETY: `field` is null or a live `Array<i64>` buffer.
+            unsafe {
+                if !field.is_null() {
+                    rt_rc_inc(field.cast::<ObjHeader>());
+                }
+                let next = rt_array_push(field, (&i as *const i64).cast::<u8>(), &ops);
+                if !field.is_null() {
+                    rt_rc_dec(field.cast::<ObjHeader>());
+                }
+                field = next;
+                assert_eq!(rt_array_len(field), (i + 1) as usize);
+                // Capacity must stay proportional to len (never 2^i!).
+                let cap = (*field).cap;
+                assert!(
+                    cap <= 128,
+                    "unexpected exponential capacity growth at step {i}: cap={cap}"
+                );
+            }
+        }
+
+        // SAFETY: `field` has 64 initialized `i64` elements.
+        unsafe {
+            assert_eq!(rt_array_len(field), 64);
+            assert_eq!((*field).cap, 64);
+            for i in 0..64usize {
+                let mut val = -1i64;
+                rt_array_get(field, i, (&mut val as *mut i64).cast::<u8>());
+                assert_eq!(val, i as i64);
+            }
+            rt_rc_dec(field.cast::<ObjHeader>());
+        }
+    }
 }

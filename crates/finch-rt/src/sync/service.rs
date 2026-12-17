@@ -163,7 +163,7 @@ struct MailboxEntry<State> {
     /// Runs `work(&mut state)` on the owner task, then publishes the reply to
     /// the typed `ReplySlot<R>` under `ServiceInner.lock` (dropping any late
     /// reply outside the lock) and returns any caller waiter to wake.
-    job: Option<OwnerJob<State>>,
+    job: OwnerJob<State>,
 }
 
 struct CapacityWaiter {
@@ -428,7 +428,7 @@ impl<State: 'static> Service<State> {
                         }
                     }
 
-                    if let Some(mut entry) = next_entry {
+                    if let Some(entry) = next_entry {
                         if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled() {
                             // Scope/service closed before dispatch: close this
                             // entry as `.closed` (0 invocations).
@@ -443,7 +443,7 @@ impl<State: 'static> Service<State> {
                         entry.slot.mark_dispatched();
                         st.in_flight = Some(Arc::clone(&entry.slot));
                         let cap_wake = st.capacity_waiters.pop_front().map(|cw| cw.waiter);
-                        let job = entry.job.take().expect("mailbox entry must carry job");
+                        let job = entry.job;
                         NextAction::Run(job, cap_wake)
                     } else if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled()
                     {
@@ -629,7 +629,10 @@ impl<State: 'static> Service<State> {
                     let entry_id = st.next_entry_id;
                     st.next_entry_id += 1;
 
-                    let work_fn = pending_work.take().expect("work still present");
+                    let Some(work_fn) = pending_work.take() else {
+                        drop(st);
+                        return Err(ServiceCallError::Service(ServiceError::Unavailable));
+                    };
                     let slot_for_job = Arc::clone(&slot);
                     let inner_for_job = Arc::clone(&self.inner);
                     let job: OwnerJob<State> = Box::new(move |state: &mut State| {
@@ -648,7 +651,7 @@ impl<State: 'static> Service<State> {
                     st.queue.push_back(MailboxEntry {
                         entry_id,
                         slot: slot_ctrl,
-                        job: Some(job),
+                        job,
                     });
                     let owner_wake = st.owner_waiter.take();
                     drop(st);
@@ -693,8 +696,10 @@ impl<State: 'static> Service<State> {
                 let mut slot_st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 match &mut slot_st.outcome {
                     ReplySlotOutcome::Replied(opt) => {
-                        let reply = opt.take().expect("reply present once");
-                        return Ok(reply);
+                        if let Some(reply) = opt.take() {
+                            return Ok(reply);
+                        }
+                        return Err(ServiceCallError::Service(ServiceError::OutcomeUnknown));
                     }
                     ReplySlotOutcome::Closed => {
                         return Err(ServiceCallError::Service(ServiceError::Closed));
@@ -824,16 +829,51 @@ impl<State: 'static> Service<State> {
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-struct RawState {
-    word: usize,
-    drop_fn: Option<unsafe extern "C" fn(usize)>,
+enum RawState {
+    Scalar {
+        word: usize,
+        drop_fn: Option<unsafe extern "C" fn(usize)>,
+    },
+    ArcObj(*mut finch_abi::ObjHeader),
+}
+
+// SAFETY: `RawState::ArcObj` points to a Finch object owned exclusively by the
+// service's owner task (or promoted to shared atomic RC mode before handoff).
+unsafe impl Send for RawState {}
+
+impl RawState {
+    fn as_scalar_word(&self) -> usize {
+        match *self {
+            Self::Scalar { word, .. } => word,
+            Self::ArcObj(ptr) => ptr.addr(),
+        }
+    }
+
+    fn as_closure_state_ptr(&self) -> *mut u8 {
+        match *self {
+            Self::Scalar { word, .. } => core::ptr::without_provenance_mut(word),
+            Self::ArcObj(ptr) => ptr.cast::<u8>(),
+        }
+    }
 }
 
 impl Drop for RawState {
     fn drop(&mut self) {
-        if let Some(f) = self.drop_fn.take() {
-            // SAFETY: Caller supplied `drop_fn` to release owner state once on owner task.
-            unsafe { f(self.word) };
+        match self {
+            Self::Scalar { word, drop_fn } => {
+                if let Some(f) = drop_fn.take() {
+                    // SAFETY: Caller supplied `drop_fn` to release owner state once on owner task.
+                    unsafe { f(*word) };
+                }
+            }
+            Self::ArcObj(ptr) => {
+                let raw = core::mem::replace(ptr, core::ptr::null_mut());
+                if !raw.is_null() {
+                    // SAFETY: `raw` is an owned ARC object pointer created by the factory
+                    // with intact pointer provenance; released once on service teardown.
+                    unsafe { crate::arc::header::rt_rc_dec(raw) };
+                }
+            }
         }
     }
 }
@@ -913,7 +953,7 @@ pub unsafe extern "C" fn rt_service_serve(
         // SAFETY: Caller guarantees `factory` and `ctx` satisfy the C ABI.
         let status = unsafe { factory(raw_ctx.0, &mut state_word, &mut err_word) };
         if status == CallStatus::Ok.as_u8() {
-            Ok(RawState {
+            Ok(RawState::Scalar {
                 word: state_word,
                 drop_fn: drop_state,
             })
@@ -1007,7 +1047,7 @@ pub unsafe extern "C" fn rt_service_call(
         let mut reply_word: usize = 0;
         let raw_ctx = ctx_send;
         // SAFETY: Caller guarantees `work` and `ctx` satisfy the C ABI.
-        let _ = unsafe { work(state.word, raw_ctx.0, &mut reply_word) };
+        let _ = unsafe { work(state.as_scalar_word(), raw_ctx.0, &mut reply_word) };
         RawReply {
             word: reply_word,
             drop_fn: drop_reply,
@@ -1140,19 +1180,6 @@ pub unsafe extern "C" fn rt_service_serve_closure(
     // SAFETY: Caller guarantees `scope` is a live valid `RtScope`.
     let scope_arc = unsafe { &(*scope).scope };
 
-    unsafe extern "C" fn drop_arc_state(word: usize) {
-        if word != 0 {
-            // SAFETY: `word` is an owned ARC object pointer created by the factory.
-            unsafe { crate::arc::header::rt_rc_dec(word as *mut finch_abi::ObjHeader) };
-        }
-    }
-
-    let drop_fn = if state_is_arc != 0 {
-        Some(drop_arc_state as unsafe extern "C" fn(usize))
-    } else {
-        None
-    };
-
     let res = svc_ref.serve(scope_arc, move || -> Result<RawState, Vec<u8>> {
         let words = (16 + result_size.max(8)).div_ceil(8) + 2;
         let mut buf = vec![0usize; words];
@@ -1163,13 +1190,25 @@ pub unsafe extern "C" fn rt_service_serve_closure(
         // SAFETY: `outcome_ptr + 16` holds the 4-byte enum discriminant of `Result`.
         let tag = unsafe { *(outcome_ptr.add(16).cast::<u32>()) };
         if tag == 0 {
-            // `.ok(state)`: load 8-byte scalar/class state word.
-            // SAFETY: `16 + payload_offset + size_of::<usize>()` lies within `buf`.
-            let state_word = unsafe { *(outcome_ptr.add(16 + payload_offset).cast::<usize>()) };
-            Ok(RawState {
-                word: state_word,
-                drop_fn,
-            })
+            if state_is_arc != 0 {
+                // `.ok(state)`: load ARC object pointer directly as a raw pointer
+                // so pointer provenance is preserved under strict provenance.
+                // SAFETY: `16 + payload_offset + size_of::<*mut ObjHeader>()` lies within `buf`.
+                let state_ptr = unsafe {
+                    *(outcome_ptr
+                        .add(16 + payload_offset)
+                        .cast::<*mut finch_abi::ObjHeader>())
+                };
+                Ok(RawState::ArcObj(state_ptr))
+            } else {
+                // `.ok(state)`: load 8-byte scalar state word.
+                // SAFETY: `16 + payload_offset + size_of::<usize>()` lies within `buf`.
+                let state_word = unsafe { *(outcome_ptr.add(16 + payload_offset).cast::<usize>()) };
+                Ok(RawState::Scalar {
+                    word: state_word,
+                    drop_fn: None,
+                })
+            }
         } else {
             let mut err_bytes = vec![0u8; err_buf_size];
             if err_buf_size > 0 {
@@ -1236,7 +1275,7 @@ pub unsafe extern "C" fn rt_service_serve_closure(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_call_closure(
     service: *mut RtService,
-    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, usize) -> u8,
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> u8,
     env_ptr: *mut u8,
     state_is_arc: u8,
     reply_buf: *mut u8,
@@ -1260,18 +1299,22 @@ pub unsafe extern "C" fn rt_service_call_closure(
     let svc_ref = unsafe { &(*service).service };
 
     let res = svc_ref.call(move |state: &mut RawState| -> (u8, Vec<u8>) {
-        if state_is_arc != 0 && state.word != 0 {
+        if state_is_arc != 0
+            && let RawState::ArcObj(state_ptr) = *state
+            && !state_ptr.is_null()
+        {
             // Retain `state` for the closure's consumed parameter claim so the service
-            // preserves ownership of `state` across calls.
-            // SAFETY: `state.word` is a live ARC object header pointer owned by the service.
-            unsafe { crate::arc::header::rt_rc_inc(state.word as *mut finch_abi::ObjHeader) };
+            // preserves ownership of `state` across calls (with full pointer provenance).
+            // SAFETY: `state_ptr` is a live ARC object header pointer owned by the service.
+            unsafe { crate::arc::header::rt_rc_inc(state_ptr) };
         }
         let words = (16 + reply_size.max(8)).div_ceil(8) + 2;
         let mut buf = vec![0usize; words];
         let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
         let env_raw = owned_env.take_ptr();
+        let state_arg = state.as_closure_state_ptr();
         // SAFETY: `fn_ptr` writes `reply_size` bytes into `outcome_ptr + 16` and consumes `env_ptr`.
-        let status = unsafe { fn_ptr(outcome_ptr, env_raw, state.word) };
+        let status = unsafe { fn_ptr(outcome_ptr, env_raw, state_arg) };
         let mut reply_bytes = Vec::new();
         if status == CallStatus::Ok.as_u8() && reply_size > 0 {
             reply_bytes.resize(reply_size, 0);

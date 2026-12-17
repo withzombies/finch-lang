@@ -197,25 +197,28 @@ impl ParkStateMachine {
 
     /// Returns a snapshot of the current `ParkState`.
     pub fn state(&self) -> ParkState {
-        self.inner.lock().expect("park lock poisoned").state
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state
     }
 
     /// Returns the current wait generation counter.
     pub fn generation(&self) -> u64 {
-        self.inner.lock().expect("park lock poisoned").generation
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
     }
 
     /// Returns the total number of times this task transitioned into `Runnable`.
     pub fn total_enqueues(&self) -> usize {
         self.inner
             .lock()
-            .expect("park lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .total_enqueues
     }
 
     /// Returns `true` if cancellation was requested and is currently unmasked.
     pub fn is_cancel_active(&self) -> bool {
-        let inner = self.inner.lock().expect("park lock poisoned");
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.cancel_requested && inner.cancel_mask_depth == 0
     }
 
@@ -223,7 +226,7 @@ impl ParkStateMachine {
     pub fn is_cancel_sticky(&self) -> bool {
         self.inner
             .lock()
-            .expect("park lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .cancel_requested
     }
 
@@ -231,7 +234,7 @@ impl ParkStateMachine {
     pub fn targeted_cancel_scope(&self) -> u64 {
         self.inner
             .lock()
-            .expect("park lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .targeted_cancel_scope
     }
 
@@ -239,7 +242,7 @@ impl ParkStateMachine {
     ///
     /// Returns the previous mask state (`true` if previously masked).
     pub fn set_cancel_masked(&self, masked: bool) -> bool {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let was_masked = inner.cancel_mask_depth > 0;
         if masked {
             inner.cancel_mask_depth = inner.cancel_mask_depth.saturating_add(1);
@@ -253,7 +256,7 @@ impl ParkStateMachine {
     pub fn is_cancel_masked(&self) -> bool {
         self.inner
             .lock()
-            .expect("park lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .cancel_mask_depth
             > 0
     }
@@ -262,7 +265,7 @@ impl ParkStateMachine {
     pub fn has_unconditional_cancel(&self) -> bool {
         self.inner
             .lock()
-            .expect("park lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .unconditional_cancel
     }
 
@@ -273,7 +276,7 @@ impl ParkStateMachine {
         if scope_id == 0 {
             return false;
         }
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = inner.targeted_scopes.iter().position(|&id| id == scope_id) {
             inner.targeted_scopes.remove(pos);
             inner.recompute_cancel_flags();
@@ -296,7 +299,7 @@ impl ParkStateMachine {
     /// When `respect_cancel` is `false` (e.g. an uninterruptible or masked wait),
     /// cancellation requests are still recorded without waking the parked task.
     pub fn prepare_wait_with_cancel_policy(&self, respect_cancel: bool) -> u64 {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.state,
             ParkState::Running,
@@ -320,7 +323,7 @@ impl ParkStateMachine {
     /// - Events arriving during `Parked(gen)` transition to `Runnable` and return `EnqueueOnce`.
     /// - Committed grants and cancellation arriving together both persist without double-enqueue.
     pub fn wake(&self, expected_gen: u64, reason: WakeReason) -> WakeDecision {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.generation != expected_gen {
             return WakeDecision::IgnoredStale;
         }
@@ -365,7 +368,7 @@ impl ParkStateMachine {
     /// If cancellation is currently masked (`onExit` / drain), records the cause
     /// without waking the masked wait (`book/scheduler.md#interrupting-a-wait`).
     pub fn request_cancel(&self, scope_id: u64) -> WakeDecision {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.record_cancel(scope_id);
         if inner.cancel_mask_depth > 0 || !inner.park_respect_cancel {
             return WakeDecision::RecordedPending;
@@ -394,7 +397,7 @@ impl ParkStateMachine {
     /// Bumps the generation so any late event targeting `expected_gen` is discarded as stale,
     /// and returns any `committed_grant` or `cancel_requested` observed in the interim.
     pub fn abort_wait_before_switch(&self, expected_gen: u64) -> WaitOutcome {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.state,
             ParkState::Parking {
@@ -424,7 +427,7 @@ impl ParkStateMachine {
     /// unmasked cancellation arrived before the switch completed, otherwise enters
     /// `Parked(gen)` (returning `Parked`).
     pub fn commit_park_after_switch(&self, expected_gen: u64) -> ParkCommit {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.state,
             ParkState::Parking {
@@ -452,7 +455,7 @@ impl ParkStateMachine {
 
     /// Transitions `Running -> Runnable` on cooperative yield from the scheduler stack.
     pub fn commit_yield_after_switch(&self) {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.state,
             ParkState::Running,
@@ -465,7 +468,7 @@ impl ParkStateMachine {
 
     /// Claims a `Runnable` task for exclusive execution on one OS worker (`Runnable -> Running`).
     pub fn claim_runnable(&self) -> Result<(), ParkState> {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.state == ParkState::Runnable {
             inner.state = ParkState::Running;
             Ok(())
@@ -479,7 +482,7 @@ impl ParkStateMachine {
     /// Advances `generation` so any duplicate late event for `expected_gen` is ignored,
     /// and returns both any `committed_grant` and any pending unmasked cancellation.
     pub fn retire_after_resume(&self, expected_gen: u64) -> WaitOutcome {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.state,
             ParkState::Running,
@@ -502,7 +505,7 @@ impl ParkStateMachine {
 
     /// Marks the task `Completed` on the scheduler stack after its entry finishes.
     pub fn mark_completed(&self) {
-        let mut inner = self.inner.lock().expect("park lock poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.state = ParkState::Completed;
         inner.generation = inner.generation.wrapping_add(1);
     }
@@ -603,5 +606,30 @@ mod tests {
         assert!(pm.set_cancel_masked(false));
         assert!(pm.is_cancel_active());
         assert_eq!(pm.targeted_cancel_scope(), 9);
+    }
+
+    #[test]
+    fn park_state_machine_recovers_from_poisoned_mutex() {
+        use std::sync::Arc;
+
+        let pm = Arc::new(ParkStateMachine::new_running());
+        let pm_clone = Arc::clone(&pm);
+        let _ = std::thread::spawn(move || {
+            let _g = pm_clone.inner.lock().unwrap();
+            panic!("poison park mutex");
+        })
+        .join();
+        assert!(pm.inner.is_poisoned());
+
+        assert_eq!(pm.state(), ParkState::Running);
+        let gen1 = pm.prepare_wait();
+        assert_eq!(pm.generation(), gen1);
+        assert_eq!(pm.commit_park_after_switch(gen1), ParkCommit::Parked);
+        assert_eq!(pm.wake(gen1, WakeReason::Ready), WakeDecision::EnqueueOnce);
+        pm.claim_runnable().unwrap();
+        let outcome = pm.retire_after_resume(gen1);
+        assert!(outcome.reasons.contains(WakeReasons::READY));
+        pm.mark_completed();
+        assert_eq!(pm.state(), ParkState::Completed);
     }
 }

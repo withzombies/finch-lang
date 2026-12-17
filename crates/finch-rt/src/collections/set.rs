@@ -113,24 +113,18 @@ fn capacity_for_elements(count: usize) -> usize {
     min_buckets.max(MIN_SET_CAP).next_power_of_two()
 }
 
-fn compute_set_layout(cap: usize, ops: SetOps) -> (usize, usize, Layout) {
+fn compute_set_layout(cap: usize, ops: SetOps) -> Option<(usize, usize, Layout)> {
     assert!(cap.is_power_of_two() && cap >= MIN_SET_CAP);
     assert!(ops.key.elem_align != 0 && ops.key.elem_align.is_power_of_two());
 
     let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.key.elem_align);
     let states_offset = SET_PREFIX_SIZE;
-    let after_states = states_offset
-        .checked_add(cap)
-        .expect("set states layout overflow");
+    let after_states = states_offset.checked_add(cap)?;
     let keys_offset = aligned_payload_offset(after_states, ops.key.elem_align);
-    let keys_bytes = cap
-        .checked_mul(ops.key.elem_size)
-        .expect("set keys byte size overflow");
-    let total_size = keys_offset
-        .checked_add(keys_bytes)
-        .expect("set total allocation overflow");
-    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid set layout");
-    (states_offset, keys_offset, layout)
+    let keys_bytes = cap.checked_mul(ops.key.elem_size)?;
+    let total_size = keys_offset.checked_add(keys_bytes)?;
+    let layout = Layout::from_size_align(total_size, alloc_align).ok()?;
+    Some((states_offset, keys_offset, layout))
 }
 
 /// # Safety
@@ -169,8 +163,10 @@ unsafe fn set_free_storage_only(obj: *mut ObjHeader) {
     let bh = obj.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Set` buffer with initialized `SetMeta`.
     let meta = unsafe { *set_meta_ptr(bh) };
-    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
-        .expect("corrupted set layout metadata");
+    let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
+        eprintln!("finch runtime trap: corrupted set layout metadata");
+        std::process::abort();
+    };
     record_deallocation();
     // SAFETY: `bh` was allocated with `layout` via the global allocator.
     unsafe {
@@ -248,7 +244,10 @@ fn ensure_set_free_hook_registered() {
 
 fn alloc_set_buffer(cap: usize, ops: SetOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
     ensure_set_free_hook_registered();
-    let (states_offset, keys_offset, layout) = compute_set_layout(cap, ops);
+    let Some((states_offset, keys_offset, layout)) = compute_set_layout(cap, ops) else {
+        eprintln!("finch runtime trap: set allocation size overflow");
+        std::process::abort();
+    };
     // SAFETY: `layout.size() > 0` and alignment is a valid power of two.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
@@ -477,7 +476,7 @@ pub unsafe extern "C" fn rt_set_insert(
             let meta = *set_meta_ptr(buf);
 
             if try_demote_unique_cow_buffer(buf) {
-                if (len + 1) * 4 <= cap * 3 {
+                if len < (cap >> 2) * 3 {
                     set_insert_owned_in_place(buf, k_tmp);
                     buf
                 } else {
@@ -494,7 +493,7 @@ pub unsafe extern "C" fn rt_set_insert(
                     new_buf
                 }
             } else {
-                let needs_grow = (len + 1) * 4 > cap * 3;
+                let needs_grow = len >= (cap >> 2) * 3;
                 let new_cap = if needs_grow {
                     (cap * 2).max(MIN_SET_CAP)
                 } else {

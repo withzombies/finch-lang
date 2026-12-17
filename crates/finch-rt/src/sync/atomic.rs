@@ -49,9 +49,10 @@ impl AtomicInt {
     ///
     /// Panics on signed `i64` overflow without storing a wrapped value.
     pub fn add(&self, delta: i64) -> i64 {
-        self.checked_add_impl(delta, |_, _| {}, |_, _| {})
-            .map(|(_, next)| next)
-            .expect("finch Atomic<Int>.add overflow")
+        match self.checked_add_impl(delta, |_, _| {}, |_, _| {}) {
+            Ok((_, next)) => next,
+            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
+        }
     }
 
     /// Atomically adds `delta`, checking signed overflow before storing, and
@@ -59,9 +60,10 @@ impl AtomicInt {
     ///
     /// Panics on signed `i64` overflow without storing a wrapped value.
     pub fn fetch_add(&self, delta: i64) -> i64 {
-        self.checked_add_impl(delta, |_, _| {}, |_, _| {})
-            .map(|(prev, _)| prev)
-            .expect("finch Atomic<Int>.fetchAdd overflow")
+        match self.checked_add_impl(delta, |_, _| {}, |_, _| {}) {
+            Ok((prev, _)) => prev,
+            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
+        }
     }
 
     /// Fallible variant of [`Self::add`] returning `Err(AtomicOverflowError)`
@@ -90,9 +92,10 @@ impl AtomicInt {
         B: FnMut(usize, i64),
         A: FnOnce(i64, i64),
     {
-        self.checked_add_impl(delta, before_cas, after_cas)
-            .map(|(_, next)| next)
-            .expect("finch Atomic<Int>.add overflow")
+        match self.checked_add_impl(delta, before_cas, after_cas) {
+            Ok((_, next)) => next,
+            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
+        }
     }
 
     /// Deterministic test hook variant of [`Self::fetch_add`].
@@ -101,9 +104,10 @@ impl AtomicInt {
         B: FnMut(usize, i64),
         A: FnOnce(i64, i64),
     {
-        self.checked_add_impl(delta, before_cas, after_cas)
-            .map(|(prev, _)| prev)
-            .expect("finch Atomic<Int>.fetchAdd overflow")
+        match self.checked_add_impl(delta, before_cas, after_cas) {
+            Ok((prev, _)) => prev,
+            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
+        }
     }
 
     fn checked_add_impl<B, A>(
@@ -230,5 +234,36 @@ pub unsafe fn rt_atomic_free(atomic: *mut RtAtomic) {
     if !atomic.is_null() {
         // SAFETY: Caller transfers ownership from `rt_atomic_new`.
         unsafe { drop(Box::from_raw(atomic)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_try_add_and_null_free_are_panic_free() {
+        let max = AtomicInt::new(i64::MAX);
+        assert_eq!(
+            max.try_add(1),
+            Err(AtomicOverflowError {
+                current: i64::MAX,
+                delta: 1,
+            })
+        );
+        assert_eq!(max.read(), i64::MAX);
+
+        let min = AtomicInt::new(i64::MIN);
+        assert_eq!(
+            min.try_fetch_add(-1),
+            Err(AtomicOverflowError {
+                current: i64::MIN,
+                delta: -1,
+            })
+        );
+        assert_eq!(min.read(), i64::MIN);
+
+        // SAFETY: Null pointer is explicitly a safe no-op.
+        unsafe { rt_atomic_free(std::ptr::null_mut()) };
     }
 }

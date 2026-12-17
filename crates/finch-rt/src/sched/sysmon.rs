@@ -103,7 +103,7 @@ impl PermitPool {
     /// Attempts to immediately acquire a permit if available and no returning pinned
     /// worker is waiting ahead in the fair queue.
     pub fn try_acquire(&self) -> bool {
-        let mut inner = self.inner.lock().expect("permit pool poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.available > 0 && inner.waiters.is_empty() {
             inner.available -= 1;
             inner.in_use += 1;
@@ -120,7 +120,7 @@ impl PermitPool {
     /// Returns `true` if a permit was acquired, or `false` if aborted due to `shutdown`.
     pub fn acquire_fair(&self, shutdown: &AtomicBool) -> bool {
         let waiter = {
-            let mut inner = self.inner.lock().expect("permit pool poisoned");
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.available > 0 && inner.waiters.is_empty() {
                 inner.available -= 1;
                 inner.in_use += 1;
@@ -139,12 +139,12 @@ impl PermitPool {
             w
         };
 
-        let mut granted = waiter.granted.lock().expect("permit waiter poisoned");
+        let mut granted = waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
         while !*granted && !shutdown.load(Ordering::Acquire) {
             let (guard, _) = waiter
                 .cv
                 .wait_timeout(granted, Duration::from_millis(2))
-                .expect("permit waiter poisoned");
+                .unwrap_or_else(|e| e.into_inner());
             granted = guard;
         }
         if *granted {
@@ -154,8 +154,8 @@ impl PermitPool {
 
         // Shutdown interrupted wait: check under pool lock whether a permit was transferred
         // concurrently so we never leak a permit!
-        let mut inner = self.inner.lock().expect("permit pool poisoned");
-        let already_granted = *waiter.granted.lock().expect("permit waiter poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let already_granted = *waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
         if already_granted {
             // Release the transferred permit cleanly back to the pool.
             inner.in_use -= 1;
@@ -175,7 +175,7 @@ impl PermitPool {
     /// if returned to `available`.
     pub fn release(&self) -> bool {
         let transferred = {
-            let mut inner = self.inner.lock().expect("permit pool poisoned");
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             assert!(
                 inner.in_use > 0,
                 "permit pool underflow: release called with in_use == 0"
@@ -193,7 +193,7 @@ impl PermitPool {
         };
 
         if let Some(waiter) = transferred {
-            let mut granted = waiter.granted.lock().expect("permit waiter poisoned");
+            let mut granted = waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
             *granted = true;
             waiter.cv.notify_one();
             true
@@ -213,7 +213,7 @@ impl PermitPool {
         !self
             .inner
             .lock()
-            .expect("permit pool poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .waiters
             .is_empty()
     }
@@ -221,7 +221,7 @@ impl PermitPool {
     /// Wakes all waiters so they can observe a `shutdown` flag promptly.
     pub fn notify_all_waiters(&self) {
         let waiters: Vec<_> = {
-            let inner = self.inner.lock().expect("permit pool poisoned");
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.waiters.iter().cloned().collect()
         };
         for w in waiters {
@@ -231,7 +231,7 @@ impl PermitPool {
 
     /// Returns a consistent snapshot of permit accounting and handoff telemetry.
     pub fn stats(&self) -> PermitStats {
-        let inner = self.inner.lock().expect("permit pool poisoned");
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         debug_assert_eq!(inner.available + inner.in_use, inner.total);
         PermitStats {
             total_permits: inner.total,
@@ -314,4 +314,29 @@ pub struct RuntimeDump {
     pub global_stealable_len: usize,
     pub live_tasks: usize,
     pub workers: Vec<WorkerDump>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permit_pool_recovers_from_poisoned_mutex() {
+        let pool = Arc::new(PermitPool::new(2));
+        let p2 = Arc::clone(&pool);
+        let _ = std::thread::spawn(move || {
+            let _g = p2.inner.lock().unwrap();
+            panic!("poison permit pool");
+        })
+        .join();
+        assert!(pool.inner.is_poisoned());
+
+        assert!(pool.try_acquire());
+        let stats = pool.stats();
+        assert_eq!(stats.in_use_permits, 1);
+        assert_eq!(stats.available_permits, 1);
+        assert!(!pool.has_waiters());
+        assert!(!pool.release());
+        assert_eq!(pool.stats().available_permits, 2);
+    }
 }

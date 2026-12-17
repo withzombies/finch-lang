@@ -15,6 +15,13 @@
 //! 7. `File` shared stream offset vs independent `FileReader` (`pread`), buffer-boundary reads,
 //!    close invalidating buffered readers, pipe/FIFO `Unsupported` rejection, and C ABI symbols.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use core::ffi::c_void;
 use std::collections::HashSet;
 use std::ffi::CString;
