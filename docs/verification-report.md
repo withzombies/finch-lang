@@ -2,7 +2,7 @@
 
 Finch is a compiled native language with M:N green threads, deterministic bi-modal ARC, copy-on-write collections, structured concurrency, and direct C-ABI Rust interop. Building a runtime and compiler for a memory-safe language in Rust puts an unusual amount of trust in low-level code: tagged object headers, raw pointer arithmetic inside single-allocation hash tables, hand-written AArch64 context-switch assembly, lock-free parking state machines, FFI shims, and UTF-8/UTF-16 span math.
 
-Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **12 workspace crates**—combining **470 symbolic Kani harnesses** (including **73 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, integer overflow, and specification mismatch** those passes caught and fixed.
+Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **12 workspace crates**—combining **490 symbolic Kani harnesses** (including **93 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code across core runtime, crypto/TLS/bignum/mem/regex/compress batteries, OS/system batteries, and Linux `io_uring`), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier (macOS arm64 Mach-O & Linux arm64 ELF)**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, data race, integer overflow, and specification mismatch** those passes caught and fixed.
 
 ---
 
@@ -13,11 +13,11 @@ Rather than relying on any single tool, Finch layers five orthogonal verificatio
 1. **Workspace-Wide Panic-Freedom (`Cargo.toml` Clippy Lints)**
    - Non-test compiler, runtime, ABI, LSP, formatter, and package-manager code denies `clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, `clippy::todo`, `clippy::unimplemented`, and `clippy::unreachable`. Only language-specified fatal traps (such as checked arithmetic overflow or out-of-bounds traps) live in `crates/finch-rt/src/trap.rs`.
 2. **100% Mechanical `unsafe`-to-Kani Coverage Gate (`crates/finch-rt/tests/unsafe_kani_coverage.rs`)**
-   - Every non-test `unsafe` block, `unsafe fn`, `unsafe extern "C" fn`, and `unsafe impl` in `crates/finch-rt/src/**` (all **859** tagged sites across Slice A and Slice B) must carry both a `// SAFETY:` invariant comment and an adjacent `// KANI: proof_<name>` traceability tag referencing an actual `#[cfg_attr(kani, kani::proof)]` harness in `crates/finch-rt/src/kani_proofs/`.
+   - Every non-test `unsafe` block, `unsafe fn`, `unsafe extern "C" fn`, and `unsafe impl` in `crates/finch-rt/src/**` (all **1,316** tagged sites—`1,071` across core runtime modules, `+81` in `batteries/`, `+99` in `batteries_sys/`, `+10` in `io/finch_io.rs` for `writeBytes`, `+43` for Linux `io_uring` [`+14` `sched/poller_io_uring.rs`, `+29` `sched/uring_fs.rs`], and `+12` for Linux socket/file/inotify [`+4` `batteries_sys/watch_rt.rs`, `+2` `io/file.rs`, `+6` `io/socket.rs`]) must carry both a `// SAFETY:` invariant comment and an adjacent `// KANI: proof_<name>` traceability tag referencing an actual `#[cfg_attr(kani, kani::proof)]` harness in `crates/finch-rt/src/kani_proofs/`.
    - `cargo test --workspace` mechanically scans `crates/finch-rt/src/**` and fails immediately if any new `unsafe` block is added without a matching Kani proof harness.
-3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (470 Harnesses across All 12 Crates)**
+3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (490 Harnesses across All 12 Crates)**
    - All **12** workspace crates define a `kani-check` Cargo feature so every single `#[cfg_attr(kani, kani::proof)]` harness is type-checked by `rustc`, linted with `cargo clippy --features kani-check --all-targets -- -D warnings`, and smoke-executed under both native `cargo test` and Miri.
-   - Real `cargo kani` (CBMC 6.11.0) symbolically verifies **73 harnesses** with **0 failures** across all of `finch-abi` (9/9), all **60** Slice A + Slice B `finch-rt` harnesses covering 100% of runtime `unsafe` code (60/60), and pure ABI/FFI/span kernels in `finch-codegen`, `finch-bindgen`, and `finch-diagnostics`.
+   - Real `cargo kani` (CBMC 6.11.0) symbolically verifies **93 harnesses** with **0 failures** across all of `finch-abi` (9/9), all **80** `finch-rt` harnesses covering 100% of runtime `unsafe` code (`60` Slice A + Slice B + `8` `batteries_crypto_regex` + `7` `batteries_sys` + `5` `uring`), and pure ABI/FFI/span kernels in `finch-codegen` (1), `finch-bindgen` (2), and `finch-diagnostics` (1).
 4. **Miri Under Both Stacked Borrows and Tree Borrows**
    - `./scripts/verify-unsafe.sh` executes ABI, runtime, FFI shim, lexer, formatter, MIR, diagnostics, and LSP suites under `cargo +nightly miri test` with:
      - `-Zmiri-strict-provenance` (forbidding integer-to-pointer casts with fabricated provenance),
@@ -25,11 +25,11 @@ Rather than relying on any single tool, Finch layers five orthogonal verificatio
      - `-Zmiri-preemption-rate=0.05` (randomizing thread interleavings to expose concurrency races),
      - leak detection, under **both** Stacked Borrows and `-Zmiri-tree-borrows`.
 5. **4-Layer AArch64 Assembly Verification (`crates/finch-rt/src/sched/asm_verify.rs`)**
-   - Because CBMC and Miri cannot step inside raw `global_asm!` blocks, we built a panic-free safe Rust **32-bit ARMv8-A machine-code decoder and checked operational-semantics interpreter** covering all 40 instructions across `_finch_context_switch` (25 insns), `_finch_task_trampoline` (3 insns), and `_finch_call_on_stack` (12 insns):
-     - **Layer A (Live Machine-Code Extraction):** On macOS arm64, reads the actual assembled `u32` words from the compiled function addresses in memory and asserts 1-to-1 equality with the canonical instruction sequences verified symbolically.
-     - **Layer B (Symbolic CBMC + Miri Proofs):** 4 Kani harnesses (`2,893` CBMC checks, `0` failures) prove AAPCS64 callee-saved preservation (`x19..=x30`, `d8..=d15`, `sp % 16 == 0`), self-alias safety (`from == to`), trampoline entry and `brk #1` trap on unexpected return, and `_finch_call_on_stack` 16-byte stack alignment + frame-record chaining for *arbitrary* unaligned `native_stack_top` pointers and full caller-saved register clobbering.
-     - **Layer C (Hardware 20-Register Clobber Torture Test):** Real inline-`asm!` tests on Apple Silicon load 20 distinct 64-bit canary values into `x19..=x28`, `d8..=d15`, `fp`, and `lr`, context-switch into a task that poisons every register, switch back, and verify bit-exact restoration (plus testing `finch_call_on_stack` with an unaligned `initial_sp - 7` pointer).
-     - **Layer D (Static Archive Disassembly Gate):** `./scripts/verify-unsafe.sh` runs `nm -g` and `otool -tv` on `target/debug/libfinch_rt.a` to verify symbol visibility and exact emitted instructions.
+   - Because CBMC and Miri cannot step inside raw `global_asm!` blocks, we built a panic-free safe Rust **32-bit ARMv8-A machine-code decoder and checked operational-semantics interpreter** covering all 40 instructions across `_finch_context_switch` / `finch_context_switch` (25 insns), `_finch_task_trampoline` / `finch_task_trampoline` (3 insns), and `_finch_call_on_stack` / `finch_call_on_stack` (12 insns):
+     - **Layer A (Live Machine-Code Extraction):** On both macOS arm64 (Mach-O) and Linux arm64 (ELF, `522989d`), reads the actual assembled `u32` words from the compiled function addresses in memory and asserts 1-to-1 equality with the canonical instruction sequences verified symbolically.
+     - **Layer B (Symbolic CBMC + Miri Proofs):** 4 Kani harnesses (`2,893` CBMC checks, `0` failures) prove AAPCS64 callee-saved preservation (`x19..=x30`, `d8..=d15`, `sp % 16 == 0`), self-alias safety (`from == to`), trampoline entry and `brk #1` trap on unexpected return, and `finch_call_on_stack` 16-byte stack alignment + frame-record chaining for *arbitrary* unaligned `native_stack_top` pointers and full caller-saved register clobbering.
+     - **Layer C (Hardware 20-Register Clobber Torture Test):** Real inline-`asm!` tests on both macOS arm64 and Linux arm64 load 20 distinct 64-bit canary values into `x19..=x28`, `d8..=d15`, `fp`, and `lr`, context-switch into a task that poisons every register, switch back, and verify bit-exact restoration (plus testing `finch_call_on_stack` with an unaligned `initial_sp - 7` pointer).
+     - **Layer D (Static Archive Disassembly Gate):** `./scripts/verify-unsafe.sh` runs `nm -g` and `otool -tv` on `target/debug/libfinch_rt.a` on macOS arm64 to verify symbol visibility and exact emitted instructions; on Linux arm64 (`finch-linux-arm64:dev`), `nm` + `objdump -d` verify all 3 ELF symbols (40 instructions, `.type %function`, `.size`, and `.section .note.GNU-stack`).
 
 ---
 
@@ -45,7 +45,7 @@ Running real CBMC (`cargo kani`) on a systems runtime is very different from ver
    - Loading a `fn` pointer back out of untyped heap metadata (`*dict_meta_ptr` / `*set_meta_ptr` / `*array_meta_ptr`) causes CBMC's points-to analysis to over-approximate it as *every* address-taken function in the crate—exploding state space by pulling SipHash and recursive ARC destructors into every probe iteration.
    - *Fix:* Extracted `array_get_with_meta`, `dict_insert_with_meta`, `dict_get_with_meta`, and `set_insert_with_meta` taking typed metadata arguments directly, letting CBMC verify all 24 Slice A production harnesses in under 2 minutes with zero ICEs.
 4. **Keeping `global_asm!` out of CBMC while still proving the real assembly.**
-   - *Fix:* Gated `global_asm!` blocks with `#[cfg(not(kani))]` (providing stubs for Kani/Miri) while `sched::asm_verify` decodes the real assembled `u32` words from memory on macOS arm64 and proves their exact operational semantics in CBMC.
+   - *Fix:* Gated `global_asm!` blocks with `#[cfg(not(kani))]` (providing stubs for Kani/Miri) while `sched::asm_verify` decodes the real assembled `u32` words from memory on macOS arm64 (Mach-O) and Linux arm64 (ELF) and proves their exact operational semantics in CBMC.
 
 ---
 
@@ -195,7 +195,7 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
   - **Non-existent root URI & symlink directory crawl guard (`workspace.rs`):** Hover/query requests on a non-existent root-level URI (`file:///nonexistent_virtual_file.finch`) previously fell back to `PackageRootKey::Directory { root_dir: "/" }` and recursively crawled the filesystem root. Guarded `snapshot_for_uri` against un-opened non-existent URIs, forbade classifying filesystem roots (`parent.is_none()`) as multi-file package directories, switched bounded directory traversal to `entry.file_type()` (avoiding symlink cycles), and capped recursion depth & visited directories.
   - **Local reference `includeDeclaration: false` & LHS reassignment writes (`analysis/goto.rs`):** `collect_local_refs_in_stmt` unconditionally emitted pattern binding declarations even when `includeDeclaration: false`, while `collect_local_in_assign_target` skipped `HirAssignTarget::Local(id)` writes (`acc = acc + 1`). Fixed both so `references` respects `includeDeclaration` for all locals and reports every LHS local write as `DocumentHighlightKind::Write`.
   - **Parser swallowing `///` doc comments after field defaults (`finch-syntax/src/parser/expr.rs`):** `parse_expr_bp` and `parse_postfix` called `skip_stray_doc_comments()` before deciding whether the expression continued, discarding `///` doc comments on a member declared immediately after a default-valued field (`pub let y: Int = 0`). Fixed by restoring the token cursor if no postfix or infix continuation follows.
-  - **Complete unified stdlib module list (`analysis/mod.rs`):** Expanded `STDLIB_MODULES` to all 11 unified stdlib modules and added `import ` module-name completion.
+  - **Complete unified stdlib module list (`analysis/mod.rs`):** Expanded `STDLIB_MODULES` to all 35 unified stdlib modules (up from 11 before Wave 1/Wave 2) and added `import ` module-name completion.
 
 #### 16. Permanent Regression Proofs Locked Into Kani
 In addition to new findings, we encoded symbolic Kani regression proofs locking down earlier critical runtime fixes so they can never regress:
@@ -205,23 +205,121 @@ In addition to new findings, we encoded symbolic Kani regression proofs locking 
 
 ---
 
+### E. Wave 1 & Wave 2 Runtime Batteries, Concurrency, and Proof-Integrity Fixes
+
+As Finch expanded from 11 to 35 standard library modules (crypto, TLS, bignum, compression, regex, filesystem, watch, datetime/TZif, SQLite/Postgres/MySQL/Redis, HTTP, and process management), verification audits caught and fixed the following additional issues:
+
+#### 17. Eliminating Fake `#[cfg(any(miri, kani))]` Mocks & `#[cfg(not(kani))]` Proof Exclusions (`6c8e824`, `457ce99`)
+- **Where:** `crates/finch-rt/src/batteries_sys/{http_rt.rs,sqlite_rt.rs,fs_rt.rs,watch_rt.rs,datetime_rt.rs,wire_sys.rs}`, `crates/finch-rt/src/kani_proofs/batteries_sys.rs`, `crates/finch-rt/tests/batteries_sys_test.rs`
+- **Caught by:** Proof-integrity audit of Wave 1C/2A runtime verification coverage
+- **What went wrong:**
+  - Initial `batteries_sys` modules (`633a764`) gated entire `os_impl` modules behind `#[cfg(not(any(miri, kani)))]` and substituted fake mock responses under Miri and Kani: `fs_rt.rs` returned `b"mock"`, fake metadata/directory entries, and fake `/tmp` paths; `http_rt.rs` returned synthetic HTTP 200 responses with `"x-mock-method"`; `sqlite_rt.rs` returned fake handle `1` and synthetic `"val"` rows; `watch_rt.rs` synthesized a `VNODE_NOTE_WRITE` event for the first path; and `datetime_rt.rs` returned a hardcoded timestamp (`1_700_000_000, 123_456_789`) and a fake 44-byte `TZif2` stub.
+  - Because `os_impl` was gated as a whole, **real pure-Rust `unsafe` code** was inadvertently hidden from Miri and CBMC: libcurl's `unsafe extern "C"` callbacks (`body_write_cb`, `header_write_cb`) in `http_rt.rs` and SQLite's raw column marshaling and `pzTail` offset logic (`sqlite_text_from_raw`, `sqlite_blob_from_raw`, `sqlite_next_stmt_offset`) in `sqlite_rt.rs`.
+  - In addition, `6c8e824` (while rightly introducing `Once`-free raw allocation kernels `alloc_u8_array_raw_from_parts` / `alloc_string_buffer_raw` for CBMC) temporarily wrapped **5** `String`/`Vec` check blocks (plus a `BTreeSet` import) inside `#[cfg(not(kani))]` inside `kani_proofs/batteries_sys.rs`, leaving those branches invisible to `cargo kani`.
+- **Fix (`457ce99`):**
+  - Factored `body_write_cb`, `header_write_cb` (`BodyAccumulator`, `HeaderAccumulator`), `sqlite_text_from_raw`, `sqlite_blob_from_raw`, and `sqlite_next_stmt_offset` out to the ungated module roots so production, Miri (Stacked + Tree Borrows via `miri_real_unsafe_http_and_sqlite_kernels`), and Kani CBMC execute the **exact same `unsafe` functions**.
+  - Removed all 5 `#[cfg(not(kani))]` exclusions inside `kani_proofs/batteries_sys.rs` proof harnesses (retaining only the standard `#[cfg(all(feature = "kani-check", not(kani)))]` shim import and `run_smoke_proofs()` runner).
+  - Restricted `#[cfg(any(miri, kani))]` strictly to irreducible external C/kernel syscall boundaries returning honest `Err((FS_ERR_OTHER, "... unavailable under Miri/Kani"))` errors (after preserving all pure-Rust input validation; `watch_rt.rs` still returns `Ok(vec![])` for an empty path list, and `datetime_rt::now_utc_parts` returns `(0, 0)` because its fixed 12-byte wire format has no error tag).
+  - Replaced Unicode `str::trim()` / `split_once(':')` in `parse_http_header_line` (`wire_sys.rs`) with byte-level RFC 9110 ASCII OWS trimming (`' '` and `'\t'` only), preventing non-ASCII whitespace stripping in HTTP headers and keeping CBMC verification fast (4.5s).
+
+#### 18. Concurrent Non-Atomic Refcount Data Race on Module-Level `let` ARC Constants (`457ce99`)
+- **Where:** `crates/finch-mir/src/lower_hir/expr.rs` (`lower_module_let`)
+- **Caught by:** Concurrent Redis/HTTP green-thread testing (e.g., `let HEADER = "PING\r\n"`)
+- **What went wrong:** Module-level `let` bindings holding ARC-managed values (`String`, `[T]`, structs containing ARC fields—both compile-time `ConstValue` entries and runtime-initialized `init` expressions) were lowered in `Local` (non-atomic) reference-count mode without being promoted to shared atomic RC mode (only `ModuleAtomic` and service handles returned specialized shared handles). Reading or cloning such a constant concurrently from green threads scheduled on different OS worker threads risked non-atomic refcount data races.
+- **Fix:** Whenever `lower_module_let` produces a value on a live block whose MIR type satisfies `mty.needs_arc(&self.ctx.module)`, it now assigns into a temporary and emits `MakeShared` (`rt_make_shared`) so the value is immediately promoted to atomic RC mode before being shared across tasks.
+
+#### 19. Hardware Guard-Page Detection of 64 KiB Green-Thread Stack Overflow (`9907215`)
+- **Where:** `crates/finch-rt/src/sched/stack.rs` (`GuardedStack::allocate_default`)
+- **Caught by:** `GuardedStack`'s `PROT_NONE` hardware guard page during native compression/TLS execution
+- **What went wrong:** `flate2`/`miniz_oxide`'s `CompressorOxide` allocates a `~190 KiB` stack frame, overflowing the initial `DEFAULT_TASK_STACK_BYTES` (`64 KiB`) green-thread stack. The hardware guard page intercepted the overflow immediately at the page boundary instead of silently corrupting adjacent heap or stack memory.
+- **Fix:** Raised `GuardedStack::allocate_default()` to `DEFAULT_RUNTIME_TASK_STACK_BYTES = 1024 * 1024` (**1 MiB** virtual reservation). Because anonymous `mmap` pages are demand-paged by the OS kernel, untouched stack space consumes zero physical RAM (keeping idle physical footprint at roughly one host page, ~16 KiB on macOS arm64), while providing headroom for `flate2`/`miniz_oxide`, `rustls`, `argon2`, `regex`, `sqlite3`, and `libcurl` in both debug and release builds.
+
+#### 20. Infinite Recursion in Sema `onExit`/`Drop` Checker on Recursive Nominal Types (`2ca5ac4`)
+- **Where:** `crates/finch-sema/src/exit_check.rs` (`ty_has_drop` -> `ty_has_drop_guarded`)
+- **Caught by:** Adding recursive `[TomlValue]` and `[Asn1Value]` enum payloads (`stdlib/toml`, `stdlib/asn1`)
+- **What went wrong:** `ty_has_drop` recursively inspected `Ty::Struct` fields and `Ty::Enum` case payloads without tracking visited `DefId`s, causing unbounded recursion and compiler stack overflow on self-referential nominal types (e.g., `enum Value { case list([Value]) }` or `struct Node { var children: [Node] }`).
+- **Fix:** Added a `visited: &mut HashSet<DefId>` cycle guard in `ty_has_drop_guarded` so each nominal definition is walked at most once (while still accurately rejecting recursive enums that genuinely reach a `Drop` class when overwritten inside `onExit`). Locked in with `reassigning_recursive_enum_collections_terminates` in `crates/finch-sema/tests/closures_isolation_exit_meta.rs`.
+
+#### 21. Unimported Stdlib Module Trait Method Ambiguity (`457ce99`)
+- **Where:** `crates/finch-sema/src/infer.rs` (`check_instance_method_call`)
+- **Caught by:** Repo-wide LSP diagnostic gate (`crates/finch-lsp/tests/repo_every_finch_file_e2e.rs`) scanning all repo `.finch` files
+- **What went wrong:** `lookup_trait_method_on_ty` returned matching trait conformances declared in unimported stdlib modules (e.g., `sql.ToSqlValue` vs `sqlite.ToSqlValue`), triggering false `E0278` ambiguity errors when only one module was in scope.
+- **Fix:** When `trait_hits.len() > 1`, `check_instance_method_call` now narrows candidates to traits defined in `self.module_id` or `m.imports` (when non-empty).
+
+#### 22. Wave 1 & Wave 2 Module Loader, Stdlib, and Runtime Integration Fixes (`a773394`, `6d42004`, `acca888`, `457ce99`)
+- **Multi-module embedded stdlib loading (`crates/finch-sema/src/module_loader.rs`, `a773394`):** `load_package` previously skipped any embedded stdlib file whose source text matched a user input file, breaking multi-module packages such as opening `stdlib/` itself in `finch-lsp` (where `stdlib.crypto` imports `encoding` while `stdlib.encoding` is also loaded as a user module). Scoped deduplication to single-module self-checks (`input.modules.len() == 1`).
+- **Missing embedded transport module (`crates/finch-sema/src/module_loader.rs`, `6d42004`):** Wired `stdlib/io/transport.finch` into `STD_IO`'s `IO_FILES` so `ByteTransport` and proxy abstractions are embedded automatically.
+- **Infallible top-level HMAC helpers (`stdlib/hash/hash.finch`, `acca888`):** Changed `hmacSha256` and `hmacSha512` to be infallible, matching HMAC's arbitrary-key-length semantics.
+- **Scoped listener cleanup in transport tests (`stdlib/io/transport.finch`, `457ce99`):** Replaced `io.withListener` calls with `tpWithListener` wrapping `scoped { ... } onExit: { listener.close() }`.
+
+#### 23. Wave 1 & Wave 2 Runtime Kani Proof Coverage (`9d22657`, `633a764`, `9907215`, `c7a0921`, `457ce99`)
+- **`kani_proofs/batteries_crypto_regex.rs` (8 CBMC harnesses):**
+  - `proof_batteries_wire_read_and_alloc_u8_array` & `proof_batteries_wire_ok_and_err_encoding`: null-handle, live `Array<UInt8>` / `String` / non-`u8` array reads, strict provenance, and `[1, ..payload]` / `[0, code, ..msg]` framing.
+  - `proof_batteries_crypto_param_and_bounds_guards`: CSPRNG (`MAX_RANDOM_BYTES`), HKDF-SHA256 (`MAX_HKDF_SHA256_LEN`), AEAD key/nonce lengths, X25519 all-zero check (`is_all_zero_32`), and Argon2 (`MIN_ARGON2_SALT_LEN`, `m`, `t`, `p`) across all `i64` inputs.
+  - `proof_batteries_compress_param_and_limit_guards`: algorithm, level (`0..=9`), and decompression `max_out` zip-bomb cap arithmetic (`take_limit == max_out + 1`, overflow-free up to `MAX_DECOMPRESS_LIMIT`).
+  - `proof_batteries_regex_flags_and_wire_payloads`: flag decoding, limit validation, and big-endian wire encoders.
+  - `proof_batteries_mem_ct_eq_and_volatile_wipe`: constant-time `ct_eq_slices` / `rt_batt_mem_ct_eq` (branchless XOR + `core::hint::black_box`) and `volatile_zero_bytes` / `wipe_u8_array_in_place_if_unique` (`core::ptr::write_volatile` + `SeqCst` `compiler_fence`), proving in-place scrubbing occurs **only** when `strong == 1` so shared CoW aliases are never mutated.
+  - `proof_batteries_tls_wire_parsing_and_encoding`: `rustls` sans-IO client config/ALPN parsing and IO-step/session-info wire encoders.
+  - `proof_batteries_bignum_validation_and_encoding`: radix/shift/exponent bounds guards and signed pair/triple wire encoders.
+  - *(Note: `Float64.toBits()` / `Float64.fromBits(_:)` and IEEE-754 predicates are lowered via zero-cost bitcast and integer masks in `crates/finch-mir/src/lower_hir/builtins.rs`, while `crates/finch-rt/src/batteries/math_rt.rs` contains zero `unsafe` blocks.)*
+- **`kani_proofs/batteries_sys.rs` (7 CBMC harnesses, zero `#[cfg(not(kani))]` exclusions):**
+  - `proof_batt_sys_u8_array_and_string_handles`: null handles, `Once`-free raw allocation kernels, `WireReader`/`WireWriter` bounds, and ok/err framing.
+  - `proof_batt_sys_fs_op_validation_and_metadata`: op/flag validation, 27-byte metadata layout, path/temp-affix validation, directory listing framing, and 128-bit hex formatting.
+  - `proof_batt_sys_watch_wire_and_diff`: timeout clamping, symbolic vnode `fflags` classification, and bounded path wire decoding.
+  - `proof_batt_sys_datetime_and_tz_validation`: 12-byte big-endian UTC timestamp encoding, pre-epoch normalization, and strict TZif path-traversal rejection (`../`, leading `/`, NUL).
+  - `proof_batt_sys_sqlite_tlv_and_flags`: `SQLITE_OPEN_FULLMUTEX` flag mapping, return-code clamping, open-path resolution, and direct CBMC verification of production `sqlite_text_from_raw`, `sqlite_blob_from_raw`, and `sqlite_next_stmt_offset`.
+  - `proof_batt_sys_http_wire_and_headers`: method/URL/header CRLF-injection rejection, version mapping, status clamping, and direct CBMC verification of production `unsafe extern "C"` `body_write_cb` and `header_write_cb` (including null pointers, `size * nmemb` overflow, and `MAX_RESP_BODY_BYTES` 64 MiB cap).
+  - `proof_batt_sys_process_wire_and_validation`: `clamp_pipe_read_max` (`1..=16 MiB` across all `i64`), `ErrorKind` code mapping, fixed-size spawn (13-byte) and wait (7-byte) wire encoders, and empty-spec rejection. *(Windows `PATHEXT` helper `which_candidate_names` in `process_rt.rs` is not yet included in this CBMC harness.)*
+
+---
+
+### F. Wave 3 Linux arm64 (`aarch64-unknown-linux-gnu`) & `io_uring` Verification (`522989d`, `9594844`, `02b0ba4`)
+
+Wave 3 brought native Linux arm64 support with an `io_uring`-first scheduler reactor (`IoUringPoller`), thread-local `uring_fs` engine, and end-to-end verification inside Colima Docker (`finch-linux-arm64:dev`, Linux kernel `6.8.0-64-generic`, `aarch64`, `PAGESIZE=4096`).
+
+#### 24. Linux arm64 ELF AArch64 Assembly Verification (`522989d`)
+- **Where:** `crates/finch-rt/src/sched/{context_aarch64.rs,asm_verify.rs,stack.rs}`
+- Added Linux ELF `global_asm!` definitions for `finch_context_switch` (25 insns), `finch_task_trampoline` (3 insns), and `finch_call_on_stack` (12 insns)—the exact same 40 AAPCS64 instructions as macOS Mach-O—annotated with `.type ..., %function`, `.size`, and `.section .note.GNU-stack` (marking stacks non-executable).
+- Enabled Layer A live opcode extraction (`asm_verify.rs`) and Layer C 20-register hardware callee-saved clobber tests (`context_aarch64.rs`) on Linux arm64 alongside macOS arm64; verified all 3 ELF symbols (40 insns) via `nm` + `objdump -d` on Colima Linux `6.8.0-64-generic`.
+- Updated `stack.rs` to compute guard size via `page_size.max(GUARD_PAGE_BYTES_LINUX)` and verified `GuardedStack` hardware tests on Linux arm64's 4 KiB page size.
+
+#### 25. `io_uring` Completion & Cancellation Memory-Safety Proofs (`kani_proofs/uring.rs`, `522989d`, `9594844`)
+- **Where:** `crates/finch-rt/src/kani_proofs/uring.rs`, `crates/finch-rt/src/sched/{poller_io_uring.rs,uring_fs.rs}`, `scripts/verify-unsafe.sh`
+- **+5 new CBMC harnesses** (**5/5 PASS**, **590 total CBMC checks**, 0 failures; wired into `./scripts/verify-unsafe.sh` in `9594844`), covering **+43** new non-test `unsafe` sites (`+14` `poller_io_uring.rs`, `+29` `uring_fs.rs`):
+  - `proof_uring_user_data_tag_roundtrip` (`0/144` checks): proves 64-bit `user_data` packing/unpacking is a lossless bijection across all 7 `UringTag` variants and any 60-bit payload (`<= PAYLOAD_MASK`), and that out-of-range 4-bit tags (`7..=15`) decode to `None`.
+  - `proof_uring_inflight_buffer_ownership_lifecycle` (`0/104` checks): proves the in-flight bounce-buffer ownership state machine prevents kernel DMA use-after-free and double-free across every interleaving of CQE arrival and early waiter cancellation/resumption—normal path (`Pending -> Completed -> Reclaimed`), early cancel (`Pending -> Abandoned -> Reclaimed`, keeping the heap-owned `Box<[u8]>` / `Box<AcceptStorage>` / `Box<sockaddr_storage>` pinned and queuing `IORING_OP_ASYNC_CANCEL` until the late CQE arrives), and duplicate CQE/resume idempotence. In `IoUringPoller`, `ring_state` is also declared before `in_flight` to enforce safe Rust drop ordering (tearing down the ring before dropping buffers).
+  - `proof_uring_timespec_and_errno_conversion` (`0/145` checks): proves `Timespec` clamping, `i32::MIN`-safe CQE errno conversion, `clamp_io_len`, and `is_uring_unavailable_errno` never overflow or panic for any input.
+  - `proof_uring_linked_read_timeout_classification` (`0/97` checks): proves `classify_linked_read_outcome` (`IOSQE_IO_LINK` `Read` + `LinkTimeout`, draining both CQEs before returning) cleanly distinguishes completed reads, timeouts (`-ECANCELED` + `-ETIME`/`0`), and other POSIX errors.
+  - `proof_uring_epoll_mask_and_deadline_bounds` (`0/100` checks): proves `epoll_mask_flags` and `deadline_to_epoll_timeout_ms` (used by the transparent `epoll` + `eventfd` fallback when `io_uring_setup` returns `ENOSYS`/`EPERM`) stay within `epoll_wait`'s `[-1, i32::MAX]` contract without busy-spinning on sub-millisecond positive durations.
+
+#### 26. Linux Portability, `ETXTBSY`, and Concurrency Hazards Caught & Fixed (`522989d`, `02b0ba4`, `c61f004`)
+- **Docker 28 default seccomp blocking `io_uring_setup` (`EPERM`):** On Colima Linux `6.8.0-64-generic`, Docker 28's default seccomp profile rejected `io_uring_setup` with `EPERM`. `IoUringPoller` transparently fell back to `epoll` (`sched_and_io` 13/13), while `scripts/test-linux-arm64-colima.sh` probes `io_uring_setup` and automatically passes `--security-opt seccomp=unconfined` when needed so live `io_uring` (`is_io_uring_active() == true`, `uring_fs::is_available() == true`) is exercised.
+- **Linux parallel-link `ETXTBSY` (errno 26) race (`crates/finch-codegen/src/link.rs`, `02b0ba4`):** Holding an open writable `NamedTempFile` FD in the parent process across concurrent sibling `fork`/`exec` calls triggered Linux `ETXTBSY` (Rust #114554) during parallel test linking. Fixed by staging linked outputs to a unique non-pre-opened `.finch-out-<pid>-<seq>.tmp` path guarded by an RAII `StagedFileGuard` and atomically installing via `fs::rename`.
+- **BSD-only `sockaddr_in.sin_len`, duplicate `EOPNOTSUPP`, and `SIGPIPE` (`crates/finch-rt/src/io/socket.rs`, `02b0ba4`):** Gated `sockaddr_in.sin_len` to `target_os = "macos"`, gated duplicate `libc::EOPNOTSUPP` (`== libc::ENOTSUP == 95` on Linux) to `not(target_os = "linux")`, added `send_socket_nonblock` using `libc::send(..., MSG_NOSIGNAL)` on Linux, and switched `socket`/`socketpair`/`accept4` to atomic `SOCK_NONBLOCK | SOCK_CLOEXEC`.
+- **Single-worker deadlock & FD-reuse avoidance (`io/file.rs`, `io/socket.rs`, `02b0ba4`):** Routed Linux `Socket::connect_ipv4` through `IoUringPoller::uring_connect` while keeping `read`/`write`/`accept` on `PollAdd`/`PollRemove` readiness so concurrent `close()` wakes parked tasks without FD-reuse races; routed `File` ops through `IoUringPoller`/`uring_fs` using `try_lock` on `stream_lock` with `BlockingPool` fallback under contention to prevent single-worker deadlock.
+- **Safe unaligned `inotify_event` parsing (`batteries_sys/watch_rt.rs`, `02b0ba4`):** Linux `inotify_init1(IN_NONBLOCK | IN_CLOEXEC)` reads via `uring_fs::read_with_timeout` (with `libc::poll` wait when `IN_NONBLOCK` returns immediate `EAGAIN` with remaining timeout) and parses `inotify_event` records from byte slices with zero `unsafe` (`+4` `unsafe` sites strictly for `inotify` syscalls).
+- **Hardcoded macOS target in `.meta` cache test (`crates/finchc/tests/plan_milestones_e2e.rs:510`, `c61f004`):** Replaced hardcoded `target: Some("aarch64-apple-darwin")` with host target selection (`target: None`) so the `.meta` cache invalidation test passes on Linux arm64 as well.
+- **`unsafe_kani_coverage.rs` multiline attribute parser quirk:** Noted during `522989d` that `unsafe_kani_coverage.rs` expects `#[cfg(test)]` directly above `mod tests {` when `rustfmt` wraps a multiline `#[cfg(all(...))]`.
+
+---
+
 ## 4. Crate-by-Crate Verification Ledger
 
 | Crate | `#[cfg_attr(kani, kani::proof)]` Harnesses | Real CBMC (`cargo kani`) in Gate | Miri Stacked / Tree Borrows | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | `finch-abi` | **9** | **9 / 9 PASS** | Stacked + Tree PASS | 3-bit tags, `RcMode`, `BufferHeader`, `OutcomeHeader`, `ExistentialBox`, `WitnessTable` |
-| `finch-rt` | **202** (24 Slice A + 36 Slice B + 142 `mega_*`) | **60 / 60 PASS** (100% of `unsafe` sites) | Stacked + Tree PASS | 859/859 `unsafe` sites tagged; 4-layer AArch64 `asm_verify` (2,893 CBMC checks, 40/40 live opcodes, 20-reg clobber test) |
+| `finch-rt` | **222** (24 Slice A + 36 Slice B + 8 `batteries_crypto_regex` + 7 `batteries_sys` + 5 `uring` + 142 `mega_*`) | **80 / 80 PASS** (100% of `unsafe` sites) | Stacked + Tree PASS | 1,316/1,316 `unsafe` sites tagged; `batteries_sys_test` in Miri; 4-layer AArch64 `asm_verify` (macOS Mach-O & Linux ELF: 2,893 CBMC checks, 40/40 live opcodes, 20-reg clobber test); `uring` (590 CBMC checks); 149/149 Linux arm64 tests pass with live `io_uring` |
 | `finch-diagnostics` | **3** | **1 / 1 PASS** (pure span kernel) | Stacked PASS | Caught & fixed real `Span::merge` dummy commutativity bug |
 | `finch-syntax` | **57** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed multiline interpolated span overlap & multibyte `E0005` UTF-8 boundary |
 | `finch-fmt` | **40** | `kani-check` + Miri smoke | Stacked PASS | Scanner losslessness, formatter idempotence, token-stream equivalence |
-| `finch-sema` | **56** | `kani-check` smoke | — | Type algebra, labels, `Send`/cycle lattice, `sending`, definite init, `onExit`, exhaustiveness |
-| `finch-mir` | **36** | `kani-check` + Miri smoke | Stacked PASS | CFG/RPO, ARC install-before-release, `sending` zeroing, SROA, 3-exit calls |
-| `finch-codegen` | **4** | **1 / 1 PASS** (`align_up` kernel) | — | Alignment, multi-field struct, tagged enum, 3-exit `OutcomeHeader` layouts |
+| `finch-sema` | **56** | `kani-check` smoke | — | Type algebra, labels, `Send`/cycle lattice, `sending`, definite init, `onExit` (cycle-guarded `ty_has_drop`), trait disambiguation, exhaustiveness |
+| `finch-mir` | **36** | `kani-check` + Miri smoke | Stacked PASS | CFG/RPO, ARC install-before-release, module-`let` `MakeShared`, `sending` zeroing, SROA, 3-exit calls |
+| `finch-codegen` | **4** | **1 / 1 PASS** (`align_up` kernel) | — | Alignment, multi-field struct, tagged enum, 3-exit `OutcomeHeader` layouts; fixed Linux `ETXTBSY` staging race |
 | `finch-bindgen` | **4** | **2 / 2 PASS** (FFI slice & `free_buf` guards) | Stacked + Tree PASS (`miri_ffi_shims`) | Hardened generated `unsafe extern "C"` shims against null/overflow/misalignment |
-| `finch-lsp` | **7** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed lone-`\r` UTF-16 divergence, RFC 8089 `file:/` URI safety, standalone/manifest discovery invariants, local ref/write & parser doc bugs |
+| `finch-lsp` | **7** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed lone-`\r` UTF-16 divergence, RFC 8089 `file:/` URI safety, standalone/manifest discovery invariants, local ref/write & parser doc bugs; 0 diagnostics across all 66 `.finch` files under `examples/**` and `stdlib/**` |
 | `finch-pkg` | **26** | `kani-check` smoke | — | Caught & fixed `compute_topo_order` unknown-root / dangling-edge bug |
 | `finchc` | **26** | `kani-check` smoke | — | `.meta` cache invalidation, `doctest` fence/hidden-line unwrapper, CLI totality |
-| **Total** | **470** | **73 / 73 CBMC PASS** | **All suites 0 UB / 0 leaks** | **12 / 12 crates compile-checked & Clippy-clean under `--features kani-check`** |
+| **Total** | **490** | **93 / 93 CBMC PASS** | **All suites 0 UB / 0 leaks** | **12 / 12 crates compile-checked & Clippy-clean under `--features kani-check`** |
 
 ---
 
@@ -231,7 +329,7 @@ Run the complete workspace verification suite from the repository root:
 
 ```sh
 # 1. Formatting, Clippy (zero panics/unwraps/expects), and full workspace tests
-#    (includes unsafe_kani_coverage + user_book_doctests across all 29 guide chapters)
+#    (includes unsafe_kani_coverage + user_book_doctests across all 36 guide chapters / 238 Finch blocks)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -241,11 +339,17 @@ cargo test --workspace
 #    Stage 2: macOS arm64 nm + otool -tv disassembly + live 40-insn opcode check + 20-reg clobber test
 #    Stage 3: Miri Stacked Borrows (strict provenance + symbolic alignment + preemption)
 #    Stage 4: Miri Tree Borrows (strict provenance + symbolic alignment + preemption)
-#    Stage 5: Real cargo kani (CBMC 6.11.0) across ABI, all 60 finch-rt unsafe harnesses, and pure kernels
+#    Stage 5: Real cargo kani (CBMC 6.11.0) across ABI, all 80 finch-rt unsafe harnesses, and pure kernels
 ./scripts/verify-unsafe.sh
 
-# 3. Run individual Kani harnesses directly with CBMC
+# 3. Linux arm64 (`aarch64-unknown-linux-gnu`) + live `io_uring` verification via Colima Docker
+#    (builds finch-linux-arm64:dev, probes seccomp for io_uring_setup, runs clippy, workspace tests,
+#     ELF binary inspection, and live web_archiver crawl)
+./scripts/test-linux-arm64-colima.sh
+
+# 4. Run individual Kani harnesses directly with CBMC
 cargo kani -p finch-abi
 cargo kani -p finch-rt --harness 'kani_proofs::sched::proof_asm_'
+cargo kani -p finch-rt --no-default-features --harness 'kani_proofs::uring::'
 cargo kani -p finch-diagnostics --harness proof_span_new_len_and_merge_invariants
 ```
