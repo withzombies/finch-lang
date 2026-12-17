@@ -1,5 +1,5 @@
 //! Native HTTP/HTTPS (TLS, HTTP/1.1, HTTP/2, HTTP/3) client runtime
-//! (`rt_batt_http_exchange`) linked directly against macOS system `-lcurl`.
+//! (`rt_batt_http_exchange`) linked directly against system `-lcurl`.
 
 #![deny(
     clippy::unwrap_used,
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn header_write_cb(
     total
 }
 
-#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
@@ -215,9 +215,9 @@ mod os_impl {
     ) -> usize;
 
     #[link(name = "curl")]
-    // SAFETY: macOS system libcurl C ABI declarations matching `<curl/curl.h>`.
+    // SAFETY: System libcurl C ABI declarations matching `<curl/curl.h>` (macOS/Linux LP64).
     // `curl_easy_setopt` and `curl_easy_getinfo` are declared variadic (`...`)
-    // to match Darwin ARM64 stack-based varargs ABI.
+    // to match Darwin ARM64 and Linux AAPCS64/SysV varargs ABI.
     // KANI: proof_batt_sys_http_wire_and_headers
     unsafe extern "C" {
         fn curl_global_init(flags: c_long) -> c_int;
@@ -440,7 +440,7 @@ mod os_impl {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), miri, kani))]
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), miri, kani))]
 mod os_impl {
     use super::*;
 

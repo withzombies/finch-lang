@@ -818,7 +818,7 @@ fn native_fs_all_14_ops_end_to_end() {
     );
 }
 
-#[cfg(all(target_os = "macos", not(miri)))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 #[test]
 fn native_kqueue_watch_poll_detects_create_and_modify() {
     use std::fs;
@@ -884,7 +884,7 @@ fn native_kqueue_watch_poll_detects_create_and_modify() {
     let _ = fs::remove_dir_all(&watch_dir);
 }
 
-#[cfg(all(target_os = "macos", not(miri)))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 #[test]
 fn native_datetime_tzif_reads_real_zoneinfo() {
     for tz in ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"] {
@@ -900,7 +900,7 @@ fn native_datetime_tzif_reads_real_zoneinfo() {
     }
 }
 
-#[cfg(all(target_os = "macos", not(miri)))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 #[test]
 fn native_sqlite_real_queries_tlv_and_readonly() {
     // 1. In-memory DB: multi-statement batch + parameterized all-5-TLV roundtrip.
@@ -1085,7 +1085,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     let _ = std::fs::remove_file(&db_path);
 }
 
-#[cfg(all(target_os = "macos", not(miri)))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 #[test]
 fn native_http_exchange_real_libcurl_local_server() {
     use std::io::{Read, Write};

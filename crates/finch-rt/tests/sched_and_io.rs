@@ -57,7 +57,7 @@ fn test_serial_lock() -> std::sync::MutexGuard<'static, ()> {
 // 1. Single-worker nested-frame park/resume + full AArch64 register check
 // ---------------------------------------------------------------------------
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"))]
 #[inline(never)]
 fn verify_callee_saved_across_closure<F: FnOnce()>(f: F) {
     // Load recognizable patterns into x19..=x28 and d8..=d15 via a dedicated Rust helper
@@ -196,11 +196,11 @@ fn verify_callee_saved_across_closure<F: FnOnce()>(f: F) {
 fn nested_reader_frame_2(sock: &Socket, salt: u64) -> (u8, u64) {
     let local_before = salt.wrapping_mul(17).wrapping_add(3);
     let mut byte_out = 0u8;
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"))]
     verify_callee_saved_across_closure(|| {
         byte_out = sock.read_byte().expect("nested socket read");
     });
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64")))]
     {
         byte_out = sock.read_byte().expect("nested socket read");
     }

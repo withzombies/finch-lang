@@ -177,7 +177,9 @@ pub fn link_objects(
         None
     };
 
-    // 3. Prepare atomic staged executable path in the destination directory.
+    // 3. Prepare atomic staged executable path in the destination directory without
+    //    opening a writable FD in this process (avoids Linux `ETXTBSY` races when a
+    //    sibling thread concurrently forks/execs while a `NamedTempFile` FD is open).
     let dest_parent = options
         .output_path
         .parent()
@@ -189,15 +191,17 @@ pub fn link_objects(
         source,
     })?;
 
-    let staged_file = TempBuilder::new()
-        .prefix(".finch-out-")
-        .tempfile_in(dest_parent)
-        .map_err(|source| LinkError::Io {
-            action: "create staged executable file",
-            path: dest_parent.to_path_buf(),
-            source,
-        })?;
-    let staged_path = staged_file.into_temp_path();
+    static STAGED_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    struct StagedFileGuard(PathBuf);
+    impl Drop for StagedFileGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let seq = STAGED_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staged_guard =
+        StagedFileGuard(dest_parent.join(format!(".finch-out-{}-{seq}.tmp", std::process::id())));
+    let staged_path = staged_guard.0.as_path();
 
     // 4. Construct and invoke host C compiler driver (`cc` / `clang`).
     let driver = options
@@ -228,7 +232,13 @@ pub fn link_objects(
                     .arg("-lz");
             }
             SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => {
-                cmd.arg("-lpthread").arg("-ldl").arg("-lm");
+                cmd.arg("-Wl,--as-needed")
+                    .arg("-lsqlite3")
+                    .arg("-lcurl")
+                    .arg("-lz")
+                    .arg("-lpthread")
+                    .arg("-ldl")
+                    .arg("-lm");
             }
         }
     }
@@ -253,13 +263,12 @@ pub fn link_objects(
     }
 
     // 5. Atomically install the linked executable into `options.output_path`.
-    staged_path
-        .persist(&options.output_path)
-        .map_err(|err| LinkError::Io {
-            action: "install linked executable",
-            path: options.output_path.clone(),
-            source: err.error,
-        })?;
+    fs::rename(staged_path, &options.output_path).map_err(|source| LinkError::Io {
+        action: "install linked executable",
+        path: options.output_path.clone(),
+        source,
+    })?;
+    std::mem::forget(staged_guard);
 
     Ok(LinkedExecutable {
         output_path: options.output_path.clone(),

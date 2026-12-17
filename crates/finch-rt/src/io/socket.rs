@@ -55,7 +55,9 @@ impl IoError {
         match errno {
             libc::EAGAIN => Self::WouldBlock,
             libc::ECANCELED => Self::Cancelled,
-            libc::ESPIPE | libc::ENOTSUP | libc::EOPNOTSUPP => Self::Unsupported,
+            libc::ESPIPE | libc::ENOTSUP => Self::Unsupported,
+            #[cfg(not(target_os = "linux"))]
+            libc::EOPNOTSUPP => Self::Unsupported,
             libc::EINVAL => Self::InvalidInput,
             libc::ECONNREFUSED => Self::ConnectionRefused,
             libc::EPIPE | libc::ECONNRESET => Self::BrokenPipe,
@@ -99,10 +101,11 @@ impl fmt::Display for IoError {
 
 impl std::error::Error for IoError {}
 
-/// Builds a Darwin/BSD `libc::sockaddr_in` with network-byte-order port and IPv4 address.
+/// Builds a POSIX/BSD `libc::sockaddr_in` with network-byte-order port and IPv4 address.
 pub(crate) fn build_sockaddr_in(addr: SocketAddrV4) -> libc::sockaddr_in {
     let octets = addr.ip().octets();
     libc::sockaddr_in {
+        #[cfg(target_os = "macos")]
         sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
         sin_family: libc::AF_INET as libc::sa_family_t,
         sin_port: addr.port().to_be(),
@@ -118,7 +121,49 @@ pub(crate) fn sockaddr_in_port(sa: &libc::sockaddr_in) -> u16 {
     u16::from_be(sa.sin_port)
 }
 
+/// Stream socket type flags (`SOCK_NONBLOCK | SOCK_CLOEXEC` atomically on Linux).
+#[inline]
+const fn stream_socket_type() -> libc::c_int {
+    #[cfg(target_os = "linux")]
+    {
+        libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        libc::SOCK_STREAM
+    }
+}
+
+/// Writes `buf` to a live non-blocking socket FD, suppressing `SIGPIPE` on Linux via `MSG_NOSIGNAL`.
+///
+/// # Safety
+/// `raw_fd` must be a valid open socket descriptor guarded against concurrent close.
+#[inline]
+// KANI: proof_socket_c_abi_handle_and_slice_guards
+unsafe fn send_socket_nonblock(raw_fd: RawFd, buf: &[u8]) -> isize {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `raw_fd` is guarded live by caller and `buf` is a valid readable slice.
+        // KANI: proof_socket_c_abi_handle_and_slice_guards
+        unsafe {
+            libc::send(
+                raw_fd,
+                buf.as_ptr().cast::<c_void>(),
+                buf.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: `raw_fd` is guarded live by caller and `buf` is a valid readable slice.
+        // KANI: proof_socket_c_abi_handle_and_slice_guards
+        unsafe { libc::write(raw_fd, buf.as_ptr().cast::<c_void>(), buf.len()) }
+    }
+}
+
 /// Configures `O_NONBLOCK`, `FD_CLOEXEC`, and macOS `SO_NOSIGPIPE` on a socket FD.
+#[cfg(not(target_os = "linux"))]
 fn configure_socket_fd(fd: RawFd) -> Result<(), IoError> {
     // SAFETY: `fd` is a valid open socket descriptor.
     // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -647,14 +692,16 @@ pub struct Socket {
 }
 
 impl Socket {
-    /// Connects asynchronously to a TCP IPv4 address using non-blocking `connect` + `kqueue`.
+    /// Connects asynchronously to a TCP IPv4 address using non-blocking `connect` + OS poller
+    /// (`kqueue` on macOS, `io_uring` `IORING_OP_CONNECT` / readiness ring on Linux).
     pub fn connect_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
         // SAFETY: Creating an IPv4 TCP stream socket has no memory safety preconditions.
         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        let fd = unsafe { libc::socket(libc::AF_INET, stream_socket_type(), 0) };
         if fd < 0 {
             return Err(IoError::from_errno(last_errno()));
         }
+        #[cfg(not(target_os = "linux"))]
         if let Err(err) = configure_socket_fd(fd) {
             // SAFETY: Closing freshly created FD on setup failure.
             // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -665,6 +712,42 @@ impl Socket {
         }
 
         let sin = build_sockaddr_in(addr);
+
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        if current_task().is_some()
+            && let Some(rt) = active_runtime_inner()
+            && rt.poller.is_io_uring_active()
+        {
+            // SAFETY: Zero-initializing C POD `libc::sockaddr_storage` and copying initialized
+            // `sockaddr_in` (strictly smaller) into its prefix is valid.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+            let storage = unsafe {
+                let mut s: libc::sockaddr_storage = std::mem::zeroed();
+                std::ptr::copy_nonoverlapping(
+                    (&sin as *const libc::sockaddr_in).cast::<u8>(),
+                    (&mut s as *mut libc::sockaddr_storage).cast::<u8>(),
+                    std::mem::size_of::<libc::sockaddr_in>(),
+                );
+                s
+            };
+            let addrlen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            match rt.poller.uring_connect(fd, &storage, addrlen) {
+                Ok(()) => {
+                    return Ok(Self {
+                        inner: SocketInner::from_configured_fd(fd),
+                    });
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                Err(e) => {
+                    // SAFETY: Closing freshly created FD on `io_uring` connect failure.
+                    // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                    unsafe {
+                        let _ = libc::close(fd);
+                    }
+                    return Err(IoError::from_errno(e.raw_os_error().unwrap_or(libc::EIO)));
+                }
+            }
+        }
 
         // SAFETY: `fd` is valid and `sin` is an initialized `sockaddr_in`.
         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -745,10 +828,12 @@ impl Socket {
         let mut fds = [-1i32; 2];
         // SAFETY: `fds` is a valid 2-element `c_int` array for `socketpair`.
         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
+        let rc =
+            unsafe { libc::socketpair(libc::AF_UNIX, stream_socket_type(), 0, fds.as_mut_ptr()) };
         if rc < 0 {
             return Err(IoError::from_errno(last_errno()));
         }
+        #[cfg(not(target_os = "linux"))]
         if let Err(err) = configure_socket_fd(fds[0]).and_then(|()| configure_socket_fd(fds[1])) {
             // SAFETY: Closing freshly created socketpair FDs on configuration error.
             // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -827,8 +912,7 @@ impl Socket {
                 loop {
                     // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid readable slice.
                     // KANI: proof_socket_c_abi_handle_and_slice_guards
-                    let n =
-                        unsafe { libc::write(raw_fd, buf.as_ptr().cast::<c_void>(), buf.len()) };
+                    let n = unsafe { send_socket_nonblock(raw_fd, buf) };
                     if n >= 0 {
                         return Ok(n as usize);
                     }
@@ -862,9 +946,7 @@ impl Socket {
                     loop {
                         // SAFETY: `raw_fd` is guarded live and `slice` is a valid readable byte slice.
                         // KANI: proof_socket_c_abi_handle_and_slice_guards
-                        let n = unsafe {
-                            libc::write(raw_fd, slice.as_ptr().cast::<c_void>(), slice.len())
-                        };
+                        let n = unsafe { send_socket_nonblock(raw_fd, slice) };
                         if n >= 0 {
                             return Ok(n as usize);
                         }
@@ -957,7 +1039,7 @@ impl Listener {
     pub fn bind_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
         // SAFETY: Creating an IPv4 TCP socket has no memory safety preconditions.
         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        let fd = unsafe { libc::socket(libc::AF_INET, stream_socket_type(), 0) };
         if fd < 0 {
             return Err(IoError::from_errno(last_errno()));
         }
@@ -975,6 +1057,7 @@ impl Listener {
             );
         }
 
+        #[cfg(not(target_os = "linux"))]
         if let Err(err) = configure_socket_fd(fd) {
             // SAFETY: Close freshly created FD on error.
             // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -1071,8 +1154,20 @@ impl Listener {
 
         let try_accept = |raw_fd: RawFd| -> Result<RawFd, IoError> {
             loop {
+                // SAFETY: `raw_fd` is guarded live and null peer address pointers are permitted by POSIX `accept`/`accept4`.
+                // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                #[cfg(target_os = "linux")]
+                let client_fd = unsafe {
+                    libc::accept4(
+                        raw_fd,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    )
+                };
                 // SAFETY: `raw_fd` is guarded live and null peer address pointers are permitted by POSIX `accept`.
                 // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                #[cfg(not(target_os = "linux"))]
                 let client_fd =
                     unsafe { libc::accept(raw_fd, std::ptr::null_mut(), std::ptr::null_mut()) };
                 if client_fd >= 0 {
@@ -1106,6 +1201,7 @@ impl Listener {
 
             match attempt {
                 Ok(client_fd) => {
+                    #[cfg(not(target_os = "linux"))]
                     if let Err(err) = configure_socket_fd(client_fd) {
                         // SAFETY: Close accepted FD on configuration failure.
                         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
@@ -1166,6 +1262,7 @@ impl Listener {
                             Ok(client_fd) => {
                                 poller.disarm_waiter(*token, PollDirection::Read, wait_gen);
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
+                                #[cfg(not(target_os = "linux"))]
                                 if let Err(err) = configure_socket_fd(client_fd) {
                                     // SAFETY: Close accepted FD on configuration failure.
                                     // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
