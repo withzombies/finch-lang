@@ -1,0 +1,139 @@
+<filetype binary="false" description="Finch source file" name="Finch">
+  <highlighting>
+    <options>
+      <option name="LINE_COMMENT" value="//" />
+      <option name="COMMENT_START" value="/*" />
+      <option name="COMMENT_END" value="*/" />
+      <option name="HEX_PREFIX" value="0x" />
+      <option name="NUM_POSTFIXES" value="" />
+      <option name="HAS_BRACES" value="true" />
+      <option name="HAS_BRACKETS" value="true" />
+      <option name="HAS_PARENS" value="true" />
+      <option name="HAS_STRING_ESCAPES" value="true" />
+    </options>
+    <keywords ignore_case="false">
+      <keyword name="Self" />
+      <keyword name="any" />
+      <keyword name="associatedtype" />
+      <keyword name="break" />
+      <keyword name="case" />
+      <keyword name="class" />
+      <keyword name="continue" />
+      <keyword name="else" />
+      <keyword name="enum" />
+      <keyword name="false" />
+      <keyword name="for" />
+      <keyword name="func" />
+      <keyword name="guard" />
+      <keyword name="if" />
+      <keyword name="impl" />
+      <keyword name="import" />
+      <keyword name="in" />
+      <keyword name="init" />
+      <keyword name="let" />
+      <keyword name="match" />
+      <keyword name="nil" />
+      <keyword name="par" />
+      <keyword name="pub" />
+      <keyword name="return" />
+      <keyword name="self" />
+      <keyword name="sending" />
+      <keyword name="static" />
+      <keyword name="struct" />
+      <keyword name="trait" />
+      <keyword name="true" />
+      <keyword name="typealias" />
+      <keyword name="var" />
+      <keyword name="weak" />
+      <keyword name="where" />
+      <keyword name="while" />
+    </keywords>
+    <keywords2>
+      <keyword name="Array" />
+      <keyword name="Atomic" />
+      <keyword name="Bool" />
+      <keyword name="Cancellation" />
+      <keyword name="CancellationError" />
+      <keyword name="ClosedRange" />
+      <keyword name="DecodeError" />
+      <keyword name="Dictionary" />
+      <keyword name="EncodeError" />
+      <keyword name="Field" />
+      <keyword name="File" />
+      <keyword name="Float32" />
+      <keyword name="Float64" />
+      <keyword name="Hasher" />
+      <keyword name="IOError" />
+      <keyword name="Int" />
+      <keyword name="Int16" />
+      <keyword name="Int32" />
+      <keyword name="Int64" />
+      <keyword name="Int8" />
+      <keyword name="JsonError" />
+      <keyword name="Listener" />
+      <keyword name="Map" />
+      <keyword name="Mutex" />
+      <keyword name="Never" />
+      <keyword name="NormalizationForm" />
+      <keyword name="Optional" />
+      <keyword name="Ordering" />
+      <keyword name="Range" />
+      <keyword name="Reader" />
+      <keyword name="Result" />
+      <keyword name="Scope" />
+      <keyword name="Semaphore" />
+      <keyword name="Service" />
+      <keyword name="ServiceError" />
+      <keyword name="Set" />
+      <keyword name="Socket" />
+      <keyword name="StartupError" />
+      <keyword name="String" />
+      <keyword name="TimeoutError" />
+      <keyword name="UInt" />
+      <keyword name="UInt16" />
+      <keyword name="UInt32" />
+      <keyword name="UInt64" />
+      <keyword name="UInt8" />
+      <keyword name="Void" />
+    </keywords2>
+    <keywords3>
+      <keyword name="#else" />
+      <keyword name="#elseif" />
+      <keyword name="#endif" />
+      <keyword name="#expect" />
+      <keyword name="#if" />
+      <keyword name="@Test" />
+      <keyword name="Comparable" />
+      <keyword name="Cursor" />
+      <keyword name="Debug" />
+      <keyword name="Decode" />
+      <keyword name="Decoder" />
+      <keyword name="Default" />
+      <keyword name="Display" />
+      <keyword name="Drop" />
+      <keyword name="Encode" />
+      <keyword name="Encoder" />
+      <keyword name="Equatable" />
+      <keyword name="Hashable" />
+      <keyword name="Iterable" />
+      <keyword name="RecordDecoder" />
+      <keyword name="Send" />
+    </keywords3>
+    <keywords4>
+      <keyword name="Linux" />
+      <keyword name="arch" />
+      <keyword name="arm64" />
+      <keyword name="assert" />
+      <keyword name="macOS" />
+      <keyword name="os" />
+      <keyword name="precondition" />
+      <keyword name="print" />
+      <keyword name="scoped" />
+      <keyword name="withScope" />
+      <keyword name="x86_64" />
+    </keywords4>
+  </highlighting>
+  <extensionMap>
+    <mapping ext="finch" />
+  </extensionMap>
+</filetype>
