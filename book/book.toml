@@ -1,0 +1,13 @@
+[book]
+title = "Designing Finch (Deprecated Design & Planning Archive)"
+description = "Deprecated historical language-design notes and compiler-planning record for Finch. For learning and using Finch, read The Finch Programming Language."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/design-book"
+create-missing = false
+
+[output.html]
+theme = "../theme"
+additional-css = ["../assets/finch/palette/finch.css", "../theme/finch.css"]

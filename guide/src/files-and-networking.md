@@ -1,0 +1,179 @@
+# Files and Non-Blocking TCP Networking
+
+Finch's `io` module combines straightforward synchronous-looking code with non-blocking OS event multiplexing (`kqueue` on macOS). When a green thread calls `listener.accept()`, `socket.readLine()`, or `socket.writeAll(...)`, only that green thread parks — the underlying OS threads keep serving other connections.
+
+Import `io` to work with files, positional readers, TCP listeners, and TCP sockets:
+
+```finch
+import io
+```
+
+All fallible I/O operations return `Result<T, IOError>`, where `IOError` has four cases:
+
+- `.closed` — the file, socket, or listener was already closed.
+- `.notFound` — the requested file path does not exist.
+- `.unsupported` — the operation is unsupported on this handle or platform.
+- `.other(String)` — an OS-level error message (such as connection refused or address in use).
+
+## Reading files and independent `Reader`s
+
+`io.File` is a **task-local class** representing an open file with a shared stream cursor. Always pair `io.File.open(path)` with `scoped { ... } onExit: { file.close() }` so the file descriptor is closed promptly on every exit path:
+
+```finch
+import io
+
+func readFirstTwoLines(_ path: String) -> Result<(String, String), IOError> {
+    let file = io.File.open(path)?
+    return scoped {
+        // `alias` and `file` share the same stream offset
+        let alias = file
+        let first = alias.readLine()?
+        let second = file.readLine()?
+        return .ok((first, second))
+    } onExit: {
+        file.close()
+    }
+}
+```
+
+### Independent positional `Reader`s
+
+When you want two independent read positions over the same open file (for example, scanning headers with one cursor while reading body chunks with another), call `file.reader()?` to create a positional `Reader`:
+
+```finch
+import io
+
+func compareCursors(_ path: String) -> Result<Bool, IOError> {
+    let file = io.File.open(path)?
+    return scoped {
+        let readerA = file.reader()?
+        let readerB = file.reader()?
+
+        let firstA = readerA.readLine()?
+        let firstB = readerB.readLine()?
+        let chunk = readerB.readBytes(maxBytes: 64)?
+
+        return .ok(firstA == firstB && chunk.count > 0)
+    } onExit: {
+        file.close()
+    }
+}
+```
+
+Each `Reader` starts at offset `0` and tracks its own position independently; copying a `Reader` (`let alias = readerA`) aliases that reader's cursor, just like any other class reference.
+
+## Building a multi-client TCP server
+
+Unlike `io.File`, `io.Listener` and `io.Socket` are `Send`, so you can accept connections in a loop and hand each accepted `Socket` to its own green thread with `scope.spawn` (or `listener.connections().parEach(limit:)`):
+
+```finch
+import io
+
+func handleConnection(_ socket: Socket, handled: Atomic<Int>) {
+    let _ = scoped {
+        while true {
+            let line = match socket.readLine() {
+                case let .ok(text) => text.trimmed()
+                case .err(_) => { break }
+            }
+            if line.isEmpty || line == "QUIT" {
+                let _ = socket.writeAll("BYE\n")
+                break
+            }
+            let _ = socket.writeAll("ECHO: \(line)\n")
+        }
+        _ = handled.add(1)
+    } onExit: {
+        socket.close()
+    }
+}
+
+func serveEcho(maxClients: Int) -> Result<Int, IOError> {
+    // Bind port 0 to let the OS choose an available ephemeral port
+    let listener = io.Listener.bind("127.0.0.1:0")?
+    let handled = Atomic(0)
+
+    return scoped {
+        let port = listener.localPort()
+        print("Echo server listening on 127.0.0.1:\(port)")
+
+        withScope { scope in
+            for _ in 0..<maxClients {
+                let client = match listener.accept() {
+                    case let .ok(conn) => conn
+                    case .err(_) => { break }
+                }
+                scope.spawn {
+                    handleConnection(client, handled: handled)
+                }
+            }
+        }
+
+        return .ok(handled.read())
+    } onExit: {
+        listener.close()
+    }
+}
+```
+
+Look at what `withScope` + `scoped` give this server automatically:
+
+- Every accepted client runs on its own green thread without blocking other clients.
+- Each connection's `scoped ... onExit: { socket.close() }` guarantees no socket descriptor leaks on EOF, errors, or cancellation.
+- `withScope` drains all active client handlers before `serveEcho` closes the listener and returns.
+
+### Bounded connection concurrency
+
+For long-running servers where you want an upper bound on simultaneous connections, stream accepted sockets directly with `parEach(limit:)`:
+
+```finch
+func serveBounded(_ listener: Listener) {
+    listener.connections().parEach(limit: 128) { socket in
+        let _ = scoped {
+            let _ = socket.writeAll("ok\n")
+        } onExit: {
+            socket.close()
+        }
+    }
+}
+```
+
+## Connecting a client and full-duplex `Socket` sharing
+
+Connect to a TCP endpoint with `io.Socket.connect("host:port")?`. Because `io.Socket` is `Send` and supports concurrent full-duplex I/O, one green thread can read from a socket while another writes to the same socket simultaneously:
+
+```finch
+import io
+
+func ping(_ socket: Socket) -> Result<Int, IOError> {
+    let reader = socket
+    par let replyByte = reader.readByte()?
+    socket.writeAll("ping\n")?
+    return .ok(replyByte)
+}
+
+func runClient(port: Int) -> Result<String, IOError> {
+    let client = io.Socket.connect("127.0.0.1:\(port)")?
+    return scoped {
+        let replyByte = ping(client)?
+        client.writeAll("hello finch\n")?
+        let response = client.readLine()?
+        return .ok("byte=\(replyByte), reply=\(response.trimmed())")
+    } onExit: {
+        client.close()
+    }
+}
+```
+
+Common `Socket` methods:
+
+| Method | Behavior |
+| --- | --- |
+| `io.Socket.connect(_ addr: String)` | Opens a non-blocking TCP connection to `"host:port"` |
+| `socket.writeAll(_ data: String)` | Writes all UTF-8 bytes, suspending if the kernel buffer is full |
+| `socket.readLine()` | Reads up to and including `\n` (or EOF) |
+| `socket.readByte()` | Reads a single byte as an `Int` |
+| `socket.read(maxBytes: Int)` | Reads up to `maxBytes` bytes |
+| `socket.close()` | Idempotent, non-blocking close (safe inside `onExit:`) |
+
+Next, learn how to encode and decode strict JSON payloads and import Rust crates seamlessly in [JSON Codecs and Importing Rust Crates](json-and-rust-interop.md).

@@ -1,65 +1,57 @@
-[![Finch](assets/finch/marketing/finch-banner.svg)](book/intro.md)
+[![Finch](assets/finch/marketing/finch-banner.svg)](guide/src/intro.md)
 
 <p align="center">
-  <strong>Concurrent programs that are easy to write and fast to run.</strong>
+  <strong>Concurrent native programs that are easy to write and fast to run.</strong>
 </p>
 
 <p align="center">
-  <a href="book/intro.md"><strong>Designing Finch</strong></a> ·
-  <a href="book/SUMMARY.md">Contents</a> ·
-  <a href="book/plan.md">Plan</a>
+  <a href="guide/src/intro.md"><strong>The Finch Programming Language</strong></a> ·
+  <a href="stdlib-book/src/intro.md"><strong>The Finch Standard Library</strong></a> ·
+  <a href="guide/src/SUMMARY.md">Contents</a> ·
+  <a href="book/intro.md">Design Archive (Deprecated)</a>
 </p>
 
-## Design goals
+## What is Finch?
 
-Finch is a proposed language for native applications. Its design puts
-developer ergonomics and runtime performance first.
+Finch is a compiled native application language with Go-style lightweight green threads and Swift-style value types. Its design puts developer ergonomics, memory safety, and runtime performance first:
 
+- **Make concurrency easy.** Change `let` to `par let` to overlap independent calls, or spawn dynamic children in `withScope`. The enclosing scope handles cancellation and cleanup.
+- **Green threads without function coloring.** Run thousands of lightweight tasks on a pool of OS threads (M:N). Any ordinary function can wait on I/O — there is no `async` or `await`.
+- **Simple value ownership.** Structs and collections are copy-on-write value types with compiler-synthesized `.copy(...)`. Classes are task-local reference types with identity and no inheritance.
+- **Deterministic ARC without tracing GC pauses.** Automatic reference counting reclaims objects when their last strong reference disappears, with no lifetime annotations or move-only types.
+- **Compile-time data-race freedom.** The compiler derives `Send` for safe sharing, keeps classes task-local, and checks exclusive `sending` transfers before code ever runs.
+- **Explicit typed errors.** Fallible operations return `Result<T, E>` with postfix `?` — no exceptions, `try`, `catch`, or `throws`.
+- **Single native executable.** Compiles ahead of time to native machine code linked with the runtime, with seamless `[rust.<pkg>]` crate imports when needed.
 
-- **Make concurrency easy.** Change `let` to `par let` to overlap independent
-  calls. The enclosing scope handles cancellation and cleanup.
-- **Green threads.** Run thousands of lightweight tasks on a pool of OS
-  threads. While one task waits for I/O, another can use the same thread.
-- **No function coloring.** Any ordinary function can wait for I/O.
-  There’s no `async` or `await` to thread through your code.
-- **No tracing GC.** Automatic reference counting (ARC) reclaims objects
-  when their last strong reference goes away.
-- **Simple ownership.** Structs are values. Classes are reference types.
-  No lifetime annotations, move-only types, or `Copyable` bounds.
-- **Strict static typing.** Declare function signatures. Let the compiler
-  infer local types and check every call.
-- **Memory safety and data-race freedom.** Check what each task can access
-  and reject unsafe sharing at compile time.
-- **Native code.** Compile to machine code and ship a single executable
-  with the runtime linked in.
+**Platform status:** The `finch` project CLI, `finchc` compiler, `finch-lsp` language server, M:N runtime (`finch-rt`), standard library (`stdlib/`), Rust import bridge (`finch-bindgen`), editor integrations (`editors/`), and native examples (`examples/`) are implemented and tested on **macOS arm64** (`aarch64-apple-darwin`). Linux arm64 and Linux x86-64 ports remain planned.
 
-**Swift** inspired the syntax and **Erlang** inspired the runtime’s
-emphasis on isolated tasks and mailboxes. Finch also borrows green
-threads from **Go**, `Result` and `?` from **Rust**, and the convenience
-of `copy` with named arguments from **Kotlin**.
+## Quickstart (macOS arm64)
 
-**Project status.** The initial compiler (`finchc`), M:N runtime (`finch-rt`),
-standard library (`stdlib/`), Rust import bridge (`finch-bindgen`), and native
-examples (`examples/`) are implemented and tested on **macOS arm64**
-(`aarch64-apple-darwin`). Linux arm64 and Linux x86-64 ports, movable stacks,
-and comparative performance measurements remain open; see
-[the implementation plan](book/plan.md) for current milestone status.
-
-### Quickstart (macOS arm64)
+Build and run a project with `finch`, or run a standalone `.finch` file directly with `finchc`:
 
 ```sh
-cargo run -p finchc -- build examples/hello_42.finch -o /tmp/hello_42 && /tmp/hello_42
+# Install the toolchain locally
+cargo install --path crates/finch-pkg
+cargo install --path crates/finchc
+cargo install --path crates/finch-lsp
+
+# Create, check, test, format, and run a Finch project
+finch new hello_finch && cd hello_finch
+finch run
+finch test
+finch fmt --check
+
+# Or run standalone examples directly from the repository root
 cargo run -p finchc -- run examples/travel_quote.finch
+cargo run -p finchc -- build examples/hello_42.finch -o /tmp/hello_42 && /tmp/hello_42
 cargo test --workspace
 ```
 
 ## From sequential to concurrent
 
-A travel app needs prices for a flight and a hotel. Both lookups return
-`Result<Int, CostError>`. With ordinary `let` bindings, the hotel lookup
-waits for the flight price.
+With ordinary `let` bindings, two independent lookups wait in sequence:
 
-```swift
+```finch
 func quote(for trip: Trip) -> Result<Int, CostError> {
     let air = flight(trip)?
     let room = hotel(trip)?
@@ -67,10 +59,9 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 }
 ```
 
-The two lookups are independent. To run them together, add `par` in
-two places. The function signature and the call site stay the same.
+Add `par` in two places to overlap them on green threads — the function signature and every call site stay unchanged:
 
-```swift
+```finch
 func quote(for trip: Trip) -> Result<Int, CostError> {
     par let air = flight(trip)?
     par let room = hotel(trip)?
@@ -78,76 +69,27 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 }
 ```
 
-Each [`par let`](book/parallel.md) starts a child task. The first read of
-each price waits for its task. If the flight costs 300 and the room costs
-200, `quote(for: trip)` returns `.ok(500)`.
+If `hotel(trip)` fails while `flight(trip)` is still waiting, `?` immediately requests cancellation of the sibling task and drains both children before `quote(for:)` returns the error.
 
-What if the hotel lookup fails while the flight lookup is still waiting?
-The [`?` on the hotel call](book/errors.md#propagation-in-parallel-work)
-requests cancellation of the flight lookup immediately, even though the
-addition reads `air` first. Both children finish cleanup before `quote`
-returns the error.
+## Read the books
 
-## Values, references, and actors
+Finch ships two primary developer books plus the archived historical design record:
 
-Both tasks can share a `Trip` because its fields are a string and an
-integer. To compare destinations, copy the trip and change just the city.
+- **[The Finch Programming Language](guide/src/intro.md)** (`guide/`) — Primary user guide covering installation, language fundamentals, value types, traits, workspaces, green threads, isolation, actors (`Service`), mutexes, streams, TCP networking, JSON codecs, Rust interop, testing, formatting, and editor setup.
+- **[The Finch Standard Library](stdlib-book/src/intro.md)** (`stdlib-book/`) — API reference for the prelude, core types, UTF-8 strings, copy-on-write collections, `Duration`, `tasks`, `sync`, `streams`, `io`, `Json`, and `Tiny`.
+- **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).
 
-```swift
-struct Trip {
-    let city: String
-    let nights: Int
-}
-
-let rome = Trip(
-    city: "Rome",
-    nights: 3
-)
-let paris = rome.copy(
-    city: "Paris"
-)
-
-let first = quote(for: rome)
-let second = quote(for: paris)
-```
-
-The compiler supplies [`copy`](book/construction.md#synthesized-copy).
-Both trips last three nights. The original still takes you to Rome.
-In `quote(for: paris)`, `for` is the [argument label](book/calls.md)
-and `trip` is the name the function uses inside its body.
-
-A database connection is a class. Assign `let saved = connection` and
-both names refer to the same open connection. You can use either name
-on the owning task. The compiler [rejects parallel queries](book/request.md)
-through those two names because they would share one connection.
-
-Even [actors](book/state.md#one-owner-several-methods) fit this model.
-One task owns a cache and processes one request at a time. Clients copy
-a struct holding a `Service<Cache>` handle. Each copy reaches the same
-owner, and the cache stays private. There’s no `actor` keyword.
-
-## Read Designing Finch
-
-Start with [one request, two tasks](book/request.md) or browse the
-[full table of contents](book/SUMMARY.md).
-
-- **Writing applications** — [Everyday Finch](book/everyday.md),
-  [typed errors](book/errors.md), and [design patterns](book/patterns.md)
-- **Concurrency** — [Green threads](book/tasks.md),
-  [scheduling and I/O](book/scheduler.md), and [isolation](book/isolation.md)
-- **Memory** — [ARC](book/memory.md), [resource cleanup](book/resources.md),
-  and [experiments with reference cycles](book/cycles.md)
-- **Implementation** — [First native executable](book/compiler.md),
-  [Rust imports](book/interop.md), and [the implementation plan](book/plan.md)
-
-The [design decisions](book/decisions.md) explain what’s settled and
-which questions still need experiments.
-
-To read locally, install [mdBook](https://rust-lang.github.io/mdBook/)
-and run this from the repository root.
+To read locally, install [mdBook](https://rust-lang.github.io/mdBook/) and run from the repository root:
 
 ```sh
+# Read The Finch Programming Language (User Guide)
 mdbook serve --open
-```
 
-For an offline copy, run `mdbook build` and open `target/book/index.html`.
+# Read The Finch Standard Library (API Reference)
+mdbook serve stdlib-book --open
+
+# Build offline HTML copies
+mdbook build                 # -> target/book/index.html (User Guide)
+mdbook build stdlib-book     # -> target/stdlib-book/index.html (Stdlib Reference)
+mdbook build book            # -> target/design-book/index.html (Deprecated Design Archive)
+```

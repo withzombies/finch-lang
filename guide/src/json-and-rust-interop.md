@@ -1,0 +1,233 @@
+# JSON Codecs and Importing Rust Crates
+
+Finch separates data codecs cleanly from wire formats: types opt into `Encode` and `Decode` (either synthesized by the compiler or handwritten), and formats like `Json` and `Tiny` live in ordinary library modules. When you need an existing Rust library, `finch.toml` lets you import whole crates or selected Rust exports directly as Finch modules.
+
+## Synthesizing `Encode`, `Decode`, and `Debug`
+
+Request codec synthesis right in a `struct` or `enum` declaration — no macros or attributes needed:
+
+```finch
+import Json
+import Tiny
+
+struct Point: Encode, Decode, Debug, Equatable {
+    let x: Int
+    let y: Int
+}
+
+func main() {
+    let p = Point(x: 3, y: 4)
+
+    let jsonText = Json.encode(p).unwrapOr("ERR")
+    let tinyText = Tiny.encode(p).unwrapOr("ERR")
+    print(jsonText) // {"x":3,"y":4}
+    print(tinyText) // Point(x: 3, y: 4)
+
+    let decoded: Result<Point, JsonError> = Json.decode(jsonText)
+    match decoded {
+        case let .ok(roundTripped) => assert(roundTripped == p)
+        case let .err(err) => print("decode failed: \(err)")
+    }
+}
+```
+
+Synthesized `Encode`, `Decode`, and `Debug` include **all** stored fields. If a type holds a secret field (like an `AccessToken`) that must be redacted or omitted from JSON, omit `Encode` or `Debug` from the header and write a handwritten `impl` instead:
+
+```finch
+struct AccessToken {
+    let raw: String
+}
+
+impl Debug for AccessToken {
+    func debugDescription() -> String {
+        "<redacted>"
+    }
+}
+
+struct User: Debug {
+    let userID: Int
+    let token: AccessToken
+}
+
+impl Encode for User {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("User")?
+        encoder.field("user_id", value: self.userID)?
+        return encoder.endRecord()
+    }
+}
+```
+
+## Strict decoding rules (`Json` & `Tiny`)
+
+Finch's `Json` decoder is intentionally strict so subtle wire-format bugs fail fast instead of silently corrupting state:
+
+1. **Omission requires a declared field default.** Missing keys without defaults fail with `.missingKey(...)`.
+2. **Explicit `null` requires an optional type (`T?`)** and decodes to `nil`.
+3. **Unknown keys are rejected** (`.unknownKey(...)`) — typos like `"retrise"` instead of `"retries"` never pass unnoticed.
+4. **Duplicate keys are rejected** (`.duplicateKey(...)`), including escaped duplicates like `"port"` and `"p\u006frt"`.
+5. **Trailing bytes after a valid value are rejected** (`.invalidSyntax(...)`).
+6. **Ambiguous nested optionals** (`String??` with `.some(nil)`) fail encoding with `.ambiguousNull` because JSON only has one `null`.
+
+```finch
+struct SettingsInput: Decode, Debug, Equatable {
+    let port: Int
+    let label: String?
+    let retries: Int = 3
+}
+
+// Valid: `retries` uses its default (3), `label` is `nil`
+let ok: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":443,\"label\":null}")
+
+// Rejected with `.unknownKey("retrise")`
+let bad: Result<SettingsInput, JsonError> =
+    Json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
+```
+
+## Validated wrappers
+
+To guarantee that decoded values always satisfy your domain invariants, omit `Decode` from the struct header and delegate to your validating factory in a handwritten `impl Decode`:
+
+```finch
+enum PortError: Equatable, Debug {
+    case outOfRange(Int)
+}
+
+struct Port: Equatable, Debug {
+    let value: Int
+}
+
+impl Port {
+    static func parse(_ raw: Int) -> Result<Port, PortError> {
+        if raw < 1 || raw > 65535 {
+            return .err(.outOfRange(raw))
+        }
+        return .ok(Port(value: raw))
+    }
+}
+
+impl Decode for Port {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Port, DecodeError> {
+        let value = decoder.integer()?
+        return Port.parse(value).mapError { _ in
+            DecodeError.invalidValue("Port")
+        }
+    }
+}
+```
+
+Now `Json.decode("443")` succeeds with `.ok(Port(value: 443))`, while `Json.decode("0")` fails with `.err(.invalidValue("Port"))`.
+
+## Partial update patches with `Field<T?>`
+
+HTTP `PATCH` endpoints often need to distinguish three states for an optional field:
+
+1. **Key omitted (`{}`):** keep the existing value unchanged.
+2. **Key set to `null` (`{"name":null}`):** clear the value to `nil`.
+3. **Key set to a value (`{"name":"Rae"}`):** replace the value with `.some("Rae")`.
+
+Model that cleanly with `Field<T?>` (`.missing` vs. `.present(T?)`) inside a handwritten `Decode`:
+
+```finch
+struct Profile: Equatable, Debug {
+    let name: String?
+}
+
+struct ProfilePatch {
+    let name: Field<String?>
+}
+
+impl Decode for ProfilePatch {
+    static func decode<D: Decoder>(from decoder: D) -> Result<ProfilePatch, DecodeError> {
+        let record = decoder.record("ProfilePatch")?
+        let name: Field<String?> = record.field("name")?
+        return .ok(ProfilePatch(name: name))
+    }
+}
+
+impl ProfilePatch {
+    func apply(to profile: Profile) -> Profile {
+        return match self.name {
+            case .missing => profile
+            case let .present(name) => profile.copy(name: name)
+        }
+    }
+}
+```
+
+## Importing Rust crates via `finch.toml`
+
+Most Finch application dependencies should be pure Finch packages, but when you want to reuse a native Rust crate (for cryptography, compression, parsers, or system libraries), declare a `[rust.<module>]` section in `finch.toml`. Finch automatically generates a typed C ABI wrapper, compiles the Rust crate into a static archive, and links it into your standalone executable.
+
+### Selected exports (`exports = [...]`)
+
+Suppose you have a local Rust crate `rust_stats/` exposing `weighted_sum` and an `Accumulator` struct:
+
+```rust
+// rust_stats/src/lib.rs
+pub fn weighted_sum(base: i64, a: i64, b: i64) -> i64 {
+    base + a * 2 + b * 3
+}
+
+pub struct Accumulator {
+    total: i64,
+}
+
+impl Accumulator {
+    pub fn new(initial: i64) -> Self { Self { total: initial } }
+    pub fn push(&mut self, value: i64) -> i64 { self.total += value; self.total }
+    pub fn total(&self) -> i64 { self.total }
+}
+```
+
+Export only the functions and methods you want in `finch.toml`:
+
+```toml
+[package]
+name = "rust_interop_demo"
+version = "0.1.0"
+
+[rust.stats]
+crate = "rust_stats"
+path = "rust_stats"
+exports = [
+    "weighted_sum",
+    "Accumulator::new",
+    "Accumulator::push",
+    "Accumulator::total",
+]
+```
+
+Then import `stats` in Finch like any ordinary module (snake_case Rust function names are mapped to idiomatic Finch camelCase):
+
+```finch
+import stats
+
+func main() {
+    let weighted = stats.weightedSum(10, 4, 8)
+    print(weighted) // 42
+
+    let acc = stats.Accumulator.new(10)
+    let _ = acc.push(12)
+    let _ = acc.push(20)
+    print("total=\(acc.total())") // total=42
+}
+```
+
+Anything not listed in `exports` (such as internal or unsupported generic Rust helpers) is ignored cleanly and cannot be called from Finch.
+
+### Whole-crate exports (`exports = "*"`)
+
+When a Rust crate's entire public API consists of bridge-compatible functions and types, you can export all of them at once:
+
+```toml
+[rust.math]
+crate = "fast_math"
+path = "../fast_math"
+exports = "*"
+```
+
+If any public item in the Rust crate cannot cross the C ABI boundary (for example, an unspecialized generic Rust function), Finch reports the exact unsupported item at check time so you can switch to a selective `exports = [...]` list or add a small wrapper function in Rust.
+
+You are ready for the final chapter covering tests, formatting, the language server, and editor setup: [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).

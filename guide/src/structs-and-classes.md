@@ -1,0 +1,208 @@
+# Structs, Synthesized `copy`, and Classes
+
+Finch gives you two nominal record types with a clear separation of responsibilities:
+
+- **`struct`** — immutable **value types** for domain data, configuration, messages, and snapshots. Copying a struct produces an independent value.
+- **`class`** — **reference types** with identity for stateful objects, caches, open handles, and resources that stay confined to a single task.
+
+There is no class inheritance in Finch. Reuse behavior through composition and [traits](traits-and-generics.md).
+
+## Structs and value semantics
+
+Declare a `struct` with stored fields and attach methods in an `impl` block:
+
+```finch
+pub struct Trip {
+    pub let city: String
+    pub let nights: Int
+    pub let directOnly: Bool = false
+}
+
+impl Trip {
+    pub func summary() -> String {
+        "\(self.city) for \(self.nights) nights"
+    }
+
+    pub func extending(by extraNights: Int) -> Trip {
+        self.copy(nights: self.nights + extraNights)
+    }
+}
+```
+
+Every `struct` method receives an **immutable** `self`. Instead of mutating a struct in place, methods return a replacement value for the caller to bind or assign:
+
+```finch
+let rome = Trip(city: "Rome", nights: 3)
+let longerRome = rome.extending(by: 2)
+let paris = rome.copy(city: "Paris")
+
+assert(rome.nights == 3)
+assert(longerRome.nights == 5)
+assert(paris.city == "Paris" && paris.nights == 3)
+```
+
+Because `rome` never changes underneath you, passing `rome` to a helper function or to parallel tasks can never cause aliasing surprises.
+
+## Memberwise construction and synthesized `copy`
+
+When a `struct` does not define an explicit `init`, the compiler automatically generates two operations for it:
+
+1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site.
+2. **A labeled `.copy(...)` method** where every parameter is optional. Any field you pass gets the new value; every omitted field keeps its value from `self`.
+
+### Visibility rules for generated operations
+
+For a `pub struct`, when are the generated memberwise initializer and `.copy(...)` public?
+
+- **All fields public, or every private field has a declaration default:** Both the generated initializer and `.copy(...)` are `pub`. Private fields are hidden from the public signatures, initialized from their defaults on construction, and preserved untouched on `.copy(...)`.
+- **Any private field has no default:** The generated initializer and `.copy(...)` remain **module-private** so external callers cannot supply invalid internal state.
+
+```finch
+pub struct RequestConfig {
+    pub let host: String
+    pub let timeoutMs: Int = 5000
+    let internalRevision: Int = 1   // private with default -> hidden from callers
+}
+```
+
+Callers in another module can write `RequestConfig(host: "api.example.com")` and `cfg.copy(timeoutMs: 1000)` without ever seeing `internalRevision`.
+
+## Enforcing invariants: explicit `init` vs. validating factories
+
+When a struct must uphold an invariant — such as a valid TCP port in `1...65535` — you have two clean patterns.
+
+### Pattern 1: Static validating factory (recommended for fallible validation)
+
+Keep the stored field private with no default so external callers cannot bypass validation, and provide a `pub static func` factory returning `Result`:
+
+```finch
+pub enum PortError: Equatable, Debug {
+    case outOfRange(Int)
+}
+
+pub struct Port: Equatable, Debug {
+    let value: Int
+}
+
+impl Port {
+    pub static func parse(_ raw: Int) -> Result<Port, PortError> {
+        if raw < 1 || raw > 65535 {
+            return .err(.outOfRange(raw))
+        }
+        return .ok(Port(value: raw))
+    }
+
+    pub func number() -> Int {
+        self.value
+    }
+}
+```
+
+Adding a static factory does **not** disable generated construction inside the defining module, so `Port.parse` can still call `Port(value: raw)` cleanly while outside modules must go through `Port.parse(_:)`.
+
+### Pattern 2: Explicit `init`
+
+If construction is infallible and needs custom setup logic, write an explicit `init` inside the `impl` block:
+
+```finch
+pub struct NormalizedTag {
+    pub let value: String
+}
+
+impl NormalizedTag {
+    pub init(_ raw: String) {
+        self.value = raw.trimmed().lowercased()
+    }
+}
+```
+
+Writing an explicit `init` suppresses **both** the synthesized memberwise initializer and synthesized `.copy(...)`. Every stored field without a declaration default must be initialized on every path through `init`, and a `let` field that already has a declaration default is already initialized (you cannot reassign it inside an explicit `init`).
+
+## Classes: identity and mutable state
+
+Use a `class` when an object represents a single mutable entity with identity — such as an in-memory cache, a parser cursor, or an open file handle:
+
+```finch
+class Counter {
+    var total: Int = 0
+}
+
+impl Counter {
+    func increment(by step: Int = 1) {
+        self.total += step
+    }
+
+    func value() -> Int {
+        self.total
+    }
+}
+
+func main() {
+    let a = Counter()
+    let b = a          // `a` and `b` refer to the SAME Counter instance
+    a.increment(by: 5)
+    b.increment(by: 2)
+    assert(a.value() == 7 && b.value() == 7)
+}
+```
+
+Assigning `let b = a` copies the **reference**, not the object. Mutations through `b` are visible through `a`.
+
+Because classes allow shared mutable state through aliases, **class instances are task-local by default**: the compiler prevents you from sharing a class instance across two concurrent tasks (see [Task Isolation and `sending` Transfers](isolation-and-sending.md)).
+
+### Copying a struct that holds a class
+
+Copying a `struct` copies each field according to its type. If a struct contains a string label and a `class` handle, copying the struct copies the label value and copies the reference to the same underlying object — without needing move-only types or special annotations.
+
+## Breaking reference cycles with `weak var`
+
+Finch uses Automatic Reference Counting (ARC) to reclaim class instances as soon as their last strong reference disappears. If two objects point strongly to each other — for example, a parent node and a child node — they form a strong reference cycle.
+
+Break parent/back-pointer cycles with `weak var` on a stored class property whose type is an optional class reference:
+
+```finch
+class Node {
+    let name: String
+    var children: [Node] = []
+    weak var parent: Node? = nil
+}
+
+impl Node {
+    func parentName() -> String {
+        guard let p = self.parent else {
+            return "<root>"
+        }
+        return p.name
+    }
+}
+```
+
+Key rules for `weak var`:
+
+- `weak var` is allowed **only** on stored `class` properties holding an optional class reference (`T?`). You cannot write `weak` on a `struct` field, local variable, function parameter, or closure capture.
+- Reading a `weak var` returns an ordinary strong optional (`Node?`). If the target has already been deallocated, the read yields `nil`.
+
+## Deterministic final cleanup with `Drop`
+
+When a class owns a resource that must be released when its last strong reference goes away, the defining module can implement the `Drop` trait:
+
+```finch
+class TempReservation {
+    let id: Int
+    let releaseCount: Atomic<Int>
+}
+
+impl Drop for TempReservation {
+    func drop() {
+        _ = self.releaseCount.add(1)
+    }
+}
+```
+
+Keep three safety rules in mind when implementing `Drop`:
+
+1. **Acyclic classes only.** The compiler only allows `impl Drop` for classes proven not to reach strong reference cycles, ensuring `drop()` runs deterministically on final strong release (after weak references are zeroed and before fields are torn down).
+2. **Non-blocking, infallible cleanup.** `drop()` obeys the same static checks as `scoped`'s `onExit` block: it must perform bounded, infallible work without suspending, blocking, or spawning tasks, and it cannot resurrect `self`.
+3. **Prefer `scoped` for prompt release.** Use `Drop` as a last-resort safety net for object lifetime. When you need deterministic, prompt cleanup (like closing a socket or releasing a lock at a specific point), use [`scoped { ... } onExit: { ... }`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit).
+
+Next, learn how Finch models alternatives and optional values safely in [Enums, Optionals, and Pattern Matching](enums-and-matching.md).
