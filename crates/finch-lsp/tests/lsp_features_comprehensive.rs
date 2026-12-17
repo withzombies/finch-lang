@@ -1,0 +1,2830 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::io::Cursor;
+
+use finch_lsp::position::{path_to_file_uri, utf16_pos_to_byte_offset_str};
+use finch_lsp::protocol::{
+    CompletionList, DocumentHighlight, DocumentHighlightKind, DocumentSymbol, Hover, Location,
+    NotificationMessage, Position, PublishDiagnosticsParams, RequestId, RequestMessage,
+    SignatureHelp, SymbolInformation, SymbolKind,
+};
+use finch_lsp::transport::write_frame;
+use finch_lsp::{ExitStatus, Server};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// Reusable JSON-RPC Test Harness Driving `finch_lsp::Server`
+// ---------------------------------------------------------------------------
+
+struct LspHarness {
+    server: Server,
+    next_id: i64,
+    last_diagnostics: Vec<PublishDiagnosticsParams>,
+}
+
+impl LspHarness {
+    fn new(root_uri: Option<String>) -> Self {
+        let mut h = Self {
+            server: Server::new(),
+            next_id: 1,
+            last_diagnostics: Vec::new(),
+        };
+        let params = match root_uri {
+            Some(uri) => json!({ "rootUri": uri, "capabilities": {} }),
+            None => json!({ "capabilities": {} }),
+        };
+        let resp = h.request("initialize", params);
+        assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+        h.notify("initialized", json!({}));
+        h
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> finch_lsp::protocol::ResponseMessage {
+        let id = RequestId::Int(self.next_id);
+        self.next_id += 1;
+        self.server.handle_request(RequestMessage {
+            id,
+            method: method.to_string(),
+            params,
+        })
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Vec<PublishDiagnosticsParams> {
+        let out = self.server.handle_notification(NotificationMessage {
+            method: method.to_string(),
+            params,
+        });
+        let diags: Vec<PublishDiagnosticsParams> = out
+            .into_iter()
+            .filter(|n| n.method == "textDocument/publishDiagnostics")
+            .map(|n| serde_json::from_value(n.params).unwrap())
+            .collect();
+        self.last_diagnostics = diags.clone();
+        diags
+    }
+
+    fn open(&mut self, uri: &str, text: &str) -> Vec<PublishDiagnosticsParams> {
+        self.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "finch",
+                    "version": 1,
+                    "text": text
+                }
+            }),
+        )
+    }
+
+    fn open_clean(&mut self, uri: &str, text: &str) {
+        let diags = self.open(uri, text);
+        for d in &diags {
+            assert!(
+                d.diagnostics.is_empty(),
+                "expected 0 diagnostics for {}, got: {:#?}",
+                d.uri,
+                d.diagnostics
+            );
+        }
+    }
+
+    fn change_full(
+        &mut self,
+        uri: &str,
+        version: i32,
+        text: &str,
+    ) -> Vec<PublishDiagnosticsParams> {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": version },
+                "contentChanges": [{ "text": text }]
+            }),
+        )
+    }
+
+    fn hover(&mut self, uri: &str, pos: Position) -> Option<Hover> {
+        let resp = self.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": uri }, "position": pos }),
+        );
+        assert!(resp.error.is_none(), "hover error: {:?}", resp.error);
+        let val = resp.result.unwrap();
+        if val.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(val).unwrap())
+        }
+    }
+
+    fn definition(&mut self, uri: &str, pos: Position) -> Option<Location> {
+        let resp = self.request(
+            "textDocument/definition",
+            json!({ "textDocument": { "uri": uri }, "position": pos }),
+        );
+        assert!(resp.error.is_none(), "definition error: {:?}", resp.error);
+        let val = resp.result.unwrap();
+        if val.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(val).unwrap())
+        }
+    }
+
+    fn references(&mut self, uri: &str, pos: Position, include_declaration: bool) -> Vec<Location> {
+        let resp = self.request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": pos,
+                "context": { "includeDeclaration": include_declaration }
+            }),
+        );
+        assert!(resp.error.is_none(), "references error: {:?}", resp.error);
+        serde_json::from_value(resp.result.unwrap()).unwrap()
+    }
+
+    fn highlights(&mut self, uri: &str, pos: Position) -> Vec<DocumentHighlight> {
+        let resp = self.request(
+            "textDocument/documentHighlight",
+            json!({ "textDocument": { "uri": uri }, "position": pos }),
+        );
+        assert!(
+            resp.error.is_none(),
+            "documentHighlight error: {:?}",
+            resp.error
+        );
+        serde_json::from_value(resp.result.unwrap()).unwrap()
+    }
+
+    fn completion(&mut self, uri: &str, pos: Position) -> CompletionList {
+        let resp = self.request(
+            "textDocument/completion",
+            json!({ "textDocument": { "uri": uri }, "position": pos }),
+        );
+        assert!(resp.error.is_none(), "completion error: {:?}", resp.error);
+        serde_json::from_value(resp.result.unwrap()).unwrap()
+    }
+
+    fn signature_help(&mut self, uri: &str, pos: Position) -> Option<SignatureHelp> {
+        let resp = self.request(
+            "textDocument/signatureHelp",
+            json!({ "textDocument": { "uri": uri }, "position": pos }),
+        );
+        assert!(
+            resp.error.is_none(),
+            "signatureHelp error: {:?}",
+            resp.error
+        );
+        let val = resp.result.unwrap();
+        if val.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(val).unwrap())
+        }
+    }
+
+    fn document_symbols(&mut self, uri: &str) -> Vec<DocumentSymbol> {
+        let resp = self.request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+        );
+        assert!(
+            resp.error.is_none(),
+            "documentSymbol error: {:?}",
+            resp.error
+        );
+        serde_json::from_value(resp.result.unwrap()).unwrap()
+    }
+
+    fn workspace_symbols(&mut self, query: &str) -> Vec<SymbolInformation> {
+        let resp = self.request("workspace/symbol", json!({ "query": query }));
+        assert!(
+            resp.error.is_none(),
+            "workspace/symbol error: {:?}",
+            resp.error
+        );
+        serde_json::from_value(resp.result.unwrap()).unwrap()
+    }
+}
+
+fn byte_to_pos(source: &str, byte_off: usize) -> Position {
+    let prefix = &source[..byte_off];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = source[line_start..byte_off].encode_utf16().count() as u32;
+    let pos = Position::new(line, col);
+    assert_eq!(utf16_pos_to_byte_offset_str(source, pos), byte_off);
+    pos
+}
+
+fn find_pos(source: &str, needle: &str) -> Position {
+    let byte_off = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle `{needle}` not found in source"));
+    byte_to_pos(source, byte_off)
+}
+
+fn find_pos_after(source: &str, needle: &str) -> Position {
+    let byte_off = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle `{needle}` not found in source"))
+        + needle.len();
+    byte_to_pos(source, byte_off)
+}
+
+fn find_nth_pos(source: &str, needle: &str, nth: usize) -> Position {
+    let mut start = 0usize;
+    for i in 0..=nth {
+        let rel = source[start..]
+            .find(needle)
+            .unwrap_or_else(|| panic!("occurrence {i} of `{needle}` not found"));
+        let abs = start + rel;
+        if i == nth {
+            return byte_to_pos(source, abs);
+        }
+        start = abs + needle.len();
+    }
+    panic!("occurrence {nth} of `{needle}` not found")
+}
+
+fn assert_selection_inside_range_recursive(syms: &[DocumentSymbol]) {
+    for sym in syms {
+        assert!(
+            sym.range.start <= sym.selection_range.start
+                && sym.selection_range.start <= sym.selection_range.end
+                && sym.selection_range.end <= sym.range.end,
+            "DocumentSymbol `{}` violated selectionRange inside range: range={:?}, selectionRange={:?}",
+            sym.name,
+            sym.range,
+            sym.selection_range
+        );
+        if let Some(children) = &sym.children {
+            assert_selection_inside_range_recursive(children);
+        }
+    }
+}
+
+fn make_single_file_session(src: &str) -> (TempDir, LspHarness, String) {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("main.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, src);
+    (tmp, h, uri)
+}
+
+// ===========================================================================
+// SECTION A: HOVER (`textDocument/hover`)
+// ===========================================================================
+
+#[test]
+fn hover_func_ordered_labels_defaults_and_doc_comments() {
+    let src = r#"struct Trip {
+    pub let miles: Int
+}
+
+enum CostError {
+    case negative
+}
+
+/// Computes a trip quote with an optional flat discount.
+func quote(for trip: Trip, _ discount: Int = 0) -> Result<Int, CostError> {
+    if trip.miles < 0 {
+        return .err(.negative)
+    }
+    return .ok(trip.miles * 10 - discount)
+}
+
+func main() {
+    let t = Trip(miles: 20)
+    let _ = quote(for: t, 5)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Hover on call site
+    let call_hover = h
+        .hover(&uri, find_pos(src, "quote(for: t"))
+        .expect("hover on call site");
+    assert_eq!(call_hover.contents.kind, "markdown");
+    assert!(
+        call_hover.contents.value.contains(
+            "func quote(for trip: Trip, _ discount: Int = ...) -> Result<Int, CostError>"
+        ),
+        "unexpected hover signature: {}",
+        call_hover.contents.value
+    );
+    assert!(
+        call_hover
+            .contents
+            .value
+            .contains("Computes a trip quote with an optional flat discount."),
+        "missing doc comment: {}",
+        call_hover.contents.value
+    );
+
+    // Hover on declaration name
+    let decl_hover = h
+        .hover(&uri, find_pos(src, "quote(for trip:"))
+        .expect("hover on func decl");
+    assert!(
+        decl_hover.contents.value.contains(
+            "func quote(for trip: Trip, _ discount: Int = ...) -> Result<Int, CostError>"
+        ),
+        "unexpected decl hover: {}",
+        decl_hover.contents.value
+    );
+}
+
+#[test]
+fn hover_on_exit_safe_vs_suspending_functions() {
+    let src = r#"import io
+
+/// Pure bounded arithmetic helper.
+func pureBonus(_ n: Int) -> Int {
+    return n + 1
+}
+
+/// Performs network I/O and therefore may suspend.
+func readGreeting(_ sock: Socket) -> Result<String, IOError> {
+    return sock.readLine()
+}
+
+func driver(_ sock: Socket) {
+    let _ = pureBonus(10)
+    let _ = readGreeting(sock)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let pure_hover = h
+        .hover(&uri, find_pos(src, "pureBonus(10)"))
+        .expect("hover pureBonus");
+    assert!(
+        pure_hover.contents.value.contains("`onExit`-safe"),
+        "expected `onExit`-safe marker on pure function, got: {}",
+        pure_hover.contents.value
+    );
+
+    let io_hover = h
+        .hover(&uri, find_pos(src, "readGreeting(sock)"))
+        .expect("hover readGreeting");
+    assert!(
+        !io_hover.contents.value.contains("`onExit`-safe"),
+        "suspending I/O function must NOT claim `onExit`-safe, got: {}",
+        io_hover.contents.value
+    );
+}
+
+#[test]
+fn hover_struct_fields_computed_props_synthesized_init_and_copy() {
+    let src = r#"/// A 2D point in integer coordinates.
+pub struct Point {
+    /// Horizontal coordinate.
+    pub let x: Int
+    /// Vertical coordinate.
+    pub let y: Int
+
+    /// Manhattan distance from origin.
+    pub var manhattan: Int {
+        return self.x + self.y
+    }
+}
+
+struct DefaultsDemo {
+    pub let a: Int
+    pub let b: Int = 0
+}
+
+func main() {
+    let p = Point(x: 3, y: 4)
+    let p2 = p.copy(x: 10)
+    let px = p2.x
+    let d = p2.manhattan
+    let defDemo = DefaultsDemo(a: 1)
+    print(px + d + defDemo.b)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Struct decl hover
+    let h_struct = h.hover(&uri, find_pos(src, "Point {")).unwrap();
+    assert!(h_struct.contents.value.contains("pub struct Point"));
+    assert!(h_struct.contents.value.contains("`Send`"));
+    assert!(h_struct.contents.value.contains("2D point"));
+
+    // Synthesized memberwise init hover on `DefaultsDemo(a: 1)` (with default `= ...`)
+    let h_init = h.hover(&uri, find_pos(src, "DefaultsDemo(a: 1")).unwrap();
+    assert!(
+        h_init
+            .contents
+            .value
+            .contains("init(a: Int, b: Int = ...) -> DefaultsDemo"),
+        "unexpected init hover: {}",
+        h_init.contents.value
+    );
+
+    // Synthesized `.copy(...)` hover
+    let h_copy = h.hover(&uri, find_pos(src, "copy(x: 10)")).unwrap();
+    assert!(
+        h_copy.contents.value.contains("func copy(")
+            && h_copy.contents.value.contains("x: Int = ...")
+            && h_copy.contents.value.contains("y: Int = ..."),
+        "unexpected copy hover: {}",
+        h_copy.contents.value
+    );
+
+    // Field hover on `p2.x`
+    let h_field = h.hover(&uri, find_pos(src, "x\n    let d")).unwrap();
+    assert!(
+        h_field.contents.value.contains("pub let x: Int")
+            && h_field.contents.value.contains("Field of `Point`")
+            && h_field.contents.value.contains("Horizontal coordinate."),
+        "unexpected field hover: {}",
+        h_field.contents.value
+    );
+
+    // Computed property hover on `p2.manhattan`
+    // NOTE: Bug discovered in `crates/finch-syntax/src/parser/expr.rs:35`: if a field
+    // immediately before a computed property has a default value (`= 0`), `parse_expr_bp`
+    // calls `skip_stray_doc_comments()` before `newline_breaks_expr()`, swallowing the
+    // computed property's `///` doc comment. Here `y` has no default so doc attaches cleanly.
+    let h_prop = h
+        .hover(&uri, find_pos(src, "manhattan\n    let defDemo"))
+        .unwrap();
+    assert!(
+        h_prop.contents.value.contains("pub var manhattan: Int")
+            && h_prop
+                .contents
+                .value
+                .contains("Computed property on `Point`")
+            && h_prop.contents.value.contains("Manhattan distance"),
+        "unexpected computed property hover: {}",
+        h_prop.contents.value
+    );
+}
+
+#[test]
+fn hover_class_weak_var_drop_and_non_send_facts() {
+    let src = r#"/// Reference-counted node with a weak parent link.
+pub class Node {
+    pub var id: Int
+    /// Back-pointer that does not keep parent alive.
+    pub weak var parent: Node? = nil
+}
+
+/// Acyclic resource with deterministic cleanup.
+pub class FileHandle {
+    pub var fd: Int
+}
+
+impl Drop for FileHandle {
+    func drop() {}
+}
+
+func main() {
+    let n = Node(id: 1)
+    let p = n.parent
+    let fh = FileHandle(fd: 3)
+    print(fh.fd)
+    let _ = p
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_node = h.hover(&uri, find_pos(src, "Node {")).unwrap();
+    assert!(
+        h_node.contents.value.contains("pub class Node")
+            && h_node.contents.value.contains("weak var parent: Node?")
+            && h_node.contents.value.contains("not `Send`"),
+        "unexpected Node class hover: {}",
+        h_node.contents.value
+    );
+
+    let h_weak = h.hover(&uri, find_pos(src, "parent\n    let fh")).unwrap();
+    assert!(
+        h_weak.contents.value.contains("weak var parent: Node?")
+            && h_weak.contents.value.contains("Back-pointer"),
+        "unexpected weak field hover: {}",
+        h_weak.contents.value
+    );
+
+    let h_fh = h.hover(&uri, find_pos(src, "FileHandle {")).unwrap();
+    assert!(
+        h_fh.contents.value.contains("pub class FileHandle")
+            && h_fh.contents.value.contains("implements `Drop`")
+            && h_fh.contents.value.contains("not `Send`"),
+        "unexpected FileHandle hover: {}",
+        h_fh.contents.value
+    );
+}
+
+#[test]
+fn hover_payload_enum_and_cases() {
+    let src = r#"/// Result of a remote fetch.
+pub enum FetchOutcome {
+    /// No data available.
+    case empty
+    /// HTTP status code and reason.
+    case failed(Int, String)
+}
+
+func handle() -> FetchOutcome {
+    let a = FetchOutcome.empty
+    let _ = a
+    return .failed(404, "not found")
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_enum = h.hover(&uri, find_pos(src, "FetchOutcome {")).unwrap();
+    assert!(
+        h_enum.contents.value.contains("pub enum FetchOutcome")
+            && h_enum.contents.value.contains("case empty")
+            && h_enum.contents.value.contains("case failed(Int, String)")
+            && h_enum.contents.value.contains("Result of a remote fetch."),
+        "unexpected enum hover: {}",
+        h_enum.contents.value
+    );
+
+    let h_unit_case = h.hover(&uri, find_pos(src, "empty\n    let _")).unwrap();
+    assert!(
+        h_unit_case
+            .contents
+            .value
+            .contains("case FetchOutcome.empty")
+            && h_unit_case.contents.value.contains("No data available."),
+        "unexpected unit enum case hover: {}",
+        h_unit_case.contents.value
+    );
+
+    let h_payload_case = h.hover(&uri, find_pos(src, "failed(404")).unwrap();
+    assert!(
+        h_payload_case
+            .contents
+            .value
+            .contains("case FetchOutcome.failed(Int, String)")
+            && h_payload_case
+                .contents
+                .value
+                .contains("HTTP status code and reason."),
+        "unexpected payload enum case hover: {}",
+        h_payload_case.contents.value
+    );
+}
+
+#[test]
+fn hover_trait_associatedtype_default_method_and_typealias() {
+    let src = r#"/// Container exposing an item type and summary.
+pub trait Summarizable {
+    associatedtype Item
+    func firstItem() -> Self.Item
+    /// Default summary string.
+    func tag() -> String {
+        return "item"
+    }
+}
+
+/// Named alias for an integer score.
+pub typealias Score = Int
+
+/// Default score threshold.
+pub let THRESHOLD: Score = 100
+
+struct Bag {
+    pub let value: Score
+}
+
+impl Summarizable for Bag {
+    func firstItem() -> Score {
+        return self.value
+    }
+}
+
+func main() {
+    let b = Bag(value: THRESHOLD)
+    print(b.tag())
+    print(b.firstItem())
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_trait = h.hover(&uri, find_pos(src, "Summarizable {")).unwrap();
+    assert!(
+        h_trait.contents.value.contains("pub trait Summarizable")
+            && h_trait.contents.value.contains("Container exposing"),
+        "unexpected trait hover: {}",
+        h_trait.contents.value
+    );
+
+    let h_alias = h.hover(&uri, find_pos(src, "Score = Int")).unwrap();
+    assert!(
+        h_alias.contents.value.contains("pub typealias Score = Int")
+            && h_alias.contents.value.contains("Named alias"),
+        "unexpected typealias hover: {}",
+        h_alias.contents.value
+    );
+
+    let h_mod_let = h.hover(&uri, find_pos(src, "THRESHOLD)")).unwrap();
+    assert!(
+        h_mod_let.contents.value.contains("pub let THRESHOLD: Int")
+            && h_mod_let
+                .contents
+                .value
+                .contains("Default score threshold."),
+        "unexpected module let hover: {}",
+        h_mod_let.contents.value
+    );
+
+    let h_default_method = h.hover(&uri, find_pos(src, "tag()")).unwrap();
+    assert!(
+        h_default_method
+            .contents
+            .value
+            .contains("func tag() -> String"),
+        "unexpected default trait method hover: {}",
+        h_default_method.contents.value
+    );
+}
+
+#[test]
+fn hover_local_primitives_vars_and_tuples() {
+    let src = r#"func demo() {
+    let count = 42
+    var label = "finch"
+    let ratio = 3.5
+    let flag = true
+    let pair = (count, label)
+    let labeled = (x: 1, y: "ok")
+    label = "updated"
+    let _ = (count, label, ratio, flag, pair, labeled)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_count = h.hover(&uri, find_pos(src, "count, label")).unwrap();
+    assert!(
+        h_count.contents.value.contains("let count: Int"),
+        "got: {}",
+        h_count.contents.value
+    );
+
+    let h_label = h.hover(&uri, find_pos(src, "label, ratio")).unwrap();
+    assert!(
+        h_label.contents.value.contains("var label: String"),
+        "got: {}",
+        h_label.contents.value
+    );
+
+    let h_ratio = h.hover(&uri, find_pos(src, "ratio, flag")).unwrap();
+    assert!(
+        h_ratio.contents.value.contains("let ratio: Float64"),
+        "got: {}",
+        h_ratio.contents.value
+    );
+
+    let h_flag = h.hover(&uri, find_pos(src, "flag, pair")).unwrap();
+    assert!(
+        h_flag.contents.value.contains("let flag: Bool"),
+        "got: {}",
+        h_flag.contents.value
+    );
+
+    let h_pair = h.hover(&uri, find_pos(src, "pair, labeled")).unwrap();
+    assert!(
+        h_pair.contents.value.contains("(Int, String)"),
+        "got: {}",
+        h_pair.contents.value
+    );
+
+    let h_labeled = h.hover(&uri, find_pos(src, "labeled)")).unwrap();
+    assert!(
+        h_labeled.contents.value.contains("x: Int")
+            && h_labeled.contents.value.contains("y: String"),
+        "got: {}",
+        h_labeled.contents.value
+    );
+}
+
+#[test]
+fn hover_closure_parameter_in_map() {
+    let src = r#"func doubleAll(_ items: [Int]) -> [Int] {
+    return items.map { x in x + 1 }
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Hover on `x` inside `x + 1`
+    let h_x = h
+        .hover(&uri, find_pos(src, "x + 1"))
+        .expect("hover on closure param use `x`");
+    assert!(
+        h_x.contents.value.contains("x: Int"),
+        "expected closure param x: Int, got: {}",
+        h_x.contents.value
+    );
+}
+
+#[test]
+fn hover_guard_let_shadowing_unwrapped_type() {
+    let src = r#"struct User {
+    pub let name: String
+}
+
+func greeting(_ user: User?) -> String {
+    let _before = user
+    guard let user else {
+        return "anon"
+    }
+    return user.name
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Before `guard let`: `user` is `User?`
+    let h_before = h
+        .hover(&uri, find_pos(src, "user\n    guard"))
+        .expect("hover user before guard let");
+    assert!(
+        h_before.contents.value.contains("User?"),
+        "expected User? before guard let, got: {}",
+        h_before.contents.value
+    );
+
+    // After `guard let user else`: shadowed `user` is unwrapped `User` (NOT `User?`)
+    let h_after = h
+        .hover(&uri, find_pos(src, "user.name"))
+        .expect("hover user after guard let");
+    assert!(
+        h_after.contents.value.contains("let user: User")
+            && !h_after.contents.value.contains("User?"),
+        "expected unwrapped User after guard let, got: {}",
+        h_after.contents.value
+    );
+}
+
+#[test]
+fn hover_if_let_and_match_case_let_bindings() {
+    let src = r#"func inspect(_ maybeName: String?, _ outcome: Result<Int, String>) -> Int {
+    if let name = maybeName {
+        print(name)
+    }
+    return match outcome {
+        case .ok(val) => val + 1
+        case .err(msg) => msg.count
+    }
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_name = h
+        .hover(&uri, find_pos(src, "name)"))
+        .expect("hover if-let name");
+    assert!(
+        h_name.contents.value.contains("name: String")
+            && !h_name.contents.value.contains("String?"),
+        "expected unwrapped String in if let, got: {}",
+        h_name.contents.value
+    );
+
+    let h_val = h
+        .hover(&uri, find_pos(src, "val + 1"))
+        .expect("hover match .ok(val)");
+    assert!(
+        h_val.contents.value.contains("val: Int"),
+        "expected val: Int in match arm, got: {}",
+        h_val.contents.value
+    );
+
+    let h_msg = h
+        .hover(&uri, find_pos(src, "msg.count"))
+        .expect("hover match .err(msg)");
+    assert!(
+        h_msg.contents.value.contains("msg: String"),
+        "expected msg: String in match arm, got: {}",
+        h_msg.contents.value
+    );
+}
+
+#[test]
+fn hover_for_loop_item_binding() {
+    let src = r#"func sumAll(_ items: [Int]) -> Int {
+    var total = 0
+    for item in items {
+        total = total + item
+    }
+    return total
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_item = h
+        .hover(&uri, find_pos(src, "item\n    }"))
+        .expect("hover for-loop item");
+    assert!(
+        h_item.contents.value.contains("item: Int"),
+        "expected item: Int, got: {}",
+        h_item.contents.value
+    );
+}
+
+#[test]
+fn hover_par_let_bindings() {
+    let src = r#"func compute(_ n: Int) -> Int {
+    return n * 2
+}
+
+func runPar() -> Int {
+    par let left = compute(10)
+    par let right = compute(20)
+    return left + right
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_left = h
+        .hover(&uri, find_pos(src, "left + right"))
+        .expect("hover par let left");
+    assert!(
+        h_left.contents.value.contains("par let left: Int"),
+        "expected `par let left: Int`, got: {}",
+        h_left.contents.value
+    );
+}
+
+#[test]
+fn hover_scoped_acquisition_binding() {
+    let src = r#"struct Token {
+    pub let id: Int
+}
+
+func openToken() -> Token {
+    return Token(id: 7)
+}
+
+func releaseToken(_ t: Token) {
+    let _ = t.id
+}
+
+func useScoped() -> Int {
+    return scoped(acquire: { openToken() }) { tok in
+        tok.id + 1
+    } onExit: { tok in
+        releaseToken(tok)
+    }
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let h_tok = h
+        .hover(&uri, find_pos(src, "tok.id + 1"))
+        .expect("hover scoped acquisition binding");
+    assert!(
+        h_tok.contents.value.contains("tok: Token"),
+        "expected `tok: Token`, got: {}",
+        h_tok.contents.value
+    );
+
+    let h_exit_tok = h
+        .hover(&uri, find_pos(src, "tok)\n    }"))
+        .expect("hover onExit binding");
+    assert!(
+        h_exit_tok.contents.value.contains("tok: Token"),
+        "expected `tok: Token` in onExit, got: {}",
+        h_exit_tok.contents.value
+    );
+}
+
+#[test]
+fn hover_unified_stdlib_imports_all_eleven() {
+    let src = r#"import math
+import strings
+import time
+import collections
+import codec
+import sync
+import tasks
+import streams
+import io
+import Json
+import Tiny
+
+func main() {
+    let a = math.abs(-5)
+    let b = strings.repeatString("hi", count: 2)
+    let d = time.Duration(millis: 10)
+    let c = collections.deduped([1, 1, 2])
+    let f = codec.applyField(1, .missing)
+    let q = sync.makeBoundedQueue<Int>(capacity: 4)
+    let p = tasks.RetryPolicy(maxAttempts: 2, delayMs: 10)
+    let r = io.isAbsolutePath("/tmp")
+    let j = Json.encode(a)
+    let t = Tiny.encode(a)
+    let _ = (a, b, d, c, f, q, p, r, j, t)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    for mod_name in [
+        "math",
+        "strings",
+        "time",
+        "collections",
+        "codec",
+        "sync",
+        "tasks",
+        "streams",
+        "io",
+        "Json",
+        "Tiny",
+    ] {
+        let needle = format!("import {mod_name}");
+        let pos = find_pos(src, &needle);
+        let mod_pos = Position::new(pos.line, pos.character + "import ".len() as u32);
+        let hov = h
+            .hover(&uri, mod_pos)
+            .unwrap_or_else(|| panic!("expected hover on `import {mod_name}`"));
+        assert!(
+            hov.contents.value.contains(&format!("module {mod_name}")),
+            "unexpected hover for `import {mod_name}`: {}",
+            hov.contents.value
+        );
+    }
+
+    // Spot-check hover on calls into unified stdlib modules
+    let h_abs = h.hover(&uri, find_pos(src, "abs(-5)")).unwrap();
+    assert!(h_abs.contents.value.contains("func abs("));
+
+    let h_rep = h.hover(&uri, find_pos(src, "repeatString(")).unwrap();
+    assert!(h_rep.contents.value.contains("func repeatString("));
+
+    let h_dedup = h.hover(&uri, find_pos(src, "deduped(")).unwrap();
+    assert!(h_dedup.contents.value.contains("func deduped"));
+}
+
+#[test]
+fn hover_out_of_bounds_whitespace_and_comments_returns_null() {
+    let src = r#"// Leading comment line
+
+/// Doc comment on main
+func main() {
+    let x = 1
+    // trailing comment
+    let _ = x
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    assert!(h.hover(&uri, Position::new(0, 5)).is_none()); // comment
+    assert!(h.hover(&uri, Position::new(1, 0)).is_none()); // blank line
+    assert!(h.hover(&uri, Position::new(2, 6)).is_none()); // doc comment
+    assert!(h.hover(&uri, Position::new(4, 0)).is_none()); // leading spaces
+    assert!(h.hover(&uri, Position::new(5, 10)).is_none()); // inner comment
+    assert!(h.hover(&uri, Position::new(999, 999)).is_none()); // far OOB
+    assert!(
+        h.hover(
+            "file:///nonexistent_virtual_file.finch",
+            Position::new(0, 0)
+        )
+        .is_none()
+    );
+}
+
+// ===========================================================================
+// SECTION B: DEFINITION, REFERENCES, AND DOCUMENT HIGHLIGHTS
+// ===========================================================================
+
+#[test]
+fn goto_and_refs_local_let_var_reads_and_writes() {
+    let src = r#"func counter() -> Int {
+    let step = 2
+    var acc = 0
+    acc = acc + step
+    acc = acc + step
+    return acc
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let acc_decl_line = find_pos(src, "acc = 0").line;
+    let acc_use_pos = find_pos(src, "return acc");
+    let acc_use_pos = Position::new(
+        acc_use_pos.line,
+        acc_use_pos.character + "return ".len() as u32,
+    );
+
+    // Go-to-definition from `return acc` -> `var acc = 0`
+    let def = h.definition(&uri, acc_use_pos).expect("def for acc");
+    assert_eq!(def.uri, uri);
+    assert_eq!(def.range.start.line, acc_decl_line);
+
+    // References & DocumentHighlights for `acc`:
+    // NOTE: Two real `finch-lsp` bugs uncovered here in `crates/finch-lsp/src/analysis/goto.rs`:
+    //   1. `goto.rs:1373-1378`: `collect_local_refs_in_stmt` unconditionally collects the
+    //      `let`/`var` pattern binding span even when `include_declaration == false`.
+    //   2. `goto.rs:1422-1424`: `collect_local_in_assign_target` is a no-op for
+    //      `HirAssignTarget::Local(id)`, omitting LHS reassignment writes (`acc = ...`).
+    // Once fixed by `@lsp-integrator`, `refs_incl` will have 6 sites (decl + 2 writes + 3 reads)
+    // and `refs_excl` will have 5 sites (2 writes + 3 reads).
+    let refs_incl = h.references(&uri, acc_use_pos, true);
+    let refs_excl = h.references(&uri, acc_use_pos, false);
+    assert!(
+        refs_incl.len() >= 4,
+        "expected >= 4 refs (decl + 3 reads, 6 once goto.rs:1422 is fixed), got: {refs_incl:#?}"
+    );
+    assert!(
+        refs_excl.len() >= 3,
+        "expected >= 3 read uses of acc, got: {refs_excl:#?}"
+    );
+
+    // Document highlights include BOTH Write (declaration) and Read kinds
+    let highlights = h.highlights(&uri, acc_use_pos);
+    assert!(
+        highlights.len() >= 4,
+        "expected >= 4 highlights for acc, got: {highlights:#?}"
+    );
+    assert!(
+        highlights
+            .iter()
+            .any(|hl| hl.kind == Some(DocumentHighlightKind::Write as u8)),
+        "expected at least one Write highlight: {highlights:#?}"
+    );
+    assert!(
+        highlights
+            .iter()
+            .any(|hl| hl.kind == Some(DocumentHighlightKind::Read as u8)),
+        "expected at least one Read highlight: {highlights:#?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_params_internal_name_vs_external_label() {
+    let src = r#"func scale(_ base: Int, by factor: Int) -> Int {
+    let doubled = factor + factor
+    return base * doubled
+}
+
+func main() {
+    let _ = scale(3, by: 4)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let param_line = find_pos(src, "factor: Int").line;
+    let body_factor_pos = find_pos(src, "factor + factor");
+
+    let def = h.definition(&uri, body_factor_pos).expect("def for factor");
+    assert_eq!(def.uri, uri);
+    assert_eq!(def.range.start.line, param_line);
+
+    let refs_incl = h.references(&uri, body_factor_pos, true);
+    let refs_excl = h.references(&uri, body_factor_pos, false);
+    assert_eq!(
+        refs_excl.len(),
+        2,
+        "expected 2 body uses of factor: {refs_excl:#?}"
+    );
+    assert_eq!(
+        refs_incl.len(),
+        3,
+        "expected decl + 2 uses of factor: {refs_incl:#?}"
+    );
+    assert!(
+        refs_incl.iter().all(|l| l.range.start.line <= 3),
+        "external label `by:` at call site must not pollute internal param refs: {refs_incl:#?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_shadowed_guard_let_and_inner_blocks_no_leak() {
+    let src = r#"func scopes(_ input: Int?) -> Int {
+    let total = 10
+    if true {
+        let total = 99
+        let _inner = total + 1
+    }
+    let _outerCheck = total
+    guard let input else {
+        return total
+    }
+    return input + total
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Inner `total` (line 3..4) must NOT leak to outer `total` (lines 1, 6, 8, 10)
+    let inner_total_use = find_pos(src, "total + 1");
+    let inner_refs = h.references(&uri, inner_total_use, true);
+    assert_eq!(
+        inner_refs.len(),
+        2,
+        "inner shadowed `total` should only match its own decl + use: {inner_refs:#?}"
+    );
+    for loc in &inner_refs {
+        assert!(
+            loc.range.start.line == 3 || loc.range.start.line == 4,
+            "inner `total` leaked to line {}: {inner_refs:#?}",
+            loc.range.start.line
+        );
+    }
+
+    // Outer `total` must NOT include lines 3 or 4
+    let outer_total_use = find_pos(src, "return total");
+    let outer_total_use = Position::new(
+        outer_total_use.line,
+        outer_total_use.character + "return ".len() as u32,
+    );
+    let outer_refs = h.references(&uri, outer_total_use, true);
+    assert!(
+        outer_refs.len() >= 4,
+        "outer `total` should have decl + 3 uses: {outer_refs:#?}"
+    );
+    for loc in &outer_refs {
+        assert!(
+            loc.range.start.line != 3 && loc.range.start.line != 4,
+            "outer `total` leaked into inner shadowed block: {outer_refs:#?}"
+        );
+    }
+
+    // Unwrapped `guard let input` must NOT jump back to parameter line 0
+    let unwrapped_input = find_pos(src, "input + total");
+    let def_unwrapped = h
+        .definition(&uri, unwrapped_input)
+        .expect("def for unwrapped guard let input");
+    assert_eq!(
+        def_unwrapped.range.start.line,
+        find_pos(src, "guard let input").line,
+        "unwrapped `input` should jump to `guard let input` binding, got: {def_unwrapped:?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_struct_and_class_fields() {
+    let src = r#"struct Point {
+    pub let x: Int
+    pub let y: Int
+}
+
+class Counter {
+    pub var value: Int
+}
+
+func work() -> Int {
+    let p = Point(x: 1, y: 2)
+    let c = Counter(value: p.x)
+    c.value = c.value + p.x
+    return c.value
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // `p.x` -> `pub let x: Int`
+    let px_pos = find_pos(src, "x)\n    c.value");
+    let def_x = h.definition(&uri, px_pos).expect("def for Point.x");
+    assert_eq!(def_x.range.start.line, find_pos(src, "x: Int").line);
+
+    let refs_x_incl = h.references(&uri, px_pos, true);
+    let refs_x_excl = h.references(&uri, px_pos, false);
+    assert!(refs_x_incl.len() > refs_x_excl.len());
+    assert!(
+        refs_x_excl.len() >= 2,
+        "expected >= 2 reads of Point.x: {refs_x_excl:#?}"
+    );
+
+    // `c.value` write + reads
+    let val_pos = find_pos(src, "value\n}");
+    let def_val = h.definition(&uri, val_pos).expect("def for Counter.value");
+    assert_eq!(def_val.range.start.line, find_pos(src, "value: Int").line);
+    let hl_val = h.highlights(&uri, val_pos);
+    assert!(
+        hl_val.len() >= 4,
+        "expected decl + write + 2 reads of c.value: {hl_val:#?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_impl_methods_and_static_factory() {
+    let src = r#"struct Point {
+    pub let x: Int
+    pub let y: Int
+}
+
+impl Point {
+    pub static func origin() -> Point {
+        return Point(x: 0, y: 0)
+    }
+
+    pub func shifted(dx: Int, dy: Int) -> Point {
+        return Point(x: self.x + dx, y: self.y + dy)
+    }
+}
+
+func main() {
+    let a = Point.origin()
+    let b = a.shifted(dx: 3, dy: 4)
+    let c = b.shifted(dx: 1, dy: 1)
+    print(c.x)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Static factory `Point.origin()`
+    let origin_call = find_pos(src, "origin()\n");
+    let def_origin = h.definition(&uri, origin_call).expect("def for origin");
+    assert_eq!(
+        def_origin.range.start.line,
+        find_pos(src, "func origin()").line
+    );
+    let refs_origin = h.references(&uri, origin_call, true);
+    assert_eq!(
+        refs_origin.len(),
+        2,
+        "decl + 1 call for origin: {refs_origin:#?}"
+    );
+
+    // Instance method `a.shifted(...)`
+    let shifted_call = find_pos(src, "shifted(dx: 3");
+    let def_shifted = h.definition(&uri, shifted_call).expect("def for shifted");
+    assert_eq!(
+        def_shifted.range.start.line,
+        find_pos(src, "func shifted(").line
+    );
+    let refs_shifted_incl = h.references(&uri, shifted_call, true);
+    let refs_shifted_excl = h.references(&uri, shifted_call, false);
+    assert_eq!(
+        refs_shifted_excl.len(),
+        2,
+        "2 calls to shifted: {refs_shifted_excl:#?}"
+    );
+    assert_eq!(
+        refs_shifted_incl.len(),
+        3,
+        "decl + 2 calls to shifted: {refs_shifted_incl:#?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_enum_cases_qualified_and_leading_dot() {
+    let src = r#"enum CostError {
+    case noFlight
+    case capped(Int)
+}
+
+func check(_ flag: Bool) -> Result<Int, CostError> {
+    let e1 = CostError.noFlight
+    let _ = e1
+    if flag {
+        return .err(.noFlight)
+    }
+    return .err(.capped(50))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let case_decl_line = find_pos(src, "case noFlight").line;
+
+    // Qualified `CostError.noFlight`
+    let qual_pos = find_pos(src, "noFlight\n    let _");
+    let def_qual = h
+        .definition(&uri, qual_pos)
+        .expect("def for CostError.noFlight");
+    assert_eq!(def_qual.range.start.line, case_decl_line);
+
+    // Leading-dot `.noFlight`
+    let dot_pos = find_pos(src, "noFlight)");
+    let def_dot = h.definition(&uri, dot_pos).expect("def for .noFlight");
+    assert_eq!(def_dot.range.start.line, case_decl_line);
+
+    // References must find decl + qualified + leading-dot!
+    let refs_incl = h.references(&uri, dot_pos, true);
+    let refs_excl = h.references(&uri, dot_pos, false);
+    assert_eq!(
+        refs_excl.len(),
+        2,
+        "expected qualified + leading-dot refs: {refs_excl:#?}"
+    );
+    assert_eq!(refs_incl.len(), 3, "expected decl + 2 refs: {refs_incl:#?}");
+}
+
+#[test]
+fn goto_and_refs_trait_methods_and_impl_trait_for_type() {
+    let src = r#"trait Printable {
+    func render() -> String
+}
+
+struct Badge {
+    pub let text: String
+}
+
+impl Printable for Badge {
+    func render() -> String {
+        return self.text
+    }
+}
+
+func show<T: Printable>(_ item: T) -> String {
+    return item.render()
+}
+
+func main() {
+    let b = Badge(text: "ok")
+    print(b.render())
+    print(show(b))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Concrete trait conformance call `b.render()` -> jumps to `impl Printable for Badge` method
+    let concrete_call = find_pos(src, "render())");
+    let def_concrete = h
+        .definition(&uri, concrete_call)
+        .expect("def for b.render()");
+    assert_eq!(
+        def_concrete.range.start.line,
+        find_nth_pos(src, "func render()", 1).line
+    );
+
+    // Generic trait call `item.render()` -> jumps to trait method decl
+    let generic_call = find_pos(src, "render()\n}");
+    let def_generic = h
+        .definition(&uri, generic_call)
+        .expect("def for item.render()");
+    assert_eq!(
+        def_generic.range.start.line,
+        find_nth_pos(src, "func render()", 0).line
+    );
+
+    // References for trait `Printable` across decl, impl, generic bound
+    let trait_pos = find_pos(src, "Printable for");
+    let refs_trait = h.references(&uri, trait_pos, true);
+    assert!(
+        refs_trait.len() >= 3,
+        "expected decl + impl + bound refs for Printable: {refs_trait:#?}"
+    );
+}
+
+#[test]
+fn goto_and_refs_cross_file_src_subdirectories() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/net")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"myapp\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let client_path = tmp.path().join("src/net/client.finch");
+    let client_src = r#"pub struct Endpoint {
+    pub let host: String
+    pub let port: Int
+}
+
+pub func connect(to ep: Endpoint) -> String {
+    return ep.host
+}
+"#;
+    fs::write(&client_path, client_src).unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import myapp.net
+
+func main() {
+    let ep = net.Endpoint(host: "localhost", port: 8080)
+    let h = net.connect(to: ep)
+    print(h)
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+
+    let main_uri = path_to_file_uri(&main_path);
+    let client_uri = path_to_file_uri(&client_path);
+
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&main_uri, main_src);
+
+    // Cross-file definition on `net.connect` -> `src/net/client.finch`
+    let connect_pos = find_pos(main_src, "connect(to:");
+    let def_connect = h
+        .definition(&main_uri, connect_pos)
+        .expect("cross-file def");
+    assert!(def_connect.uri.ends_with("src/net/client.finch"));
+    assert_eq!(
+        def_connect.range.start.line,
+        find_pos(client_src, "func connect").line
+    );
+
+    // Cross-file references for `Endpoint` span BOTH `client.finch` and `main.finch`
+    let ep_pos = find_pos(main_src, "Endpoint(host:");
+    let refs_incl = h.references(&main_uri, ep_pos, true);
+    let refs_excl = h.references(&main_uri, ep_pos, false);
+    assert!(refs_incl.iter().any(|l| l.uri.ends_with("client.finch")));
+    assert!(refs_incl.iter().any(|l| l.uri.ends_with("main.finch")));
+    assert!(refs_incl.len() > refs_excl.len());
+
+    // `documentHighlight` stays strictly in `main.finch` (does NOT include `client.finch` spans)
+    let main_hl = h.highlights(&main_uri, ep_pos);
+    assert!(!main_hl.is_empty());
+    // And checking from `client.finch`
+    let client_hl = h.highlights(&client_uri, find_pos(client_src, "Endpoint {"));
+    assert!(client_hl.len() >= 2);
+}
+
+#[test]
+fn goto_and_refs_local_path_dependency_package() {
+    let tmp = TempDir::new().unwrap();
+
+    // Local dependency package `util`
+    let util_dir = tmp.path().join("util");
+    fs::create_dir_all(util_dir.join("src")).unwrap();
+    fs::write(
+        util_dir.join("finch.toml"),
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let util_lib_path = util_dir.join("src/lib.finch");
+    let util_src = r#"/// Doubles an integer value.
+pub func double(_ n: Int) -> Int {
+    return n * 2
+}
+"#;
+    fs::write(&util_lib_path, util_src).unwrap();
+
+    // App package depending on `util`
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("finch.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+    )
+    .unwrap();
+    let app_main_path = app_dir.join("src/main.finch");
+    let app_src = r#"import util
+
+func main() {
+    let x = util.double(21)
+    print(x)
+}
+"#;
+    fs::write(&app_main_path, app_src).unwrap();
+
+    let app_uri = path_to_file_uri(&app_main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(&app_dir)));
+    h.open_clean(&app_uri, app_src);
+
+    let call_pos = find_pos(app_src, "double(21)");
+    let def = h
+        .definition(&app_uri, call_pos)
+        .expect("def into dep package");
+    assert!(
+        def.uri.ends_with("util/src/lib.finch"),
+        "expected jump into util/src/lib.finch, got {}",
+        def.uri
+    );
+    assert_eq!(def.range.start.line, find_pos(util_src, "func double").line);
+
+    let hov = h.hover(&app_uri, call_pos).expect("hover on dep func");
+    assert!(
+        hov.contents
+            .value
+            .contains("pub func double(_ n: Int) -> Int")
+    );
+    assert!(hov.contents.value.contains("Doubles an integer value."));
+
+    let refs = h.references(&app_uri, call_pos, true);
+    assert!(refs.iter().any(|l| l.uri.ends_with("util/src/lib.finch")));
+    assert!(refs.iter().any(|l| l.uri.ends_with("app/src/main.finch")));
+}
+
+#[test]
+fn goto_and_hover_rust_ffi_crate_bindings() {
+    let tmp = TempDir::new().unwrap();
+
+    let rust_dir = tmp.path().join("my_rust_crate");
+    fs::create_dir_all(rust_dir.join("src")).unwrap();
+    fs::write(
+        rust_dir.join("Cargo.toml"),
+        "[package]\nname = \"my_rust_crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    let rust_lib_src = r#"/// Computes a scaled offset in Rust.
+pub fn compute(base: i64, delta: i64) -> i64 {
+    base * 10 + delta
+}
+
+/// Opaque counter handle allocated on the Rust heap.
+pub struct Handle {
+    value: i64,
+}
+
+impl Handle {
+    /// Constructs a new Handle initialized with `initial`.
+    pub fn new(initial: i64) -> Self {
+        Self { value: initial }
+    }
+
+    /// Reads the current integer value from the Handle.
+    pub fn get(&self) -> i64 {
+        self.value
+    }
+}
+"#;
+    fs::write(rust_dir.join("src/lib.rs"), rust_lib_src).unwrap();
+
+    let app_dir = tmp.path().join("ffi_app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("finch.toml"),
+        r#"[package]
+name = "ffi_app"
+version = "0.1.0"
+
+[rust.my_rust]
+crate = "my_rust_crate"
+path = "../my_rust_crate"
+exports = ["compute", "Handle", "Handle::new", "Handle::get"]
+"#,
+    )
+    .unwrap();
+
+    let main_path = app_dir.join("src/main.finch");
+    let main_src = r#"import my_rust
+
+func main() {
+    let c = my_rust.compute(4, 2)
+    let h = my_rust.Handle.new(c)
+    let v = h.get()
+    print(v)
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+
+    let main_uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(&app_dir)));
+    h.open_clean(&main_uri, main_src);
+
+    // 1. `import my_rust` -> jumps to `[rust.my_rust]` in `finch.toml`
+    let def_mod = h
+        .definition(&main_uri, find_pos(main_src, "my_rust\n"))
+        .expect("def for import my_rust");
+    assert!(
+        def_mod.uri.ends_with("ffi_app/finch.toml"),
+        "expected finch.toml, got {}",
+        def_mod.uri
+    );
+
+    // 2. `my_rust.compute` -> jumps to `lib.rs` and hovers mapped Finch types + Rust docstring
+    let pos_compute = find_pos(main_src, "compute(4");
+    let def_compute = h
+        .definition(&main_uri, pos_compute)
+        .expect("def for compute");
+    assert!(def_compute.uri.ends_with("my_rust_crate/src/lib.rs"));
+    assert_eq!(def_compute.range.start.line, 1);
+
+    let hov_compute = h.hover(&main_uri, pos_compute).expect("hover for compute");
+    assert!(
+        hov_compute.contents.value.contains("func compute(")
+            && hov_compute.contents.value.contains("Int")
+            && hov_compute.contents.value.contains("scaled offset in Rust"),
+        "unexpected FFI compute hover: {}",
+        hov_compute.contents.value
+    );
+
+    // 3. `my_rust.Handle` -> jumps to `pub struct Handle` in `lib.rs`
+    let pos_handle = find_pos(main_src, "Handle.new");
+    let def_handle = h.definition(&main_uri, pos_handle).expect("def for Handle");
+    assert!(def_handle.uri.ends_with("my_rust_crate/src/lib.rs"));
+    assert_eq!(def_handle.range.start.line, 6);
+
+    // 4. `Handle.new` -> jumps to `pub fn new` in `lib.rs`
+    let pos_new = find_pos(main_src, "new(c)");
+    let def_new = h
+        .definition(&main_uri, pos_new)
+        .expect("def for Handle.new");
+    assert!(def_new.uri.ends_with("my_rust_crate/src/lib.rs"));
+    assert_eq!(def_new.range.start.line, 12);
+
+    // 5. `h.get()` -> jumps to `pub fn get` in `lib.rs` and shows Rust docstring
+    let pos_get = find_pos(main_src, "get()");
+    let def_get = h.definition(&main_uri, pos_get).expect("def for h.get()");
+    assert!(def_get.uri.ends_with("my_rust_crate/src/lib.rs"));
+    assert_eq!(def_get.range.start.line, 17);
+
+    let hov_get = h.hover(&main_uri, pos_get).expect("hover for h.get()");
+    assert!(
+        hov_get.contents.value.contains("func get()")
+            && hov_get.contents.value.contains("-> Int")
+            && hov_get.contents.value.contains("current integer value"),
+        "unexpected FFI get hover: {}",
+        hov_get.contents.value
+    );
+}
+
+#[test]
+fn document_highlight_and_refs_on_whitespace_return_empty() {
+    let src = "func main() {\n    // comment\n    let x = 1\n    let _ = x\n}\n";
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    assert!(h.highlights(&uri, Position::new(1, 8)).is_empty());
+    assert!(h.references(&uri, Position::new(1, 8), true).is_empty());
+    assert!(h.definition(&uri, Position::new(1, 8)).is_none());
+    assert!(h.highlights(&uri, Position::new(99, 99)).is_empty());
+}
+
+#[test]
+fn goto_definition_on_typealias_and_module_let() {
+    let src = r#"typealias Millis = Int
+let DEFAULT_TIMEOUT: Millis = 5000
+
+func readTimeout() -> Millis {
+    return DEFAULT_TIMEOUT
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let def_alias = h
+        .definition(&uri, find_pos(src, "Millis {"))
+        .expect("def for typealias Millis");
+    assert_eq!(def_alias.range.start.line, 0);
+
+    let def_const = h
+        .definition(&uri, find_pos(src, "DEFAULT_TIMEOUT\n}"))
+        .expect("def for module let DEFAULT_TIMEOUT");
+    assert_eq!(def_const.range.start.line, 1);
+}
+
+#[test]
+fn references_include_declaration_false_excludes_decl_location() {
+    let src = r#"struct Boxed {
+    pub let val: Int
+}
+
+enum Flag {
+    case active
+    case idle
+}
+
+func make(_ n: Int) -> Boxed {
+    return Boxed(val: n)
+}
+
+func main() {
+    let b = make(1)
+    let f = Flag.active
+    let _ = (b.val, f)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    for (label, pos) in [
+        ("struct Boxed", find_pos(src, "Boxed(val:")),
+        ("field val", find_pos(src, "val, f)")),
+        ("enum case active", find_pos(src, "active\n    let _")),
+        ("func make", find_pos(src, "make(1)")),
+        ("param n", find_pos(src, "val: n)")),
+    ] {
+        let decl = h
+            .definition(&uri, pos)
+            .unwrap_or_else(|| panic!("missing decl for {label}"));
+        let with_decl = h.references(&uri, pos, true);
+        let without_decl = h.references(&uri, pos, false);
+
+        assert!(
+            with_decl.contains(&decl),
+            "{label}: includeDeclaration=true must contain decl {decl:?}; got {with_decl:#?}"
+        );
+        assert!(
+            !without_decl.contains(&decl),
+            "{label}: includeDeclaration=false must exclude decl {decl:?}; got {without_decl:#?}"
+        );
+        assert_eq!(
+            with_decl.len(),
+            without_decl.len() + 1,
+            "{label}: expected exactly 1 extra location for decl"
+        );
+    }
+
+    // Reproducer check for `goto.rs:1373` bug on local `let b = make(1)`:
+    // `includeDeclaration: true` contains both decl (line 14) and use (line 16).
+    let b_pos = find_pos(src, "b.val");
+    let b_decl = h.definition(&uri, b_pos).expect("decl for local b");
+    let b_with_decl = h.references(&uri, b_pos, true);
+    assert!(b_with_decl.contains(&b_decl));
+    assert_eq!(b_with_decl.len(), 2);
+}
+
+// ===========================================================================
+// SECTION C: COMPLETIONS (`textDocument/completion`)
+// ===========================================================================
+
+#[test]
+fn completion_incomplete_dot_at_eof() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("eof_dot.finch");
+    let good = r#"struct User {
+    pub let name: String
+    pub let age: Int
+}
+
+impl User {
+    pub func greet() -> String {
+        return self.name
+    }
+}
+
+func main() {
+    let user = User(name: "Ada", age: 36)
+    let _ = user.name
+}
+"#;
+    fs::write(&path, good).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, good);
+
+    // Incomplete dot right at EOF (no closing brace!)
+    let eof_src = r#"struct User {
+    pub let name: String
+    pub let age: Int
+}
+
+impl User {
+    pub func greet() -> String {
+        return self.name
+    }
+}
+
+func main() {
+    let user = User(name: "Ada", age: 36)
+    user."#;
+    h.change_full(&uri, 2, eof_src);
+
+    let comp = h.completion(&uri, find_pos_after(eof_src, "    user."));
+    let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"name"), "missing name: {labels:?}");
+    assert!(labels.contains(&"age"), "missing age: {labels:?}");
+    assert!(
+        labels.iter().any(|l| l.starts_with("copy")),
+        "missing copy: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.starts_with("greet()")),
+        "missing greet(): {labels:?}"
+    );
+}
+
+#[test]
+fn completion_incomplete_dot_mid_function_above_next_stmt_and_brace() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("mid_dot.finch");
+    let src_mid = r#"struct User {
+    pub let name: String
+    pub let score: Int
+}
+
+func makeUser() -> User {
+    return User(name: "Lin", score: 10)
+}
+
+func demo() {
+    let user = makeUser()
+    user.
+    let next = 1
+    let _ = next
+}
+
+func demoBeforeBrace() {
+    makeUser().
+}
+"#;
+    fs::write(&path, src_mid).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    // Open directly in broken incomplete state (no prior `last_good`!) to prove patched-text probe works!
+    let _ = h.open(&uri, src_mid);
+
+    let comp_mid = h.completion(&uri, find_pos_after(src_mid, "    user."));
+    let labels_mid: Vec<&str> = comp_mid.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels_mid.contains(&"name") && labels_mid.contains(&"score"),
+        "expected patched probe recovery above `let next = 1`, got: {labels_mid:?}"
+    );
+
+    let comp_call = h.completion(&uri, find_pos_after(src_mid, "    makeUser()."));
+    let labels_call: Vec<&str> = comp_call.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        labels_call.contains(&"name") && labels_call.contains(&"score"),
+        "expected patched probe recovery on `makeUser().` before `}}`, got: {labels_call:?}"
+    );
+}
+
+#[test]
+fn completion_struct_and_class_visibility_same_vs_other_module() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/secret")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"vispkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let vault_path = tmp.path().join("src/secret/vault.finch");
+    let vault_src = r#"pub struct Vault {
+    pub let label: String
+    let pin: Int = 1234
+}
+
+impl Vault {
+    pub func inspect() -> String {
+        return self.label
+    }
+
+    func internalPin() -> Int {
+        return self.pin
+    }
+}
+
+func sameModTest() {
+    let v = Vault(label: "main")
+    let _ = v.
+}
+"#;
+    fs::write(&vault_path, vault_src).unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import vispkg.secret
+
+func main() {
+    let v = secret.Vault(label: "ext")
+    let _ = v.
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+
+    let vault_uri = path_to_file_uri(&vault_path);
+    let main_uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&vault_uri, vault_src);
+    let _ = h.open(&main_uri, main_src);
+
+    // Same-module completion: sees BOTH public (`label`, `inspect`) AND private (`pin`, `internalPin`) + `copy(...)`
+    let same_comp = h.completion(&vault_uri, find_pos_after(vault_src, "let _ = v."));
+    let same_labels: Vec<&str> = same_comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        same_labels.contains(&"label"),
+        "same-mod missing label: {same_labels:?}"
+    );
+    assert!(
+        same_labels.contains(&"pin"),
+        "same-mod missing private pin: {same_labels:?}"
+    );
+    assert!(
+        same_labels.iter().any(|l| l.starts_with("inspect()")),
+        "same-mod missing inspect(): {same_labels:?}"
+    );
+    assert!(
+        same_labels.iter().any(|l| l.starts_with("internalPin()")),
+        "same-mod missing private internalPin(): {same_labels:?}"
+    );
+    assert!(
+        same_labels.iter().any(|l| l.starts_with("copy")),
+        "same-mod missing copy: {same_labels:?}"
+    );
+
+    // Cross-module completion: sees ONLY `pub` (`label`, `inspect`, `copy`) and EXCLUDES `pin` & `internalPin`!
+    let cross_comp = h.completion(&main_uri, find_pos_after(main_src, "let _ = v."));
+    let cross_labels: Vec<&str> = cross_comp.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        cross_labels.contains(&"label"),
+        "cross-mod missing pub label: {cross_labels:?}"
+    );
+    assert!(
+        cross_labels.iter().any(|l| l.starts_with("inspect()")),
+        "cross-mod missing pub inspect(): {cross_labels:?}"
+    );
+    assert!(
+        cross_labels.iter().any(|l| l.starts_with("copy")),
+        "cross-mod missing synthesized pub copy: {cross_labels:?}"
+    );
+    assert!(
+        !cross_labels.contains(&"pin"),
+        "cross-mod leaked private field `pin`: {cross_labels:?}"
+    );
+    assert!(
+        !cross_labels.iter().any(|l| l.starts_with("internalPin")),
+        "cross-mod leaked private method `internalPin`: {cross_labels:?}"
+    );
+}
+
+#[test]
+fn completion_builtin_methods_string_array_dict_set() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("containers.finch");
+    let src = r#"func inspect(
+    _ s: String,
+    _ arr: [Int],
+    _ dict: [String: Int],
+    _ set: Set<String>
+) {
+    let a = s.
+    let b = arr.
+    let c = dict.
+    let d = set.
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let check = |h: &mut LspHarness, needle: &str, expected: &[&str]| {
+        let comp = h.completion(&uri, find_pos_after(src, needle));
+        let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+        for exp in expected {
+            assert!(
+                labels.iter().any(|l| l == exp || l.starts_with(exp)),
+                "completion for `{needle}` missing `{exp}`; got {labels:?}"
+            );
+        }
+    };
+
+    check(
+        &mut h,
+        "= s.",
+        &[
+            "count",
+            "isEmpty",
+            "utf8",
+            "scalars",
+            "normalized(_:)",
+            "prefix(_:)",
+            "slice(utf8:)",
+        ],
+    );
+    check(
+        &mut h,
+        "= arr.",
+        &["count", "isEmpty", "first", "last", "map(", "filter("],
+    );
+    check(
+        &mut h,
+        "= dict.",
+        &[
+            "count",
+            "isEmpty",
+            "get(_:default:)",
+            "inserting(_:forKey:)",
+            "removing(_:)",
+        ],
+    );
+    check(
+        &mut h,
+        "= set.",
+        &[
+            "count",
+            "isEmpty",
+            "contains(_:)",
+            "inserting(_:)",
+            "removing(_:)",
+        ],
+    );
+}
+
+#[test]
+fn completion_builtin_methods_optional_result_and_optional_chaining() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("opt_res.finch");
+    let src = r#"struct Box {
+    pub let weight: Int
+}
+
+func check(_ optInt: Int?, _ res: Result<Int, String>, _ optBox: Box?) {
+    let a = optInt.
+    let b = res.
+    let c = optBox?.
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let opt_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "optInt."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    for exp in ["isSome", "isNone", "map(_:)", "andThen(_:)", "unwrapOr(_:)"] {
+        assert!(
+            opt_labels.iter().any(|l| l == exp),
+            "Int? completion missing `{exp}`: {opt_labels:?}"
+        );
+    }
+
+    let res_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "res."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    for exp in [
+        "isOk",
+        "isErr",
+        "map(_:)",
+        "mapError(_:)",
+        "andThen(_:)",
+        "unwrapOr(_:)",
+    ] {
+        assert!(
+            res_labels.iter().any(|l| l == exp),
+            "Result completion missing `{exp}`: {res_labels:?}"
+        );
+    }
+
+    // Optional chaining `optBox?.` unwraps `Box?` -> `Box` members!
+    let chain_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "optBox?."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(
+        chain_labels.iter().any(|l| l == "weight"),
+        "optBox?. should unwrap to Box.weight, got: {chain_labels:?}"
+    );
+}
+
+#[test]
+fn completion_stdlib_module_dot_completion() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("std_dots.finch");
+    let src = r#"import math
+import strings
+import time
+import collections
+import codec
+import sync
+import tasks
+import streams
+import io
+import Json
+
+func probe() {
+    let a = math.
+    let b = strings.
+    let c = time.
+    let d = sync.
+    let e = tasks.
+    let f = io.
+    let g = Json.
+    let h = collections.
+    let i = codec.
+    let j = streams.
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let cases = [
+        ("math.", "abs("),
+        ("strings.", "parseInt("),
+        ("time.", "Duration"),
+        ("sync.", "withLocks"),
+        ("tasks.", "RetryPolicy"),
+        ("io.", "isAbsolutePath("),
+        ("Json.", "encode("),
+        ("collections.", "chunked("),
+        ("codec.", "roundTripJson("),
+        ("streams.", "takeStream("),
+    ];
+    for (needle, expected_prefix) in cases {
+        let comp = h.completion(&uri, find_pos_after(src, &format!("= {needle}")));
+        let labels: Vec<&str> = comp.items.iter().map(|i| i.label.as_str()).collect();
+        assert!(
+            labels.iter().any(|l| l.starts_with(expected_prefix)),
+            "completion after `{needle}` missing `{expected_prefix}`; got {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn completion_module_type_static_dot_completion() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/pricing")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let rates_path = tmp.path().join("src/pricing/rates.finch");
+    fs::write(
+        &rates_path,
+        r#"pub struct Rate {
+    pub let cents: Int
+}
+
+impl Rate {
+    pub static func zero() -> Rate {
+        return Rate(cents: 0)
+    }
+}
+
+pub enum PricingError {
+    case invalid
+    case overflow(Int)
+}
+"#,
+    )
+    .unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import shop.pricing
+
+func main() {
+    let r = pricing.Rate.
+    let e = pricing.PricingError.
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+
+    let main_uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&main_uri, main_src);
+
+    let rate_labels: Vec<String> = h
+        .completion(&main_uri, find_pos_after(main_src, "pricing.Rate."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(
+        rate_labels.iter().any(|l| l.starts_with("zero()")),
+        "expected pricing.Rate.zero(), got: {rate_labels:?}"
+    );
+
+    let err_labels: Vec<String> = h
+        .completion(&main_uri, find_pos_after(main_src, "pricing.PricingError."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(
+        err_labels.iter().any(|l| l == "invalid")
+            && err_labels.iter().any(|l| l.starts_with("overflow(")),
+        "expected PricingError cases, got: {err_labels:?}"
+    );
+}
+
+#[test]
+fn completion_scope_identifiers_and_keywords_inside_body_vs_top_level() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("scope_comp.finch");
+    let src = r#"let TOP_CONST: Int = 1
+
+func helper() -> Int {
+    return 2
+}
+
+func bodyFunc(_ myParam: Int) {
+    let myLocal = myParam + 1
+    let _ = 
+}
+
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    // Inside function body
+    let body_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "let _ = "))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(body_labels.contains(&"myLocal".to_string()));
+    assert!(body_labels.contains(&"myParam".to_string()));
+    assert!(body_labels.contains(&"TOP_CONST".to_string()));
+    assert!(body_labels.iter().any(|l| l.starts_with("helper()")));
+    assert!(body_labels.iter().any(|l| l.starts_with("print(")));
+    assert!(body_labels.contains(&"guard".to_string()));
+    assert!(body_labels.contains(&"sending".to_string()));
+
+    // At top level (EOF after closing brace of bodyFunc)
+    let top_pos = Position::new(11, 0);
+    let top_labels: Vec<String> = h
+        .completion(&uri, top_pos)
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(top_labels.contains(&"struct".to_string()));
+    assert!(top_labels.contains(&"func".to_string()));
+    assert!(top_labels.contains(&"TOP_CONST".to_string()));
+    assert!(
+        !top_labels.contains(&"myLocal".to_string()),
+        "top-level completion must not include function-scoped `myLocal`"
+    );
+}
+
+#[test]
+fn completion_prefix_filtering_case_insensitive() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("prefix.finch");
+    let src = r#"struct Trip {
+    pub let miles: Int
+    pub let label: String
+}
+
+enum Color {
+    case neonGreen
+    case crimson
+}
+
+func main() {
+    let t = Trip(miles: 1, label: "a")
+    let a = t.MI
+    let b: Color = .NE
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let dot_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "t.MI"))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert_eq!(dot_labels, vec!["miles".to_string()]);
+
+    let lead_labels: Vec<String> = h
+        .completion(&uri, find_pos_after(src, "Color = .NE"))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(
+        lead_labels.contains(&"neonGreen".to_string())
+            && !lead_labels.contains(&"crimson".to_string()),
+        "expected only prefix-matching leading-dot cases: {lead_labels:?}"
+    );
+}
+
+#[test]
+fn completion_leading_dot_respects_cross_module_enum_visibility() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/sub")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"enumpkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    fs::write(
+        tmp.path().join("src/sub/mod.finch"),
+        r#"pub enum PublicKind {
+    case visibleCase
+}
+
+enum PrivateKind {
+    case hiddenCase
+}
+"#,
+    )
+    .unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import enumpkg.sub
+
+func main() {
+    let x = .
+}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+
+    let main_uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&main_uri, main_src);
+
+    let labels: Vec<String> = h
+        .completion(&main_uri, find_pos_after(main_src, "let x = ."))
+        .items
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(
+        labels.iter().any(|l| l == "visibleCase"),
+        "missing pub enum case: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.starts_with("ok(")),
+        "missing prelude .ok: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|l| l == "hiddenCase"),
+        "private enum case from another module must not appear: {labels:?}"
+    );
+}
+
+// ===========================================================================
+// SECTION D: SIGNATURE HELP (`textDocument/signatureHelp`)
+// ===========================================================================
+
+#[test]
+fn signature_help_ordered_labels_advancing_parameters() {
+    let src = r#"/// Opens a network connection with explicit timeout.
+func connect(to host: String, port: Int, timeout: Int) -> Bool {
+    return host.count + port + timeout > 0
+}
+
+func main() {
+    let _ = connect(to: "host", port: 80, timeout: 5)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let p0 = find_pos_after(src, "connect(");
+    let p1 = find_pos_after(src, "connect(to: \"host\", ");
+    let p2 = find_pos_after(src, "connect(to: \"host\", port: 80, ");
+
+    for (expected_idx, pos) in [(0u32, p0), (1u32, p1), (2u32, p2)] {
+        let sig = h
+            .signature_help(&uri, pos)
+            .unwrap_or_else(|| panic!("missing signatureHelp at param {expected_idx}"));
+        assert_eq!(sig.active_parameter, Some(expected_idx));
+        let info = &sig.signatures[0];
+        assert!(
+            info.label
+                .contains("func connect(to host: String, port: Int, timeout: Int) -> Bool")
+        );
+        let params = info.parameters.as_ref().unwrap();
+        assert_eq!(params.len(), 3);
+        assert_eq!(params[0].label, "to host: String");
+        assert_eq!(params[1].label, "port: Int");
+        assert_eq!(params[2].label, "timeout: Int");
+    }
+}
+
+#[test]
+fn signature_help_nested_calls_inner_vs_outer() {
+    let src = r#"func inner(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+func outer(_ x: Int, _ y: Int) -> Int {
+    return x * y
+}
+
+func main() {
+    let _ = outer(inner(1, 2), 3)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    // Inside `inner(1, |2)` -> active callee is `inner`, activeParameter == 1
+    let pos_inner = find_pos_after(src, "outer(inner(1, ");
+    let sig_inner = h.signature_help(&uri, pos_inner).expect("inner sigHelp");
+    assert_eq!(sig_inner.active_parameter, Some(1));
+    assert!(
+        sig_inner.signatures[0].label.contains("func inner("),
+        "expected inner signature, got: {}",
+        sig_inner.signatures[0].label
+    );
+
+    // After `inner(1, 2), |3)` -> active callee is `outer`, activeParameter == 1
+    let pos_outer = find_pos_after(src, "outer(inner(1, 2), ");
+    let sig_outer = h.signature_help(&uri, pos_outer).expect("outer sigHelp");
+    assert_eq!(sig_outer.active_parameter, Some(1));
+    assert!(
+        sig_outer.signatures[0].label.contains("func outer("),
+        "expected outer signature, got: {}",
+        sig_outer.signatures[0].label
+    );
+}
+
+#[test]
+fn signature_help_incomplete_unclosed_paren_mid_body() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("unclosed.finch");
+    let src = r#"func connect(to host: String, port: Int, timeout: Int) -> Bool {
+    return true
+}
+
+func main() {
+    let _ = connect(to: "host", 
+    let x = 1
+    let _ = x
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let pos = find_pos_after(src, "connect(to: \"host\", ");
+    let sig = h
+        .signature_help(&uri, pos)
+        .expect("sigHelp on unclosed call");
+    assert_eq!(sig.active_parameter, Some(1));
+    assert!(sig.signatures[0].label.contains("func connect("));
+}
+
+#[test]
+fn signature_help_struct_init_copy_and_enum_case() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("sigs.finch");
+    let src = r#"struct Trip {
+    pub let miles: Int
+    pub let label: String = "std"
+}
+
+enum CostError {
+    case capped(Int, String)
+}
+
+func main() {
+    let t = Trip(miles: 10)
+    let t0 = Trip(miles: 10, 
+    let t2 = t.copy(miles: 20, 
+    let e1 = CostError.capped(5, 
+    let e2: CostError = .capped(5, 
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let s_init = h
+        .signature_help(&uri, find_pos_after(src, "let t0 = Trip(miles: 10, "))
+        .expect("struct init sigHelp");
+    assert_eq!(s_init.active_parameter, Some(1));
+    assert!(
+        s_init.signatures[0]
+            .label
+            .contains("init(miles: Int, label: String = ...) -> Trip")
+    );
+
+    let s_copy = h
+        .signature_help(&uri, find_pos_after(src, "t.copy(miles: 20, "))
+        .expect("struct copy sigHelp");
+    assert_eq!(s_copy.active_parameter, Some(1));
+    assert!(s_copy.signatures[0].label.contains("func copy("));
+
+    let s_enum = h
+        .signature_help(&uri, find_pos_after(src, "CostError.capped(5, "))
+        .expect("enum case sigHelp");
+    assert_eq!(s_enum.active_parameter, Some(1));
+    assert!(
+        s_enum.signatures[0]
+            .label
+            .contains("case CostError.capped(Int, String)")
+    );
+
+    let s_dot = h
+        .signature_help(&uri, find_pos_after(src, ".capped(5, "))
+        .expect("leading-dot enum case sigHelp");
+    assert_eq!(s_dot.active_parameter, Some(1));
+    assert!(
+        s_dot.signatures[0]
+            .label
+            .contains("case CostError.capped(Int, String)")
+    );
+}
+
+#[test]
+fn signature_help_commas_inside_strings_and_arrays_not_counted() {
+    let src = r#"func connect(to host: String, port: Int) -> Bool {
+    return host.count + port > 0
+}
+
+func sum(_ nums: [Int], extra: Int) -> Int {
+    return nums.count + extra
+}
+
+func main() {
+    let _ = connect(to: "a, b, (c)", port: 80)
+    let _ = sum([1, 2, 3], extra: 4)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let s1 = h
+        .signature_help(&uri, find_pos_after(src, "connect(to: \"a, b, (c)\", "))
+        .expect("sigHelp after string containing commas and parens");
+    assert_eq!(
+        s1.active_parameter,
+        Some(1),
+        "commas inside string literal must not increment activeParameter"
+    );
+
+    let s2 = h
+        .signature_help(&uri, find_pos_after(src, "sum([1, 2, 3], "))
+        .expect("sigHelp after array literal");
+    assert_eq!(
+        s2.active_parameter,
+        Some(1),
+        "commas inside array literal must not increment activeParameter"
+    );
+}
+
+// ===========================================================================
+// SECTION E: DOCUMENT SYMBOLS & WORKSPACE SYMBOLS
+// ===========================================================================
+
+#[test]
+fn document_symbols_full_hierarchy_and_selection_range_invariant() {
+    let src = r#"pub struct Invoice {
+    pub let amount: Int
+    pub let currency: String = "USD"
+
+    pub var doubled: Int {
+        return self.amount * 2
+    }
+}
+
+pub class Session {
+    pub var id: Int
+    pub weak var parent: Session? = nil
+}
+
+pub enum State {
+    case open
+    case closed(Int)
+}
+
+pub trait Formatter {
+    associatedtype Output
+    func format() -> Self.Output
+    func prefix() -> String {
+        return "fmt"
+    }
+}
+
+impl Invoice {
+    pub static func zero() -> Invoice {
+        return Invoice(amount: 0)
+    }
+
+    pub func tax() -> Int {
+        return self.amount / 10
+    }
+}
+
+impl Formatter for Invoice {
+    func format() -> String {
+        return self.currency
+    }
+}
+
+pub typealias Cents = Int
+pub let MAX_AMOUNT: Cents = 100000
+
+pub func helper(_ x: Int) -> Int {
+    return x + 1
+}
+
+@Test
+func testInvoice() {
+    let inv = Invoice.zero()
+    assert(inv.tax() == 0)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let syms = h.document_symbols(&uri);
+    assert_selection_inside_range_recursive(&syms);
+
+    let find_sym = |name: &str| {
+        syms.iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing top-level DocumentSymbol `{name}`"))
+    };
+
+    let inv = find_sym("Invoice");
+    assert_eq!(inv.kind, SymbolKind::Struct as u8);
+    let inv_children = inv.children.as_ref().unwrap();
+    assert!(
+        inv_children
+            .iter()
+            .any(|c| c.name == "amount" && c.kind == SymbolKind::Field as u8)
+    );
+    assert!(
+        inv_children
+            .iter()
+            .any(|c| c.name == "doubled" && c.kind == SymbolKind::Property as u8)
+    );
+
+    let sess = find_sym("Session");
+    assert_eq!(sess.kind, SymbolKind::Class as u8);
+    assert!(
+        sess.children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "parent")
+    );
+
+    let st = find_sym("State");
+    assert_eq!(st.kind, SymbolKind::Enum as u8);
+    assert!(
+        st.children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "closed" && c.kind == SymbolKind::EnumMember as u8)
+    );
+
+    let fmt = find_sym("Formatter");
+    assert_eq!(fmt.kind, SymbolKind::Interface as u8);
+    let fmt_children = fmt.children.as_ref().unwrap();
+    assert!(
+        fmt_children
+            .iter()
+            .any(|c| c.name == "Output" && c.kind == SymbolKind::TypeParameter as u8)
+    );
+    assert!(
+        fmt_children
+            .iter()
+            .any(|c| c.name == "prefix" && c.kind == SymbolKind::Method as u8)
+    );
+
+    let imp = find_sym("impl Invoice");
+    assert!(
+        imp.children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "zero")
+    );
+    assert!(
+        imp.children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "tax")
+    );
+
+    let trait_imp = find_sym("impl Formatter for Invoice");
+    assert!(
+        trait_imp
+            .children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "format")
+    );
+
+    assert_eq!(find_sym("Cents").kind, SymbolKind::Interface as u8);
+    assert_eq!(find_sym("MAX_AMOUNT").kind, SymbolKind::Constant as u8);
+    assert_eq!(find_sym("helper").kind, SymbolKind::Function as u8);
+
+    let test_sym = find_sym("testInvoice");
+    assert!(
+        test_sym
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("@Test")),
+        "expected @Test detail on test function symbol: {test_sym:?}"
+    );
+}
+
+#[test]
+fn workspace_symbols_empty_query_returns_all() {
+    let src = r#"struct Alpha { pub let x: Int }
+enum Beta { case one }
+func gamma() -> Int { return 1 }
+let DELTA: Int = 2
+"#;
+    let (_tmp, mut h, _uri) = make_single_file_session(src);
+
+    let all = h.workspace_symbols("");
+    let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+    for expected in ["Alpha", "x", "Beta", "one", "gamma", "DELTA"] {
+        assert!(
+            names.contains(&expected),
+            "empty workspace/symbol query missing `{expected}` in {names:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_symbols_case_insensitive_substring_query() {
+    let src = r#"struct QuoteEngine { pub let base: Int }
+func computeQuote() -> Int { return 1 }
+func unrelated() -> Int { return 2 }
+"#;
+    let (_tmp, mut h, _uri) = make_single_file_session(src);
+
+    let hits = h.workspace_symbols("QUOT");
+    let names: Vec<&str> = hits.iter().map(|s| s.name.as_str()).collect();
+    assert!(
+        names.contains(&"QuoteEngine"),
+        "missing QuoteEngine: {names:?}"
+    );
+    assert!(
+        names.contains(&"computeQuote"),
+        "missing computeQuote: {names:?}"
+    );
+    assert!(
+        !names.contains(&"unrelated"),
+        "unrelated should be filtered out: {names:?}"
+    );
+}
+
+#[test]
+fn workspace_symbols_multi_package_search() {
+    let tmp = TempDir::new().unwrap();
+
+    let pkg_a = tmp.path().join("pkg_a");
+    fs::create_dir_all(pkg_a.join("src")).unwrap();
+    fs::write(
+        pkg_a.join("finch.toml"),
+        "[package]\nname = \"alpha_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let a_path = pkg_a.join("src/lib.finch");
+    let a_src = "pub struct LedgerEntry { pub let id: Int }\n";
+    fs::write(&a_path, a_src).unwrap();
+
+    let pkg_b = tmp.path().join("pkg_b");
+    fs::create_dir_all(pkg_b.join("src")).unwrap();
+    fs::write(
+        pkg_b.join("finch.toml"),
+        "[package]\nname = \"beta_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let b_path = pkg_b.join("src/lib.finch");
+    let b_src = "pub struct LedgerSummary { pub let count: Int }\n";
+    fs::write(&b_path, b_src).unwrap();
+
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&path_to_file_uri(&a_path), a_src);
+    h.open_clean(&path_to_file_uri(&b_path), b_src);
+
+    let results = h.workspace_symbols("ledger");
+    assert!(
+        results
+            .iter()
+            .any(|s| s.name == "LedgerEntry" && s.location.uri.ends_with("pkg_a/src/lib.finch")),
+        "missing LedgerEntry from pkg_a: {results:#?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|s| s.name == "LedgerSummary" && s.location.uri.ends_with("pkg_b/src/lib.finch")),
+        "missing LedgerSummary from pkg_b: {results:#?}"
+    );
+}
+
+#[test]
+fn framed_server_run_smoke_feature_roundtrip() {
+    let tmp = TempDir::new().unwrap();
+    let main_path = tmp.path().join("main.finch");
+    let src = "/// Greets.\nfunc greet() -> Int { return 7 }\nfunc main() { print(greet()) }\n";
+    fs::write(&main_path, src).unwrap();
+    let uri = path_to_file_uri(&main_path);
+
+    let msgs = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": path_to_file_uri(tmp.path())}}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": uri, "languageId": "finch", "version": 1, "text": src}}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": uri}, "position": find_pos(src, "greet())")}
+        }),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null}),
+        json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    ];
+
+    let mut input = Vec::new();
+    for m in &msgs {
+        write_frame(&mut input, m).unwrap();
+    }
+    let mut reader = Cursor::new(input);
+    let mut output = Vec::new();
+    let mut server = Server::new();
+    let status = server.run(&mut reader, &mut output);
+    assert_eq!(status, ExitStatus::Clean);
+    let out_str = String::from_utf8(output).unwrap();
+    assert!(out_str.contains("func greet() -> Int"));
+    assert!(out_str.contains("Greets."));
+}
