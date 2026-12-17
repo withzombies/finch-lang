@@ -6,5 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "Shared ABI layouts, target contracts, object headers, descriptors, and runtime symbols for Finch."
 
+[features]
+kani-check = []
+
 [lints]
 workspace = true

@@ -15,5 +15,8 @@ libc.workspace = true
 unicode-segmentation.workspace = true
 unicode-normalization.workspace = true
 
+[features]
+kani-check = []
+
 [lints]
 workspace = true

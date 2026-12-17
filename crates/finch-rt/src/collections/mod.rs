@@ -39,11 +39,13 @@ pub use string::{
 /// If `buf` is non-null, it must point to a live `BufferHeader`. Every pin must
 /// be paired with a matching [`rt_buffer_borrow_unpin`].
 #[unsafe(no_mangle)]
+// KANI: proof_collections_buffer_borrow_pin_conservation
 pub unsafe extern "C" fn rt_buffer_borrow_pin(buf: *mut BufferHeader) {
     if buf.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `buf` is a live `BufferHeader`.
+    // KANI: proof_collections_buffer_borrow_pin_conservation
     unsafe {
         (*buf).acquire_foreign_borrow();
     }
@@ -57,11 +59,13 @@ pub unsafe extern "C" fn rt_buffer_borrow_pin(buf: *mut BufferHeader) {
 /// If `buf` is non-null, it must point to a live `BufferHeader` previously
 /// pinned by [`rt_buffer_borrow_pin`].
 #[unsafe(no_mangle)]
+// KANI: proof_collections_buffer_borrow_pin_conservation
 pub unsafe extern "C" fn rt_buffer_borrow_unpin(buf: *mut BufferHeader) {
     if buf.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `buf` is a live `BufferHeader` with an active pin.
+    // KANI: proof_collections_buffer_borrow_pin_conservation
     unsafe {
         (*buf).release_foreign_borrow();
     }

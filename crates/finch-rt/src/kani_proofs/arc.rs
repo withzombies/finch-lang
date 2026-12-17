@@ -1,0 +1,546 @@
+//! Bounded Kani proofs covering every `unsafe` operation in `crates/finch-rt/src/arc/**`:
+//! - `header.rs`: bi-modal ARC alloc/dealloc, `rt_rc_inc`, `rc_dec_step_kernel`,
+//!   `try_inc_nonzero`, `rt_rc_is_unique`, `try_demote_unique_cow_buffer`,
+//!   `flip_unbuffered_header_to_shared`
+//! - `outcome.rs`: `outcome_layout`, `rt_outcome_new`, `outcome_payload_ptr`, `rt_outcome_free`
+//! - `weak.rs`: `WeakTargetState` upgrade/invalidation, `weak_ref_dec_is_final`,
+//!   `weak_slot_replace`, `weak_table_shard_index`
+//! - `worklist.rs`: `DestroyWorklist` re-entrancy & `destroy_object_hooks_and_free`
+//! - `cycles.rs`: Bacon–Rajan `is_traversable_gray_node`, `suspect_mark_purple_if_local`,
+//!   `suspect_clear_unlinked_header`, `suspect_classify_white_header`
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use finch_abi::{
+    BufferHeader, CycleColor, DESC_TAG_MASK, MAX_STRONG_COUNT, OBJ_HEADER_SIZE,
+    OUTCOME_HEADER_SIZE, ObjHeader, STACK_ALIGNMENT_BYTES, TypeDesc, TypeFlags, pack_tagged_desc,
+    unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
+};
+
+use crate::arc::cycles::{
+    is_traversable_gray_node, suspect_classify_white_header, suspect_clear_unlinked_header,
+    suspect_mark_purple_if_local,
+};
+use crate::arc::header::{
+    RcDecStep, alloc_obj_local, alloc_obj_shared, dealloc_fixed_object, fixed_object_layout,
+    flip_unbuffered_header_to_shared, rc_dec_step_kernel, rt_rc_inc, rt_rc_is_unique,
+    try_demote_unique_cow_buffer, try_inc_nonzero,
+};
+use crate::arc::outcome::{outcome_layout, outcome_payload_ptr, rt_outcome_free, rt_outcome_new};
+use crate::arc::weak::{
+    WeakControlBlock, WeakTargetState, weak_ref_dec_is_final, weak_slot_replace,
+    weak_state_invalidate, weak_state_try_upgrade, weak_table_shard_index,
+};
+use crate::arc::worklist::{DestroyWorklist, destroy_object_hooks_and_free_with_visitor};
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+static KANI_PLAIN_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_0000_0001,
+    size: OBJ_HEADER_SIZE + 8,
+    align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::SHAREABLE,
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+static KANI_ACYCLIC_DROP_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_0000_0002,
+    size: OBJ_HEADER_SIZE + 8,
+    align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::IS_CLASS.union(TypeFlags::HAS_DROP),
+    drop_hook: Some(kani_noop_drop),
+    destroy_fields: Some(kani_noop_destroy),
+    visit_strong: None,
+    promote_children: None,
+};
+
+static KANI_CYCLIC_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_0000_0003,
+    size: OBJ_HEADER_SIZE + 8,
+    align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::IS_CLASS
+        .union(TypeFlags::CAN_CYCLE)
+        .union(TypeFlags::REACHES_CYCLE),
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+extern "C" fn kani_noop_drop(payload: *mut u8) {
+    if !payload.is_null() {
+        // SAFETY: `payload` points to the 8-byte payload in `KANI_ACYCLIC_DROP_DESC`.
+        unsafe {
+            payload.cast::<u64>().write(0xD00D);
+        }
+    }
+}
+
+extern "C" fn kani_noop_destroy(payload: *mut u8) {
+    if !payload.is_null() {
+        // SAFETY: `payload` points to the 8-byte payload in `KANI_ACYCLIC_DROP_DESC`.
+        unsafe {
+            let v = payload.cast::<u64>().read();
+            payload.cast::<u64>().write(v.wrapping_add(1));
+        }
+    }
+}
+
+fn cycle_color_from_u8(v: u8) -> CycleColor {
+    CycleColor::from_bits(usize::from(v))
+}
+
+/// Proves `ObjHeader` 3-bit tagged descriptor packing/unpacking across every symbolic
+/// 8-byte-aligned address and all 8 `(CycleColor, buffered)` states, preserving
+/// pointer provenance and `TypeDesc` dereference validity.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_header_tag_and_mode_invariants() {
+    let raw_addr: usize = kani::any();
+    let aligned = (raw_addr & DESC_TAG_MASK) == 0;
+    kani::assume(aligned);
+    if !aligned {
+        return;
+    }
+
+    let color = cycle_color_from_u8(kani::any());
+    let buffered: bool = kani::any();
+
+    let desc_ptr: *const TypeDesc = core::ptr::without_provenance(raw_addr);
+    let packed = pack_tagged_desc(desc_ptr, color, buffered);
+    assert_eq!(unpack_desc_ptr(packed).addr(), raw_addr);
+    assert_eq!(unpack_cycle_color(packed), color);
+    assert_eq!(unpack_buffered(packed), buffered);
+
+    let hdr = ObjHeader::new_local(&KANI_PLAIN_DESC);
+    hdr.set_cycle_color(color);
+    hdr.set_buffered(buffered);
+    assert_eq!(hdr.desc_ptr(), &KANI_PLAIN_DESC as *const TypeDesc);
+    assert_eq!(hdr.cycle_color(), color);
+    assert_eq!(hdr.is_buffered(), buffered);
+    // SAFETY: `hdr` holds static `&KANI_PLAIN_DESC`.
+    assert_eq!(unsafe { hdr.desc() }.type_id, KANI_PLAIN_DESC.type_id);
+}
+
+/// Proves bi-modal ARC `Local(+n)` and `Shared(-n)` retain/release count conservation,
+/// `rc_dec_step_kernel` final-release transition, `try_inc_nonzero` dead-object
+/// rejection, `rt_rc_is_unique` semantics, fixed layout validity, and null safety.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
+    let is_shared: bool = kani::any();
+    let check_cyclic: bool = kani::any();
+    let init_count: usize = kani::any();
+    let ok = (1..=3).contains(&init_count);
+    kani::assume(ok);
+    if !ok {
+        return;
+    }
+
+    let layout = fixed_object_layout(&KANI_PLAIN_DESC);
+    assert_eq!(layout.size(), OBJ_HEADER_SIZE + 8);
+    assert!(layout.align() >= 8);
+
+    // SAFETY: Null pointers are explicitly documented as safe no-ops.
+    unsafe {
+        rt_rc_inc(core::ptr::null_mut());
+        assert_eq!(
+            rc_dec_step_kernel(core::ptr::null_mut(), check_cyclic),
+            RcDecStep::KeepAlive
+        );
+        assert!(!rt_rc_is_unique(core::ptr::null()));
+    }
+
+    // SAFETY: `KANI_PLAIN_DESC` is a valid static descriptor; allocation is freed once.
+    unsafe {
+        let obj = if is_shared {
+            alloc_obj_shared(&KANI_PLAIN_DESC)
+        } else {
+            alloc_obj_local(&KANI_PLAIN_DESC)
+        };
+        assert!(!obj.is_null());
+        assert!(rt_rc_is_unique(obj));
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+
+        if !is_shared {
+            (*obj).set_cycle_color(CycleColor::Purple);
+        }
+
+        for _ in 1..init_count {
+            rt_rc_inc(obj);
+        }
+        assert_eq!((*obj).strong_count(Ordering::Acquire), init_count);
+        assert_eq!(rt_rc_is_unique(obj), init_count == 1);
+        if !is_shared && init_count > 1 {
+            assert_eq!((*obj).cycle_color(), CycleColor::Black);
+        }
+
+        // `try_inc_nonzero` increments magnitude by 1 while preserving sign/mode.
+        let upgraded = try_inc_nonzero(obj);
+        assert!(upgraded.is_some());
+        assert_eq!((*obj).strong_count(Ordering::Acquire), init_count + 1);
+        assert_eq!((*obj).is_shared(Ordering::Acquire), is_shared);
+
+        // Decrement down to 1: every non-final step preserves count and requests suspect check iff local && check_cyclic.
+        for expected_rem in (1..=init_count).rev() {
+            let step = rc_dec_step_kernel(obj, check_cyclic);
+            assert_eq!((*obj).strong_count(Ordering::Acquire), expected_rem);
+            if !is_shared && check_cyclic {
+                assert_eq!(step, RcDecStep::CheckSuspect);
+            } else {
+                assert_eq!(step, RcDecStep::KeepAlive);
+            }
+        }
+        assert!(rt_rc_is_unique(obj));
+
+        // Final decrement from 1 -> 0 MUST return `DestroyNow` and forbid resurrection.
+        assert_eq!(rc_dec_step_kernel(obj, check_cyclic), RcDecStep::DestroyNow);
+        assert_eq!((*obj).raw_count_word(Ordering::Acquire), 0);
+        assert!(try_inc_nonzero(obj).is_none());
+        assert_eq!((*obj).raw_count_word(Ordering::Acquire), 0);
+
+        dealloc_fixed_object(obj, &KANI_PLAIN_DESC);
+    }
+
+    assert!(MAX_STRONG_COUNT < (isize::MAX as usize));
+}
+
+/// Proves `BufferHeader` CoW exclusivity (`strong == 1 && foreign_borrows == 0`)
+/// and `try_demote_unique_cow_buffer` invariants across symbolic count words,
+/// foreign borrow counts, buffered flags, and null pointer input.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_buffer_cow_exclusivity_and_demotion() {
+    // SAFETY: Null pointer is explicitly handled by `try_demote_unique_cow_buffer`.
+    assert!(!unsafe { try_demote_unique_cow_buffer(core::ptr::null_mut()) });
+
+    let count_word: isize = kani::any();
+    let count_ok = (-4..=4).contains(&count_word);
+    kani::assume(count_ok);
+    if !count_ok {
+        return;
+    }
+
+    let foreign_borrows: usize = kani::any();
+    let borrows_ok = foreign_borrows <= 3;
+    kani::assume(borrows_ok);
+    if !borrows_ok {
+        return;
+    }
+
+    let buffered: bool = kani::any();
+
+    let mut buf = BufferHeader::new_local(&KANI_PLAIN_DESC, 0, 4);
+    buf.header.count.store(count_word, Ordering::Relaxed);
+    buf.foreign_borrows
+        .store(foreign_borrows, Ordering::Relaxed);
+    buf.header.set_buffered(buffered);
+
+    let expected_unique = (count_word == 1 || count_word == -1) && foreign_borrows == 0;
+    assert_eq!(buf.is_uniquely_owned(), expected_unique);
+
+    let expected_demote = expected_unique && !buffered;
+    // SAFETY: `buf` is exclusively owned on this stack frame.
+    let demoted = unsafe { try_demote_unique_cow_buffer(core::ptr::addr_of_mut!(buf)) };
+    assert_eq!(demoted, expected_demote);
+
+    if demoted {
+        assert_eq!(buf.header.raw_count_word(Ordering::Acquire), 1);
+    } else {
+        assert_eq!(buf.header.raw_count_word(Ordering::Acquire), count_word);
+    }
+}
+
+/// Proves `flip_unbuffered_header_to_shared` preserves strong-count magnitude
+/// (`+n -> -n`), clears non-Black color, remains idempotent on already-shared/dead
+/// headers, and handles null safely.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_publication_promotion_monotonicity() {
+    let init_word: isize = kani::any();
+    let word_ok = (-4..=4).contains(&init_word);
+    kani::assume(word_ok);
+    if !word_ok {
+        return;
+    }
+    let color = cycle_color_from_u8(kani::any());
+
+    let mut hdr = ObjHeader::new_local(&KANI_PLAIN_DESC);
+    hdr.count.store(init_word, Ordering::Relaxed);
+    hdr.set_cycle_color(color);
+    hdr.set_buffered(false);
+
+    // SAFETY: `hdr` is exclusively owned on stack; null is a documented no-op.
+    unsafe {
+        flip_unbuffered_header_to_shared(core::ptr::null_mut());
+        flip_unbuffered_header_to_shared(core::ptr::addr_of_mut!(hdr));
+    }
+
+    assert_eq!(hdr.cycle_color(), CycleColor::Black);
+    if init_word > 0 {
+        assert_eq!(hdr.raw_count_word(Ordering::Acquire), -init_word);
+        assert!(hdr.is_shared(Ordering::Acquire));
+    } else {
+        assert_eq!(hdr.raw_count_word(Ordering::Acquire), init_word);
+    }
+
+    // Second promotion call is strictly idempotent.
+    let after_first = hdr.raw_count_word(Ordering::Acquire);
+    // SAFETY: `hdr` is still valid on stack.
+    unsafe {
+        flip_unbuffered_header_to_shared(core::ptr::addr_of_mut!(hdr));
+    }
+    assert_eq!(hdr.raw_count_word(Ordering::Acquire), after_first);
+}
+
+/// Proves `outcome_layout`, `rt_outcome_new`, `outcome_payload_ptr`, and
+/// `rt_outcome_free` enforce 16-byte alignment, exact offset `OUTCOME_HEADER_SIZE`,
+/// zero-initialization, and leak-free teardown across symbolic payload sizes.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(16))]
+pub(super) fn proof_arc_outcome_layout_and_lifecycle() {
+    let any_size: u32 = kani::any();
+    if let Some(layout) = outcome_layout(any_size) {
+        assert_eq!(layout.size(), OUTCOME_HEADER_SIZE + (any_size as usize));
+        assert_eq!(layout.align(), STACK_ALIGNMENT_BYTES);
+    }
+
+    let payload_size: u32 = kani::any();
+    let bounded = payload_size <= 32;
+    kani::assume(bounded);
+    if !bounded {
+        return;
+    }
+
+    // SAFETY: `rt_outcome_new` returns a valid 16B-aligned outcome record freed once below.
+    unsafe {
+        let out = rt_outcome_new(payload_size);
+        assert!(!out.is_null());
+        assert_eq!(out.addr() % STACK_ALIGNMENT_BYTES, 0);
+        assert_eq!((*out).payload_size, payload_size);
+
+        let payload = outcome_payload_ptr(out);
+        assert_eq!(payload.addr() - out.addr(), OUTCOME_HEADER_SIZE);
+        assert_eq!(payload.addr() % STACK_ALIGNMENT_BYTES, 0);
+
+        if payload_size >= 8 {
+            assert_eq!(payload.cast::<u64>().read(), 0);
+            payload.cast::<u64>().write(0xCAFE_BABE_1234_5678);
+            assert_eq!(payload.cast::<u64>().read(), 0xCAFE_BABE_1234_5678);
+        }
+
+        rt_outcome_free(out);
+        rt_outcome_free(core::ptr::null_mut());
+    }
+}
+
+/// Proves `WeakControlBlock` state transitions (`weak_state_try_upgrade`,
+/// `weak_state_invalidate`, `weak_ref_dec_is_final`, `weak_slot_replace`,
+/// `weak_table_shard_index`) across all symbolic count words & liveness states.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_weak_control_block_state_machine() {
+    // Shard index is strictly in bounds `< 64` for every `usize` address.
+    let addr: usize = kani::any();
+    assert!(weak_table_shard_index(addr) < 64);
+
+    // `weak_slot_replace` null guard and atomic pointer replacement.
+    let mut slot: *mut WeakControlBlock = core::ptr::null_mut();
+    let fake_a: *mut WeakControlBlock = core::ptr::without_provenance_mut(0x1000);
+    let fake_b: *mut WeakControlBlock = core::ptr::without_provenance_mut(0x2000);
+    // SAFETY: Null slot is guarded; `slot` is a valid stack pointer.
+    unsafe {
+        assert!(weak_slot_replace(core::ptr::null_mut(), fake_a).is_null());
+        assert!(weak_slot_replace(core::ptr::addr_of_mut!(slot), fake_a).is_null());
+        assert_eq!(slot, fake_a);
+        assert_eq!(
+            weak_slot_replace(core::ptr::addr_of_mut!(slot), fake_b),
+            fake_a
+        );
+        assert_eq!(slot, fake_b);
+        assert_eq!(
+            weak_slot_replace(core::ptr::addr_of_mut!(slot), core::ptr::null_mut()),
+            fake_b
+        );
+        assert!(slot.is_null());
+    }
+
+    let count_word: isize = kani::any();
+    let count_ok = (-3..=3).contains(&count_word);
+    kani::assume(count_ok);
+    if !count_ok {
+        return;
+    }
+    let already_dead: bool = kani::any();
+
+    let mut target = ObjHeader::new_local(&KANI_PLAIN_DESC);
+    target.count.store(count_word, Ordering::Relaxed);
+    if count_word > 0 {
+        target.set_cycle_color(CycleColor::Purple);
+    }
+
+    let mut state = WeakTargetState {
+        target: core::ptr::addr_of_mut!(target),
+        dead: already_dead,
+    };
+
+    // SAFETY: `state` and `target` are exclusively owned on this stack frame.
+    let upgraded = unsafe { weak_state_try_upgrade(&mut state) };
+
+    if already_dead || count_word == 0 {
+        assert!(upgraded.is_null());
+        assert!(state.dead);
+        assert_eq!(target.raw_count_word(Ordering::Acquire), count_word);
+    } else {
+        assert_eq!(upgraded, core::ptr::addr_of_mut!(target));
+        assert!(!state.dead);
+        assert_eq!(
+            target.strong_count(Ordering::Acquire),
+            count_word.unsigned_abs() + 1
+        );
+        if count_word > 0 {
+            assert_eq!(target.cycle_color(), CycleColor::Black);
+        }
+    }
+
+    weak_state_invalidate(&mut state);
+    assert!(state.dead);
+    assert!(state.target.is_null());
+    // SAFETY: `state` is invalidated so `weak_state_try_upgrade` returns null without touching `target`.
+    assert!(unsafe { weak_state_try_upgrade(&mut state) }.is_null());
+
+    let weak_refs = AtomicUsize::new(2);
+    assert!(!weak_ref_dec_is_final(&weak_refs));
+    assert_eq!(weak_refs.load(Ordering::Acquire), 1);
+    assert!(weak_ref_dec_is_final(&weak_refs));
+    assert_eq!(weak_refs.load(Ordering::Acquire), 0);
+}
+
+/// Proves iterative destruction worklist re-entrancy (`DestroyWorklist::push_and_enter`
+/// / `pop_next`) and `destroy_object_hooks_and_free` (`drop_hook` -> `destroy_fields`
+/// -> `dealloc_fixed_object`) cleanly drain & free dead objects.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_worklist_destruction_order() {
+    let has_drop: bool = kani::any();
+    let desc: *const TypeDesc = if has_drop {
+        &KANI_ACYCLIC_DROP_DESC
+    } else {
+        &KANI_PLAIN_DESC
+    };
+
+    // SAFETY: Allocates two objects, drives `DestroyWorklist` re-entrant push/pop,
+    // and destroys each via `destroy_object_hooks_and_free`.
+    unsafe {
+        let obj1 = alloc_obj_local(desc);
+        let obj2 = alloc_obj_local(desc);
+        (*obj1).count.store(0, Ordering::Release);
+        (*obj2).count.store(0, Ordering::Release);
+
+        let mut wl = DestroyWorklist::new();
+        assert!(wl.push_and_enter(obj1));
+        assert!(!wl.push_and_enter(obj2)); // Re-entrant push does NOT re-enter drain loop!
+
+        extern "C" fn noop_visit_cb(_child: *mut ObjHeader, _ctx: *mut u8) {}
+
+        let mut drained = 0usize;
+        while let Some(cur) = wl.pop_next() {
+            destroy_object_hooks_and_free_with_visitor(cur, noop_visit_cb);
+            drained += 1;
+        }
+        assert_eq!(drained, 2);
+    }
+}
+
+/// Proves Bacon–Rajan `is_traversable_gray_node` boundary filtering (stopping at
+/// `Shared`, `Dead`, and acyclic `Drop` resources) and the header state-transition
+/// kernels (`suspect_mark_purple_if_local`, `suspect_clear_unlinked_header`,
+/// `suspect_classify_white_header`).
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_arc_cycle_collector_transitions_and_traversability() {
+    let count_word: isize = kani::any();
+    let count_ok = (-2..=2).contains(&count_word);
+    kani::assume(count_ok);
+    if !count_ok {
+        return;
+    }
+
+    let desc_kind: u8 = kani::any();
+    let desc_ok = desc_kind < 3;
+    kani::assume(desc_ok);
+    if !desc_ok {
+        return;
+    }
+    let desc: &'static TypeDesc = match desc_kind {
+        0 => &KANI_PLAIN_DESC,
+        1 => &KANI_ACYCLIC_DROP_DESC,
+        _ => &KANI_CYCLIC_DESC,
+    };
+
+    let mut hdr = ObjHeader::new_local(desc);
+    hdr.count.store(count_word, Ordering::Relaxed);
+    let ptr = core::ptr::addr_of_mut!(hdr);
+
+    // SAFETY: `hdr` is live on stack with a valid static `TypeDesc`.
+    unsafe {
+        let traversable = is_traversable_gray_node(ptr);
+        let is_acyclic_drop = desc.flags.has_drop() && !desc.flags.reaches_cycle();
+        assert_eq!(traversable, count_word > 0 && !is_acyclic_drop);
+
+        // Null guards.
+        assert!(!suspect_mark_purple_if_local(core::ptr::null_mut()));
+        suspect_clear_unlinked_header(core::ptr::null_mut());
+
+        // Suspect marking + deduplication + unlinking.
+        let inserted = suspect_mark_purple_if_local(ptr);
+        if count_word > 0 {
+            assert!(inserted);
+            assert!(hdr.is_buffered());
+            assert_eq!(hdr.cycle_color(), CycleColor::Purple);
+
+            // Second mark returns `false` (already buffered -> O(1) deduplication).
+            assert!(!suspect_mark_purple_if_local(ptr));
+
+            suspect_clear_unlinked_header(ptr);
+            assert!(!hdr.is_buffered());
+            assert_eq!(hdr.cycle_color(), CycleColor::Black);
+        } else {
+            assert!(!inserted);
+            assert!(!hdr.is_buffered());
+        }
+
+        // White classification transition across all 4 `CycleColor` values.
+        let c = cycle_color_from_u8(kani::any());
+        hdr.set_cycle_color(c);
+        hdr.set_buffered(true);
+        let became_white = suspect_classify_white_header(ptr);
+        if c == CycleColor::Black {
+            assert!(!became_white);
+        } else {
+            assert!(became_white);
+            assert_eq!(hdr.cycle_color(), CycleColor::White);
+            assert_eq!(hdr.raw_count_word(Ordering::Acquire), 0);
+            assert!(!hdr.is_buffered());
+        }
+    }
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn run_smoke_proofs() {
+    proof_arc_header_tag_and_mode_invariants();
+    proof_arc_bimodal_inc_dec_and_alloc_conservation();
+    proof_arc_buffer_cow_exclusivity_and_demotion();
+    proof_arc_publication_promotion_monotonicity();
+    proof_arc_outcome_layout_and_lifecycle();
+    proof_arc_weak_control_block_state_machine();
+    proof_arc_worklist_destruction_order();
+    proof_arc_cycle_collector_transitions_and_traversability();
+}

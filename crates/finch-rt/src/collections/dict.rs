@@ -58,6 +58,7 @@ pub struct DictOps {
 
 /// # Safety
 /// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
+// KANI: proof_dict_cow_insert_get_and_remove
 unsafe extern "C" fn string_key_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `*const BufferHeader`.
     let handle = unsafe { core::ptr::read(key_ptr.cast::<*const BufferHeader>()) };
@@ -67,6 +68,7 @@ unsafe extern "C" fn string_key_hash(key_ptr: *const u8, seed0: u64, seed1: u64)
 
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `*const BufferHeader` Finch `String` handle.
+// KANI: proof_dict_cow_insert_get_and_remove
 unsafe extern "C" fn string_key_eq(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `*const BufferHeader`.
     let a = unsafe { core::ptr::read(lhs.cast::<*const BufferHeader>()) };
@@ -78,6 +80,7 @@ unsafe extern "C" fn string_key_eq(lhs: *const u8, rhs: *const u8) -> bool {
 
 /// # Safety
 /// `key_ptr` must point to a readable `i64`.
+// KANI: proof_dict_cow_insert_get_and_remove
 unsafe extern "C" fn i64_key_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `i64`.
     let v = unsafe { core::ptr::read(key_ptr.cast::<i64>()) };
@@ -86,6 +89,7 @@ unsafe extern "C" fn i64_key_hash(key_ptr: *const u8, seed0: u64, seed1: u64) ->
 
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `i64`.
+// KANI: proof_dict_cow_insert_get_and_remove
 unsafe extern "C" fn i64_key_eq(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `i64`s.
     let a = unsafe { core::ptr::read(lhs.cast::<i64>()) };
@@ -117,27 +121,56 @@ pub const fn dict_ops_i64_key(val: ElemOps) -> DictOps {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-struct DictMeta {
-    ops: DictOps,
-    seed0: u64,
-    seed1: u64,
-    states_offset: usize,
-    keys_offset: usize,
-    vals_offset: usize,
-    total_alloc_size: usize,
-    alloc_align: usize,
+pub(crate) struct DictMeta {
+    pub(crate) ops: DictOps,
+    pub(crate) seed0: u64,
+    pub(crate) seed1: u64,
+    pub(crate) states_offset: usize,
+    pub(crate) keys_offset: usize,
+    pub(crate) vals_offset: usize,
+    pub(crate) total_alloc_size: usize,
+    pub(crate) alloc_align: usize,
 }
 
 const DICT_META_OFFSET: usize = BUFFER_HEADER_SIZE;
 const DICT_PREFIX_SIZE: usize = DICT_META_OFFSET + core::mem::size_of::<DictMeta>();
 
-fn capacity_for_entries(entries: usize) -> usize {
-    // Keep load factor <= 75%: cap >= ceil(entries * 4 / 3), power of two >= MIN_DICT_CAP.
-    let min_buckets = entries.saturating_mul(4).saturating_add(2) / 3;
-    min_buckets.max(MIN_DICT_CAP).next_power_of_two()
+/// Checked power-of-two bucket count keeping load factor `<= 75%`
+/// (`cap >= ceil(entries * 4 / 3)` and `cap >= MIN_DICT_CAP`).
+///
+/// Returns `None` when `entries` is so large that no `usize` power of two can
+/// satisfy `entries <= (cap >> 2) * 3`, preventing silent bucket-count truncation
+/// or `next_power_of_two()` overflow.
+pub(crate) fn checked_capacity_for_entries(entries: usize) -> Option<usize> {
+    let min_buckets = entries.checked_mul(4)?.checked_add(2)? / 3;
+    min_buckets.max(MIN_DICT_CAP).checked_next_power_of_two()
 }
 
-fn compute_dict_layout(cap: usize, ops: DictOps) -> Option<(usize, usize, usize, Layout)> {
+pub(crate) fn capacity_for_entries(entries: usize) -> usize {
+    checked_capacity_for_entries(entries).unwrap_or_else(|| {
+        eprintln!("finch runtime trap: dict capacity overflow");
+        std::process::abort();
+    })
+}
+
+/// Returns `true` when inserting a new entry into a power-of-two `cap` table
+/// with `len` live entries requires growing to keep load factor strictly `< 75%`
+/// and guarantee at least one `SLOT_EMPTY` probe terminator (`len < cap`).
+#[inline]
+pub(crate) const fn dict_should_grow(len: usize, cap: usize) -> bool {
+    len >= (cap >> 2) * 3
+}
+
+/// Advances a linear-probing slot index modulo power-of-two `cap`.
+#[inline]
+pub(crate) const fn dict_probe_next(slot: usize, cap: usize) -> usize {
+    (slot + 1) & (cap - 1)
+}
+
+pub(crate) fn compute_dict_layout(
+    cap: usize,
+    ops: DictOps,
+) -> Option<(usize, usize, usize, Layout)> {
     assert!(cap.is_power_of_two() && cap >= MIN_DICT_CAP);
     assert!(ops.key.elem_align != 0 && ops.key.elem_align.is_power_of_two());
     assert!(ops.val.elem_align != 0 && ops.val.elem_align.is_power_of_two());
@@ -162,7 +195,8 @@ fn compute_dict_layout(cap: usize, ops: DictOps) -> Option<(usize, usize, usize,
 /// # Safety
 /// `buf` must point to a valid non-null `Dict` buffer allocation.
 #[inline]
-unsafe fn dict_meta_ptr(buf: *mut BufferHeader) -> *mut DictMeta {
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_meta_ptr(buf: *mut BufferHeader) -> *mut DictMeta {
     // SAFETY: `DictMeta` is placed at `BUFFER_HEADER_SIZE` (40), 8-byte aligned.
     unsafe { buf.cast::<u8>().add(DICT_META_OFFSET).cast::<DictMeta>() }
 }
@@ -170,7 +204,12 @@ unsafe fn dict_meta_ptr(buf: *mut BufferHeader) -> *mut DictMeta {
 /// # Safety
 /// `buf` must be a valid `Dict` buffer with matching `meta` and `slot < (*buf).cap`.
 #[inline]
-unsafe fn dict_state_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> *mut u8 {
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_state_ptr(
+    buf: *mut BufferHeader,
+    meta: &DictMeta,
+    slot: usize,
+) -> *mut u8 {
     // SAFETY: `slot < cap`, and `states` occupies `states_offset..states_offset + cap`.
     unsafe { buf.cast::<u8>().add(meta.states_offset + slot) }
 }
@@ -178,7 +217,8 @@ unsafe fn dict_state_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -
 /// # Safety
 /// `buf` must be a valid `Dict` buffer with matching `meta` and `slot < (*buf).cap`.
 #[inline]
-unsafe fn dict_key_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> *mut u8 {
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_key_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> *mut u8 {
     // SAFETY: `slot < cap` within aligned `keys` region.
     unsafe {
         buf.cast::<u8>()
@@ -189,7 +229,8 @@ unsafe fn dict_key_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> 
 /// # Safety
 /// `buf` must be a valid `Dict` buffer with matching `meta` and `slot < (*buf).cap`.
 #[inline]
-unsafe fn dict_val_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> *mut u8 {
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_val_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> *mut u8 {
     // SAFETY: `slot < cap` within aligned `vals` region.
     unsafe {
         buf.cast::<u8>()
@@ -199,12 +240,14 @@ unsafe fn dict_val_ptr(buf: *mut BufferHeader, meta: &DictMeta, slot: usize) -> 
 
 /// # Safety
 /// `obj` must be a valid `Dict` buffer whose entries have already been moved or released.
-unsafe fn dict_free_storage_only(obj: *mut ObjHeader) {
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_free_storage_only(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     let bh = obj.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Dict` buffer with initialized `DictMeta`.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let meta = unsafe { *dict_meta_ptr(bh) };
     let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
         eprintln!("finch runtime trap: corrupted dict layout metadata");
@@ -223,6 +266,7 @@ extern "C" fn dict_destroy_and_dealloc(payload: *mut u8) {
     }
     let bh = payload.cast::<BufferHeader>();
     // SAFETY: `payload_offset == 0`, so `bh` is the valid `BufferHeader` base.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (cap, meta) = unsafe { ((*bh).cap, *dict_meta_ptr(bh)) };
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
@@ -238,6 +282,7 @@ extern "C" fn dict_destroy_and_dealloc(payload: *mut u8) {
             }
             if let Some(release_v) = meta.ops.val.release {
                 // SAFETY: Slot is occupied so value is initialized.
+                // KANI: proof_dict_cow_insert_get_and_remove
                 let v = unsafe { dict_val_ptr(bh, &meta, slot) };
                 // SAFETY: Release owned value once.
                 unsafe {
@@ -247,6 +292,7 @@ extern "C" fn dict_destroy_and_dealloc(payload: *mut u8) {
         }
     }
     // SAFETY: All occupied entries released; free raw storage.
+    // KANI: proof_dict_cow_insert_get_and_remove
     unsafe {
         dict_free_storage_only(payload.cast::<ObjHeader>());
     }
@@ -258,6 +304,7 @@ extern "C" fn dict_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut
     }
     let bh = payload.cast::<BufferHeader>();
     // SAFETY: `payload_offset == 0`, so `bh` is a valid live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (cap, meta) = unsafe { ((*bh).cap, *dict_meta_ptr(bh)) };
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
@@ -272,6 +319,7 @@ extern "C" fn dict_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut
             }
             if let Some(visit_v) = meta.ops.val.visit_strong {
                 // SAFETY: Slot is occupied so value is initialized.
+                // KANI: proof_dict_cow_insert_get_and_remove
                 let v = unsafe { dict_val_ptr(bh, &meta, slot) };
                 // SAFETY: Visit strong value child.
                 unsafe {
@@ -302,20 +350,27 @@ fn ensure_dict_free_hook_registered() {
     });
 }
 
-fn alloc_dict_buffer(cap: usize, ops: DictOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
-    ensure_dict_free_hook_registered();
+/// Pure `Once`-free raw allocation kernel for a `Local(1)` dictionary buffer.
+pub(crate) fn alloc_dict_buffer_raw(
+    cap: usize,
+    ops: DictOps,
+    seed0: u64,
+    seed1: u64,
+) -> *mut BufferHeader {
     let Some((states_offset, keys_offset, vals_offset, layout)) = compute_dict_layout(cap, ops)
     else {
         eprintln!("finch runtime trap: dict allocation size overflow");
         std::process::abort();
     };
     // SAFETY: `layout.size() > 0` and alignment is a valid power of two.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         handle_alloc_error(layout);
     }
     let bh = raw.cast::<BufferHeader>();
     // SAFETY: `bh` is aligned and large enough for header, meta, and `cap` state bytes.
+    // KANI: proof_dict_cow_insert_get_and_remove
     unsafe {
         bh.write(BufferHeader::new_local(&DICT_TYPE_DESC, 0, cap));
         dict_meta_ptr(bh).write(DictMeta {
@@ -334,13 +389,19 @@ fn alloc_dict_buffer(cap: usize, ops: DictOps, seed0: u64, seed1: u64) -> *mut B
     bh
 }
 
+fn alloc_dict_buffer(cap: usize, ops: DictOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
+    ensure_dict_free_hook_registered();
+    alloc_dict_buffer_raw(cap, ops, seed0, seed1)
+}
+
 /// Probes `buf` for `key_ptr`, returning `Ok(existing_slot)` if found or
 /// `Err(empty_slot)` for the first empty slot along the probe chain.
 ///
 /// # Safety
 /// `buf` must be a non-null, live `Dict` buffer with load < 100%, and `key_ptr`
 /// must point to a valid key of the dictionary's key type.
-unsafe fn dict_probe(
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_probe(
     buf: *mut BufferHeader,
     meta: &DictMeta,
     key_ptr: *const u8,
@@ -358,39 +419,38 @@ unsafe fn dict_probe(
             return Err(slot);
         }
         // SAFETY: Slot is occupied so stored key is initialized.
+        // KANI: proof_dict_cow_insert_get_and_remove
         let existing_key = unsafe { dict_key_ptr(buf, meta, slot) };
         // SAFETY: Both `existing_key` and `key_ptr` are valid keys.
         if unsafe { (meta.ops.eq)(existing_key, key_ptr) } {
             return Ok(slot);
         }
-        slot = (slot + 1) & mask;
+        slot = dict_probe_next(slot, cap);
     }
 }
 
-/// Inserts an owned `(key_bytes, val_bytes)` pair directly into an exclusively
-/// owned `dst` buffer that is guaranteed to have spare load capacity.
-///
-/// If `key_bytes` already exists, follows strict replacement order: replaces
-/// the value, then releases the incoming duplicate key and the displaced old value.
+/// Meta-parameterized in-place insertion kernel shared by `dict_insert_owned_in_place`
+/// and Kani proofs.
 ///
 /// # Safety
-/// `dst` must be exclusively owned with spare capacity; `key_bytes` and
-/// `val_bytes` must each hold one owned claim ready to be moved into `dst`.
-unsafe fn dict_insert_owned_in_place(
+/// `dst` must be exclusively owned with spare capacity matching `meta`; `key_bytes`
+/// and `val_bytes` must each hold one owned claim ready to be moved into `dst`.
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_insert_with_meta(
     dst: *mut BufferHeader,
+    meta: &DictMeta,
     key_bytes: *mut u8,
     val_bytes: *mut u8,
 ) {
-    // SAFETY: `dst` is a live `Dict` buffer.
-    let meta = unsafe { *dict_meta_ptr(dst) };
     let ops = meta.ops;
     // SAFETY: `dst` has spare capacity and `key_bytes` is a valid key.
-    match unsafe { dict_probe(dst, &meta, key_bytes) } {
+    match unsafe { dict_probe(dst, meta, key_bytes) } {
         Ok(slot) => {
             // Existing key: strict replacement order (install new value before releasing old).
             // SAFETY: `slot` is occupied.
-            let val_slot = unsafe { dict_val_ptr(dst, &meta, slot) };
+            let val_slot = unsafe { dict_val_ptr(dst, meta, slot) };
             // SAFETY: Valid value layout.
+            // KANI: proof_dict_cow_insert_get_and_remove
             unsafe {
                 with_aligned_temp(ops.val.elem_size, ops.val.elem_align, |old_val_tmp| {
                     if ops.val.elem_size > 0 {
@@ -410,25 +470,49 @@ unsafe fn dict_insert_owned_in_place(
         Err(slot) => {
             // New key: move owned bytes into empty slot and increment `len`.
             // SAFETY: `slot` is empty and within `cap`.
+            // KANI: proof_dict_cow_insert_get_and_remove
             unsafe {
                 if ops.key.elem_size > 0 {
                     core::ptr::copy_nonoverlapping(
                         key_bytes,
-                        dict_key_ptr(dst, &meta, slot),
+                        dict_key_ptr(dst, meta, slot),
                         ops.key.elem_size,
                     );
                 }
                 if ops.val.elem_size > 0 {
                     core::ptr::copy_nonoverlapping(
                         val_bytes,
-                        dict_val_ptr(dst, &meta, slot),
+                        dict_val_ptr(dst, meta, slot),
                         ops.val.elem_size,
                     );
                 }
-                *dict_state_ptr(dst, &meta, slot) = SLOT_OCCUPIED;
+                *dict_state_ptr(dst, meta, slot) = SLOT_OCCUPIED;
                 (*dst).len += 1;
             }
         }
+    }
+}
+
+/// Inserts an owned `(key_bytes, val_bytes)` pair directly into an exclusively
+/// owned `dst` buffer that is guaranteed to have spare load capacity.
+///
+/// If `key_bytes` already exists, follows strict replacement order: replaces
+/// the value, then releases the incoming duplicate key and the displaced old value.
+///
+/// # Safety
+/// `dst` must be exclusively owned with spare capacity; `key_bytes` and
+/// `val_bytes` must each hold one owned claim ready to be moved into `dst`.
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_insert_owned_in_place(
+    dst: *mut BufferHeader,
+    key_bytes: *mut u8,
+    val_bytes: *mut u8,
+) {
+    // SAFETY: `dst` is a live `Dict` buffer.
+    let meta = unsafe { *dict_meta_ptr(dst) };
+    // SAFETY: `dst` matches `meta` and has spare capacity.
+    unsafe {
+        dict_insert_with_meta(dst, &meta, key_bytes, val_bytes);
     }
 }
 
@@ -438,12 +522,14 @@ unsafe fn dict_insert_owned_in_place(
 /// # Safety
 /// `buf` must be null or a valid, live `Dict` buffer whose entries stay alive
 /// for the lifetime of the returned pointers.
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe fn dict_entries(buf: *const BufferHeader) -> Vec<(*const u8, *const u8)> {
     if buf.is_null() {
         return Vec::new();
     }
     let bh = buf.cast_mut();
     // SAFETY: Non-null `buf` is a valid live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
     let mut out = Vec::with_capacity(len);
     for slot in 0..cap {
@@ -470,6 +556,7 @@ pub unsafe fn dict_entries(buf: *const BufferHeader) -> Vec<(*const u8, *const u
 /// # Safety
 /// `ops` must be a valid non-null pointer to a [`DictOps`] table.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_new(cap: usize, ops: *const DictOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
@@ -479,6 +566,7 @@ pub unsafe extern "C" fn rt_dict_new(cap: usize, ops: *const DictOps) -> *mut Bu
         std::process::abort();
     }
     // SAFETY: Caller guarantees `ops` is non-null and valid.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let ops_val = unsafe { *ops };
     let buckets = capacity_for_entries(cap);
     alloc_dict_buffer(buckets, ops_val, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1)
@@ -489,9 +577,49 @@ pub unsafe extern "C" fn rt_dict_new(cap: usize, ops: *const DictOps) -> *mut Bu
 /// # Safety
 /// `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_len(buf: *const BufferHeader) -> usize {
     // SAFETY: `buffer_len` safely handles null.
     unsafe { buffer_len(buf) }
+}
+
+/// Meta-parameterized lookup kernel shared by `rt_dict_get` and Kani proofs.
+///
+/// # Safety
+/// - `bh` must be a live non-null `Dict` buffer matching `meta`.
+/// - `key_ptr` must be a valid readable key; if `out_val` is non-null, it must be writable.
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_get_with_meta(
+    bh: *mut BufferHeader,
+    meta: &DictMeta,
+    key_ptr: *const u8,
+    out_val: *mut u8,
+) -> bool {
+    // SAFETY: `bh` is live and `key_ptr` is a valid key.
+    match unsafe { dict_probe(bh, meta, key_ptr) } {
+        Ok(slot) => {
+            if !out_val.is_null() {
+                // SAFETY: `slot` is occupied.
+                let src = unsafe { dict_val_ptr(bh, meta, slot) };
+                if meta.ops.val.elem_size > 0 {
+                    // SAFETY: Caller guarantees `out_val` is writable.
+                    // KANI: proof_dict_cow_insert_get_and_remove
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(src, out_val, meta.ops.val.elem_size);
+                    }
+                }
+                if let Some(retain_v) = meta.ops.val.retain {
+                    // SAFETY: Acquire caller's claim on copied value.
+                    // KANI: proof_dict_cow_insert_get_and_remove
+                    unsafe {
+                        retain_v(out_val);
+                    }
+                }
+            }
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Looks up `key_ptr` in `buf`.
@@ -506,6 +634,7 @@ pub unsafe extern "C" fn rt_dict_len(buf: *const BufferHeader) -> usize {
 /// - If `out_val` is non-null, it must be writable for `val.elem_size` bytes
 ///   aligned to `val.elem_align`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_get(
     buf: *const BufferHeader,
     key_ptr: *const u8,
@@ -516,34 +645,15 @@ pub unsafe extern "C" fn rt_dict_get(
     }
     let bh = buf.cast_mut();
     // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     if unsafe { (*bh).len } == 0 {
         return false;
     }
     // SAFETY: `bh` has initialized `DictMeta`.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let meta = unsafe { *dict_meta_ptr(bh) };
-    // SAFETY: `bh` is live and `key_ptr` is a valid key.
-    match unsafe { dict_probe(bh, &meta, key_ptr) } {
-        Ok(slot) => {
-            if !out_val.is_null() {
-                // SAFETY: `slot` is occupied.
-                let src = unsafe { dict_val_ptr(bh, &meta, slot) };
-                if meta.ops.val.elem_size > 0 {
-                    // SAFETY: Caller guarantees `out_val` is writable.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(src, out_val, meta.ops.val.elem_size);
-                    }
-                }
-                if let Some(retain_v) = meta.ops.val.retain {
-                    // SAFETY: Acquire caller's claim on copied value.
-                    unsafe {
-                        retain_v(out_val);
-                    }
-                }
-            }
-            true
-        }
-        Err(_) => false,
-    }
+    // SAFETY: `bh` matches `meta` and `key_ptr`/`out_val` satisfy caller contract.
+    unsafe { dict_get_with_meta(bh, &meta, key_ptr, out_val) }
 }
 
 /// Inserts or replaces `(key_ptr, val_ptr)` in `buf` using Copy-on-Write
@@ -555,6 +665,7 @@ pub unsafe extern "C" fn rt_dict_get(
 /// - `key_ptr` and `val_ptr` must point to valid readable key and value bytes.
 /// - `ops` must be a valid non-null pointer to [`DictOps`] matching `buf`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_insert(
     buf: *mut BufferHeader,
     key_ptr: *const u8,
@@ -566,6 +677,7 @@ pub unsafe extern "C" fn rt_dict_insert(
         std::process::abort();
     }
     // SAFETY: Caller guarantees `ops` is non-null and valid.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let ops_val = unsafe { *ops };
 
     // Copy & retain incoming key and value BEFORE mutating/resizing `buf`.
@@ -606,7 +718,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     // Check if updating an existing key (does not increase `len`) or
                     // inserting a new key within 75% load factor.
                     let existing = dict_probe(buf, &meta, k_tmp).is_ok();
-                    if existing || len < (cap >> 2) * 3 {
+                    if existing || !dict_should_grow(len, cap) {
                         dict_insert_owned_in_place(buf, k_tmp, v_tmp);
                         buf
                     } else {
@@ -627,7 +739,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     }
                 } else {
                     // Shared or pinned: CoW clone with element retains.
-                    let needs_grow = len >= (cap >> 2) * 3;
+                    let needs_grow = dict_should_grow(len, cap);
                     let new_cap = if needs_grow {
                         (cap * 2).max(MIN_DICT_CAP)
                     } else {
@@ -683,6 +795,57 @@ pub unsafe extern "C" fn rt_dict_insert(
     }
 }
 
+/// Pure backward-shift deletion kernel closing the hole at `found_slot` while
+/// preserving linear-probing chains and decrementing `(*buf).len`.
+///
+/// # Safety
+/// `buf` must be an exclusively owned live `Dict` buffer with matching `meta`,
+/// `found_slot < (*buf).cap` currently occupied, and `(*buf).len > 0`.
+// KANI: proof_dict_cow_insert_get_and_remove
+pub(crate) unsafe fn dict_backward_shift_remove(
+    buf: *mut BufferHeader,
+    meta: &DictMeta,
+    found_slot: usize,
+) {
+    let ops = meta.ops;
+    // SAFETY: `buf` is exclusively owned and `cap` is a power of two >= 8.
+    // KANI: proof_dict_cow_insert_get_and_remove
+    unsafe {
+        let cap = (*buf).cap;
+        let len = (*buf).len;
+        let mask = cap - 1;
+        let mut hole = found_slot;
+        let mut cur = (hole + 1) & mask;
+        while *dict_state_ptr(buf, meta, cur) == SLOT_OCCUPIED {
+            let cur_key = dict_key_ptr(buf, meta, cur);
+            let home = ((ops.hash)(cur_key, meta.seed0, meta.seed1) as usize) & mask;
+            let dist_cur = cur.wrapping_sub(home) & mask;
+            let dist_hole = hole.wrapping_sub(home) & mask;
+            if dist_hole < dist_cur {
+                if ops.key.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(
+                        cur_key,
+                        dict_key_ptr(buf, meta, hole),
+                        ops.key.elem_size,
+                    );
+                }
+                if ops.val.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(
+                        dict_val_ptr(buf, meta, cur),
+                        dict_val_ptr(buf, meta, hole),
+                        ops.val.elem_size,
+                    );
+                }
+                *dict_state_ptr(buf, meta, hole) = SLOT_OCCUPIED;
+                hole = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
+        *dict_state_ptr(buf, meta, hole) = SLOT_EMPTY;
+        (*buf).len = len - 1;
+    }
+}
+
 /// Removes `key_ptr` from `buf` using Copy-on-Write semantics, consuming one
 /// owned claim on `buf` and returning the replacement handle
 /// (`book/everyday.md#dictionary-writes-and-removal`).
@@ -693,6 +856,7 @@ pub unsafe extern "C" fn rt_dict_insert(
 /// - `buf` must be null or a live owned `Dictionary` handle (1 claim transferred).
 /// - `key_ptr` must point to a valid readable key of the dictionary's key type.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_remove(
     buf: *mut BufferHeader,
     key_ptr: *const u8,
@@ -701,6 +865,7 @@ pub unsafe extern "C" fn rt_dict_remove(
         return EMPTY_BUFFER_HANDLE;
     }
     // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (len, cap, meta) = unsafe { ((*buf).len, (*buf).cap, *dict_meta_ptr(buf)) };
     if len == 0 {
         return buf;
@@ -708,6 +873,7 @@ pub unsafe extern "C" fn rt_dict_remove(
 
     // Check presence first; missing key is an O(1) no-op without CoW copying!
     // SAFETY: `buf` is live and `key_ptr` is a valid key.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let Ok(found_slot) = (unsafe { dict_probe(buf, &meta, key_ptr) }) else {
         return buf;
     };
@@ -737,36 +903,7 @@ pub unsafe extern "C" fn rt_dict_remove(
                     }
 
                     // Backward-shift deletion preserving linear-probing chains.
-                    let mask = cap - 1;
-                    let mut hole = found_slot;
-                    let mut cur = (hole + 1) & mask;
-                    while *dict_state_ptr(buf, &meta, cur) == SLOT_OCCUPIED {
-                        let cur_key = dict_key_ptr(buf, &meta, cur);
-                        let home = ((ops.hash)(cur_key, meta.seed0, meta.seed1) as usize) & mask;
-                        let dist_cur = cur.wrapping_sub(home) & mask;
-                        let dist_hole = hole.wrapping_sub(home) & mask;
-                        if dist_hole < dist_cur {
-                            if ops.key.elem_size > 0 {
-                                core::ptr::copy_nonoverlapping(
-                                    cur_key,
-                                    dict_key_ptr(buf, &meta, hole),
-                                    ops.key.elem_size,
-                                );
-                            }
-                            if ops.val.elem_size > 0 {
-                                core::ptr::copy_nonoverlapping(
-                                    dict_val_ptr(buf, &meta, cur),
-                                    dict_val_ptr(buf, &meta, hole),
-                                    ops.val.elem_size,
-                                );
-                            }
-                            *dict_state_ptr(buf, &meta, hole) = SLOT_OCCUPIED;
-                            hole = cur;
-                        }
-                        cur = (cur + 1) & mask;
-                    }
-                    *dict_state_ptr(buf, &meta, hole) = SLOT_EMPTY;
-                    (*buf).len = len - 1;
+                    dict_backward_shift_remove(buf, &meta, found_slot);
 
                     // Release displaced key & value AFTER table mutation is complete.
                     if let Some(release_k) = ops.key.release {
@@ -789,6 +926,7 @@ pub unsafe extern "C" fn rt_dict_remove(
         // Shared or pinned: CoW copy all entries except `found_slot`.
         if len == 1 {
             // SAFETY: Release caller's claim on old shared buffer.
+            // KANI: proof_dict_cow_insert_get_and_remove
             unsafe {
                 rt_rc_dec(buf.cast::<ObjHeader>());
             }
@@ -801,6 +939,7 @@ pub unsafe extern "C" fn rt_dict_remove(
                 continue;
             }
             // SAFETY: `slot < cap`.
+            // KANI: proof_dict_cow_insert_get_and_remove
             if unsafe { *dict_state_ptr(buf, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds initialized key & value.
                 unsafe {
@@ -827,6 +966,7 @@ pub unsafe extern "C" fn rt_dict_remove(
             }
         }
         // SAFETY: Release caller's claim on old shared buffer AFTER clone completes.
+        // KANI: proof_dict_cow_insert_get_and_remove
         unsafe {
             rt_rc_dec(buf.cast::<ObjHeader>());
         }
@@ -839,6 +979,7 @@ pub unsafe extern "C" fn rt_dict_remove(
 /// # Safety
 /// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_hash_string(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `*const BufferHeader`.
     unsafe { string_key_hash(key_ptr, seed0, seed1) }
@@ -849,6 +990,7 @@ pub unsafe extern "C" fn rt_key_hash_string(key_ptr: *const u8, seed0: u64, seed
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `*const BufferHeader` Finch `String` handle.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_eq_string(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `*const BufferHeader`s.
     unsafe { string_key_eq(lhs, rhs) }
@@ -859,6 +1001,7 @@ pub unsafe extern "C" fn rt_key_eq_string(lhs: *const u8, rhs: *const u8) -> boo
 /// # Safety
 /// `key_ptr` must point to a readable `i64`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_hash_i64(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `i64`.
     unsafe { i64_key_hash(key_ptr, seed0, seed1) }
@@ -869,6 +1012,7 @@ pub unsafe extern "C" fn rt_key_hash_i64(key_ptr: *const u8, seed0: u64, seed1: 
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `i64`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_eq_i64(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `i64`s.
     unsafe { i64_key_eq(lhs, rhs) }
@@ -879,6 +1023,7 @@ pub unsafe extern "C" fn rt_key_eq_i64(lhs: *const u8, rhs: *const u8) -> bool {
 /// # Safety
 /// `key_ptr` must point to a readable `u8`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_hash_u8(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `u8`.
     let b = unsafe { *key_ptr };
@@ -890,6 +1035,7 @@ pub unsafe extern "C" fn rt_key_hash_u8(key_ptr: *const u8, seed0: u64, seed1: u
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `u8`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_eq_u8(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `u8`s.
     unsafe { *lhs == *rhs }
@@ -900,6 +1046,7 @@ pub unsafe extern "C" fn rt_key_eq_u8(lhs: *const u8, rhs: *const u8) -> bool {
 /// # Safety
 /// `key_ptr` must point to a readable `u32`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_hash_u32(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `u32`.
     let v = unsafe { core::ptr::read(key_ptr.cast::<u32>()) };
@@ -911,6 +1058,7 @@ pub unsafe extern "C" fn rt_key_hash_u32(key_ptr: *const u8, seed0: u64, seed1: 
 /// # Safety
 /// `lhs` and `rhs` must each point to a readable `u32`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_key_eq_u32(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `u32`s.
     unsafe { core::ptr::read(lhs.cast::<u32>()) == core::ptr::read(rhs.cast::<u32>()) }
@@ -922,6 +1070,7 @@ pub unsafe extern "C" fn rt_key_eq_u32(lhs: *const u8, rhs: *const u8) -> bool {
 /// - `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
 /// - `key_ptr` must point to a readable key matching `buf`'s key type.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_contains_key(
     buf: *const BufferHeader,
     key_ptr: *const u8,
@@ -931,12 +1080,14 @@ pub unsafe extern "C" fn rt_dict_contains_key(
     }
     let bh = buf.cast_mut();
     // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
     if len == 0 || cap == 0 {
         return false;
     }
     let mask = cap - 1;
     // SAFETY: `key_ptr` is valid for `meta.ops.hash`.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let hash = unsafe { (meta.ops.hash)(key_ptr, meta.seed0, meta.seed1) };
     let mut idx = (hash as usize) & mask;
     for _ in 0..cap {
@@ -946,6 +1097,7 @@ pub unsafe extern "C" fn rt_dict_contains_key(
             return false;
         }
         // SAFETY: Occupied slot holds a valid key.
+        // KANI: proof_dict_cow_insert_get_and_remove
         let slot_k = unsafe { dict_key_ptr(bh, &meta, idx) };
         // SAFETY: Both pointers are valid for `meta.ops.eq`.
         if unsafe { (meta.ops.eq)(slot_k, key_ptr) } {
@@ -961,12 +1113,14 @@ pub unsafe extern "C" fn rt_dict_contains_key(
 /// # Safety
 /// `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_keys_array(buf: *const BufferHeader) -> *mut BufferHeader {
     if buf.is_null() {
         return EMPTY_BUFFER_HANDLE;
     }
     let bh = buf.cast_mut();
     // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;
@@ -974,6 +1128,7 @@ pub unsafe extern "C" fn rt_dict_keys_array(buf: *const BufferHeader) -> *mut Bu
     let mut arr = EMPTY_BUFFER_HANDLE;
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_dict_cow_insert_get_and_remove
         if unsafe { *dict_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key matching `meta.ops.key`.
             unsafe {
@@ -990,12 +1145,14 @@ pub unsafe extern "C" fn rt_dict_keys_array(buf: *const BufferHeader) -> *mut Bu
 /// # Safety
 /// `buf` must be null or a valid, live CoW `Dictionary` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_values_array(buf: *const BufferHeader) -> *mut BufferHeader {
     if buf.is_null() {
         return EMPTY_BUFFER_HANDLE;
     }
     let bh = buf.cast_mut();
     // SAFETY: Non-null `buf` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *dict_meta_ptr(bh)) };
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;
@@ -1003,6 +1160,7 @@ pub unsafe extern "C" fn rt_dict_values_array(buf: *const BufferHeader) -> *mut 
     let mut arr = EMPTY_BUFFER_HANDLE;
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_dict_cow_insert_get_and_remove
         if unsafe { *dict_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid value matching `meta.ops.val`.
             unsafe {
@@ -1021,6 +1179,7 @@ pub unsafe extern "C" fn rt_dict_values_array(buf: *const BufferHeader) -> *mut 
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Dictionary` handles of the same `<K, V>`.
 #[unsafe(no_mangle)]
+// KANI: proof_dict_cow_insert_get_and_remove
 pub unsafe extern "C" fn rt_dict_merge(
     lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
@@ -1030,6 +1189,7 @@ pub unsafe extern "C" fn rt_dict_merge(
     }
     let rbh = rhs.cast_mut();
     // SAFETY: Non-null `rhs` is a live `Dict` buffer.
+    // KANI: proof_dict_cow_insert_get_and_remove
     let (rlen, rcap, rmeta) = unsafe { ((*rbh).len, (*rbh).cap, *dict_meta_ptr(rbh)) };
     if rlen == 0 {
         return lhs;
@@ -1037,6 +1197,7 @@ pub unsafe extern "C" fn rt_dict_merge(
     let mut acc = lhs;
     for slot in 0..rcap {
         // SAFETY: `slot < rcap`.
+        // KANI: proof_dict_cow_insert_get_and_remove
         if unsafe { *dict_state_ptr(rbh, &rmeta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds valid key & value matching `rmeta.ops`.
             unsafe {

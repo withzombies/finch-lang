@@ -35,16 +35,100 @@ pub fn live_weak_blocks() -> usize {
     LIVE_WEAK_BLOCKS.load(Ordering::Acquire)
 }
 
+/// Computes the shard index in `0..NUM_SHARDS` for a target heap address.
+#[inline]
+pub(crate) const fn weak_table_shard_index(addr: usize) -> usize {
+    let mixed = (addr >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+    mixed & (NUM_SHARDS - 1)
+}
+
+/// Replaces `*slot` with `new_block` and returns the displaced pointer (or null if `slot` is null).
+///
+/// # Safety
+/// If `slot` is non-null, it must be valid and writable for a `*mut WeakControlBlock`.
+// KANI: proof_arc_weak_control_block_state_machine
+#[inline]
+pub(crate) unsafe fn weak_slot_replace(
+    slot: *mut *mut WeakControlBlock,
+    new_block: *mut WeakControlBlock,
+) -> *mut WeakControlBlock {
+    if slot.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: Caller guarantees non-null `slot` is aligned, readable, and writable.
+    // KANI: proof_arc_weak_control_block_state_machine
+    unsafe {
+        let old = *slot;
+        *slot = new_block;
+        old
+    }
+}
+
 /// Internal target pointer & liveness protected by a mutex so upgrade and
 /// invalidation are strictly serialized without use-after-free.
-struct WeakTargetState {
-    target: *mut ObjHeader,
-    dead: bool,
+pub(crate) struct WeakTargetState {
+    pub(crate) target: *mut ObjHeader,
+    pub(crate) dead: bool,
+}
+
+/// Permanently marks a `WeakTargetState` dead and clears its target pointer.
+#[inline]
+pub(crate) fn weak_state_invalidate(state: &mut WeakTargetState) {
+    state.dead = true;
+    state.target = core::ptr::null_mut();
+}
+
+/// Decrements a weak control block's `weak_refs` counter and returns `true` iff
+/// the caller released the final reference (`1 -> 0`) and must deallocate it.
+#[inline]
+pub(crate) fn weak_ref_dec_is_final(weak_refs: &AtomicUsize) -> bool {
+    let prev = weak_refs.fetch_sub(1, Ordering::Release);
+    debug_assert!(prev > 0, "WeakControlBlock weak_refs underflow");
+    prev == 1
+}
+
+/// Pure lock-free state-transition kernel for upgrading a `WeakTargetState`
+/// while holding its protecting mutex.
+///
+/// # Safety
+/// While this runs, `state` must be exclusively locked so `state.target` cannot
+/// run `Drop` or be deallocated concurrently if `!state.dead`.
+// KANI: proof_arc_weak_control_block_state_machine
+pub(crate) unsafe fn weak_state_try_upgrade(state: &mut WeakTargetState) -> *mut ObjHeader {
+    if state.dead || state.target.is_null() {
+        return core::ptr::null_mut();
+    }
+
+    let target = state.target;
+    // SAFETY: Caller holds exclusive access to `state`, so `target` cannot be freed
+    // concurrently before `invalidate_weak_for` acquires the same lock.
+    // KANI: proof_arc_weak_control_block_state_machine
+    match unsafe { try_inc_nonzero(target) } {
+        Some(new_word) => {
+            if new_word > 0 {
+                // Local retain clears Purple color just like `rt_rc_inc`.
+                // SAFETY: `target` is live and local.
+                // KANI: proof_arc_weak_control_block_state_machine
+                let hdr = unsafe { &*target };
+                if hdr.cycle_color() == CycleColor::Purple {
+                    hdr.set_cycle_color(CycleColor::Black);
+                }
+            }
+            target
+        }
+        None => {
+            // The target's strong count already reached 0 on a concurrent
+            // final release waiting to acquire `state`. Mark dead now.
+            weak_state_invalidate(state);
+            core::ptr::null_mut()
+        }
+    }
 }
 
 // SAFETY: `WeakTargetState` is only accessed while holding `WeakControlBlock::state`.
 // The target pointer is cleared and `dead` is set to `true` before the target's
 // `Drop` hook or deallocation runs.
+// KANI: proof_arc_weak_control_block_state_machine
 unsafe impl Send for WeakTargetState {}
 
 /// Lazily allocated side control block backing one target object's weak links.
@@ -62,6 +146,7 @@ struct SendBlockPtr(*mut WeakControlBlock);
 
 // SAFETY: Access to the map is synchronized by its shard `Mutex`, and
 // `WeakControlBlock` itself uses internal atomic + mutex synchronization.
+// KANI: proof_arc_weak_control_block_state_machine
 unsafe impl Send for SendBlockPtr {}
 
 struct WeakTable {
@@ -79,9 +164,7 @@ impl WeakTable {
 
     #[inline]
     fn shard_for(&self, addr: usize) -> &Mutex<HashMap<usize, SendBlockPtr>> {
-        // Mix high bits down so 16-byte-aligned heap addresses spread evenly.
-        let mixed = (addr >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
-        &self.shards[mixed & (NUM_SHARDS - 1)]
+        &self.shards[weak_table_shard_index(addr)]
     }
 }
 
@@ -98,11 +181,12 @@ fn weak_table() -> &'static WeakTable {
 /// # Safety
 /// `block` must be a valid, non-null pointer to a live `WeakControlBlock` for
 /// which the caller owns one `weak_refs` claim.
+// KANI: proof_arc_weak_control_block_state_machine
 unsafe fn release_control_block(block: *mut WeakControlBlock) {
     // SAFETY: Caller guarantees `block` is live and owns one `weak_refs` claim.
-    let prev = unsafe { (*block).weak_refs.fetch_sub(1, Ordering::Release) };
-    debug_assert!(prev > 0, "WeakControlBlock weak_refs underflow");
-    if prev == 1 {
+    // KANI: proof_arc_weak_control_block_state_machine
+    let is_final = unsafe { weak_ref_dec_is_final(&(*block).weak_refs) };
+    if is_final {
         fence(Ordering::Acquire);
         let live_prev = LIVE_WEAK_BLOCKS.fetch_sub(1, Ordering::Release);
         debug_assert!(live_prev > 0, "LIVE_WEAK_BLOCKS underflow");
@@ -122,6 +206,7 @@ unsafe fn release_control_block(block: *mut WeakControlBlock) {
 /// # Safety
 /// `target` must be a non-null `ObjHeader` pointer whose strong count has
 /// already reached `0` (or is isolated inside a dead cycle about to be freed).
+// KANI: proof_arc_weak_control_block_state_machine
 pub(crate) unsafe fn invalidate_weak_for(target: *mut ObjHeader) {
     if target.is_null() || ACTIVE_WEAK_TARGETS.load(Ordering::Acquire) == 0 {
         return;
@@ -141,12 +226,13 @@ pub(crate) unsafe fn invalidate_weak_for(target: *mut ObjHeader) {
         // Lock ordering: shard lock is already dropped before acquiring `state`.
         {
             // SAFETY: The table entry owned a `weak_refs` claim keeping `block` alive.
+            // KANI: proof_arc_weak_control_block_state_machine
             let mut state = unsafe { (*block).state.lock().unwrap_or_else(|e| e.into_inner()) };
-            state.dead = true;
-            state.target = core::ptr::null_mut();
+            weak_state_invalidate(&mut state);
         }
         // SAFETY: Removing `addr` from `WeakTable` transferred the table's
         // `weak_refs` claim to this function; release it now.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe {
             release_control_block(block);
         }
@@ -163,12 +249,14 @@ pub(crate) unsafe fn invalidate_weak_for(target: *mut ObjHeader) {
 /// - If `target` is non-null, the caller must hold a live strong reference to
 ///   `target` for the duration of this call.
 #[unsafe(no_mangle)]
+// KANI: proof_arc_weak_control_block_state_machine
 pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target: *mut ObjHeader) {
     if slot.is_null() {
         return;
     }
     if target.is_null() {
         // SAFETY: `slot` is non-null and valid per caller contract.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe { rt_weak_clear(slot) };
         return;
     }
@@ -176,6 +264,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
     // Refuse to create a weak link to an already-dead target.
     // SAFETY: Caller holds a live strong reference to `target` (or if misused
     // on a dead header, reading its atomic count avoids creating a live link).
+    // KANI: proof_arc_weak_control_block_state_machine
     if unsafe { (*target).raw_count_word(Ordering::Acquire) } == 0 {
         // SAFETY: `slot` is valid per caller contract.
         unsafe { rt_weak_clear(slot) };
@@ -191,6 +280,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
         if let Some(&SendBlockPtr(existing)) = guard.get(&addr) {
             // SAFETY: `existing` is kept alive by the table's `weak_refs` claim
             // while we hold the shard lock.
+            // KANI: proof_arc_weak_control_block_state_machine
             let prev = unsafe { (*existing).weak_refs.fetch_add(1, Ordering::Relaxed) };
             if prev >= isize::MAX as usize {
                 eprintln!("finch runtime trap: weak reference count overflow");
@@ -216,11 +306,8 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
 
     // Replace the slot first, then release the displaced control block.
     // SAFETY: Caller guarantees `slot` is a valid aligned pointer to a weak slot.
-    let prev = unsafe {
-        let old = *slot;
-        *slot = block;
-        old
-    };
+    // KANI: proof_arc_weak_control_block_state_machine
+    let prev = unsafe { weak_slot_replace(slot, block) };
     if !prev.is_null() {
         // SAFETY: `prev` was an owned control-block claim stored in `slot`.
         unsafe {
@@ -236,11 +323,13 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
 /// `slot` must be either null (returns null) or a valid pointer to a weak slot
 /// initialized to null or managed by `rt_weak_store` / `rt_weak_clear`.
 #[unsafe(no_mangle)]
+// KANI: proof_arc_weak_control_block_state_machine
 pub unsafe extern "C" fn rt_weak_load(slot: *mut *mut WeakControlBlock) -> *mut ObjHeader {
     if slot.is_null() {
         return core::ptr::null_mut();
     }
     // SAFETY: Caller guarantees `slot` is a valid readable weak slot.
+    // KANI: proof_arc_weak_control_block_state_machine
     let block = unsafe { *slot };
     if block.is_null() {
         return core::ptr::null_mut();
@@ -248,34 +337,11 @@ pub unsafe extern "C" fn rt_weak_load(slot: *mut *mut WeakControlBlock) -> *mut 
 
     // SAFETY: Non-null `block` in `slot` is kept alive by the slot's `weak_refs`
     // claim for the duration of this call.
+    // KANI: proof_arc_weak_control_block_state_machine
     let mut state = unsafe { (*block).state.lock().unwrap_or_else(|e| e.into_inner()) };
-    if state.dead || state.target.is_null() {
-        return core::ptr::null_mut();
-    }
-
-    let target = state.target;
-    // SAFETY: While holding `state`, `invalidate_weak_for(target)` cannot
-    // complete and therefore `target` has not run `Drop` or been freed.
-    match unsafe { try_inc_nonzero(target) } {
-        Some(new_word) => {
-            if new_word > 0 {
-                // Local retain clears Purple color just like `rt_rc_inc`.
-                // SAFETY: `target` is live and local.
-                let hdr = unsafe { &*target };
-                if hdr.cycle_color() == CycleColor::Purple {
-                    hdr.set_cycle_color(CycleColor::Black);
-                }
-            }
-            target
-        }
-        None => {
-            // The target's strong count already reached 0 on a concurrent
-            // final release waiting to acquire `state`. Mark dead now.
-            state.dead = true;
-            state.target = core::ptr::null_mut();
-            core::ptr::null_mut()
-        }
-    }
+    // SAFETY: Holding `state` prevents `invalidate_weak_for` from completing while upgrading.
+    // KANI: proof_arc_weak_control_block_state_machine
+    unsafe { weak_state_try_upgrade(&mut state) }
 }
 
 /// Clears a weak slot to `nil` (null) and releases its control-block claim.
@@ -283,16 +349,14 @@ pub unsafe extern "C" fn rt_weak_load(slot: *mut *mut WeakControlBlock) -> *mut 
 /// # Safety
 /// `slot` must be either null (no-op) or a valid writable pointer to a weak slot.
 #[unsafe(no_mangle)]
+// KANI: proof_arc_weak_control_block_state_machine
 pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
     if slot.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `slot` is valid and writable.
-    let prev = unsafe {
-        let old = *slot;
-        *slot = core::ptr::null_mut();
-        old
-    };
+    // KANI: proof_arc_weak_control_block_state_machine
+    let prev = unsafe { weak_slot_replace(slot, core::ptr::null_mut()) };
     if !prev.is_null() {
         // SAFETY: `prev` was an owned control-block claim stored in `slot`.
         unsafe {
@@ -307,6 +371,7 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
 /// # Safety
 /// `slot` must be either null (no-op) or a valid writable pointer to a weak slot.
 #[unsafe(no_mangle)]
+// KANI: proof_arc_weak_control_block_state_machine
 pub unsafe extern "C" fn rt_weak_destroy(slot: *mut *mut WeakControlBlock) {
     // SAFETY: Clearing and releasing the slot satisfies teardown semantics and
     // leaves the slot defensively nulled.

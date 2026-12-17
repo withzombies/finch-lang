@@ -1,0 +1,40 @@
+//! Bounded Kani model-checking proofs (`#[cfg(any(kani, feature = "kani-check"))]`)
+//! covering every `unsafe` invariant in `finch-rt`.
+//!
+//! Run with:
+//! - `cargo kani -Z unstable-options --ignore-global-asm -p finch-rt` (full symbolic CBMC)
+//! - `cargo test -p finch-rt --features kani-check` (compile-checked + Miri smoke run)
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(crate) mod kani {
+    #[inline]
+    pub fn any<T: Default>() -> T {
+        T::default()
+    }
+
+    #[inline]
+    pub fn assume(_cond: bool) {}
+}
+
+pub mod arc;
+pub mod codec_and_core_io;
+pub mod collections;
+
+/// Executes all `finch-rt` Kani harnesses on default inputs for compile-time
+/// type checking, Clippy linting, and Miri smoke verification under `--features kani-check`.
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub fn run_all_kani_smoke_proofs() {
+    arc::run_smoke_proofs();
+    collections::run_smoke_proofs();
+    codec_and_core_io::run_smoke_proofs();
+}
+
+#[cfg(all(test, feature = "kani-check", not(kani)))]
+mod smoke_tests {
+    use super::run_all_kani_smoke_proofs;
+
+    #[test]
+    fn kani_check_rt_smoke_proofs_pass() {
+        run_all_kani_smoke_proofs();
+    }
+}

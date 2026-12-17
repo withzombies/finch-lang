@@ -341,6 +341,9 @@ fn drop_100k_node_linked_list_iteratively_without_stack_overflow() {
         .name("finch-100k-drop".into())
         .stack_size(128 * 1024)
         .spawn(|| {
+            #[cfg(miri)]
+            const N: usize = 200;
+            #[cfg(not(miri))]
             const N: usize = 100_000;
             // SAFETY: Allocates and links `N` nodes, then drops head iteratively.
             unsafe {
@@ -364,11 +367,15 @@ fn drop_100k_node_linked_list_iteratively_without_stack_overflow() {
         .join()
         .expect("100,000-node iterative drop panicked or overflowed stack");
 
+    #[cfg(miri)]
+    const EXPECTED_N: usize = 200;
+    #[cfg(not(miri))]
+    const EXPECTED_N: usize = 100_000;
     assert_eq!(
         LIST_DROP_COUNTER.load(Ordering::SeqCst) - drops_before,
-        100_000
+        EXPECTED_N
     );
-    assert_eq!(snap.delta_drops(), 100_000);
+    assert_eq!(snap.delta_drops(), EXPECTED_N);
     assert_eq!(snap.delta_live(), 0);
 }
 
@@ -419,7 +426,11 @@ fn weak_reference_never_revives_on_recycled_address_and_failed_init_skips_drop()
         // Allocate many identical objects to trigger allocator address reuse.
         let mut fresh = Vec::new();
         let mut reused_address = false;
-        for _ in 0..128 {
+        #[cfg(miri)]
+        const REUSE_ROUNDS: usize = 16;
+        #[cfg(not(miri))]
+        const REUSE_ROUNDS: usize = 128;
+        for _ in 0..REUSE_ROUNDS {
             let candidate = rt_alloc_obj(&SIMPLE_CLASS_DESC);
             if candidate as usize == orig_addr {
                 reused_address = true;
@@ -457,7 +468,14 @@ fn concurrent_shared_arc_and_weak_load_vs_final_release_race() {
     let snap = TelemetrySnapshot::capture();
     let weak_before = live_weak_blocks();
 
+    #[cfg(miri)]
+    const ITERS: usize = 4;
+    #[cfg(not(miri))]
     const ITERS: usize = 500;
+    #[cfg(miri)]
+    const WEAK_LOADS: usize = 4;
+    #[cfg(not(miri))]
+    const WEAK_LOADS: usize = 16;
     let drops_before = SIMPLE_CLASS_DROPS.load(Ordering::SeqCst);
 
     for _ in 0..ITERS {
@@ -483,7 +501,7 @@ fn concurrent_shared_arc_and_weak_load_vs_final_release_race() {
                     let send_slot = send_slot;
                     let mut local_slot = send_slot.0;
                     b.wait();
-                    for _ in 0..16 {
+                    for _ in 0..WEAK_LOADS {
                         let upgraded = rt_weak_load(core::ptr::addr_of_mut!(local_slot));
                         if !upgraded.is_null() {
                             // Verify strong count is strictly > 0 while we hold our upgraded claim.
@@ -1489,10 +1507,14 @@ fn cow_dictionary_optional_values_some_nil_vs_none_and_stress() {
         rt_rc_dec(k_b.cast::<ObjHeader>());
         rt_rc_dec(d.cast::<ObjHeader>());
 
-        // 500-entry stress test with resizes, overwrites, and backward-shift deletions.
+        // Stress test with resizes, overwrites, and backward-shift deletions.
+        #[cfg(miri)]
+        const DICT_N: i64 = 40;
+        #[cfg(not(miri))]
+        const DICT_N: i64 = 500;
         let i64_ops = dict_ops_i64_key(array_elem_ops_copy::<i64>());
         let mut big = EMPTY_BUFFER_HANDLE;
-        for i in 0..500i64 {
+        for i in 0..DICT_N {
             let v = i * 10;
             big = rt_dict_insert(
                 big,
@@ -1501,13 +1523,13 @@ fn cow_dictionary_optional_values_some_nil_vs_none_and_stress() {
                 &i64_ops,
             );
         }
-        assert_eq!(rt_dict_len(big), 500);
+        assert_eq!(rt_dict_len(big), DICT_N as usize);
         // Remove all even keys, verify all odd keys remain intact across backward-shift chains!
-        for i in (0..500i64).step_by(2) {
+        for i in (0..DICT_N).step_by(2) {
             big = rt_dict_remove(big, core::ptr::addr_of!(i).cast::<u8>());
         }
-        assert_eq!(rt_dict_len(big), 250);
-        for i in 0..500i64 {
+        assert_eq!(rt_dict_len(big), (DICT_N / 2) as usize);
+        for i in 0..DICT_N {
             let mut v = -1i64;
             let found = rt_dict_get(
                 big,
@@ -1574,16 +1596,20 @@ fn cow_set_operations_snapshot_isolation_and_stress() {
         rt_rc_dec(set.cast::<ObjHeader>());
         rt_rc_dec(saved.cast::<ObjHeader>());
 
-        // 500-element stress test with backward-shift deletions.
+        // Stress test with backward-shift deletions.
+        #[cfg(miri)]
+        const SET_N: i64 = 40;
+        #[cfg(not(miri))]
+        const SET_N: i64 = 500;
         let mut iset = EMPTY_BUFFER_HANDLE;
-        for i in 0..500i64 {
+        for i in 0..SET_N {
             iset = rt_set_insert(iset, core::ptr::addr_of!(i).cast::<u8>(), &i_ops);
         }
-        assert_eq!(rt_set_len(iset), 500);
-        for i in (0..500i64).step_by(3) {
+        assert_eq!(rt_set_len(iset), SET_N as usize);
+        for i in (0..SET_N).step_by(3) {
             iset = rt_set_remove(iset, core::ptr::addr_of!(i).cast::<u8>());
         }
-        for i in 0..500i64 {
+        for i in 0..SET_N {
             assert_eq!(
                 rt_set_contains(iset, core::ptr::addr_of!(i).cast::<u8>()),
                 i % 3 != 0
@@ -1693,15 +1719,24 @@ fn multithreaded_all_atomic_arc_hammer_balanced_drop() {
     // SAFETY: Allocates one shared object, retains for 8 OS threads, each hammers
     // 2,000 retain+release cycles concurrently, then releases its thread claim.
     unsafe {
+        #[cfg(miri)]
+        const THREADS: usize = 3;
+        #[cfg(not(miri))]
+        const THREADS: usize = 8;
+        #[cfg(miri)]
+        const HAMMER_ITERS: usize = 20;
+        #[cfg(not(miri))]
+        const HAMMER_ITERS: usize = 2_000;
+
         let obj = alloc_obj_shared(&SIMPLE_CLASS_DESC);
-        let barrier = Arc::new(std::sync::Barrier::new(8));
-        let mut threads = Vec::with_capacity(8);
+        let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+        let mut threads = Vec::with_capacity(THREADS);
 
         struct SendObjPtr(*mut ObjHeader);
         // SAFETY: `obj` was allocated in shared atomic RC mode (`alloc_obj_shared`).
         unsafe impl Send for SendObjPtr {}
 
-        for _ in 0..8 {
+        for _ in 0..THREADS {
             rt_rc_inc(obj);
             let b = Arc::clone(&barrier);
             let send_obj = SendObjPtr(obj);
@@ -1709,7 +1744,7 @@ fn multithreaded_all_atomic_arc_hammer_balanced_drop() {
                 let send_obj = send_obj;
                 let ptr = send_obj.0;
                 b.wait();
-                for _ in 0..2_000 {
+                for _ in 0..HAMMER_ITERS {
                     rt_rc_inc(ptr);
                     rt_rc_dec(ptr);
                 }

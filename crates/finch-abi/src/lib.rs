@@ -3,6 +3,8 @@
 
 pub mod descriptor;
 pub mod header;
+#[cfg(any(kani, feature = "kani-check"))]
+pub mod kani_proofs;
 pub mod status;
 pub mod symbols;
 pub mod target;

@@ -1386,3 +1386,142 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
         );
     });
 }
+
+// ===========================================================================
+// 7. End-to-End Miri Unsafe Verification: `ffi` & `core_io` C-ABI Edge Cases
+// ===========================================================================
+
+#[test]
+fn miri_ffi_and_core_io_c_abi_null_and_empty_edge_cases() {
+    use core::ffi::c_void;
+    use finch_rt::collections::rt_string_from_utf8;
+    use finch_rt::core_io::{
+        capture_output, format_trap_message, rt_print_bool, rt_print_f64, rt_print_i64,
+        rt_print_str, rt_print_u64,
+    };
+    use finch_rt::ffi::{FfiBorrowGuard, rt_ffi_call, rt_ffi_call_blocking};
+
+    unsafe extern "C" fn add_ten_thunk(arg: *mut c_void) -> i32 {
+        if arg.is_null() {
+            return -1;
+        }
+        // SAFETY: Caller passes a valid heap/stack `*mut i32`.
+        unsafe {
+            let slot = arg.cast::<i32>();
+            *slot += 10;
+            *slot
+        }
+    }
+
+    // 1. `rt_ffi_call` and `rt_ffi_call_blocking` with `None` thunk + live thunk + null arg.
+    let mut value = 32i32;
+    // SAFETY: `rt_ffi_call` and `rt_ffi_call_blocking` accept `None` thunks and valid thunks.
+    unsafe {
+        assert_eq!(rt_ffi_call(None, core::ptr::null_mut()), -libc::EINVAL);
+        assert_eq!(
+            rt_ffi_call_blocking(None, core::ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(rt_ffi_call(Some(add_ten_thunk), core::ptr::null_mut()), -1);
+        assert_eq!(
+            rt_ffi_call(
+                Some(add_ten_thunk),
+                core::ptr::addr_of_mut!(value).cast::<c_void>()
+            ),
+            42
+        );
+        assert_eq!(value, 42);
+        assert_eq!(
+            rt_ffi_call_blocking(
+                Some(add_ten_thunk),
+                core::ptr::addr_of_mut!(value).cast::<c_void>()
+            ),
+            52
+        );
+        assert_eq!(value, 52);
+
+        // `FfiBorrowGuard::pin` on null (no-op) and live Finch `String` buffer.
+        let null_guard = FfiBorrowGuard::pin(EMPTY_BUFFER_HANDLE);
+        drop(null_guard);
+
+        let s = string_from_str("pinned-for-ffi");
+        assert!((*s).is_uniquely_owned());
+        {
+            let _pin = FfiBorrowGuard::pin(s);
+            assert!(!(*s).is_uniquely_owned());
+        }
+        assert!((*s).is_uniquely_owned());
+        rt_rc_dec_acyclic(s.cast::<ObjHeader>());
+    }
+
+    // 2. `core_io` C-ABI print routines + `rt_string_from_utf8` null/empty edge cases.
+    let mut out_handle = EMPTY_BUFFER_HANDLE;
+    // SAFETY: Null/empty pointers and valid stack pointers are explicitly supported.
+    unsafe {
+        assert!(!rt_string_from_utf8(
+            core::ptr::null(),
+            0,
+            core::ptr::null_mut()
+        ));
+        assert!(rt_string_from_utf8(core::ptr::null(), 0, &mut out_handle));
+        assert!(out_handle.is_null());
+        assert!(!rt_string_from_utf8(core::ptr::null(), 4, &mut out_handle));
+        assert!(out_handle.is_null());
+
+        // Codec null-output-pointer zero-leak edge cases (regression check).
+        let json_in = string_from_str(r#"{"msg":"ok"}"#);
+        assert_eq!(
+            rt_codec_parse_json(json_in, core::ptr::null_mut(), core::ptr::null_mut()),
+            -1
+        );
+        let mut root_dec: *mut RtCodecHandle = core::ptr::null_mut();
+        assert_eq!(
+            rt_codec_parse_json(json_in, &mut root_dec, core::ptr::null_mut()),
+            -1
+        );
+        let mut rec_dec: *mut RtCodecHandle = core::ptr::null_mut();
+        assert_eq!(
+            rt_codec_dec_record(
+                root_dec,
+                EMPTY_BUFFER_HANDLE,
+                &mut rec_dec,
+                core::ptr::null_mut()
+            ),
+            -1
+        );
+        let key_msg = string_from_str("msg");
+        let msg_dec = rt_codec_rec_field_decoder(rec_dec, key_msg);
+        assert!(!msg_dec.is_null());
+        // Passing null `out_val` to `rt_codec_dec_string` must NOT leak a String allocation!
+        assert_eq!(
+            rt_codec_dec_string(msg_dec, core::ptr::null_mut(), core::ptr::null_mut()),
+            -1
+        );
+        rt_codec_dec_free(root_dec);
+        rt_rc_dec_acyclic(key_msg.cast::<ObjHeader>());
+        rt_rc_dec_acyclic(json_in.cast::<ObjHeader>());
+    }
+
+    let hello = string_from_str("hello-miri");
+    let (_, captured) = capture_output(|| {
+        // SAFETY: All `rt_print_*` entrypoints accept primitives or null/live Finch strings.
+        unsafe {
+            rt_print_i64(-42);
+            rt_print_u64(42);
+            rt_print_f64(1.25);
+            rt_print_bool(true);
+            rt_print_bool(false);
+            rt_print_str(EMPTY_BUFFER_HANDLE);
+            rt_print_str(hello);
+        }
+    });
+    assert_eq!(captured, "-42\n42\n1.25\ntrue\nfalse\n\nhello-miri\n");
+    assert_eq!(
+        format_trap_message("assertion", "x > 0", "test.finch", 7),
+        "finch runtime trap: assertion failed at test.finch:7: x > 0"
+    );
+    // SAFETY: Release owned string handle.
+    unsafe {
+        rt_rc_dec_acyclic(hello.cast::<ObjHeader>());
+    }
+}
