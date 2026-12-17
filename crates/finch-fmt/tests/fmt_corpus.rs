@@ -1,0 +1,565 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use finch_fmt::{FormatConfig, FormatError, format_file, format_source};
+
+fn fmt_default(src: &str) -> String {
+    let outcome = format_source("test.finch", src, &FormatConfig::default()).unwrap();
+    let second = format_source("test.finch", &outcome.formatted, &FormatConfig::default()).unwrap();
+    assert!(!second.changed, "formatter must be idempotent");
+    assert!(second.unified_diff.is_none());
+    assert_eq!(second.formatted, outcome.formatted);
+    outcome.formatted
+}
+
+#[test]
+fn formats_messy_spacing_and_indentation() {
+    let messy = "func   add(  _   a :Int ,  b :  Int ) ->Int{\nlet   sum=a+b\n  let wrapped=a&+b&-1&*2\nreturn   sum+wrapped\n}\n";
+    let expected = "\
+func add(_ a: Int, b: Int) -> Int {
+    let sum = a + b
+    let wrapped = a &+ b &- 1 &* 2
+    return sum + wrapped
+}
+";
+    assert_eq!(fmt_default(messy), expected);
+}
+
+#[test]
+fn distinguishes_generics_from_comparisons_and_nested_gtgt() {
+    let src = "\
+func twice< T : Scored & Send , U >( _ item : T ) -> Result< T , StartupError< U >> where T.Item == Int {
+if a<b && c>d || x<=10 && y>=20 {
+let ok = foo(a<b, c>d)
+let shift = x>>2
+let boxed = Mutex< [ String ] >( [] )
+return .ok( item )
+}
+return .ok( item )
+}
+";
+    let expected = "\
+func twice<T: Scored & Send, U>(_ item: T) -> Result<T, StartupError<U>> where T.Item == Int {
+    if a < b && c > d || x <= 10 && y >= 20 {
+        let ok = foo(a < b, c > d)
+        let shift = x >> 2
+        let boxed = Mutex<[String]>([])
+        return .ok(item)
+    }
+    return .ok(item)
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn formats_dict_optional_coalesce_and_ranges() {
+    let src = "\
+func demo( _ text : String , table : [ String : Int? ] ) -> String?? {
+var empty : [ String : Int? ] = [ : ]
+let slice = text.slice( utf8 : 0 ..< 1 )??\"fallback\"
+let clamped = score.clamped( to : 0 ... 100 )
+let neg = -15
+let inverted = !text.isEmpty
+let user = (fetchUser()?).name
+let chained = user?.name
+return .some( slice )
+}
+";
+    let expected = "\
+func demo(_ text: String, table: [String: Int?]) -> String?? {
+    var empty: [String: Int?] = [:]
+    let slice = text.slice(utf8: 0..<1) ?? \"fallback\"
+    let clamped = score.clamped(to: 0...100)
+    let neg = -15
+    let inverted = !text.isEmpty
+    let user = (fetchUser()?).name
+    let chained = user?.name
+    return .some(slice)
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn formats_par_let_scoped_on_exit_and_control_flow() {
+    let src = "\
+func run( _ x : Int ) -> Result< Int , Error > {
+par let a = compute( x )?
+par let b = compute( x + 1 )?
+if a==0{
+return .ok( 0 )
+}else if a<0{
+return .ok( -a )
+}else{
+let v = scoped{
+return a+b
+}onExit:{
+cleanup()
+}
+return match v{
+case 0=>.ok( 0 )
+case _=>.ok( v )
+}
+}
+}
+";
+    let expected = "\
+func run(_ x: Int) -> Result<Int, Error> {
+    par let a = compute(x)?
+    par let b = compute(x + 1)?
+    if a == 0 {
+        return .ok(0)
+    } else if a < 0 {
+        return .ok(-a)
+    } else {
+        let v = scoped {
+            return a + b
+        } onExit: {
+            cleanup()
+        }
+        return match v {
+            case 0 => .ok(0)
+            case _ => .ok(v)
+        }
+    }
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn formats_test_attributes_and_expect_macros() {
+    let src = "\
+@Test
+func checks() {
+let n=1_000_000
+let hex=0xFF
+let bin=0b1010_0101
+let oct=0o77
+#expect( !items.isEmpty && n==1_000_000 )
+#expect( hex==255 && bin==165 && oct==63 )
+}
+";
+    let expected = "\
+@Test
+func checks() {
+    let n = 1_000_000
+    let hex = 0xFF
+    let bin = 0b1010_0101
+    let oct = 0o77
+    #expect(!items.isEmpty && n == 1_000_000)
+    #expect(hex == 255 && bin == 165 && oct == 63)
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn preserves_cond_compile_branches_losslessly() {
+    let src = "\
+#if os(macOS)
+func platformName() -> String {
+return \"macOS\"
+}
+#elseif os(Linux) && arch(arm64)
+func platformName() -> String {
+return \"linux-arm64\"
+}
+#else
+func platformName() -> String {
+return \"other\"
+}
+#endif
+";
+    let expected = "\
+#if os(macOS)
+func platformName() -> String {
+    return \"macOS\"
+}
+#elseif os(Linux) && arch(arm64)
+func platformName() -> String {
+    return \"linux-arm64\"
+}
+#else
+func platformName() -> String {
+    return \"other\"
+}
+#endif
+";
+    let formatted = fmt_default(src);
+    assert_eq!(formatted, expected);
+    // Verify inactive branches were NOT stripped!
+    assert!(formatted.contains("\"macOS\""));
+    assert!(formatted.contains("\"linux-arm64\""));
+    assert!(formatted.contains("\"other\""));
+    assert!(formatted.contains("#elseif os(Linux) && arch(arm64)"));
+}
+
+#[test]
+fn preserves_cond_compile_inside_function_body() {
+    let src = "\
+func tag() -> String {
+#if os(macOS)
+let label=\"apple\"
+return label
+#else
+let label=\"unix\"
+return label
+#endif
+}
+";
+    let expected = "\
+func tag() -> String {
+    #if os(macOS)
+    let label = \"apple\"
+    return label
+    #else
+    let label = \"unix\"
+    return label
+    #endif
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn preserves_doc_line_and_nested_block_comments() {
+    let src = "\
+/// Computes the answer.   
+/// Second doc line.
+// Standalone line comment   
+/* outer /* nested /* deep */ block */ comment */
+func answer() -> Int {
+let x = 42 // trailing comment   
+let y = /* inline */ x + 1
+return y
+}
+";
+    let expected = "\
+/// Computes the answer.
+/// Second doc line.
+// Standalone line comment
+/* outer /* nested /* deep */ block */ comment */
+func answer() -> Int {
+    let x = 42 // trailing comment
+    let y = /* inline */ x + 1
+    return y
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn preserves_raw_multiline_and_interpolated_strings_byte_for_byte() {
+    let src = "\
+func strings() {
+let raw = #\"\\d+\\.finch   \"#
+let interp = \"sum=\\(a+b) nested=\\(items.join(\" | \"))\"
+let rawInterp = #\"Name: \"\\#(label)\"\"#
+let multi = \"\"\"
+        indented line   
+          more indented
+        \"\"\"
+}
+";
+    let expected = "\
+func strings() {
+    let raw = #\"\\d+\\.finch   \"#
+    let interp = \"sum=\\(a+b) nested=\\(items.join(\" | \"))\"
+    let rawInterp = #\"Name: \"\\#(label)\"\"#
+    let multi = \"\"\"
+        indented line   
+          more indented
+        \"\"\"
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn collapses_blank_lines_strips_trailing_spaces_and_normalizes_eof_newline() {
+    let src = "\n\nfunc a() -> Int {   \n    return 1   \n}\n\n\n\nfunc b() -> Int {\n    return 2\n}\n\n\n";
+    let expected = "\
+func a() -> Int {
+    return 1
+}
+
+func b() -> Int {
+    return 2
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn handles_empty_and_whitespace_only_inputs() {
+    let empty = format_source("empty.finch", "", &FormatConfig::default()).unwrap();
+    assert_eq!(empty.formatted, "");
+    assert!(!empty.changed);
+    assert!(empty.unified_diff.is_none());
+
+    let ws = format_source("ws.finch", "   \n\n  \t \n", &FormatConfig::default()).unwrap();
+    assert_eq!(ws.formatted, "");
+    assert!(ws.changed);
+    assert!(ws.unified_diff.is_some());
+}
+
+#[test]
+fn generates_standard_unified_diff_when_changed() {
+    let src = "func main() {\nlet x=42\nprint(x)\n}\n";
+    let outcome = format_source("src/main.finch", src, &FormatConfig::default()).unwrap();
+    assert!(outcome.changed);
+    let diff = outcome.unified_diff.expect("changed output must have diff");
+    assert!(diff.starts_with("--- a/src/main.finch\n+++ b/src/main.finch\n@@ "));
+    assert!(diff.contains("-let x=42\n"));
+    assert!(diff.contains("+    let x = 42\n"));
+}
+
+#[test]
+fn rejects_syntactically_broken_input_and_unclosed_cond_compile() {
+    let broken_parse = "func broken( {\n    let x = \n";
+    let err = format_source("broken.finch", broken_parse, &FormatConfig::default()).unwrap_err();
+    assert!(matches!(err, FormatError::Syntax { .. }));
+    assert!(!err.to_string().is_empty());
+
+    let broken_lex = "func main() {\n    let s = \"unterminated\n}\n";
+    let err = format_source("bad_str.finch", broken_lex, &FormatConfig::default()).unwrap_err();
+    assert!(matches!(err, FormatError::Syntax { .. }));
+
+    let unclosed_if = "#if os(macOS)\nfunc main() {}\n";
+    let err = format_source("bad_if.finch", unclosed_if, &FormatConfig::default()).unwrap_err();
+    assert!(matches!(err, FormatError::Syntax { .. }));
+}
+
+#[test]
+fn format_file_respects_check_only_and_writes_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.finch");
+    let messy = "func main() {\nlet x=42\n}\n";
+    std::fs::write(&path, messy).unwrap();
+
+    // check_only = true leaves file untouched
+    let check_out = format_file(&path, true, &FormatConfig::default()).unwrap();
+    assert!(check_out.changed);
+    assert!(check_out.unified_diff.is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), messy);
+
+    // check_only = false writes formatted file back
+    let write_out = format_file(&path, false, &FormatConfig::default()).unwrap();
+    assert!(write_out.changed);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "func main() {\n    let x = 42\n}\n"
+    );
+
+    // Subsequent check reports unchanged
+    let clean_out = format_file(&path, true, &FormatConfig::default()).unwrap();
+    assert!(!clean_out.changed);
+    assert!(clean_out.unified_diff.is_none());
+
+    // Missing file returns FormatError::Io
+    let missing = dir.path().join("does_not_exist.finch");
+    let io_err = format_file(&missing, true, &FormatConfig::default()).unwrap_err();
+    assert!(matches!(io_err, FormatError::Io { .. }));
+    assert!(std::error::Error::source(&io_err).is_some());
+}
+
+fn collect_finch_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(root).unwrap();
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_finch_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("finch") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn corpus_round_trip_and_idempotency_across_stdlib_and_examples() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
+
+    let mut files = Vec::new();
+    collect_finch_files(&repo_root.join("stdlib"), &mut files);
+    collect_finch_files(&repo_root.join("examples"), &mut files);
+    files.sort();
+
+    assert!(
+        files.len() >= 15,
+        "expected full stdlib + examples corpus, found only {} files",
+        files.len()
+    );
+
+    let config = FormatConfig::default();
+    for path in &files {
+        let source = std::fs::read_to_string(path).unwrap();
+        let rel = path.strip_prefix(repo_root).unwrap().display().to_string();
+
+        let first = format_source(&rel, &source, &config)
+            .unwrap_or_else(|e| panic!("failed to format corpus file {rel}: {e}"));
+        let second = format_source(&rel, &first.formatted, &config)
+            .unwrap_or_else(|e| panic!("second pass failed for corpus file {rel}: {e}"));
+
+        assert!(
+            !second.changed,
+            "corpus file {rel} was not idempotent:\n{}",
+            second.unified_diff.unwrap_or_default()
+        );
+        assert_eq!(first.formatted, second.formatted);
+    }
+}
+
+#[test]
+fn formats_multiline_headers_where_clauses_chains_and_nested_delimiters() {
+    let src = "\
+func report(
+    for id: Int,
+    samples: [Int]
+)
+    -> Result<Int, Error> {
+let edited = base
+.inserting(2, at: 1)
+.map { n in
+n * 2
+}
+let nested = foo([
+1,
+2
+])
+return .ok(nested)
+}
+
+func sum<C: Iterable>(_ items: C) -> Int
+where C.Iter.Item == Int {
+var total = 0
+for item in items {
+total += item
+}
+return total
+}
+";
+    let expected = "\
+func report(
+    for id: Int,
+    samples: [Int]
+)
+    -> Result<Int, Error> {
+    let edited = base
+        .inserting(2, at: 1)
+        .map { n in
+            n * 2
+        }
+    let nested = foo([
+        1,
+        2
+    ])
+    return .ok(nested)
+}
+
+func sum<C: Iterable>(_ items: C) -> Int
+    where C.Iter.Item == Int {
+    var total = 0
+    for item in items {
+        total += item
+    }
+    return total
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn respects_custom_indent_width_and_handles_missing_eof_newline_diff() {
+    let cfg = FormatConfig {
+        indent_width: 2,
+        max_width: 80,
+    };
+    let src = "func main() {\nlet x = 1\n}";
+    let outcome = format_source("tiny.finch", src, &cfg).unwrap();
+    assert!(outcome.changed);
+    assert_eq!(outcome.formatted, "func main() {\n  let x = 1\n}\n");
+    let diff = outcome.unified_diff.unwrap();
+    assert!(diff.contains("--- a/tiny.finch\n+++ b/tiny.finch\n"));
+    assert!(diff.contains("\\ No newline at end of file"));
+
+    // Only missing EOF newline
+    let no_nl = "func main() {\n    let x = 1\n}";
+    let nl_outcome = format_source("nl.finch", no_nl, &FormatConfig::default()).unwrap();
+    assert!(nl_outcome.changed);
+    assert_eq!(nl_outcome.formatted, "func main() {\n    let x = 1\n}\n");
+    let nl_diff = nl_outcome.unified_diff.unwrap();
+    assert!(nl_diff.contains("\\ No newline at end of file"));
+}
+
+#[test]
+fn preserves_raw_multiline_strings_and_multiline_block_comments() {
+    let src = "\
+/*
+ * Multi-line header comment
+ * /* nested inside */
+ */
+func rawMulti() -> String {
+let s = #\"\"\"
+        line with \\n literal
+        line with \"quotes\"
+        \"\"\"#
+return s
+}
+";
+    let expected = "\
+/*
+ * Multi-line header comment
+ * /* nested inside */
+ */
+func rawMulti() -> String {
+    let s = #\"\"\"
+        line with \\n literal
+        line with \"quotes\"
+        \"\"\"#
+    return s
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn preserves_split_header_cond_compile_and_prevents_token_merging() {
+    let src = "\
+#if os(macOS)
+func platform() -> Result<Int, Box<Int> > {
+#else
+func platform() -> Result<Int, Box<Int> > {
+#endif
+return .ok(42)
+}
+";
+    let expected = "\
+#if os(macOS)
+func platform() -> Result<Int, Box<Int> > {
+#else
+func platform() -> Result<Int, Box<Int> > {
+#endif
+    return .ok(42)
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn handles_crlf_line_endings_and_empty_braces_and_closures() {
+    let src = "func f() {\r\nmatch x {\r\ncase .ok(_) => {}\r\ncase _ => { return }\r\n}\r\nlet ys = xs.map{ n in n*2 }\r\n}\r\n";
+    let expected = "\
+func f() {
+    match x {
+        case .ok(_) => {}
+        case _ => { return }
+    }
+    let ys = xs.map { n in n * 2 }
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
