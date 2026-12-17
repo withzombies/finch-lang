@@ -1,0 +1,30 @@
+[package]
+name = "finch-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Language Server Protocol (LSP) server for the Finch programming language"
+
+[lib]
+name = "finch_lsp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "finch-lsp"
+path = "src/main.rs"
+
+[dependencies]
+finch-abi.workspace = true
+finch-bindgen.workspace = true
+finch-diagnostics.workspace = true
+finch-sema.workspace = true
+finch-syntax.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
