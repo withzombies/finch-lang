@@ -606,7 +606,14 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         ),
         "rt_batt_tls_io" => make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         "rt_batt_tls_free" => make(&[types::I64], &[PTR_CLIF_TYPE]),
-        "rt_batt_tls_self_signed_cert" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_batt_tls_self_signed_cert" | "rt_batt_process_run" | "rt_batt_process_spawn" => {
+            make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
+        "rt_batt_process_child_io" => make(
+            &[types::I64, types::I64, PTR_CLIF_TYPE, types::I64],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_process_env_op" => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
 
         _ => return None,
     })
@@ -911,8 +918,12 @@ mod tests {
             ("rt_batt_tls_io", 3, 1),
             ("rt_batt_tls_free", 1, 1),
             ("rt_batt_tls_self_signed_cert", 1, 1),
+            ("rt_batt_process_run", 1, 1),
+            ("rt_batt_process_spawn", 1, 1),
+            ("rt_batt_process_child_io", 4, 1),
+            ("rt_batt_process_env_op", 2, 1),
         ];
-        assert_eq!(expected.len(), 40);
+        assert_eq!(expected.len(), 44);
         for &(sym, n_params, n_rets) in expected {
             let sig = known_runtime_signature(sym, CallConv::AppleAarch64)
                 .unwrap_or_else(|| panic!("missing known_runtime_signature for `{sym}`"));

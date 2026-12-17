@@ -1037,6 +1037,19 @@ pub func probe(_ sni: String, _ cfg: [UInt8], _ pem: String) -> [UInt8] {
 }
 "#,
         ),
+        (
+            "stdlib/process/process.finch",
+            r#"
+pub func probe(_ spec: [UInt8], _ data: [UInt8], _ key: String) -> [UInt8] {
+    let r: [UInt8] = __rt_process_run(spec)
+    let s: [UInt8] = __rt_process_spawn(spec)
+    let ioRes: [UInt8] = __rt_process_child_io(1, 10, data, 0)
+    let envRes: [UInt8] = __rt_process_env_op(0, key)
+    let _ = (r, s, ioRes)
+    return envRes
+}
+"#,
+        ),
     ];
 
     for &(file_name, src) in cases {

@@ -2618,6 +2618,41 @@ impl SemaContext {
                     bytes(),
                 );
             }
+            ModuleId::STD_PROCESS => {
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_process_run",
+                    vec![("specWire", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_process_spawn",
+                    vec![("specWire", bytes())],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_process_child_io",
+                    vec![
+                        ("childId", Ty::int()),
+                        ("op", Ty::int()),
+                        ("data", bytes()),
+                        ("param", Ty::int()),
+                    ],
+                    bytes(),
+                );
+                self.seed_private_runtime_intrinsic(
+                    target_mid,
+                    target_pkg,
+                    "__rt_process_env_op",
+                    vec![("op", Ty::int()), ("key", Ty::String)],
+                    bytes(),
+                );
+            }
             _ => {}
         }
     }
@@ -3011,6 +3046,7 @@ impl SemaContext {
             ModuleId::STD_BIGNUM,
             ModuleId::STD_MEM,
             ModuleId::STD_TLS,
+            ModuleId::STD_PROCESS,
         ] {
             self.seed_battery_intrinsics_for_std_module(std_mid, std_mid, PackageId::STD);
         }
@@ -8404,6 +8440,7 @@ fn detect_stdlib_dir_module(file_name: &str) -> Option<ModuleId> {
         ("bignum", ModuleId::STD_BIGNUM),
         ("mem", ModuleId::STD_MEM),
         ("tls", ModuleId::STD_TLS),
+        ("process", ModuleId::STD_PROCESS),
     ] {
         let rel_prefix = format!("stdlib/{dir}/");
         let abs_needle = format!("/stdlib/{dir}/");

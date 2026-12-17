@@ -1,0 +1,1749 @@
+/// Cross-platform child process execution, native multi-stage pipelines,
+/// unified shell abstraction and argument quoting (macOS / Linux / Windows),
+/// interactive streaming `Child` handles with deterministic `Drop` cleanup,
+/// host environment / `which` utilities, and a `Send` `ProcessRunner` trait
+/// with both `OsProcessRunner` and deterministic `MockProcessRunner`.
+
+import bytes
+import json
+
+// ---- Platform, Signals, Exit Status & Errors ----
+
+/// Host operating system family normalized for cross-platform shell and path logic.
+pub enum PlatformOs: Equatable, Hashable, Debug {
+    /// Apple macOS (`macos`).
+    case macos
+    /// Linux (`linux`).
+    case linux
+    /// Microsoft Windows (`windows`).
+    case windows
+    /// Any other OS identifier reported by the runtime.
+    case other(String)
+}
+
+impl Display for PlatformOs {
+    func description() -> String {
+        match self {
+            case .macos => "macos"
+            case .linux => "linux"
+            case .windows => "windows"
+            case let .other(name) => name
+        }
+    }
+}
+
+/// Normalized termination signals across Unix and Windows hosts.
+pub enum ProcessSignal: Equatable, Hashable, Debug {
+    /// Interrupt (`SIGINT` = 2).
+    case interrupt
+    /// Graceful termination request (`SIGTERM` = 15).
+    case terminate
+    /// Forced termination (`SIGKILL` = 9).
+    case kill
+    /// Hangup (`SIGHUP` = 1).
+    case hangup
+    /// Broken pipe (`SIGPIPE` = 13).
+    case brokenPipe
+    /// Abort (`SIGABRT` = 6).
+    case aborted
+    /// Platform-specific signal number.
+    case other(Int)
+}
+
+impl Display for ProcessSignal {
+    func description() -> String {
+        match self {
+            case .interrupt => "SIGINT"
+            case .terminate => "SIGTERM"
+            case .kill => "SIGKILL"
+            case .hangup => "SIGHUP"
+            case .brokenPipe => "SIGPIPE"
+            case .aborted => "SIGABRT"
+            case let .other(sig) => "SIG(\(sig))"
+        }
+    }
+}
+
+func signalFromNumber(_ sig: Int) -> ProcessSignal {
+    if sig == 1 {
+        return .hangup
+    }
+    if sig == 2 {
+        return .interrupt
+    }
+    if sig == 6 {
+        return .aborted
+    }
+    if sig == 9 {
+        return .kill
+    }
+    if sig == 13 {
+        return .brokenPipe
+    }
+    if sig == 15 {
+        return .terminate
+    }
+    return .other(sig)
+}
+
+/// How a child process terminated: normal exit code or OS signal.
+pub enum TerminationKind: Equatable, Debug {
+    /// Exited normally with the given integer exit code (`0` = success).
+    case exited(Int)
+    /// Terminated by an OS signal `(normalizedSignal, rawSignalNumber)`.
+    case signaled(ProcessSignal, Int)
+}
+
+impl Display for TerminationKind {
+    func description() -> String {
+        match self {
+            case let .exited(code) => "exited(\(code))"
+            case let .signaled(sig, raw) => "signaled(\(sig.description()), \(raw))"
+        }
+    }
+}
+
+/// Completed process exit status.
+pub struct ExitStatus: Equatable, Debug {
+    /// Underlying termination reason.
+    pub let termination: TerminationKind
+}
+
+impl ExitStatus {
+    /// Constructs a normal exit status with `code`.
+    pub static func exited(_ code: Int) -> ExitStatus {
+        ExitStatus(termination: .exited(code))
+    }
+
+    /// Constructs a signal termination status from raw signal number `rawSig`.
+    pub static func signaled(_ rawSig: Int) -> ExitStatus {
+        ExitStatus(termination: .signaled(signalFromNumber(rawSig), rawSig))
+    }
+
+    /// Returns the exit code if the process exited normally, or `nil` if signaled.
+    pub func code() -> Int? {
+        match self.termination {
+            case let .exited(c) => .some(c)
+            case .signaled(_, _) => nil
+        }
+    }
+
+    /// Returns the normalized signal if the process was terminated by a signal, or `nil`.
+    pub func signal() -> ProcessSignal? {
+        match self.termination {
+            case .exited(_) => nil
+            case let .signaled(sig, _) => .some(sig)
+        }
+    }
+
+    /// Returns `true` when the process exited normally with code `0`.
+    pub func success() -> Bool {
+        match self.termination {
+            case let .exited(c) => c == 0
+            case .signaled(_, _) => false
+        }
+    }
+
+    /// Returns the exit code for normal exit, or `128 + signal` (POSIX convention) when signaled.
+    pub func exitCodeOrSignal() -> Int {
+        match self.termination {
+            case let .exited(c) => c
+            case let .signaled(_, raw) => 128 + raw
+        }
+    }
+}
+
+impl Display for ExitStatus {
+    func description() -> String {
+        self.termination.description()
+    }
+}
+
+/// Errors returned by process spawning, execution, piping, and stdio helpers.
+pub enum ProcessError: Equatable, Debug {
+    /// Executable or working directory was not found.
+    case notFound(String)
+    /// Permission denied executing binary or accessing working directory.
+    case permissionDenied(String)
+    /// Process exceeded its configured timeout in milliseconds.
+    case timedOut(Int)
+    /// Process completed with a non-zero exit status (carries status and stderr preview).
+    case nonZeroExit(ExitStatus, String)
+    /// Captured stdout or stderr was not valid UTF-8.
+    case invalidUtf8
+    /// General OS or pipe I/O failure.
+    case io(String)
+    /// Attempted I/O on a closed pipe or already-reaped child handle.
+    case closed
+}
+
+impl Display for ProcessError {
+    func description() -> String {
+        match self {
+            case let .notFound(msg) => "process not found: \(msg)"
+            case let .permissionDenied(msg) => "permission denied: \(msg)"
+            case let .timedOut(ms) => "process timed out after \(ms)ms"
+            case let .nonZeroExit(st, detail) => "process failed (\(st.description())): \(detail)"
+            case .invalidUtf8 => "process output is not valid UTF-8"
+            case let .io(msg) => "process I/O error: \(msg)"
+            case .closed => "process handle or pipe is closed"
+        }
+    }
+}
+
+// ---- Unified Shell Abstraction & Cross-Platform Quoting ----
+
+/// Shell dialect used by `Command.shellWith(_:shell:)` and `quoteForShell(_:shell:)`.
+pub enum Shell: Equatable, Debug {
+    /// Host default shell (`/bin/sh -c` on macOS/Linux, `cmd.exe /d /s /c` on Windows).
+    case systemDefault
+    /// POSIX `/bin/sh -c`.
+    case posixSh
+    /// GNU/System `bash -c`.
+    case bash
+    /// Z shell `zsh -c`.
+    case zsh
+    /// PowerShell (`pwsh` on Unix / `powershell.exe` on Windows) with `-NoProfile -NonInteractive -Command`.
+    case powershell
+    /// Windows Command Prompt `cmd.exe /d /s /c`.
+    case cmd
+    /// Explicit custom shell binary and prefix flags (e.g. `custom("fish", ["-c"])`).
+    case custom(String, [String])
+}
+
+func isSafePosixBareChar(_ byte: UInt8) -> Bool {
+    let c = Int(byte)
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
+}
+
+/// Quotes a single argument safely for POSIX shells (`sh`, `bash`, `zsh`) using
+/// single-quote wrapping (`'` escaped as `'\''`), preventing any variable
+/// expansion, globbing, or command substitution.
+pub func quotePosix(_ arg: String) -> String {
+    if arg.isEmpty {
+        return "''"
+    }
+    let raw = arg.utf8.toArray()
+    var allSafe = true
+    for b in raw {
+        if !isSafePosixBareChar(b) {
+            allSafe = false
+            break
+        }
+    }
+    if allSafe {
+        return arg
+    }
+    let escaped = arg.replacing("'", with: "'\\''")
+    return "'" + escaped + "'"
+}
+
+/// Quotes a single argument for Windows `cmd.exe` command lines, escaping
+/// embedded double quotes and `cmd.exe` metacharacters (`& | < > ^ % !`).
+pub func quoteWindowsCmd(_ arg: String) -> String {
+    if arg.isEmpty {
+        return "\"\""
+    }
+    let raw = arg.utf8.toArray()
+    var needsQuote = false
+    for b in raw {
+        let c = Int(b)
+        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62 || c == 94 || c == 37 || c == 33 || c == 40 || c == 41 {
+            needsQuote = true
+            break
+        }
+    }
+    if !needsQuote {
+        return arg
+    }
+    var out = "\""
+    var backslashes = 0
+    for ch in arg {
+        if ch == "\\" {
+            backslashes += 1
+        } else if ch == "\"" {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes * 2)
+                backslashes = 0
+            }
+            out = out + "\\\""
+        } else if ch == "%" {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes)
+                backslashes = 0
+            }
+            out = out + "%%"
+        } else {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes)
+                backslashes = 0
+            }
+            out = out + ch
+        }
+    }
+    if backslashes > 0 {
+        out = out + "\\".repeating(backslashes * 2)
+    }
+    return out + "\""
+}
+
+/// Quotes a single argument safely for PowerShell using single-quote literal
+/// wrapping (`'` doubled to `''`).
+pub func quotePowerShell(_ arg: String) -> String {
+    if arg.isEmpty {
+        return "''"
+    }
+    let raw = arg.utf8.toArray()
+    var allSafe = true
+    for b in raw {
+        if !isSafePosixBareChar(b) {
+            allSafe = false
+            break
+        }
+    }
+    if allSafe {
+        return arg
+    }
+    return "'" + arg.replacing("'", with: "''") + "'"
+}
+
+/// Quotes `arg` according to the target `shell` dialect (using the host OS to
+/// resolve `.systemDefault`).
+pub func quoteForShell(_ arg: String, shell: Shell) -> String {
+    match shell {
+        case .systemDefault => match platform() {
+            case .windows => quoteWindowsCmd(arg)
+            case _ => quotePosix(arg)
+        }
+        case .posixSh => quotePosix(arg)
+        case .bash => quotePosix(arg)
+        case .zsh => quotePosix(arg)
+        case .powershell => quotePowerShell(arg)
+        case .cmd => quoteWindowsCmd(arg)
+        case .custom(_, _) => quotePosix(arg)
+    }
+}
+
+func resolveShellInvocation(_ script: String, shell: Shell, host: PlatformOs) -> (String, [String]) {
+    match shell {
+        case .systemDefault => match host {
+            case .windows => ("cmd.exe", ["/d", "/s", "/c", script])
+            case _ => ("/bin/sh", ["-c", script])
+        }
+        case .posixSh => ("/bin/sh", ["-c", script])
+        case .bash => ("bash", ["-c", script])
+        case .zsh => ("zsh", ["-c", script])
+        case .powershell => match host {
+            case .windows => ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script])
+            case _ => ("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script])
+        }
+        case .cmd => ("cmd.exe", ["/d", "/s", "/c", script])
+        case let .custom(bin, prefixArgs) => (bin, prefixArgs.appending(script))
+    }
+}
+
+// ---- Strict RFC 3629 UTF-8 Decoder & Wire Helpers ----
+
+func asciiTable128() -> String {
+    "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
+}
+
+func asciiChar(_ code: Int) -> String {
+    let table = asciiTable128()
+    return table.slice(utf8: code..<(code + 1)) ?? ""
+}
+
+func hex4Upper(_ v: Int) -> String {
+    let hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    let d3 = (v >> 12) & 0xF
+    let d2 = (v >> 8) & 0xF
+    let d1 = (v >> 4) & 0xF
+    let d0 = v & 0xF
+    return hex[d3] + hex[d2] + hex[d1] + hex[d0]
+}
+
+func scalarToString(_ cp: Int) -> String? {
+    if cp < 0 || cp > 1_114_111 {
+        return nil
+    }
+    if cp >= 55_296 && cp <= 57_343 {
+        return nil
+    }
+    if cp < 128 {
+        return .some(asciiChar(cp))
+    }
+    if cp <= 65_535 {
+        let lit = "\"\\u" + hex4Upper(cp) + "\""
+        let decoded: Result<String, JsonError> = json.decode(lit)
+        return match decoded {
+            case let .ok(s) => .some(s)
+            case .err(_) => nil
+        }
+    }
+    let adjusted = cp - 65_536
+    let hi = 55_296 + (adjusted >> 10)
+    let lo = 56_320 + (adjusted & 1023)
+    let lit = "\"\\u" + hex4Upper(hi) + "\\u" + hex4Upper(lo) + "\""
+    let decoded: Result<String, JsonError> = json.decode(lit)
+    return match decoded {
+        case let .ok(s) => .some(s)
+        case .err(_) => nil
+    }
+}
+
+func decodeUtf8Strict(_ raw: [UInt8]) -> Result<String, ProcessError> {
+    if raw.isEmpty {
+        return .ok("")
+    }
+    var parts: [String] = []
+    var i = 0
+    while i < raw.count {
+        let b0 = Int(raw[i])
+        if b0 < 128 {
+            parts = parts.appending(asciiChar(b0))
+            i += 1
+        } else if b0 >= 194 && b0 <= 223 {
+            if i + 1 >= raw.count {
+                return .err(.invalidUtf8)
+            }
+            let b1 = Int(raw[i + 1])
+            if (b1 & 0xC0) != 0x80 {
+                return .err(.invalidUtf8)
+            }
+            let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+            guard let ch = scalarToString(cp) else {
+                return .err(.invalidUtf8)
+            }
+            parts = parts.appending(ch)
+            i += 2
+        } else if b0 >= 224 && b0 <= 239 {
+            if i + 2 >= raw.count {
+                return .err(.invalidUtf8)
+            }
+            let b1 = Int(raw[i + 1])
+            let b2 = Int(raw[i + 2])
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
+                return .err(.invalidUtf8)
+            }
+            let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            if cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) {
+                return .err(.invalidUtf8)
+            }
+            guard let ch = scalarToString(cp) else {
+                return .err(.invalidUtf8)
+            }
+            parts = parts.appending(ch)
+            i += 3
+        } else if b0 >= 240 && b0 <= 244 {
+            if i + 3 >= raw.count {
+                return .err(.invalidUtf8)
+            }
+            let b1 = Int(raw[i + 1])
+            let b2 = Int(raw[i + 2])
+            let b3 = Int(raw[i + 3])
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
+                return .err(.invalidUtf8)
+            }
+            let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            if cp < 0x10000 || cp > 0x10FFFF {
+                return .err(.invalidUtf8)
+            }
+            guard let ch = scalarToString(cp) else {
+                return .err(.invalidUtf8)
+            }
+            parts = parts.appending(ch)
+            i += 4
+        } else {
+            return .err(.invalidUtf8)
+        }
+    }
+    return .ok(parts.join(""))
+}
+
+func decodeUtf8Lossy(_ raw: [UInt8]) -> String {
+    match decodeUtf8Strict(raw) {
+        case let .ok(s) => s
+        case .err(_) => "<non-utf8 (\(raw.count) bytes)>"
+    }
+}
+
+func decodeWireError(_ wire: [UInt8]) -> ProcessError {
+    if wire.count < 2 {
+        return .io("malformed runtime error response")
+    }
+    let code = Int(wire[1])
+    let msgBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    let msg = decodeUtf8Lossy(msgBytes)
+    if code == 1 {
+        return .notFound(msg)
+    }
+    if code == 2 {
+        return .permissionDenied(msg)
+    }
+    if code == 4 {
+        return .closed
+    }
+    return .io(msg)
+}
+
+func decodeStatusFromWire(_ kind: Int, _ rawCode: Int) -> ExitStatus {
+    if kind == 1 {
+        return ExitStatus.signaled(rawCode)
+    }
+    return ExitStatus.exited(rawCode)
+}
+
+// ---- Immutable Value-Type Command Builder ----
+
+/// Key-value environment override entry stored in `Command`.
+pub struct EnvEntry: Equatable, Debug {
+    /// Environment variable name.
+    pub let key: String
+    /// Environment variable value.
+    pub let value: String
+}
+
+/// Immutable, `Send` process invocation specification.
+///
+/// Direct `Command.new(program)` invocations pass arguments directly to the OS
+/// `argv` vector with **zero shell evaluation**, eliminating command injection.
+/// Use `Command.shell(...)` or `Command.shellWith(_:shell:)` when shell
+/// interpretation is explicitly desired.
+pub struct Command: Equatable, Debug {
+    let program: String
+    let argList: [String]
+    let workingDir: String?
+    let clearEnvironment: Bool
+    let envOverrides: [EnvEntry]
+    let envRemovals: [String]
+    // 0 = null, 1 = inherit, 2 = piped
+    let stdinMode: Int
+    let stdinPayload: [UInt8]
+    // 0 = piped, 1 = null, 2 = inherit
+    let stdoutMode: Int
+    // 0 = piped, 1 = null, 2 = inherit, 3 = mergeToStdout
+    let stderrMode: Int
+    let timeoutMillis: Int
+}
+
+impl Command {
+    /// Creates a new direct-`argv` command for `program` (piped stdout/stderr, null stdin).
+    pub static func new(_ program: String) -> Command {
+        Command(
+            program: program,
+            argList: [],
+            workingDir: nil,
+            clearEnvironment: false,
+            envOverrides: [],
+            envRemovals: [],
+            stdinMode: 0,
+            stdinPayload: [],
+            stdoutMode: 0,
+            stderrMode: 0,
+            timeoutMillis: 0
+        )
+    }
+
+    /// Creates a command running `script` under the host default shell
+    /// (`/bin/sh -c` on macOS/Linux, `cmd.exe /d /s /c` on Windows).
+    pub static func shell(_ script: String) -> Command {
+        Command.shellWith(script, shell: .systemDefault)
+    }
+
+    /// Creates a command running `script` under the explicitly chosen `shell`.
+    pub static func shellWith(_ script: String, shell: Shell) -> Command {
+        let pair = resolveShellInvocation(script, shell: shell, host: platform())
+        return Command.new(pair.0).args(pair.1)
+    }
+
+    /// Returns the executable name or path.
+    pub func programName() -> String {
+        self.program
+    }
+
+    /// Returns the configured argument list.
+    pub func arguments() -> [String] {
+        self.argList
+    }
+
+    /// Returns the configured working directory, or `nil` to inherit the parent's.
+    pub func cwdPath() -> String? {
+        self.workingDir
+    }
+
+    /// Appends a single argument without shell interpretation.
+    pub func arg(_ value: String) -> Command {
+        self.copy(argList: self.argList.appending(value))
+    }
+
+    /// Appends multiple arguments without shell interpretation.
+    pub func args(_ values: [String]) -> Command {
+        self.copy(argList: self.argList.appending(contentsOf: values))
+    }
+
+    /// Sets the working directory for the child process.
+    pub func cwd(_ dir: String) -> Command {
+        self.copy(workingDir: .some(dir))
+    }
+
+    /// Sets or overrides a single environment variable for the child process.
+    pub func env(_ key: String, _ value: String) -> Command {
+        self.copy(envOverrides: self.envOverrides.appending(EnvEntry(key: key, value: value)))
+    }
+
+    /// Sets multiple environment variables from `entries`.
+    pub func envs(_ entries: [String: String]) -> Command {
+        var next = self.envOverrides
+        for k in entries.keys() {
+            let v = entries.get(k, default: "")
+            next = next.appending(EnvEntry(key: k, value: v))
+        }
+        return self.copy(envOverrides: next)
+    }
+
+    /// Removes `key` from the child process environment.
+    pub func envRemove(_ key: String) -> Command {
+        self.copy(envRemovals: self.envRemovals.appending(key))
+    }
+
+    /// Starts the child with an empty hermetic environment (only subsequent `.env(...)` entries are visible).
+    pub func clearEnv() -> Command {
+        self.copy(clearEnvironment: true, envOverrides: [], envRemovals: [])
+    }
+
+    /// Connects child stdin to `/dev/null` / `NUL`.
+    pub func stdinNull() -> Command {
+        self.copy(stdinMode: 0, stdinPayload: [])
+    }
+
+    /// Inherits the parent's stdin descriptor.
+    pub func stdinInherit() -> Command {
+        self.copy(stdinMode: 1, stdinPayload: [])
+    }
+
+    /// Feeds UTF-8 `text` to the child's piped stdin.
+    pub func stdinText(_ text: String) -> Command {
+        self.copy(stdinMode: 2, stdinPayload: text.utf8.toArray())
+    }
+
+    /// Feeds raw `data` bytes to the child's piped stdin.
+    pub func stdinBytes(_ data: [UInt8]) -> Command {
+        self.copy(stdinMode: 2, stdinPayload: data)
+    }
+
+    /// Captures child stdout via pipe (default).
+    pub func stdoutPiped() -> Command {
+        self.copy(stdoutMode: 0)
+    }
+
+    /// Redirects child stdout to `/dev/null` / `NUL`.
+    pub func stdoutNull() -> Command {
+        self.copy(stdoutMode: 1)
+    }
+
+    /// Inherits parent stdout directly.
+    pub func stdoutInherit() -> Command {
+        self.copy(stdoutMode: 2)
+    }
+
+    /// Captures child stderr via pipe (default).
+    pub func stderrPiped() -> Command {
+        self.copy(stderrMode: 0)
+    }
+
+    /// Redirects child stderr to `/dev/null` / `NUL`.
+    pub func stderrNull() -> Command {
+        self.copy(stderrMode: 1)
+    }
+
+    /// Inherits parent stderr directly.
+    pub func stderrInherit() -> Command {
+        self.copy(stderrMode: 2)
+    }
+
+    /// Merges child stderr into captured stdout (`2>&1`-equivalent across all platforms).
+    pub func mergeStderrToStdout() -> Command {
+        self.copy(stdoutMode: 0, stderrMode: 3)
+    }
+
+    /// Sets an execution deadline in milliseconds; exceeding it kills the child and returns `.err(.timedOut(ms))`.
+    pub func timeoutMs(_ ms: Int) -> Command {
+        self.copy(timeoutMillis: ms)
+    }
+}
+
+func encodePipelineSpecWire(_ stages: [Command], forcePipedStdin: Bool) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU32BE(UInt32(stages.count))
+    let first = stages[0]
+    let last = stages[stages.count - 1]
+    var maxTimeout = 0
+    for s in stages {
+        if s.timeoutMillis > maxTimeout {
+            maxTimeout = s.timeoutMillis
+        }
+    }
+    w.writeI64BE(Int64(maxTimeout))
+    let effectiveStdinMode = if forcePipedStdin && first.stdinMode == 0 { 2 } else { first.stdinMode }
+    w.writeU8(UInt8(effectiveStdinMode))
+    w.writeLengthPrefixedU32BE(first.stdinPayload)
+    w.writeU8(UInt8(last.stdoutMode))
+    w.writeU8(UInt8(last.stderrMode))
+
+    for stage in stages {
+        w.writeLengthPrefixedU32BE(stage.program.utf8.toArray())
+        w.writeU32BE(UInt32(stage.argList.count))
+        for a in stage.argList {
+            w.writeLengthPrefixedU32BE(a.utf8.toArray())
+        }
+        if let dir = stage.workingDir {
+            w.writeU8(UInt8(1))
+            w.writeLengthPrefixedU32BE(dir.utf8.toArray())
+        } else {
+            w.writeU8(UInt8(0))
+        }
+        w.writeU8(if stage.clearEnvironment { UInt8(1) } else { UInt8(0) })
+        w.writeU32BE(UInt32(stage.envOverrides.count))
+        for entry in stage.envOverrides {
+            w.writeLengthPrefixedU32BE(entry.key.utf8.toArray())
+            w.writeLengthPrefixedU32BE(entry.value.utf8.toArray())
+        }
+        w.writeU32BE(UInt32(stage.envRemovals.count))
+        for remKey in stage.envRemovals {
+            w.writeLengthPrefixedU32BE(remKey.utf8.toArray())
+        }
+    }
+    return w.toBytes()
+}
+
+// ---- ProcessOutput & ProcessRunner Trait ----
+
+/// Captured output and exit status of a finished process or pipeline.
+pub struct ProcessOutput: Equatable, Debug {
+    /// Exit status of the command (or last stage in a pipeline).
+    pub let status: ExitStatus
+    /// Captured standard output bytes.
+    pub let stdout: [UInt8]
+    /// Captured standard error bytes.
+    pub let stderr: [UInt8]
+}
+
+impl ProcessOutput {
+    /// Returns `true` when the command exited cleanly with exit code `0`.
+    pub func success() -> Bool {
+        self.status.success()
+    }
+
+    /// Decodes `stdout` as strict UTF-8 text.
+    pub func stdoutText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stdout)
+    }
+
+    /// Decodes `stderr` as strict UTF-8 text.
+    pub func stderrText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stderr)
+    }
+
+    /// Decodes `stdout` as strict UTF-8 and trims surrounding whitespace.
+    pub func stdoutTrimmed() -> Result<String, ProcessError> {
+        let s = self.stdoutText()?
+        return .ok(s.trimmed())
+    }
+
+    /// Returns `.ok(self)` if `self.success()`, otherwise `.err(.nonZeroExit(status, stderrPreview))`.
+    pub func checkOk() -> Result<ProcessOutput, ProcessError> {
+        if self.success() {
+            return .ok(self)
+        }
+        let detail = decodeUtf8Lossy(self.stderr).trimmed()
+        return .err(.nonZeroExit(self.status, detail))
+    }
+}
+
+/// Composable `Send` contract for executing single commands and pipelines,
+/// enabling deterministic mock injection in unit tests.
+pub trait ProcessRunner: Send {
+    /// Executes a single `Command` to completion.
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError>
+    /// Executes a native OS pipe chain `stages[0] | stages[1] | ...` without invoking a shell.
+    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError>
+}
+
+func runStagesOnOs(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
+    if stages.isEmpty {
+        return .err(.io("pipeline requires at least one command stage"))
+    }
+    var maxTimeout = 0
+    for s in stages {
+        if s.timeoutMillis > maxTimeout {
+            maxTimeout = s.timeoutMillis
+        }
+    }
+    let specWire = encodePipelineSpecWire(stages, forcePipedStdin: false)
+    let wire = __rt_process_run(specWire)
+    if wire.isEmpty || wire[0] != UInt8(1) {
+        return .err(decodeWireError(wire))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let termKind = Int(r.readU8().mapError { _ in ProcessError.io("truncated process status") }?)
+    let codeOrSig = Int(r.readI32BE().mapError { _ in ProcessError.io("truncated process code") }?)
+    let timedOutByte = r.readU8().mapError { _ in ProcessError.io("truncated process timeout flag") }?
+    if timedOutByte != UInt8(0) {
+        return .err(.timedOut(maxTimeout))
+    }
+    let outBytes = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated process stdout") }?
+    let errBytes = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated process stderr") }?
+    let st = decodeStatusFromWire(termKind, codeOrSig)
+    return .ok(ProcessOutput(status: st, stdout: outBytes, stderr: errBytes))
+}
+
+/// Real OS process runner delegating to Rust `std::process::Command`.
+pub struct OsProcessRunner: Equatable, Debug {
+    let tag: Int
+}
+
+impl OsProcessRunner {
+    /// Returns the default OS process runner.
+    pub static func system() -> OsProcessRunner {
+        OsProcessRunner(tag: 0)
+    }
+}
+
+impl ProcessRunner for OsProcessRunner {
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
+        runStagesOnOs([cmd])
+    }
+
+    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
+        runStagesOnOs(stages)
+    }
+}
+
+struct MockProcessState {
+    let recordedCommands: [Command]
+    let recordedPipelines: [[Command]]
+    let queuedReplies: [Result<ProcessOutput, ProcessError>]
+}
+
+/// Thread-safe (`Send`) deterministic mock `ProcessRunner` that records all
+/// executed commands/pipelines and returns scripted responses in FIFO order.
+pub struct MockProcessRunner {
+    let state: Mutex<MockProcessState>
+}
+
+impl MockProcessRunner {
+    /// Creates an empty `MockProcessRunner` with no queued responses.
+    pub static func create() -> MockProcessRunner {
+        let initial = MockProcessState(
+            recordedCommands: [],
+            recordedPipelines: [],
+            queuedReplies: []
+        )
+        return MockProcessRunner(state: Mutex(initial))
+    }
+
+    /// Queues a scripted `ProcessOutput` reply for the next `run` or `pipeline` call.
+    pub func pushOutput(_ output: ProcessOutput) {
+        self.pushResult(.ok(output))
+    }
+
+    /// Queues a scripted success reply with `stdoutText` and exit code `0`.
+    pub func pushStdout(_ text: String) {
+        let out = ProcessOutput(
+            status: ExitStatus.exited(0),
+            stdout: text.utf8.toArray(),
+            stderr: []
+        )
+        self.pushResult(.ok(out))
+    }
+
+    /// Queues a scripted `Result<ProcessOutput, ProcessError>` reply.
+    pub func pushResult(_ reply: Result<ProcessOutput, ProcessError>) {
+        let _ = self.state.update { s in
+            s.copy(queuedReplies: s.queuedReplies.appending(reply))
+        }
+    }
+
+    /// Returns all single `Command`s executed through `run(_:)` in order.
+    pub func recordedCommands() -> [Command] {
+        self.state.read().recordedCommands
+    }
+
+    /// Returns all pipelines executed through `pipeline(_:)` in order.
+    pub func recordedPipelines() -> [[Command]] {
+        self.state.read().recordedPipelines
+    }
+}
+
+impl ProcessRunner for MockProcessRunner {
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
+        self.state.withLock { s in
+            let nextCmds = s.recordedCommands.appending(cmd)
+            if s.queuedReplies.isEmpty {
+                let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
+                return (s.copy(recordedCommands: nextCmds), fallback)
+            }
+            let reply = s.queuedReplies[0]
+            let rest = s.queuedReplies.removingFirst()
+            return (s.copy(recordedCommands: nextCmds, queuedReplies: rest), reply)
+        }
+    }
+
+    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
+        self.state.withLock { s in
+            let nextPipes = s.recordedPipelines.appending(stages)
+            if s.queuedReplies.isEmpty {
+                let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
+                return (s.copy(recordedPipelines: nextPipes), fallback)
+            }
+            let reply = s.queuedReplies[0]
+            let rest = s.queuedReplies.removingFirst()
+            return (s.copy(recordedPipelines: nextPipes, queuedReplies: rest), reply)
+        }
+    }
+}
+
+// ---- Top-Level Convenience Helpers ----
+
+/// Runs `cmd` on the host OS.
+pub func runCommand(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
+    runStagesOnOs([cmd])
+}
+
+/// Runs `program` with direct `args` (no shell interpretation).
+pub func run(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {
+    runStagesOnOs([Command.new(program).args(args)])
+}
+
+/// Runs `program` with `args` and returns `.err(.nonZeroExit(...))` on non-zero exit.
+pub func runChecked(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {
+    let out = run(program, args: args)?
+    return out.checkOk()
+}
+
+/// Runs `script` using the host default shell (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows).
+pub func shell(_ script: String) -> Result<ProcessOutput, ProcessError> {
+    runStagesOnOs([Command.shell(script)])
+}
+
+/// Runs `script` using the host default shell and checks for exit code `0`.
+pub func shellChecked(_ script: String) -> Result<ProcessOutput, ProcessError> {
+    let out = shell(script)?
+    return out.checkOk()
+}
+
+/// Runs a native multi-stage OS pipe chain `stages[0] | stages[1] | ...` without a shell.
+pub func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
+    runStagesOnOs(stages)
+}
+
+// ---- Interactive Child Process Handle (`Drop` + Scoped `withChild`) ----
+
+/// Live interactive child process with piped stdin/stdout/stderr, timeout wait,
+/// graceful/forced termination, and deterministic `Drop` reaping.
+pub class Child {
+    let handleId: Int
+    let osPid: Int
+    var closed: Bool
+}
+
+impl Child {
+    /// Returns the OS process ID (PID) of this child.
+    pub func pid() -> Int {
+        self.osPid
+    }
+
+    /// Writes raw `data` bytes into the child's stdin and flushes.
+    pub func writeStdin(_ data: [UInt8]) -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 1, data, 0)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Writes UTF-8 `text` into the child's stdin and flushes.
+    pub func writeStdinText(_ text: String) -> Result<Void, ProcessError> {
+        self.writeStdin(text.utf8.toArray())
+    }
+
+    /// Writes `line` followed by `\n` into the child's stdin and flushes.
+    pub func writeStdinLine(_ line: String) -> Result<Void, ProcessError> {
+        self.writeStdinText(line + "\n")
+    }
+
+    /// Closes the child's stdin pipe, delivering EOF to the child.
+    pub func closeStdin() {
+        if !self.closed {
+            let _ = __rt_process_child_io(self.handleId, 2, [], 0)
+        }
+    }
+
+    /// Reads up to `maxBytes` available bytes from child stdout (empty array on EOF).
+    pub func readStdout(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 3, [], maxBytes)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire.count <= 2 {
+            return .ok([])
+        }
+        return .ok(wire.slice(2..<wire.count))
+    }
+
+    /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stdout, or `nil` at EOF.
+    pub func readStdoutLine() -> Result<String?, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 4, [], 0)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] == UInt8(0) {
+            return .ok(nil)
+        }
+        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+        let text = decodeUtf8Strict(lineBytes)?
+        return .ok(.some(text))
+    }
+
+    /// Reads up to `maxBytes` available bytes from child stderr (empty array on EOF).
+    pub func readStderr(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 5, [], maxBytes)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire.count <= 2 {
+            return .ok([])
+        }
+        return .ok(wire.slice(2..<wire.count))
+    }
+
+    /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stderr, or `nil` at EOF.
+    pub func readStderrLine() -> Result<String?, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 6, [], 0)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] == UInt8(0) {
+            return .ok(nil)
+        }
+        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+        let text = decodeUtf8Strict(lineBytes)?
+        return .ok(.some(text))
+    }
+
+    /// Non-blocking poll: returns `.ok(.some(status))` if exited, or `.ok(nil)` if still running.
+    pub func tryWait() -> Result<ExitStatus?, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 7, [], 0)
+        if wire.count < 7 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] == UInt8(0) {
+            return .ok(nil)
+        }
+        let r = bytes.ByteReader.fromBytes(wire)
+        let _ = r.skip(2)
+        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
+        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
+        return .ok(.some(decodeStatusFromWire(kind, code)))
+    }
+
+    /// Waits for the child to exit and returns its `ExitStatus`.
+    pub func wait() -> Result<ExitStatus, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 8, [], 0)
+        if wire.count < 7 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        let r = bytes.ByteReader.fromBytes(wire)
+        let _ = r.skip(2)
+        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
+        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
+        return .ok(decodeStatusFromWire(kind, code))
+    }
+
+    /// Waits up to `timeoutMs` milliseconds for exit, returning `.err(.timedOut(timeoutMs))` if still running.
+    pub func waitWithTimeout(timeoutMs: Int) -> Result<ExitStatus, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let ms = if timeoutMs <= 0 { 1 } else { timeoutMs }
+        let wire = __rt_process_child_io(self.handleId, 8, [], ms)
+        if wire.count < 7 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] != UInt8(0) {
+            return .err(.timedOut(ms))
+        }
+        let r = bytes.ByteReader.fromBytes(wire)
+        let _ = r.skip(2)
+        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
+        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
+        return .ok(decodeStatusFromWire(kind, code))
+    }
+
+    /// Sends a graceful termination request (`SIGTERM` on Unix; `TerminateProcess` on Windows).
+    pub func requestTerminate() -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 9, [], 1)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Force-terminates the child immediately (`SIGKILL` on Unix; `TerminateProcess` on Windows).
+    pub func kill() -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = __rt_process_child_io(self.handleId, 9, [], 0)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Idempotently kills (if still running), reaps, and releases the native child handle.
+    pub func close() {
+        if !self.closed {
+            self.closed = true
+            let _ = __rt_process_child_io(self.handleId, 10, [], 0)
+        }
+    }
+}
+
+impl Drop for Child {
+    func drop() {
+        if !self.closed {
+            self.closed = true
+            let _ = __rt_process_child_io(self.handleId, 10, [], 0)
+        }
+    }
+}
+
+/// Spawns `cmd` as an interactive `Child` with piped stdin/stdout/stderr.
+pub func spawn(_ cmd: Command) -> Result<Child, ProcessError> {
+    let specWire = encodePipelineSpecWire([cmd], forcePipedStdin: true)
+    let wire = __rt_process_spawn(specWire)
+    if wire.count < 13 || wire[0] != UInt8(1) {
+        return .err(decodeWireError(wire))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let childId = Int(r.readI64BE().unwrapOr(Int64(0)))
+    let osPid = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    return .ok(Child(handleId: childId, osPid: osPid, closed: false))
+}
+
+/// Spawns `cmd`, runs `body(child)`, and guarantees the child is terminated and
+/// reaped on scope exit so zombie or orphan processes never leak.
+pub func withChild<T>(
+    _ cmd: Command,
+    body: (Child) -> Result<T, ProcessError>
+) -> Result<T, ProcessError> {
+    let child = spawn(cmd)?
+    return scoped {
+        body(child)
+    } onExit: {
+        child.close()
+    }
+}
+
+// ---- Host Environment & Executable Discovery Helpers ----
+
+func queryHostInfo() -> (PlatformOs, Int, String) {
+    let wire = __rt_process_env_op(0, "")
+    if wire.isEmpty || wire[0] != UInt8(1) {
+        return (.other("unknown"), 0, "")
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let osRaw = r.readLengthPrefixedU32BE().unwrapOr([])
+    let osName = decodeUtf8Lossy(osRaw)
+    let pid = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    let cwdRaw = r.readLengthPrefixedU32BE().unwrapOr([])
+    let cwd = decodeUtf8Lossy(cwdRaw)
+    let os: PlatformOs = if osName == "macos" {
+        .macos
+    } else if osName == "linux" {
+        .linux
+    } else if osName == "windows" {
+        .windows
+    } else {
+        .other(osName)
+    }
+    return (os, pid, cwd)
+}
+
+/// Returns the normalized host OS family (`.macos`, `.linux`, `.windows`, or `.other`).
+pub func platform() -> PlatformOs {
+    queryHostInfo().0
+}
+
+/// Returns the OS process ID (PID) of the current Finch process.
+pub func currentPid() -> Int {
+    queryHostInfo().1
+}
+
+/// Returns the current working directory of this Finch process.
+pub func currentDir() -> String {
+    queryHostInfo().2
+}
+
+/// Looks up environment variable `key`, returning `nil` if unset.
+pub func envVar(_ key: String) -> String? {
+    let wire = __rt_process_env_op(1, key)
+    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
+        return nil
+    }
+    let valBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    return .some(decodeUtf8Lossy(valBytes))
+}
+
+/// Returns a snapshot dictionary of all environment variables in the current process.
+pub func envMap() -> [String: String] {
+    let wire = __rt_process_env_op(2, "")
+    var out: [String: String] = [:]
+    if wire.count < 5 || wire[0] != UInt8(1) {
+        return out
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    var i = 0
+    while i < count {
+        let kb = r.readLengthPrefixedU32BE().unwrapOr([])
+        let vb = r.readLengthPrefixedU32BE().unwrapOr([])
+        out = out.inserting(decodeUtf8Lossy(vb), forKey: decodeUtf8Lossy(kb))
+        i += 1
+    }
+    return out
+}
+
+/// Returns the command-line arguments passed to the current Finch process.
+pub func args() -> [String] {
+    let wire = __rt_process_env_op(3, "")
+    var out: [String] = []
+    if wire.count < 5 || wire[0] != UInt8(1) {
+        return out
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    var i = 0
+    while i < count {
+        let ab = r.readLengthPrefixedU32BE().unwrapOr([])
+        out = out.appending(decodeUtf8Lossy(ab))
+        i += 1
+    }
+    return out
+}
+
+/// Searches `PATH` (and `PATHEXT` on Windows) for an executable named `binary`.
+pub func which(_ binary: String) -> String? {
+    let wire = __rt_process_env_op(4, binary)
+    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
+        return nil
+    }
+    let pathBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    return .some(decodeUtf8Lossy(pathBytes))
+}
+
+// ---- Generic Test Helpers ----
+
+func runGitVersionVia<R: ProcessRunner>(_ runner: R) -> Result<String, ProcessError> {
+    let out = runner.run(Command.new("git").arg("--version"))?
+    let okOut = out.checkOk()?
+    return okOut.stdoutTrimmed()
+}
+
+func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<String, ProcessError> {
+    let stages = [
+        Command.new("printf").arg("%s").arg(text),
+        Command.new("tr").arg("a-z").arg("A-Z"),
+    ]
+    let out = runner.pipeline(stages)?
+    let okOut = out.checkOk()?
+    return okOut.stdoutTrimmed()
+}
+
+// ---- Tests (25 tests covering all cross-platform & OS process semantics) ----
+
+@Test
+func processArgvNoShellInjectionWithMetacharacters() {
+    // Dangerous shell metacharacters MUST be passed literally as argv, never evaluated!
+    let evil = "hello; echo INJECTED $(whoami) `id` && rm -rf /nonexistent"
+    match run("printf", args: ["%s", evil]) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.status.code() == .some(0))
+            #expect(out.status.signal().isNone)
+            #expect(out.stdoutText() == .ok(evil))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processShellEchoExitCodesAndCheckOk() {
+    match shell("echo finch-shell-ok") {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutTrimmed() == .ok("finch-shell-ok"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match shell("echo oops >&2; exit 42") {
+        case let .ok(out) => {
+            #expect(!out.success())
+            #expect(out.status.code() == .some(42))
+            #expect(out.status.exitCodeOrSignal() == 42)
+            #expect(out.stderrText() == .ok("oops\n"))
+            let checked = out.checkOk()
+            #expect(checked == .err(.nonZeroExit(ExitStatus.exited(42), "oops")))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(shellChecked("exit 0").isOk)
+    #expect(shellChecked("exit 7").isErr)
+}
+
+@Test
+func processRunCheckedSuccessAndFailure() {
+    match runChecked("echo", args: ["direct-checked"]) {
+        case let .ok(out) => #expect(out.stdoutTrimmed() == .ok("direct-checked"))
+        case .err(_) => #expect(false)
+    }
+    let failed = runChecked("/bin/sh", args: ["-c", "exit 3"])
+    let isNonZero = match failed {
+        case .err(.nonZeroExit(st, _)) => st.code() == .some(3)
+        case _ => false
+    }
+    #expect(isNonZero)
+}
+
+@Test
+func processHermeticClearEnvAndOverrides() {
+    let cmd = Command.shell("printf '%s|%s' \"$FINCH_CUSTOM\" \"$PATH\"")
+        .clearEnv()
+        .env("FINCH_CUSTOM", "hermetic-42")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            // PATH was cleared by clearEnv()!
+            #expect(out.stdoutText() == .ok("hermetic-42|"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processInheritedEnvAddAndRemove() {
+    var extra: [String: String] = [:]
+    extra = extra.inserting("alpha", forKey: "FINCH_A")
+    extra = extra.inserting("beta", forKey: "FINCH_B")
+    let cmd = Command.shell("printf '%s:%s:%s' \"$FINCH_A\" \"$FINCH_B\" \"$FINCH_DROP\"")
+        .envs(extra)
+        .env("FINCH_DROP", "gone")
+        .envRemove("FINCH_DROP")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("alpha:beta:gone"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Verify envRemove strips an inherited env var like PATH when not re-added after removal
+    let cmdDrop = Command.shell("printf '%s' \"$PATH\"").envRemove("PATH")
+    match runCommand(cmdDrop) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok(""))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processWorkingDirectoryCwd() {
+    let cmd = Command.new("pwd").cwd("/tmp")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            let dir = out.stdoutTrimmed().unwrapOr("")
+            // macOS resolves /tmp -> /private/tmp
+            #expect(dir == "/tmp" || dir == "/private/tmp")
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processStdinTextAndBytesIntoCatAndTr() {
+    let cmd1 = Command.new("cat").stdinText("line1\nline2\n")
+    match runCommand(cmd1) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("line1\nline2\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let cmd2 = Command.new("tr").args(["a-z", "A-Z"]).stdinBytes("finch process".utf8.toArray())
+    match runCommand(cmd2) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("FINCH PROCESS"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processMergeStderrToStdout() {
+    let cmd = Command.shell("echo out-line; echo err-line >&2").mergeStderrToStdout()
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            let combined = out.stdoutText().unwrapOr("")
+            #expect(combined.contains("out-line"))
+            #expect(combined.contains("err-line"))
+            #expect(out.stderr.isEmpty)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processNativeThreeStagePipelineWithoutShell() {
+    // Native OS pipes: echo -> tr -> wc -c (zero shell invocation!)
+    let stages = [
+        Command.new("printf").args(["%s", "hello finch world"]),
+        Command.new("tr").args(["a-z", "A-Z"]),
+        Command.new("wc").arg("-c"),
+    ]
+    match pipeline(stages) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutTrimmed() == .ok("17"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 2-stage verify transformed text
+    let upper = pipeline([
+        Command.new("printf").args(["%s", "hello; not-shell"]),
+        Command.new("tr").args(["a-z", "A-Z"]),
+    ])
+    match upper {
+        case let .ok(out) => #expect(out.stdoutText() == .ok("HELLO; NOT-SHELL"))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processTimeoutKillsRunawaySleepCleanly() {
+    let cmd = Command.new("sleep").arg("10").timeoutMs(50)
+    match runCommand(cmd) {
+        case .err(.timedOut(50)) => #expect(true)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processNotFoundBinaryError() {
+    match run("/definitely/nonexistent/finch_binary_xyz_123", args: []) {
+        case .err(.notFound(_)) => #expect(true)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processInteractiveWithChildBidirectionalPingPong() {
+    let res = withChild(Command.new("cat"), body: { child in
+        #expect(child.pid() > 0)
+        child.writeStdinLine("ping-one")?
+        let l1 = child.readStdoutLine()?
+        #expect(l1 == .some("ping-one"))
+
+        child.writeStdinLine("ping-two")?
+        let l2 = child.readStdoutLine()?
+        #expect(l2 == .some("ping-two"))
+
+        child.closeStdin()
+        let eofLine = child.readStdoutLine()?
+        #expect(eofLine.isNone)
+
+        let st = child.wait()?
+        #expect(st.success())
+        return .ok("done")
+    })
+    #expect(res == .ok("done"))
+}
+
+@Test
+func processWithChildAutoKillsLongRunningChildOnScopeExit() {
+    var spawnedPid = 0
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        spawnedPid = child.pid()
+        #expect(spawnedPid > 0)
+        let running = child.tryWait()?
+        #expect(running.isNone)
+        // Return immediately without killing: `withChild` onExit MUST kill & reap!
+        return .ok(spawnedPid)
+    })
+    #expect(res == .ok(spawnedPid))
+    #expect(spawnedPid > 0)
+}
+
+@Test
+func processChildKillReportsSignaledSigkill() {
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        let timed = child.waitWithTimeout(timeoutMs: 25)
+        let isTimeout = match timed {
+            case .err(.timedOut(_)) => true
+            case _ => false
+        }
+        #expect(isTimeout)
+
+        child.kill()?
+        let status = child.wait()?
+        #expect(!status.success())
+        #expect(status.signal() == .some(.kill))
+        #expect(status.exitCodeOrSignal() == 137)
+        return .ok(status)
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processChildRequestTerminateGracefulSigterm() {
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        child.requestTerminate()?
+        let status = child.waitWithTimeout(timeoutMs: 2000)?
+        #expect(!status.success())
+        #expect(status.signal() == .some(.terminate))
+        #expect(status.exitCodeOrSignal() == 143)
+        return .ok(status)
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processChildReadStderrLineAndChunkedStdout() {
+    let cmd = Command.shell("echo hello-stdout; echo hello-stderr >&2")
+    let res = withChild(cmd, body: { child in
+        let outChunk = child.readStdout(maxBytes: 64)?
+        let outStr = decodeUtf8Strict(outChunk)?
+        #expect(outStr.contains("hello-stdout"))
+        let errLine = child.readStderrLine()?
+        #expect(errLine == .some("hello-stderr"))
+        let st = child.wait()?
+        #expect(st.success())
+        return .ok(())
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processStdoutNullAndStderrNullDiscardStreams() {
+    let cmd = Command.shell("echo hidden-out; echo hidden-err >&2").stdoutNull().stderrNull()
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdout.isEmpty)
+            #expect(out.stderr.isEmpty)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processQuotePosixWindowsCmdAndPowerShell() {
+    // POSIX quoting
+    #expect(quotePosix("") == "''")
+    #expect(quotePosix("plain-file_1.txt") == "plain-file_1.txt")
+    #expect(quotePosix("hello world") == "'hello world'")
+    #expect(quotePosix("it's $HOME") == "'it'\\''s $HOME'")
+
+    // Windows cmd.exe quoting
+    #expect(quoteWindowsCmd("") == "\"\"")
+    #expect(quoteWindowsCmd("simple") == "simple")
+    #expect(quoteWindowsCmd("two words") == "\"two words\"")
+    #expect(quoteWindowsCmd("a\"b") == "\"a\\\"b\"")
+    #expect(quoteWindowsCmd("100%PATH%") == "\"100%%PATH%%\"")
+
+    // PowerShell quoting
+    #expect(quotePowerShell("") == "''")
+    #expect(quotePowerShell("flag=1") == "flag=1")
+    #expect(quotePowerShell("don't $expand") == "'don''t $expand'")
+
+    // Shell dispatcher
+    #expect(quoteForShell("a b", shell: .posixSh) == "'a b'")
+    #expect(quoteForShell("a b", shell: .cmd) == "\"a b\"")
+    #expect(quoteForShell("a'b", shell: .powershell) == "'a''b'")
+}
+
+@Test
+func processShellResolutionAcrossDialects() {
+    let mac = resolveShellInvocation("echo hi", shell: .systemDefault, host: .macos)
+    #expect(mac.0 == "/bin/sh" && mac.1.count == 2 && mac.1 [0] == "-c")
+
+    let win = resolveShellInvocation("echo hi", shell: .systemDefault, host: .windows)
+    #expect(win.0 == "cmd.exe" && win.1.count == 4 && win.1 [0] == "/d" && win.1 [2] == "/c")
+
+    let psWin = resolveShellInvocation("Get-Date", shell: .powershell, host: .windows)
+    #expect(psWin.0 == "powershell.exe" && psWin.1 [0] == "-NoProfile")
+
+    let psUnix = resolveShellInvocation("Get-Date", shell: .powershell, host: .linux)
+    #expect(psUnix.0 == "pwsh" && psUnix.1 [0] == "-NoProfile")
+
+    let custom = resolveShellInvocation("ls", shell: .custom("fish", ["-c"]), host: .macos)
+    #expect(custom.0 == "fish" && custom.1.count == 2 && custom.1 [1] == "ls")
+}
+
+@Test
+func processHostEnvironmentPidCwdArgsWhichAndPlatform() {
+    let os = platform()
+    let known = match os {
+        case .macos => true
+        case .linux => true
+        case .windows => true
+        case .other(_) => false
+    }
+    #expect(known)
+    #expect(currentPid() > 0)
+    #expect(!currentDir().isEmpty)
+    #expect(envVar("PATH").isSome)
+    #expect(envVar("FINCH_DEFINITELY_UNSET_ENV_VAR_99999").isNone)
+    #expect(envMap().containsKey("PATH"))
+    #expect(!args().isEmpty)
+
+    let shPath = which("sh")
+    #expect(shPath.isSome)
+    #expect(which("finch_definitely_missing_binary_99999").isNone)
+}
+
+@Test
+func processMockProcessRunnerGenericSwap() {
+    let mock = MockProcessRunner.create()
+    mock.pushStdout("git version 2.45.0\n")
+    mock.pushStdout("HELLO FINCH\n")
+
+    let ver = runGitVersionVia(mock)
+    #expect(ver == .ok("git version 2.45.0"))
+
+    let piped = runCountPipelineVia(mock, text: "hello finch")
+    #expect(piped == .ok("HELLO FINCH"))
+
+    let recorded = mock.recordedCommands()
+    #expect(recorded.count == 1)
+    #expect(recorded[0].programName() == "git")
+    #expect(recorded[0].arguments().count == 1 && recorded[0].arguments()[0] == "--version")
+    #expect(mock.recordedPipelines().count == 1)
+    #expect(mock.recordedPipelines()[0].count == 2)
+
+    // Same generic function works seamlessly with real OsProcessRunner!
+    let realOut = runCountPipelineVia(OsProcessRunner.system(), text: "hello finch")
+    #expect(realOut == .ok("HELLO FINCH"))
+}
+
+@Test
+func processUtf8MultiByteOutputAndInvalidUtf8Rejection() {
+    // Valid multi-byte UTF-8 roundtrip through child process
+    match run("printf", args: ["%s", "café 日本語 🚀"]) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("café 日本語 🚀"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Invalid UTF-8 bytes rejected cleanly by stdoutText()
+    let badOut = ProcessOutput(
+        status: ExitStatus.exited(0),
+        stdout: [UInt8(0xFF), UInt8(0xFE)],
+        stderr: []
+    )
+    #expect(badOut.stdoutText() == .err(.invalidUtf8))
+}
+
+@Test
+func processSignalAndErrorDisplayFormatting() {
+    #expect(PlatformOs.macos.description() == "macos")
+    #expect(PlatformOs.linux.description() == "linux")
+    #expect(PlatformOs.windows.description() == "windows")
+    #expect(ProcessSignal.terminate.description() == "SIGTERM")
+    #expect(ProcessSignal.kill.description() == "SIGKILL")
+    #expect(ProcessSignal.interrupt.description() == "SIGINT")
+    #expect(ExitStatus.exited(0).description() == "exited(0)")
+    #expect(ExitStatus.signaled(9).description() == "signaled(SIGKILL, 9)")
+    #expect(ProcessError.timedOut(100).description().contains("100ms"))
+    #expect(ProcessError.notFound("foo").description().contains("foo"))
+    #expect(ProcessError.closed.description().contains("closed"))
+}
+
+@Test
+func processParallelGreenThreadProcessExecution() {
+    let runner = OsProcessRunner.system()
+    let pair = withScope { scope in
+        par let a = runner.run(Command.new("echo").arg("task-alpha"))
+        par let b = runner.run(Command.new("echo").arg("task-beta"))
+        let _ = scope
+        return (a, b)
+    }
+    #expect(pair.0.isOk && pair.1.isOk)
+    if case let .ok(oa) = pair.0 {
+        #expect(oa.stdoutTrimmed() == .ok("task-alpha"))
+    }
+    if case let .ok(ob) = pair.1 {
+        #expect(ob.stdoutTrimmed() == .ok("task-beta"))
+    }
+}
+
+@Test
+func processCommandBuilderImmutability() {
+    let base = Command.new("echo").arg("one")
+    let branchA = base.arg("two").env("K", "A")
+    let branchB = base.arg("three").cwd("/tmp")
+
+    #expect(base.arguments().count == 1)
+    #expect(branchA.arguments().count == 2 && branchA.arguments()[1] == "two")
+    #expect(branchB.arguments().count == 2 && branchB.arguments()[1] == "three")
+    #expect(base.cwdPath().isNone && branchB.cwdPath() == .some("/tmp"))
+}
