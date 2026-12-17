@@ -7,6 +7,7 @@ import json
 import log
 import sql
 import sync
+import tasks
 import trace
 
 /// A queued URL awaiting fetch in a frontier wave.
@@ -20,20 +21,23 @@ struct FrontierItem: Equatable, Debug {
 class FrontierState {
     var visited: [String: Bool]
     var nextWave: [FrontierItem]
-    var scheduled: Int
+    var pagesScheduled: Int
     let maxPages: Int
 }
 
 impl FrontierState {
     func enqueue(_ item: FrontierItem) -> Bool {
-        if self.scheduled >= self.maxPages {
+        let key = urlDedupKey(item.url)
+        if self.visited.containsKey(key) {
             return false
         }
-        if self.visited.containsKey(item.url) {
+        if !item.isAsset && self.maxPages > 0 && self.pagesScheduled >= self.maxPages {
             return false
         }
-        self.visited[item.url] = true
-        self.scheduled += 1
+        self.visited[key] = true
+        if !item.isAsset {
+            self.pagesScheduled += 1
+        }
         self.nextWave = self.nextWave.appending(item)
         return true
     }
@@ -70,7 +74,7 @@ impl FrontierActor {
             return .ok(FrontierState(
                 visited: emptyVisited,
                 nextWave: emptyWave,
-                scheduled: 0,
+                pagesScheduled: 0,
                 maxPages: maxPages
             ))
         }?
@@ -97,6 +101,7 @@ impl FrontierActor {
 struct FetchedResource: Equatable, Debug {
     let entry: ArchivedEntry
     let isHtml: Bool
+    let isCss: Bool
     let bodyBytes: [UInt8]
     let bodyText: String
     let resolvedUrl: String
@@ -113,6 +118,7 @@ pub struct ArchiveReport: Equatable, Debug {
     pub let pagesSaved: Int
     pub let assetsSaved: Int
     pub let deduplicatedCount: Int
+    pub let peakConcurrency: Int
 }
 
 func formatHttpVersion(_ version: http.HttpVersion) -> String {
@@ -127,6 +133,18 @@ func formatHttpVersion(_ version: http.HttpVersion) -> String {
 func isHtmlContentType(_ contentType: String) -> Bool {
     let lower = contentType.lowercased()
     return lower.contains("text/html") || lower.contains("application/xhtml+xml")
+}
+
+func isCssResource(_ contentType: String, url: String) -> Bool {
+    if contentType.lowercased().contains("text/css") {
+        return true
+    }
+    return stripQueryAndFragment(url).lowercased().hasSuffix(".css")
+}
+
+func isTocScriptUrl(_ url: String) -> Bool {
+    let pathOnly = stripQueryAndFragment(url).lowercased()
+    return pathOnly.contains("toc") && pathOnly.hasSuffix(".js")
 }
 
 func shortSpanLabel(_ urlStr: String) -> String {
@@ -157,6 +175,8 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
     frontier: FrontierActor,
     parent: trace.SpanContext,
     item: FrontierItem,
+    seedUrl: http.Url,
+    webRoot: String,
     maxDepth: Int
 ) -> FetchedResource {
     let label = "get " + shortSpanLabel(item.url)
@@ -184,10 +204,12 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
                 let proto = formatHttpVersion(resp.version)
                 let contentType = resp.headers.contentType() ?? "application/octet-stream"
                 let html = !item.isAsset && (isHtmlContentType(contentType) || contentType == "application/octet-stream" && !item.url.contains(".css") && !item.url.contains(".js") && !item.url.contains(".png") && !item.url.contains(".svg") && !item.url.contains(".ico"))
+                let css = !html && isCssResource(contentType, url: item.url)
+                let tocJs = !html && !css && isTocScriptUrl(item.url)
                 let digest = hash.sha256Hex(resp.body)
-                let bodyText = if html { resp.text().unwrapOr("") } else { "" }
+                let bodyText = if html || css || tocJs { resp.text().unwrapOr("") } else { "" }
                 let localPath = match http.Url.parse(item.url) {
-                    case let .ok(parsed) => localPathForUrl(parsed, isHtml: html)
+                    case let .ok(parsed) => localPathForUrl(parsed, webRoot: webRoot, isHtml: html)
                     case .err(_) => "_assets/unknown.bin"
                 }
                 let ok = resp.isSuccess()
@@ -199,19 +221,86 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
                     span.setStatus(.error("HTTP \(resp.status)"))
                 }
 
-                if ok && html && item.depth < maxDepth {
+                if ok && (html || css || tocJs) {
                     match http.Url.parse(item.url) {
                         case let .ok(baseUrl) => {
-                            let links = extractLinks(bodyText, base: baseUrl)
                             var toQueue: [FrontierItem] = []
-                            for link in links {
-                                toQueue = toQueue.appending(FrontierItem(
-                                    url: link.resolved,
-                                    depth: item.depth + 1,
-                                    isAsset: link.isAsset
-                                ))
+                            if html {
+                                let links = extractLinks(bodyText, base: baseUrl)
+                                for link in links {
+                                    match http.Url.parse(link.resolved) {
+                                        case let .ok(candidateUrl) => {
+                                            if !isSameOrigin(seedUrl, candidateUrl) {
+                                                continue
+                                            }
+                                            if link.isAsset {
+                                                toQueue = toQueue.appending(FrontierItem(
+                                                    url: link.resolved,
+                                                    depth: item.depth + 1,
+                                                    isAsset: true
+                                                ))
+                                            } else if item.depth < maxDepth && isWithinWebRoot(webRoot: webRoot, candidate: candidateUrl) {
+                                                toQueue = toQueue.appending(FrontierItem(
+                                                    url: link.resolved,
+                                                    depth: item.depth + 1,
+                                                    isAsset: false
+                                                ))
+                                            }
+                                        }
+                                        case .err(_) => {}
+                                    }
+                                }
+                                let searchLinks = extractSearchIndexLinks(bodyText, base: baseUrl)
+                                for sl in searchLinks {
+                                    match http.Url.parse(sl.resolved) {
+                                        case let .ok(candidateUrl) => {
+                                            if isSameOrigin(seedUrl, candidateUrl) {
+                                                toQueue = toQueue.appending(FrontierItem(
+                                                    url: sl.resolved,
+                                                    depth: item.depth + 1,
+                                                    isAsset: true
+                                                ))
+                                            }
+                                        }
+                                        case .err(_) => {}
+                                    }
+                                }
+                            } else if css {
+                                let cssLinks = extractCssUrls(bodyText, base: baseUrl)
+                                for cl in cssLinks {
+                                    match http.Url.parse(cl.resolved) {
+                                        case let .ok(candidateUrl) => {
+                                            if isSameOrigin(seedUrl, candidateUrl) {
+                                                toQueue = toQueue.appending(FrontierItem(
+                                                    url: cl.resolved,
+                                                    depth: item.depth + 1,
+                                                    isAsset: true
+                                                ))
+                                            }
+                                        }
+                                        case .err(_) => {}
+                                    }
+                                }
+                            } else if tocJs && item.depth < maxDepth {
+                                let tocLinks = extractTocJsLinks(bodyText, base: baseUrl)
+                                for tl in tocLinks {
+                                    match http.Url.parse(tl.resolved) {
+                                        case let .ok(candidateUrl) => {
+                                            if isSameOrigin(seedUrl, candidateUrl) && isWithinWebRoot(webRoot: webRoot, candidate: candidateUrl) {
+                                                toQueue = toQueue.appending(FrontierItem(
+                                                    url: tl.resolved,
+                                                    depth: item.depth + 1,
+                                                    isAsset: false
+                                                ))
+                                            }
+                                        }
+                                        case .err(_) => {}
+                                    }
+                                }
                             }
-                            let _ = frontier.enqueueMany(toQueue)
+                            if !toQueue.isEmpty {
+                                let _ = frontier.enqueueMany(toQueue)
+                            }
                         }
                         case .err(_) => {}
                     }
@@ -244,6 +333,7 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
                 return FetchedResource(
                     entry: entry,
                     isHtml: html,
+                    isCss: css,
                     bodyBytes: resp.body,
                     bodyText: bodyText,
                     resolvedUrl: item.url
@@ -275,6 +365,7 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
                 return FetchedResource(
                     entry: entry,
                     isHtml: false,
+                    isCss: false,
                     bodyBytes: emptyBytes,
                     bodyText: "",
                     resolvedUrl: item.url
@@ -284,59 +375,71 @@ func fetchOne<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporte
     }
 }
 
-func dispatchWave<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
+struct CrawlOutput {
+    let fetched: [FetchedResource]
+    let peakConcurrency: Int
+}
+
+func runTrackedFetch<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
     logger: log.Logger<S>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
     frontier: FrontierActor,
-    rootCtx: trace.SpanContext,
-    sem: sync.Semaphore,
-    collected: Mutex<[FetchedResource]>,
-    wave: [FrontierItem],
-    maxDepth: Int
-) {
-    let _: Void = withScope { waveScope in
-        for item in wave {
-            waveScope.spawn {
-                let res = sem.withPermit {
-                    fetchOne(
-                        client: client,
-                        logger: logger,
-                        tracer: tracer,
-                        frontier: frontier,
-                        parent: rootCtx,
-                        item: item,
-                        maxDepth: maxDepth
-                    )
-                }
-                let _ = collected.update { list in list.appending(res) }
-            }
-        }
-        return ()
+    parent: trace.SpanContext,
+    item: FrontierItem,
+    seedUrl: http.Url,
+    webRoot: String,
+    maxDepth: Int,
+    activeFetches: sync.Atomic<Int>,
+    peakInFlight: Mutex<Int>
+) -> FetchedResource {
+    let active = activeFetches.add(1)
+    let curPeak = peakInFlight.read()
+    if active > curPeak {
+        let _ = peakInFlight.update { old in if active > old { active } else { old } }
+    }
+    return scoped {
+        fetchOne(
+            client: client,
+            logger: logger,
+            tracer: tracer,
+            frontier: frontier,
+            parent: parent,
+            item: item,
+            seedUrl: seedUrl,
+            webRoot: webRoot,
+            maxDepth: maxDepth
+        )
+    } onExit: {
+        let _ = activeFetches.add(-1)
     }
 }
 
-func runAllWaves<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
+func runStreamingCrawl<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
     logger: log.Logger<S>,
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>,
     canonicalSeed: String,
+    seedUrl: http.Url,
+    webRoot: String,
     outDir: String,
     maxPages: Int,
     maxDepth: Int,
     concurrency: Int,
     startMs: Int
-) -> Result<[FetchedResource], String> {
+) -> Result<CrawlOutput, String> {
     return tracer.withSpan(name: "archive.crawl") { root in
         let rootCtx = root.context
         root.addAttr(trace.TraceAttr.int("start_ms", startMs))
         root.addAttr(trace.TraceAttr.str("seed_url", canonicalSeed))
+        root.addAttr(trace.TraceAttr.str("web_root", webRoot))
         root.addAttr(trace.TraceAttr.int("max_pages", maxPages))
         root.addAttr(trace.TraceAttr.int("max_depth", maxDepth))
         root.addAttr(trace.TraceAttr.int("concurrency", concurrency))
 
         logger.info("starting archive crawl", attrs: [
             log.Attr.str("seed", canonicalSeed),
+            log.Attr.str("web_root", webRoot),
             log.Attr.str("out", outDir),
             log.Attr.int("max_pages", maxPages),
             log.Attr.int("max_depth", maxDepth),
@@ -346,7 +449,10 @@ func runAllWaves<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExpo
 
         let emptyFetched: [FetchedResource] = []
         let collected = Mutex(emptyFetched)
-        let sem = sync.Semaphore(concurrency)
+        let inFlight = sync.Atomic(0)
+        let activeFetches = sync.Atomic(0)
+        let peakInFlight = Mutex(0)
+        let maybeSem: sync.Semaphore? = if concurrency > 0 { .some(sync.Semaphore(concurrency)) } else { nil }
         var startErr: String? = nil
 
         let _: Void = withScope { actorScope in
@@ -356,37 +462,85 @@ func runAllWaves<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExpo
                 }
                 case let .ok(frontier) => {
                     let _ = frontier.enqueue(FrontierItem(url: canonicalSeed, depth: 0, isAsset: false))
-                    var waveNum = 1
-                    while true {
-                        let wave = frontier.drainWave()
-                        if wave.isEmpty {
-                            break
+                    let _: Void = withScope { workerScope in
+                        while true {
+                            var batch = frontier.drainWave()
+                            if batch.isEmpty && inFlight.read() == 0 {
+                                batch = frontier.drainWave()
+                                if batch.isEmpty {
+                                    break
+                                }
+                            }
+                            if batch.isEmpty {
+                                tasks.sleep(milliseconds: 2)
+                                continue
+                            }
+                            for item in batch {
+                                let _ = inFlight.add(1)
+                                match maybeSem {
+                                    case let .some(sem) => {
+                                        workerScope.spawn {
+                                            let _: Void = scoped {
+                                                let res = sem.withPermit {
+                                                    runTrackedFetch(
+                                                        client: client,
+                                                        logger: logger,
+                                                        tracer: tracer,
+                                                        frontier: frontier,
+                                                        parent: rootCtx,
+                                                        item: item,
+                                                        seedUrl: seedUrl,
+                                                        webRoot: webRoot,
+                                                        maxDepth: maxDepth,
+                                                        activeFetches: activeFetches,
+                                                        peakInFlight: peakInFlight
+                                                    )
+                                                }
+                                                let _ = collected.update { list in list.appending(res) }
+                                                return ()
+                                            } onExit: {
+                                                let _ = inFlight.add(-1)
+                                            }
+                                        }
+                                    }
+                                    case nil => {
+                                        workerScope.spawn {
+                                            let _: Void = scoped {
+                                                let res = runTrackedFetch(
+                                                    client: client,
+                                                    logger: logger,
+                                                    tracer: tracer,
+                                                    frontier: frontier,
+                                                    parent: rootCtx,
+                                                    item: item,
+                                                    seedUrl: seedUrl,
+                                                    webRoot: webRoot,
+                                                    maxDepth: maxDepth,
+                                                    activeFetches: activeFetches,
+                                                    peakInFlight: peakInFlight
+                                                )
+                                                let _ = collected.update { list in list.appending(res) }
+                                                return ()
+                                            } onExit: {
+                                                let _ = inFlight.add(-1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        logger.debug("dispatching frontier wave", attrs: [
-                            log.Attr.int("wave", waveNum),
-                            log.Attr.int("items", wave.count),
-                        ])
-                        dispatchWave(
-                            client: client,
-                            logger: logger,
-                            tracer: tracer,
-                            frontier: frontier,
-                            rootCtx: rootCtx,
-                            sem: sem,
-                            collected: collected,
-                            wave: wave,
-                            maxDepth: maxDepth
-                        )
-                        waveNum += 1
+                        return ()
                     }
                 }
             }
             return ()
         }
 
+        let peak = peakInFlight.read()
         let crawlEnd = nowEpochMillis()
         let crawlDur = if crawlEnd >= startMs { crawlEnd - startMs } else { 0 }
         root.addAttr(trace.TraceAttr.int("duration_ms", crawlDur))
+        root.addAttr(trace.TraceAttr.int("peak_concurrency", peak))
         match startErr {
             case let .some(msg) => {
                 root.setStatus(.error(msg))
@@ -394,7 +548,7 @@ func runAllWaves<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExpo
             }
             case nil => {
                 root.setStatus(.ok)
-                return .ok(collected.read())
+                return .ok(CrawlOutput(fetched: collected.read(), peakConcurrency: peak))
             }
         }
     }
@@ -423,16 +577,23 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.Sq
     let archiver = Archiver(client: client, filesystem: filesystem, store: store)
     let seedParsed = http.Url.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
     let canonicalSeed = resolveUrl(config.seedUrl, base: seedParsed) ?? config.seedUrl
+    let canonicalSeedUrl = match http.Url.parse(canonicalSeed) {
+        case let .ok(u) => u
+        case .err(_) => seedParsed
+    }
+    let webRoot = webRootPrefix(canonicalSeedUrl)
 
     archiver.filesystem.createDirAll(config.outDir).mapError { e in "failed to create output directory '\(config.outDir)': \(e)" }?
     archiver.store.initSchema().mapError { e in "failed to initialize manifest schema: \(e)" }?
 
     let startMs = nowEpochMillis()
-    let fetched = runAllWaves(
+    let crawl = runStreamingCrawl(
         client: client,
         logger: logger,
         tracer: tracer,
         canonicalSeed: canonicalSeed,
+        seedUrl: canonicalSeedUrl,
+        webRoot: webRoot,
         outDir: config.outDir,
         maxPages: config.maxPages,
         maxDepth: config.maxDepth,
@@ -441,7 +602,8 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.Sq
     )?
     return archiver.persist(
         canonicalSeed: canonicalSeed,
-        fetched: fetched,
+        fetched: crawl.fetched,
+        peakConcurrency: crawl.peakConcurrency,
         config: config,
         logger: logger,
         manifestDbPath: manifestDbPath,
@@ -453,17 +615,34 @@ impl < T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.SqlExecutor > Ar
     func persist<S: log.LogSink>(
         canonicalSeed: String,
         fetched: [FetchedResource],
+        peakConcurrency: Int,
         config: ArchiveConfig,
         logger: log.Logger<S>,
         manifestDbPath: String,
         startMs: Int
     ) -> Result<ArchiveReport, String> {
 
-        // Build URL -> local relative path lookup for offline HTML link rewriting.
+        // Build URL -> local relative path lookup for offline HTML & CSS link rewriting,
+        // aliasing `.../dir/` and `.../dir/index.html` to the same local file.
         var urlToLocal: [String: String] = [:]
         for item in fetched {
             if item.entry.ok && !item.entry.localPath.isEmpty {
-                urlToLocal[item.resolvedUrl] = item.entry.localPath
+                let u = item.resolvedUrl
+                let lp = item.entry.localPath
+                urlToLocal[u] = lp
+                if !u.contains("?") {
+                    if u.hasSuffix("/") {
+                        let idxUrl = u + "index.html"
+                        if !urlToLocal.containsKey(idxUrl) {
+                            urlToLocal[idxUrl] = lp
+                        }
+                    } else if u.hasSuffix("/index.html") {
+                        let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
+                        if !urlToLocal.containsKey(dirUrl) {
+                            urlToLocal[dirUrl] = lp
+                        }
+                    }
+                }
             }
         }
 
@@ -495,6 +674,17 @@ impl < T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.SqlExecutor > Ar
                 if item.isHtml {
                     let rewritten = match http.Url.parse(item.resolvedUrl) {
                         case let .ok(baseUrl) => rewriteHtmlLinks(
+                            item.bodyText,
+                            base: baseUrl,
+                            currentLocalPath: entry.localPath,
+                            urlToLocal: urlToLocal
+                        )
+                        case .err(_) => item.bodyText
+                    }
+                    payloadBytes = rewritten.utf8.toArray()
+                } else if item.isCss {
+                    let rewritten = match http.Url.parse(item.resolvedUrl) {
+                        case let .ok(baseUrl) => rewriteCssUrls(
                             item.bodyText,
                             base: baseUrl,
                             currentLocalPath: entry.localPath,
@@ -591,6 +781,7 @@ impl < T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.SqlExecutor > Ar
             log.Attr.int("entries", finalEntries.count),
             log.Attr.int("pages", pagesSaved),
             log.Attr.int("assets", assetsSaved),
+            log.Attr.int("peak_concurrency", peakConcurrency),
             log.Attr.int("bytes", totalBytes),
             log.Attr.int("ms", wallClockMs),
         ])
@@ -604,7 +795,8 @@ impl < T: http.HttpTransport & Send, FS: fs.FileSystem, DB: sql.SqlExecutor > Ar
             manifestDbPath: manifestDbPath,
             pagesSaved: pagesSaved,
             assetsSaved: assetsSaved,
-            deduplicatedCount: deduplicatedCount
+            deduplicatedCount: deduplicatedCount,
+            peakConcurrency: peakConcurrency
         ))
     }
 }

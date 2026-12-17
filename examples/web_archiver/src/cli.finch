@@ -27,7 +27,7 @@ impl CliError {
         match self {
             case let .unknownFlag(flag) => "unknown option: \(flag)"
             case let .missingValue(flag) => "option \(flag) requires a value"
-            case let .invalidNumber(flag, raw) => "option \(flag) expects a positive integer, got '\(raw)'"
+            case let .invalidNumber(flag, raw) => "option \(flag) expects a non-negative integer, got '\(raw)'"
             case let .invalidUrl(raw) => "seed URL must be a valid http:// or https:// URL, got '\(raw)'"
             case let .unexpectedArg(arg) => "unexpected positional argument: \(arg)"
         }
@@ -39,9 +39,9 @@ pub func defaultConfig() -> ArchiveConfig {
     ArchiveConfig(
         seedUrl: "https://www.iana.org/domains/reserved",
         outDir: "",
-        maxPages: 6,
-        maxDepth: 1,
-        concurrency: 4,
+        maxPages: 1000,
+        maxDepth: 64,
+        concurrency: 0,
         gzip: false,
         showHelp: false
     )
@@ -61,21 +61,13 @@ pub func usageText() -> String {
         "",
         "OPTIONS:",
         "    --out <dir>           Output directory (default: fresh folder in system temp dir)",
-        "    --max-pages <n>       Maximum same-origin URLs to fetch (default: 6)",
-        "    --max-depth <d>       Maximum link traversal depth from seed (default: 1)",
-        "    --concurrency <k>     Maximum in-flight concurrent fetches (default: 4)",
+        "    --max-pages <n>       Maximum in-scope HTML pages; 0 = unlimited (default: 1000)",
+        "    --max-depth <d>       Maximum page link traversal depth from seed (default: 64)",
+        "    --concurrency <k>     Max in-flight fetches; 0 = unbounded green threads (default: 0)",
         "    --gzip                Also save a .gz copy of every archived file",
         "    --help, -h            Print this help message and exit",
     ]
     return lines.join("\n")
-}
-
-func parsePositiveInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
-    let n = strings.parseInt(raw).mapError { _ in CliError.invalidNumber(flag, raw) }?
-    if n < 1 {
-        return .err(.invalidNumber(flag, raw))
-    }
-    return .ok(n)
 }
 
 func parseNonNegativeInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
@@ -117,7 +109,7 @@ pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
             if i + 1 >= args.count {
                 return .err(.missingValue(arg))
             }
-            maxPages = parsePositiveInt(arg, args[i + 1])?
+            maxPages = parseNonNegativeInt(arg, args[i + 1])?
             i += 2
         } else if arg == "--max-depth" {
             if i + 1 >= args.count {
@@ -129,7 +121,7 @@ pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
             if i + 1 >= args.count {
                 return .err(.missingValue(arg))
             }
-            concurrency = parsePositiveInt(arg, args[i + 1])?
+            concurrency = parseNonNegativeInt(arg, args[i + 1])?
             i += 2
         } else if arg.hasPrefix("-") {
             return .err(.unknownFlag(arg))

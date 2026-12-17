@@ -10,8 +10,8 @@ Along the way, you will combine almost the entire batteries-included standard li
 | `http` | `Client<T: HttpTransport>`, `NativeHttpTransport` (HTTPS/HTTP2), `DefaultHeadersTransport`, `RetryingTransport`, and `MockHttpTransport`. |
 | `fs` | `FileSystem` trait (`OsFs` in production, `MemFs` in tests), `createDirAll`, `atomicWriteBytes`, and `atomicWriteString`. |
 | `sql` & `sqlite` | Database-agnostic `SqlExecutor` (`ManifestStore<DB>`), `SqliteDb`, and `MockSqlDb`. |
-| `regex` | Linear-time extraction of `<a>`, `<link>`, `<script>`, and `<img>` URL references. |
-| `tasks` & `sync` | Structured `withScope` green threads, `Semaphore` concurrency gating, `Mutex`, and a `Service<FrontierState>` actor for URL deduplication. |
+| `regex` | Linear-time extraction of `<a>`, `<iframe>`, `<link>`, `<script>`, `<img>`, CSS `url(...)`, `toc*.js`, and `window.path_to_searchindex_js` references. |
+| `tasks` & `sync` | Structured `withScope` streaming green threads, `Atomic<Int>` in-flight tracking, optional `Semaphore` concurrency gating, `Mutex`, and a `Service<FrontierState>` actor for URL deduplication. |
 | `hash` & `compress` | `hash.sha256Hex` payload digests (for integrity & duplicate detection) and `compress.gzip` companion files. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and RFC 8259 JSON manifest encoding. |
 | `log` & `trace` | Custom `LogFormatter` with ANSI/Unicode badges, `FanoutSink`, `RedactingSink`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
@@ -29,10 +29,10 @@ examples/web_archiver/
 ├── finch.toml
 └── src/
     ├── cli.finch           # ArchiveConfig, CliError, process.args() parser & usage text
-    ├── url_rewrite.finch   # URL resolution, same-origin filter, regex extraction & rewriting
+    ├── url_rewrite.finch   # URL resolution, same-origin + --no-parent filter, regex extraction & rewriting
     ├── logger.finch        # ArchiverLogFormatter, FanoutSink + RedactingSink, span waterfall
     ├── manifest.finch      # ArchivedEntry, ArchiveManifest, ManifestStore<DB: SqlExecutor>
-    ├── crawler.finch       # Service<FrontierState> actor, Semaphore waves, Archiver<T, FS, DB>
+    ├── crawler.finch       # Service<FrontierState> actor, streaming green-thread fan-out, Archiver<T, FS, DB>
     ├── main.finch          # Live CLI entrypoint wiring NativeHttpTransport + OsFs + SqliteDb
     └── archiver_test.finch # Offline deterministic @Test suite using mocks & MemFs
 ```
@@ -72,9 +72,9 @@ enum CliError: Equatable, Debug {
     case invalidUrl(String)
 }
 
-func parsePositiveInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
+func parseNonNegativeInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
     let n = strings.parseInt(raw).mapError { _ in CliError.invalidNumber(flag, raw) }?
-    if n < 1 {
+    if n < 0 {
         return .err(.invalidNumber(flag, raw))
     }
     return .ok(n)
@@ -83,9 +83,9 @@ func parsePositiveInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
 func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     var seedUrl = "https://www.iana.org/domains/reserved"
     var outDir = ""
-    var maxPages = 6
-    var maxDepth = 1
-    var concurrency = 4
+    var maxPages = 1000
+    var maxDepth = 64
+    var concurrency = 0
     var gzip = false
     var showHelp = false
 
@@ -104,11 +104,11 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
             i += 2
         } else if arg == "--max-pages" {
             if i + 1 >= args.count { return .err(.missingValue(arg)) }
-            maxPages = parsePositiveInt(arg, args[i + 1])?
+            maxPages = parseNonNegativeInt(arg, args[i + 1])?
             i += 2
         } else if arg == "--concurrency" {
             if i + 1 >= args.count { return .err(.missingValue(arg)) }
-            concurrency = parsePositiveInt(arg, args[i + 1])?
+            concurrency = parseNonNegativeInt(arg, args[i + 1])?
             i += 2
         } else if arg.hasPrefix("-") {
             return .err(.unknownFlag(arg))
@@ -150,7 +150,7 @@ func main() {
         case .err(_) => assert(false)
     }
     assert(parseCliArgs(["--unknown"]) == .err(.unknownFlag("--unknown")))
-    assert(parseCliArgs(["--max-pages", "0"]) == .err(.invalidNumber("--max-pages", "0")))
+    assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidNumber("--max-pages", "-1")))
 }
 ```
 
@@ -207,16 +207,16 @@ func main() {
 
 ---
 
-## 4. Regex Link Extraction & Offline Rewriting
+## 4. Regex Link Extraction, `--no-parent` Scoping & Offline Rewriting
 
-When archiving `https://www.iana.org/domains/reserved` to `domains/reserved/index.html`, an asset like `href="/static/css/site.css"` must be rewritten to `href="../../static/css/site.css"` so opening the saved HTML file directly from disk still loads stylesheets, scripts, and images.
+By default, `web_archiver` archives an **entire site under the seed URL's web root** (`--no-parent` + `--page-requisites` semantics). For example, archiving `https://withzombies.github.io/finch-lang/` writes `index.html`, `getting-started.html`, `stdlib/intro.html`, `css/...`, and `fonts/...` directly at the root of `--out`, while archiving `https://www.iana.org/domains/reserved` scopes HTML pages to `/domains/` (writing `reserved/index.html`) and places same-origin assets outside `/domains/` (like `/static/css/site.css`) under `_root/static/css/site.css` so `relativePath` never escapes above `--out`.
 
 `src/url_rewrite.finch` performs this in four clean steps:
 
-1. **Strip `#fragment` and normalize `.` / `..`** segments in `resolveUrl`.
-2. **Filter strictly to same-origin** (`scheme`, lowercased `host`, and `effectivePort()`).
-3. **Map URLs to collision-safe local paths** (`/` → `index.html`, `/domains/reserved` → `domains/reserved/index.html`, `/static/css/site.css` → `static/css/site.css`, plus a short SHA-256 suffix when a query string is present).
-4. **Match `<a>`, `<link>`, `<script>`, and `<img>` tags with `regex.Regex`** and compute exact relative paths between any two archive files:
+1. **Strip `#fragment` and normalize `.` / `..`** segments in `resolveUrl`, deduplicating `.../dir/` and `.../dir/index.html` via `urlDedupKey`.
+2. **Enforce strict same-origin and `--no-parent` scoping** (`isSameOrigin` on every URL; `isWithinWebRoot` via `webRootPrefix` on all HTML pages, while permitting same-origin page-requisite assets so every archived page renders completely offline). External hosts (such as `https://github.com/...`) are never fetched and their links stay intact.
+3. **Map URLs to clean root-relative local paths** (`webRoot` stripped for in-root URLs, `_root/...` for same-origin assets outside `webRoot`, plus a short SHA-256 suffix when a query string is present).
+4. **Extract and rewrite references with `regex.Regex`**: `<a>` and `<iframe>` (e.g. mdBook's `toc.html`) as HTML pages; `<link>` (skipping `canonical`, `alternate`, `preconnect`, `dns-prefetch`, and `edit`), `<script>`, and `<img>` as assets; CSS `url(...)` fonts/images (ignoring `data:` URIs); mdBook `toc*.js` chapter links; and `window.path_to_searchindex_js` search indexes.
 
 ```finch
 import http
@@ -274,9 +274,11 @@ func main() {
 
 ---
 
-## 5. Bounded Green-Thread Crawl Waves (`Service` + `Semaphore`)
+## 5. Streaming Green-Thread Fan-Out (`Service` + `Atomic` + Optional `Semaphore`)
 
-Multiple concurrent green threads discover links simultaneously while fetching a wave of pages. To guarantee zero duplicate fetches and enforce `--max-pages` without exposing shared mutable dictionaries, we put the frontier inside a **`Service<FrontierState>` actor** (whose mutable `class` state never leaves its owner task) and bound in-flight requests with **`sync.Semaphore`**:
+Multiple concurrent green threads discover links simultaneously while fetching pages and assets. To guarantee zero duplicate fetches and count **only HTML pages** against `--max-pages` (default `1000`, `0` = unlimited; page-requisite assets are always fetched even at `--max-pages` or `--max-depth`), `crawler.finch` keeps the frontier inside a **`Service<FrontierState>` actor**.
+
+To avoid lockstep BFS wave stalls, the coordinator spawns a green thread for every newly discovered URL immediately inside `withScope`, tracking active tasks with `sync.Atomic<Int>` (decremented via `scoped { ... } onExit: { let _ = inFlight.add(-1) }`) and recording `peak_concurrency`. Concurrency is **unbounded by default** (`--concurrency 0`); pass `--concurrency <k>` to gate in-flight requests with `sync.Semaphore(k)`:
 
 ```finch
 import sync
@@ -486,10 +488,10 @@ func main() {
 finch test --manifest-path examples/web_archiver/finch.toml
 ```
 
-All 8 tests run completely offline in milliseconds using `MockHttpTransport`, `MemFs`, `MockSqlDb`, and `:memory:` `SqliteDb`:
+All 11 tests run completely offline in milliseconds using `MockHttpTransport`, `MemFs`, `MockSqlDb`, and `:memory:` `SqliteDb`:
 
 ```text
-running 8 tests
+running 11 tests
 test testCliParsingDefaultsAndFlags ... ok
 test testCliParsingErrors ... ok
 test testUrlResolutionAndLocalPaths ... ok
@@ -498,12 +500,42 @@ test testArchiverLogFormatterAndRedaction ... ok
 test testManifestStoreMockSqlDb ... ok
 test testArchiverEndToEndOfflineWithMemFsAndMocks ... ok
 test testRenderSpanWaterfallSpeedup ... ok
-test result: ok. 8 passed; 0 failed
+test testWebRootPrefixAndBoundaryScoping ... ok
+test testCanonicalLinkSafetyIframeCssAndTocExtraction ... ok
+test testWholeSiteMultiHopNoParentAndAssetBudget ... ok
+test result: ok. 11 passed; 0 failed
 ```
 
-### Archive a real HTTPS/HTTP2 website
+### Archive an entire live HTTPS/HTTP2 site
 
-Run with no flags to snapshot `https://www.iana.org/domains/reserved` into a fresh temp folder, or pass your own target URL and options:
+With whole-site defaults (`--max-pages 1000`, `--max-depth 64`, `--concurrency 0` unbounded streaming fan-out), passing a site root archives every in-root HTML page and all page-requisite CSS, JS, images, and fonts directly into `--out` while never leaving the host or parent path:
+
+```sh
+finch run --manifest-path examples/web_archiver/finch.toml -- \
+  https://withzombies.github.io/finch-lang/ \
+  --out /tmp/finch-book-archive
+```
+
+Captured summary from a live whole-site crawl of the Finch Programming Language book (65/65 resources over **HTTP/2**, all 29 chapters plus `index.html`, `toc.html`, `print.html`, `toc-*.js`, `searchindex-*.js`, CSS, JS, SVGs, and 11 `.woff2` fonts, zero external `github.com` fetches):
+
+```text
+Archive Summary (SQLite + JSON Manifest)
+--------------------------------------------------------------------------------
+  output_dir:     /tmp/finch-book-archive
+  manifest_db:    /tmp/finch-book-archive/manifest.sqlite
+  manifest_json:  /tmp/finch-book-archive/manifest.json
+  entries:        total=65  ok=65  pages=32  assets=33  http2=65
+  payload:        total=3.8 MB  unique_sha256=64  duplicates=1  gzip=false
+  latency:        avg=125ms  min=39ms  max=322ms  wall=3067ms
+  concurrency:    limit=unbounded  peak_concurrency=57
+  audit_logs:     67 records captured (redacted fanout)
+
+Concurrency Span Waterfall (trace=ed1594ab029f204e..., total=2593ms)
+...
+Summary: wall=2593ms  sum(child)=8169ms  speedup=3.15x  spans=66
+```
+
+You can also run a bounded, gzip-compressed crawl with explicit limits (for example `--max-pages 5 --max-depth 2 --concurrency 4 --gzip`):
 
 ```sh
 finch run --manifest-path examples/web_archiver/finch.toml -- \

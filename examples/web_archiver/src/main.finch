@@ -106,6 +106,8 @@ func runCli() -> Result<Void, String> {
     print("  entries:        total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
     print("  payload:        total=\(formatBytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
     print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
+    let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
+    print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
     print("  audit_logs:     \(memorySink.count()) records captured (redacted fanout)")
 
     print("")
