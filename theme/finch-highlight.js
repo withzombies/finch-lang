@@ -6,6 +6,17 @@
 (function () {
     "use strict";
 
+    // Guard against stale custom `mdbook-theme` values shared across repos on the
+    // same `*.github.io` origin that would otherwise strip `.light` and leave CSS
+    // theme variables undefined.
+    var validThemes = ["light", "rust", "coal", "navy", "ayu"];
+    var rootClasses = document.documentElement && document.documentElement.classList;
+    if (rootClasses && !validThemes.some(function (t) { return rootClasses.contains(t); })) {
+        var fallback = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "navy" : "light";
+        rootClasses.add(fallback);
+        try { localStorage.setItem("mdbook-theme", fallback); } catch (_) {}
+    }
+
     function finchLanguage(hljs) {
         // Exact 35 Finch keywords from crates/finch-syntax/src/lexer/token.rs
         // (32 keywords + 3 literals). Non-Finch words such as async, await,
