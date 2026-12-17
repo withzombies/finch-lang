@@ -12,6 +12,7 @@ members = [
     "crates/finchc",
     "crates/finch-lsp",
     "crates/finch-fmt",
+    "crates/finch-lint",
     "crates/finch-pkg",
 ]
 
@@ -43,6 +44,7 @@ finch-mir = { path = "crates/finch-mir" }
 finch-codegen = { path = "crates/finch-codegen" }
 finch-bindgen = { path = "crates/finch-bindgen" }
 finch-rt = { path = "crates/finch-rt" }
+finch-lint = { path = "crates/finch-lint" }
 
 # Codegen / Cranelift
 cranelift-codegen = "0.135.11"

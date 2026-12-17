@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod fmt_cmd;
 pub mod linker;
+pub mod lint_cmd;
 pub mod manifest;
 pub mod scaffold;
 pub mod test_runner;
@@ -21,8 +22,8 @@ use std::process::Command as ProcessCommand;
 use finch_diagnostics::ColorMode;
 
 pub use cli::{
-    BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FmtArgs, InitArgs, LspArgs,
-    NewArgs, RunArgs, TestArgs, TreeArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FmtArgs, InitArgs, LintArgs,
+    LspArgs, NewArgs, RunArgs, TestArgs, TreeArgs, parse_args, render_help,
 };
 pub use fmt_cmd::{FmtCmdError, FmtOptions, FmtOutcome, run_fmt};
 pub use linker::{
@@ -30,6 +31,7 @@ pub use linker::{
     ResolvedRustBinding, TargetFilter, build_single_binary, build_workspace_packages,
     check_workspace_packages,
 };
+pub use lint_cmd::{LintCmdError, LintOptions, LintOutcome, print_lint_outcome, run_lint};
 pub use manifest::{
     MANIFEST_FILE_NAME, ManifestError, PkgDependencySpec, PkgDetailedDep, RawManifest,
     WorkspaceDependencySpec, WorkspaceDetailedDep, WorkspaceSection, find_enclosing_workspace,
@@ -62,6 +64,7 @@ pub enum AppError {
     Build(BuildError),
     Doctest(finchc::DriverError),
     Fmt(FmtCmdError),
+    Lint(LintCmdError),
     LspNotFound {
         searched: Vec<PathBuf>,
     },
@@ -108,6 +111,12 @@ impl From<FmtCmdError> for AppError {
     }
 }
 
+impl From<LintCmdError> for AppError {
+    fn from(err: LintCmdError) -> Self {
+        Self::Lint(err)
+    }
+}
+
 impl AppError {
     /// Renders this error into plain or ANSI text suitable for stderr.
     pub fn render(&self, color: ColorMode) -> String {
@@ -118,6 +127,7 @@ impl AppError {
             Self::Build(err) => err.render(color),
             Self::Doctest(err) => err.render(color),
             Self::Fmt(err) => format!("{err}"),
+            Self::Lint(err) => err.render(color),
             Self::LspNotFound { searched } => {
                 let mut msg = String::from("error: could not locate `finch-lsp` executable\n");
                 if !searched.is_empty() {
@@ -303,6 +313,24 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             };
             let outcome = run_fmt(cwd, &opts, color)?;
             if args.check && outcome.files_changed > 0 {
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        }
+        Command::Lint(args) => {
+            let opts = LintOptions {
+                deny_warnings: args.deny_warnings,
+                allow: args.allow,
+                package: args.package,
+                workspace: args.workspace,
+                manifest_path: args.manifest_path,
+                target: args.target,
+                target_path: args.target_path,
+            };
+            let outcome = run_lint(cwd, &opts, color)?;
+            print_lint_outcome(&outcome);
+            if args.deny_warnings && outcome.warning_count > 0 {
                 Ok(1)
             } else {
                 Ok(0)

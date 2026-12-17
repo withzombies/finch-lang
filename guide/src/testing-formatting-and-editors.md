@@ -102,6 +102,59 @@ finch fmt src/main.finch tests/metrics_api.finch
 
 If a file contains a syntax error, `finch fmt` refuses to overwrite it and reports the parse diagnostic instead.
 
+## Static linting with `finch lint`
+
+`finch lint` (and `finchc lint` for standalone files or directories) runs Clippy-style static checks over the parsed AST and type-checked HIR after standard front-end parsing and semantic checking. Any hard compile error is emitted immediately and exits with status `1` before lint rules run.
+
+```sh
+# Lint the current package (prints warnings and exits 0 by default)
+finch lint
+
+# Lint a specific package manifest and fail CI on any warning
+finch lint --deny-warnings --manifest-path examples/web_archiver/finch.toml
+
+# Short-flag equivalent (-D warnings) and workspace-wide linting
+finch lint -D warnings --workspace
+
+# Suppress specific lint rules on the command line (by code or name)
+finch lint --allow L0001 --allow too-many-parameters
+
+# Lint a single standalone file with finch or finchc
+finch lint src/main.finch
+finchc lint --deny-warnings src/main.finch
+```
+
+### Lint catalog
+
+| Code | Name | What it checks |
+| :--- | :--- | :--- |
+| `L0001` | `never-mutated-var` | `var` local binding that is never reassigned or mutated via compound, index, or field assignment; prefer `let`. |
+| `L0002` | `c-style-index-loop` | `var i = 0` (or `1`) followed by `while i < seq.count { ...; i += 1 }` (or `i = i + 1`); prefer `for item in seq` or `seq.slice(...)`. |
+| `L0003` | `collapsible-match` | Two-arm `match` on `Result` or `Optional` replaceable by `.unwrapOr(...)`, `??`, `.mapError { _ in ... }?`, `.isOk()`, `.isErr()`, or `!= nil`. |
+| `L0004` | `anonymous-wide-tuple` | Function or method return type containing a tuple with 3 or more elements (including inside `T?` or `Result`); prefer a named `struct`. |
+| `L0005` | `too-many-parameters` | Function, method, or initializer taking more than 6 parameters; consider grouping related parameters into a named `struct`. |
+| `L0006` | `redundant-bool-expr` | `if cond { return true } else { return false }` (or inverted) and `expr == true` / `expr == false` comparisons. |
+| `L0007` | `repeated-compile-in-loop` | Calling `Regex.compile(...)` inside a `for` or `while` loop; hoist compilation outside the loop. |
+| `L0008` | `sequential-work-in-loop` | Calling `client.get`, `client.send`, `http.get`, `http.send`, `compress.gzip`, `filesystem.atomicWriteBytes`, or `fs.atomicWriteBytes` inside a sequential loop (outside `withScope` / `spawn`); consider parallelizing with `withScope` or `streams.parMap`. |
+| `L0009` | `manual-middleware-stack` | Manual 3-layer nested `RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()...))`; prefer `http.resilientClient(userAgent: ...)` or fluent `.withUserAgent(...).withRetries()`. |
+
+### Suppressing lints inline
+
+Add a `// finch-lint: allow(...)` comment (accepting comma-separated codes, kebab-case names, or `all`) immediately above an item or statement, as a trailing comment on the same line, or in the file header (separated from the first declaration by a blank line or placed above a leading `import`):
+
+```finch
+// finch-lint: allow(L0005)
+func configure(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int) -> Int {
+    // finch-lint: allow(never-mutated-var)
+    var total = a + b + c + d + e + f + g
+    return total
+}
+
+func main() {
+    assert(configure(a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1) == 7)
+}
+```
+
 ## Language server (`finch-lsp`)
 
 `finch-lsp` implements Language Server Protocol (LSP) 3.17 over `--stdio` (launchable directly as `finch-lsp` or via `finch lsp`). It provides:

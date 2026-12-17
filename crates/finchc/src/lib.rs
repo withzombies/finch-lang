@@ -22,8 +22,8 @@ pub use cache::{
     ModuleCacheEntryReport, classify_invalidation, fingerprint_module_input,
 };
 pub use cli::{
-    BuildArgs, CheckArgs, CliError, Command, DoctestArgs, DumpArgs, DumpMirArgs, InitArgs, NewArgs,
-    RunArgs, TestArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CliError, Command, DoctestArgs, DumpArgs, DumpMirArgs, InitArgs,
+    LintArgs, NewArgs, RunArgs, TestArgs, parse_args, render_help,
 };
 pub use doctest::{
     DoctestBlock, DoctestFailure, DoctestMode, DoctestOptions, DoctestReport, PreparedDoctest,
@@ -32,8 +32,9 @@ pub use doctest::{
     unwrap_hidden_lines,
 };
 pub use driver::{
-    BuildOutcome, CheckOutcome, DriverError, RunOutcome, build, check, dump_ast, dump_clif,
-    dump_hir, dump_mir, format_typed_package_hir, run_captured, run_interactive, test_interactive,
+    BuildOutcome, CheckOutcome, DriverError, LintOutcome, RunOutcome, build, check, dump_ast,
+    dump_clif, dump_hir, dump_mir, format_typed_package_hir, lint, run_captured, run_interactive,
+    test_interactive,
 };
 pub use finch_abi::SupportedTarget;
 pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
