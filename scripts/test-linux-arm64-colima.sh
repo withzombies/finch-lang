@@ -88,8 +88,8 @@ cargo --version
 echo "--- Clippy (--workspace --all-targets -- -D warnings) ---"
 cargo clippy --workspace --all-targets -- -D warnings
 
-echo "--- Building finch-rt (staticlib), finchc, and finch binaries ---"
-cargo build -p finch-rt -p finchc -p finch-pkg
+echo "--- Building finch-rt (staticlib), finchc, finch, and finch-lsp binaries ---"
+cargo build -p finch-rt -p finchc -p finch-pkg -p finch-lsp
 export FINCH_RT_LIB=/work/target/debug/libfinch_rt.a
 FINCHC=/work/target/debug/finchc
 FINCH=/work/target/debug/finch
