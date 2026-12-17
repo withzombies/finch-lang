@@ -1,0 +1,3 @@
+.finch-cache/
+rust_stats/target/
+rust_stats/Cargo.lock

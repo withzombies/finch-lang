@@ -1,0 +1,125 @@
+/// `kqueue`-backed loopback TCP ping-pong sharing one `Socket` across concurrent reader
+/// and writer green threads, plus `scoped` cleanup and `File` / independent `file.reader()`
+/// positional reads (`book/resources.md`, `book/scoped.md`).
+
+import io
+
+/// Shares one `Socket` handle between a `par let` reader green thread and the parent writer
+/// (`book/resources.md#sharing-a-socket`). Expects the peer to reply with byte `42` (`'*'`).
+func ping(_ socket: Socket) -> Result<Int, IOError> {
+    let reader = socket
+    par let reply = reader.readByte()?
+    socket.writeAll("ping\n")?
+    return .ok(reply)
+}
+
+func runServerSession(_ listener: Listener) -> Result<String, IOError> {
+    let server = listener.accept()?
+    var received = ""
+    let res: Result<Void, IOError> = scoped {
+        let pingLine = server.readLine()?
+        // ASCII 42 is '*'.
+        server.writeAll("*")?
+        let msg = server.readLine()?
+        received = msg.trimmed()
+        server.writeAll("pong:\(pingLine.trimmed())\n")?
+        return .ok(())
+    } onExit: {
+        server.close()
+    }
+    res?
+    return .ok(received)
+}
+
+func runClientSession(_ port: Int) -> Result<(Int, String), IOError> {
+    let client = io.Socket.connect("127.0.0.1:\(port)")?
+    var replyByte = 0
+    var pongLine = ""
+    let res: Result<Void, IOError> = scoped {
+        replyByte = ping(client)?
+        client.writeAll("hello finch\n")?
+        let pong = client.readLine()?
+        pongLine = pong.trimmed()
+        return .ok(())
+    } onExit: {
+        client.close()
+    }
+    res?
+    return .ok((replyByte, pongLine))
+}
+
+func runTcpPingPong() -> Result<Void, IOError> {
+    let listener = io.Listener.bind("127.0.0.1:0")?
+    let res: Result<Void, IOError> = scoped {
+        let port = listener.localPort()
+        print("port_ok=\(port > 0)")
+
+        par let serverRead = runServerSession(listener)?
+        par let clientResult = runClientSession(port)?
+
+        let (replyByte, pongLine) = clientResult
+        print("ping_byte=\(replyByte)")
+        print("client_read=\(pongLine)")
+        print("server_read=\(serverRead)")
+        return .ok(())
+    } onExit: {
+        listener.close()
+    }
+    return res
+}
+
+func openSampleFile() -> Result<File, IOError> {
+    return match io.File.open("finch_io_demo.tmp") {
+        case let .ok(f) => .ok(f)
+        case .err(_) => io.File.open("/etc/hosts")
+    }
+}
+
+func runFilePositionalDemo() -> Result<Void, IOError> {
+    let file = openSampleFile()?
+    let res: Result<Void, IOError> = scoped {
+        // Independent positional readers (`book/resources.md#independent-read-positions`).
+        let a = file.reader()?
+        let alias = a
+        let b = file.reader()?
+
+        let firstA = a.readLine()?
+        let secondAlias = alias.readLine()?
+        let firstB = b.readLine()?
+        let bBytes = b.readBytes(maxBytes: 4)?
+
+        // Shared stream-offset aliases on `File`.
+        let fileAlias = file
+        let shared1 = fileAlias.readLine()?
+        let shared2 = file.readLine()?
+
+        let independentOk = firstA == firstB && !firstA.isEmpty
+        let sharedOk = shared1 == firstA && shared2 == secondAlias
+        let bytesOk = bBytes.count > 0
+        print("reader_independent=\(independentOk)")
+        print("file_shared_alias=\(sharedOk)")
+        print("reader_bytes_ok=\(bytesOk)")
+        return .ok(())
+    } onExit: {
+        file.close()
+    }
+    return res
+}
+
+func main() {
+    match runTcpPingPong() {
+        case .ok(_) => {}
+        case .err(.closed) => print("tcp_err=closed")
+        case .err(.unsupported) => print("tcp_err=unsupported")
+        case .err(.notFound) => print("tcp_err=notFound")
+        case let .err(.other(msg)) => print("tcp_err=other:\(msg)")
+    }
+
+    match runFilePositionalDemo() {
+        case .ok(_) => {}
+        case .err(.closed) => print("file_err=closed")
+        case .err(.unsupported) => print("file_err=unsupported")
+        case .err(.notFound) => print("file_err=notFound")
+        case let .err(.other(msg)) => print("file_err=other:\(msg)")
+    }
+}
