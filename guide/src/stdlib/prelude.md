@@ -2,6 +2,8 @@
 
 The Finch prelude is automatically available in every module without an `import` statement. It stays intentionally minimal: **five free functions** and the core vocabulary traits that power operators, collections, iteration, serialization, and resource cleanup.
 
+> **Guide:** For tutorial walkthroughs of these features, see [Traits, Generics, and Existentials](../traits-and-generics.md), [Structs, Synthesized `copy`, and Classes](../structs-and-classes.md), and [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md).
+
 ---
 
 ## Prelude Functions

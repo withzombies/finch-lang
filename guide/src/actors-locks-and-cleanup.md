@@ -239,4 +239,6 @@ Streams are **pull-based** by default: producers only advance when the consumer 
 
 Breaking early out of any `for ... in` loop over a stream cancels and drains upstream producers cleanly before leaving the loop.
 
+For full API signatures and pure-Finch helpers (including `Once`, `Barrier`, `WaitGroup`, `TokenBucket`, `CircuitBreaker`, and stream reducers), see [Synchronization & Services (`sync`)](stdlib/sync.md) and [Streams & Pull Iteration (`streams`)](stdlib/streams.md).
+
 Next, put green threads, `scoped`, and `Service` together for real disk and network programming in [Files and Non-Blocking TCP Networking](files-and-networking.md).

@@ -2,6 +2,8 @@
 
 Finch's built-in collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); mutating methods return a replacement value and mutate the underlying buffer in place whenever the reference count is unique (and unpinned).
 
+> **Guide:** See [UTF-8 Strings and Copy-on-Write Collections](../strings-and-collections.md) for an introduction to collection literals, value semantics, and explicit ordering.
+
 ---
 
 ## Ordering Guarantees

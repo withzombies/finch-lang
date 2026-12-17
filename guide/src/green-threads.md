@@ -160,4 +160,6 @@ func hashAll(_ payloads: [String]) -> [Int] {
 
 `parMap(limit:)` runs at most `limit` worker green threads at a time and delivers results as they complete (completion order — remember [explicit ordering](strings-and-collections.md#make-ordering-explicit); sort or attach an index if you need input order).
 
+For the full `tasks` and `Duration` APIs (including retry/backoff helpers, deadlines, and cancellation tokens), see [Structured Concurrency (`tasks`)](stdlib/tasks.md) and [Time & Duration](stdlib/time.md).
+
 What types are allowed to cross into a `par let`, `scope.spawn`, or `parMap` task? That is the job of Finch's static isolation rules — covered next in [Task Isolation and `sending` Transfers](isolation-and-sending.md).

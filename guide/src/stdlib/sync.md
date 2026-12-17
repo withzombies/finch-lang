@@ -6,6 +6,8 @@ import sync
 
 Finch provides four core synchronization primitives—`Atomic<Int>`, `Mutex<T>`, `Semaphore`, and `Service<State>`—plus deadlock-free multi-lock acquisition via `sync.withLocks`.
 
+> **Guide:** See [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for patterns and examples.
+
 > **Module state rule**: Process-wide module-level `let` bindings are permitted only for immutable constants, `Atomic<Int>`, and `Service<State>` handles. Pass `Mutex<T>` and `Semaphore` instances explicitly as dependencies.
 
 ---

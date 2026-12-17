@@ -212,4 +212,6 @@ func platformTag() -> String {
 
 Supported predicates are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`. Inactive branches are skipped during type checking, while `finch fmt` preserves all branches verbatim.
 
+For the full list of primitive operations, ranges, and math helpers, see [Primitives & Math](stdlib/primitives-and-math.md) in the Standard Library Reference.
+
 Next, learn how Finch names functions with ordered argument labels and handles closures in [Functions, Argument Labels, and Closures](functions-and-closures.md).

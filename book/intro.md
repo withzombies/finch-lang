@@ -4,7 +4,7 @@
 
 > **Deprecated Historical Archive:** *Designing Finch* (`book/`) is deprecated and preserved as an archived language-design and compiler-planning record (including the historical `book/gemini.md` decision record and `archive/gemini.txt` transcript).
 >
-> **Looking to learn or write Finch?** Read **The Finch Programming Language** in `guide/src/intro.md` (built from the repository root with `mdbook serve --open` or `mdbook build`), and consult **The Finch Standard Library** API reference in `stdlib-book/src/intro.md` (`mdbook serve stdlib-book --open`).
+> **Looking to learn or write Finch?** Read **The Finch Programming Language** in `guide/src/intro.md` — including the complete **Standard Library Reference** in `guide/src/stdlib/intro.md` — built from the repository root with `mdbook serve --open` or `mdbook build`.
 
 Finch is a proposed language for native applications. This book describes
 how the language should work, from [one request handler](request.md) down

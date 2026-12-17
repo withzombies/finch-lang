@@ -2,6 +2,8 @@
 
 Finch's primitive types are stack-allocated value types that conform to `Send`. Arithmetic is checked by default, numeric conversions are always explicit, and `stdlib/core/math.finch` supplies pure-Finch integer and floating-point math helpers.
 
+> **Guide:** See [Variables, Types, and Control Flow](../basics.md) for an introduction to Finch primitives, literals, and operators.
+
 ---
 
 ## Primitive Types

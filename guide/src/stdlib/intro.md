@@ -1,6 +1,6 @@
-# The Finch Standard Library
+# Standard Library Overview
 
-Welcome to the API reference for the **Finch Standard Library**. This book documents every built-in type, trait, prelude function, compiler-provided module, and pure-Finch library module included with Finch.
+Welcome to Part VI of **The Finch Programming Language**: the API reference for the **Finch Standard Library**. This reference documents every built-in type, trait, prelude function, compiler-provided module, and pure-Finch library module included with Finch. If you are new to the language, start with [Welcome to Finch](../intro.md) in Part I.
 
 ## How the Standard Library Is Organized
 
@@ -59,7 +59,7 @@ Every type in the Finch Standard Library has clear, predictable ownership and al
 
 ## `Send` and Isolation Contracts
 
-Finch guarantees memory safety and data-race freedom in safe code through compile-time `Send` derivation:
+Finch guarantees memory safety and data-race freedom in safe code through compile-time `Send` derivation (see [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for the tutorial walkthrough):
 
 - `Send` is **compiler-derived** and cannot be implemented manually (`impl Send for T` is rejected).
 - Primitives, `String`, tuples of `Send` types, `struct`s and `enum`s whose stored fields are all `Send`, and `Array`/`Dictionary`/`Set`/`Optional`/`Result`/`Stream` of `Send` elements are automatically `Send`.
@@ -69,7 +69,7 @@ Finch guarantees memory safety and data-race freedom in safe code through compil
 
 ## Exit-Action (`onExit` and `Drop`) Safety Contracts
 
-Cleanup code inside [`scoped { ... } onExit: { ... }`](prelude.md#scoped) and [`Drop.drop()`](prelude.md#drop) is statically checked by the compiler to be **bounded, infallible, and non-suspending**:
+Cleanup code inside [`scoped { ... } onExit: { ... }`](prelude.md#scoped) and [`Drop.drop()`](prelude.md#drop) is statically checked by the compiler to be **bounded, infallible, and non-suspending** (see [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) for guided examples):
 
 - **Allowed inside `onExit` / `Drop.drop()`**: local value computation, `assert`, `precondition`, checked/saturating/clamping integer operations, `Atomic` (`read`, `add`, `fetchAdd`), `Cancellation` (`cancel`, `isCancelled`), `Mutex.unlock()`, `Semaphore.release()`, `Socket.close()`, `Listener.close()`, `Listener.localPort()`, `File.close()`, and user functions whose transitive call graph is proven exit-safe.
 - **Rejected inside `onExit` / `Drop.drop()`**: operations that park or suspend (`print`, `tasks.sleep`, `tasks.yieldNow`, `tasks.withTimeout`, `Mutex.read`/`update`/`withLock`, `sync.withLocks`, `Semaphore.acquire`/`withPermit`, `Service.call`, socket/file read/write/accept/connect), operations that spawn child tasks (`withScope`, `scope.spawn`, `scope.serve`, `parRace`, `parMap`, `parEach`, `streams.merge`, `.buffer`, `.latest`), and unaudited foreign calls.
@@ -78,7 +78,7 @@ Each API section in this reference notes both its **`Send`** status and its **`o
 
 ## Running Tests with `finch test` and `finchc test`
 
-Finch packages and standalone files use `@Test` functions and `#expect(...)` assertions:
+Finch packages and standalone files use `@Test` functions and `#expect(...)` assertions (see [Testing, Formatting, and Editor Setup](../testing-formatting-and-editors.md)):
 
 ```finch
 @Test

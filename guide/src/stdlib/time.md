@@ -2,6 +2,8 @@
 
 `stdlib/time/duration.finch` provides `Duration`, an immutable, non-negative value type for representing elapsed time, timeouts, retry backoffs, and rate-limiter intervals without unit confusion.
 
+> **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) for examples using timeouts and sleeps in concurrent code.
+
 ---
 
 ## `Duration`

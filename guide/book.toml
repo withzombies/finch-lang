@@ -1,6 +1,6 @@
 [book]
 title = "The Finch Programming Language"
-description = "The official user guide to writing concurrent, memory-safe native applications and libraries in Finch."
+description = "The official user guide and complete standard library API reference for writing concurrent, memory-safe native applications and libraries in Finch."
 language = "en"
 src = "src"
 

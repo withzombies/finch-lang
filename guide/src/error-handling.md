@@ -149,6 +149,6 @@ func unwrapInfallible(_ res: Result<Int, Never>) -> Int {
 
 ## Recoverable errors vs. programmer bugs
 
-Use `Result<T, E>` for anything that can fail at runtime due to input, I/O, networking, cancellation, or external services. Reserve `assert(_:)` and `precondition(_:)` from the prelude for internal invariants and programmer bugs that should trap immediately rather than propagate.
+Use `Result<T, E>` for anything that can fail at runtime due to input, I/O, networking, cancellation, or external services. Reserve `assert(_:)` and `precondition(_:)` from the [prelude](stdlib/prelude.md) for internal invariants and programmer bugs that should trap immediately rather than propagate. For all `Result<T, E>` combinators and `Never` details, see [Optional, Result & Algebraic Helpers](stdlib/option-and-result.md).
 
 With Part II complete, you know the core language! Move on to Part III to work with text and data structures in [UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md).

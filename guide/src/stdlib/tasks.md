@@ -6,6 +6,8 @@ import tasks
 
 Finch schedules green threads across an M:N pool of OS threads. Ordinary functions can suspend transparently on I/O, timers, locks, and service calls—there is no `async` or `await` syntax, and no detached background tasks. Every concurrent child belongs to a structured scope and is drained before that scope exits.
 
+> **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for guided concurrency walkthroughs.
+
 ---
 
 ## `par let` — Fixed Parallel Bindings

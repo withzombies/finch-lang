@@ -6,6 +6,8 @@ import io
 
 Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Network operations integrate directly with the runtime's `kqueue` event poller so suspended sockets never block OS worker threads. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
 
+> **Guide:** See [Files and Non-Blocking TCP Networking](../files-and-networking.md) for a walkthrough of TCP servers, clients, and file reading.
+
 ---
 
 ## `IOError`

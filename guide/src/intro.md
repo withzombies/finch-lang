@@ -2,7 +2,7 @@
 
 # Welcome to Finch
 
-**The Finch Programming Language** is the official guide to writing fast, readable, concurrent native applications and libraries in Finch.
+**The Finch Programming Language** is the official guide and standard library reference for writing fast, readable, concurrent native applications and libraries in Finch.
 
 Finch is designed around a straightforward promise: concurrent native software should feel as calm and expressive to write as single-threaded code, without giving up safety, determinism, or single-binary deployment.
 
@@ -58,20 +58,13 @@ Even in these few lines, several Finch idioms stand out:
 
 ## How to use this book
 
-This book is organized into five parts that build from your first project to real networked services:
+This book is organized into six parts that build from your first project to real networked services, followed by the complete standard library reference:
 
 - **Part I: Getting Started** walks through installing the toolchain, creating a project with `finch new`, and running your first program.
 - **Part II: Language Fundamentals** covers variables, types, control flow, functions, argument labels, closures, structs, classes, enums, optionals, pattern matching, and `Result` error handling.
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `sending` transfers, `scoped` cleanup, actors (`Service`), value-owning `Mutex`es, `sync.withLocks`, and streams.
 - **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, formatting, and editor setup.
+- **Part VI: [Standard Library Reference](stdlib/intro.md)** documents every built-in type, trait, prelude function, compiler-provided module (`tasks`, `sync`, `streams`, `io`, `Json`, `Tiny`), and pure-Finch `stdlib/` module with full signatures, `Send` / `onExit` contracts, and examples.
 
-## Companion reference
-
-Once you know the language fundamentals, keep **The Finch Standard Library** (`stdlib-book/src/intro.md`) open alongside this guide for full API signatures across the prelude, `core`, `time`, `tasks`, `sync`, `streams`, `io`, `Json`, and `Tiny`. You can browse it locally with:
-
-```sh
-mdbook serve stdlib-book --open
-```
-
-Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md).
+Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md), or jump straight to the [Standard Library Overview](stdlib/intro.md) if you are looking up an API.

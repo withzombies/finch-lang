@@ -6,6 +6,8 @@ import streams
 
 Finch models iteration and streaming uniformly around **pull-based `Iterable` / `Cursor`** traversal. There are no public manual channels in the standard library: pipelines compose lazily by default, add explicit buffering only where requested, avoid head-of-line blocking across independent sources, and drain producer tasks deterministically when a consumer exits early.
 
+> **Guide:** See [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) for stream pipeline examples.
+
 ---
 
 ## The Pull Model (`Iterable.cursor(in:)`)

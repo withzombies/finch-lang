@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="guide/src/intro.md"><strong>The Finch Programming Language</strong></a> ·
-  <a href="stdlib-book/src/intro.md"><strong>The Finch Standard Library</strong></a> ·
+  <a href="guide/src/stdlib/intro.md"><strong>Standard Library Reference</strong></a> ·
   <a href="guide/src/SUMMARY.md">Contents</a> ·
   <a href="book/intro.md">Design Archive (Deprecated)</a>
 </p>
@@ -71,25 +71,20 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 If `hotel(trip)` fails while `flight(trip)` is still waiting, `?` immediately requests cancellation of the sibling task and drains both children before `quote(for:)` returns the error.
 
-## Read the books
+## Read the book
 
-Finch ships two primary developer books plus the archived historical design record:
+Finch ships one unified developer book plus the archived historical design record:
 
-- **[The Finch Programming Language](guide/src/intro.md)** (`guide/`) — Primary user guide covering installation, language fundamentals, value types, traits, workspaces, green threads, isolation, actors (`Service`), mutexes, streams, TCP networking, JSON codecs, Rust interop, testing, formatting, and editor setup.
-- **[The Finch Standard Library](stdlib-book/src/intro.md)** (`stdlib-book/`) — API reference for the prelude, core types, UTF-8 strings, copy-on-write collections, `Duration`, `tasks`, `sync`, `streams`, `io`, `Json`, and `Tiny`.
+- **[The Finch Programming Language](guide/src/intro.md)** (`guide/`) — Complete user guide and [Standard Library Reference](guide/src/stdlib/intro.md) covering installation, language fundamentals, value types, traits, workspaces, green threads, isolation, actors (`Service`), mutexes, streams, TCP networking, JSON codecs, Rust interop, testing, formatting, editor setup, and full API reference for the prelude, core types, UTF-8 strings, copy-on-write collections, `Duration`, `tasks`, `sync`, `streams`, `io`, `Json`, and `Tiny`.
 - **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).
 
 To read locally, install [mdBook](https://rust-lang.github.io/mdBook/) and run from the repository root:
 
 ```sh
-# Read The Finch Programming Language (User Guide)
+# Read The Finch Programming Language (User Guide + Standard Library Reference)
 mdbook serve --open
 
-# Read The Finch Standard Library (API Reference)
-mdbook serve stdlib-book --open
-
 # Build offline HTML copies
-mdbook build                 # -> target/book/index.html (User Guide)
-mdbook build stdlib-book     # -> target/stdlib-book/index.html (Stdlib Reference)
+mdbook build                 # -> target/book/index.html (Unified Book)
 mdbook build book            # -> target/design-book/index.html (Deprecated Design Archive)
 ```
