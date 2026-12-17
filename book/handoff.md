@@ -96,6 +96,28 @@ can repopulate the list. If preparation is interrupted or retried, repeat
 the barrier after the last such effect. Keep diagnostics and allocation
 failures outside the irreversible commit section.
 
+## When a cycle owns the buffer
+
+Consider the same ring with one extra field. This time send only
+the task-local buffer. The arrows represent strong references.
+
+```text
+A ⇄ B → Buffer ← outgoing slot
+```
+
+The buffer contains only bytes. Its `reaches_cycle` bit is false
+in every case below. What changes is who else owns it.
+
+- With no edge from B and no other claims, send the buffer directly.
+- If the ring is unreachable and the handoff relies on collecting it,
+  keep the outgoing slot rooted and drain the sender's collector.
+  The [sweep](cycles.md#one-sweep-including-outgoing-edges) releases
+  B's claim exactly once. Finish pending releases before publication.
+- **Reject** the transfer if a live owner can still reach the buffer
+  through B. Also reject it if the checker cannot prove that all
+  outside claims will be retired, including when the required collector
+  is disabled. An empty candidate list alone proves no such thing.
+
 ## Site selection in MIR
 
 Run this pass after capture expansion, region checks, and ownership
@@ -107,7 +129,10 @@ for each cross-task publication in control-flow order:
     evaluate and validate all arguments
     materialize owned outgoing slots
     retire redundant external owners of transferred regions
-    if any outgoing local graph might reach a cycle:
+    reject unless every remaining external claim on exclusive state
+        is proven to be retired by the mandatory drain
+    if any outgoing local graph might reach a cycle
+       or an exclusive transfer relies on draining incoming claims:
         emit FlushSuspects(current_task)
     for each outgoing slot:
         if copied across tasks: emit MakeShared(slot)
@@ -117,7 +142,8 @@ for each cross-task publication in control-flow order:
 
 | Site | Collector work | Count work |
 | --- | --- | --- |
-| Move a byte buffer with private storage | None | Preserve local mode. |
+| Move a byte buffer with no outside claims | None | Preserve local mode. |
+| Move a byte buffer relying on collection of a dead ring | Drain through the last incoming release | Preserve local mode. |
 | Move a possibly cyclic `any P` | Guarded drain | Dispatch through witnesses for shared descendants. |
 | Copy `[String]` into a child | None | Promote backing graph or reuse shared mode. |
 | Publish a child result or error | Use the same rules as an argument. | Prepare before marking completion visible. |
@@ -126,7 +152,8 @@ for each cross-task publication in control-flow order:
 
 A conservative implementation of `FlushSuspects` tests the task's list
 and pending destruction work, then invokes `rt_collect_cycles` until both
-are empty. Omit the whole check for proven acyclic graphs. In the
+are empty. Omit the check only when the outgoing graphs are proven
+acyclic and no exclusive transfer relies on that drain. In the
 all-atomic implementation count promotion disappears. Local collector
 barriers still apply if that collector is enabled.
 

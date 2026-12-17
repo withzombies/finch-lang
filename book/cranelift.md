@@ -135,8 +135,9 @@ no special handling of argument labels.
 
 ## Lowering a conditional drain
 
-Resolve `FlushSuspects` **after** proving that the outgoing type might
-reach a local cycle. First call an infallible runtime helper with the guard
+Lower every `FlushSuspects` selected by [MIR](handoff.md#site-selection-in-mir).
+An acyclic payload can still require a drain to retire incoming claims.
+First call an infallible runtime helper with the guard
 inside it. The following expansion exposes the fast path if measurements
 justify sharing task layout offsets with codegen.
 
@@ -146,7 +147,7 @@ prepare:
     brif pending, sweep, publish
 sweep:
     call rt_collect_cycles(task)
-    jump publish
+    jump prepare
 publish:
     call rt_make_shared_leaves(task, msg, descriptor)
     status = call rt_channel_send(task, queue, msg)
@@ -172,6 +173,8 @@ machine register. See [stack growth](workers.md).
 
 **Tests.** Snapshot normalized control flow for arithmetic overflow, a
 diamond requiring a block argument, a loop with a back edge, a witness
-call, and two sends differing only in `reaches_cycle`. Verify imported
+call, and two sends differing only in `reaches_cycle`. Also compare
+two sends of the same acyclic buffer type with and without a required
+incoming release. Verify imported
 symbol names and relocations in the object. Execute success, error, and
 cancellation paths against a counting runtime before optimizing them.

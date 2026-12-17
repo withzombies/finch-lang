@@ -38,8 +38,11 @@ transfer to `process` if the region can be disconnected and the sender
 gives up access through every alias.
 
 - Derive `Send` for scalar values, strings, and value aggregates whose
-  fields and possible payloads are all shareable. Include private fields
-  and closure captures. Copies of a `var` binding can have independent
+  fields and possible payloads are all shareable. Include private fields.
+  An ordinary function type admits mutable captures, so a field of
+  that type prevents deriving `Send`. A [particular stored closure](closures.md#sharing-a-stored-closure)
+  can still cross tasks when the compiler proves its environment safe.
+  Copies of a `var` binding can have independent
   values. Never share the mutable slot itself. A [closure](closures.md)
   retaining that slot stays task-local even when its contents are `Send`.
 - A [file reference](resources.md) can be copied within a task. A struct
@@ -48,8 +51,11 @@ gives up access through every alias.
   this fact must ask for it in its signature. An erased `any Renderable`
   loses it unless the type explicitly preserves `any Renderable & Send`.
 - A class inside a struct, enum, closure, or erased value still
-  prevents sharing. Trusted runtime handles such as `Mutex<T>` can have
-  special checked rules. A [`Service<State>`](state.md#what-crosses-the-mailbox)
+  prevents sharing. Trusted runtime handles such as `Mutex<T>` and
+  [`Socket`](resources.md#sharing-a-socket) have checked rules.
+  Socket copies retain one synchronized connection. Atomic reference
+  counts alone cannot protect its I/O state.
+  A [`Service<State>`](state.md#what-crosses-the-mailbox)
   handle shares a synchronized endpoint. Its type parameter identifies
   the state on the owner task. Copying the handle never copies a
   reference to that state. Safe code cannot declare `impl Send for T`.

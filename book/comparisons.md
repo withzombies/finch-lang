@@ -55,8 +55,10 @@ for deterministic cleanup of an async generator. The
 includes disposal in the expansion of a loop over a disposable enumerator.
 
 **Finch decision.** Let [`for`](iteration.md#where-the-loop-scope-comes-from)
-own the traversal scope. An explicit cursor takes its scope from the
-caller. Test cancellation *during* `cursor(in:)` after a producer has
+own the scope for its producers. Release the loop's cursor reference
+on exit. A [saved cursor](iteration.md#single-pass-sources-and-resource-cleanup)
+keeps its position. An explicit cursor takes its scope from the caller.
+Test cancellation *during* `cursor(in:)` after a producer has
 started but before a cursor exists. The scope must already be armed.
 A cleanup strategy based solely on dropping the cursor misses this case.
 
@@ -75,13 +77,36 @@ count reads started as well as items waiting. Before combining two
 stages in the optimizer, check which reads happen and which items
 can disappear. A final output comparison alone misses extra reads.
 
+### Bounding parallel work
+
+[Effective Go](https://go.dev/doc/effective_go#channels) shows why
+acquiring a permit inside each new goroutine still allows an unbounded
+number of waiting goroutines. [Go's pipeline example](https://go.dev/blog/pipelines)
+uses a fixed set of goroutines to process many files. Another approach,
+[`errgroup.SetLimit`](https://pkg.go.dev/golang.org/x/sync/errgroup#Group.SetLimit),
+makes `Go` wait for capacity before starting a new goroutine. The
+caller chooses that limit. An unconfigured group permits unlimited
+work. Go's [`GOMAXPROCS`](https://pkg.go.dev/runtime#GOMAXPROCS)
+governs simultaneous execution of Go code, so it cannot bound the
+number of parked goroutines.
+
+**Finch decision.** [Bound admission](flows.md#choosing-a-parallelism-limit)
+even when a caller omits `limit:`. The default of 1,024 is Finch's
+starting point for measurement. Try reusable workers first. Count
+parked work as well as work running on a CPU. A mapping closure's
+returned `.err` occupies an ordinary result position and the remaining
+work continues.
+
 ### When a child fails
 
-Swift's [`async let` proposal](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0317-async-let.md)
-shows a throwing child whose error goes unobserved when the binding
-is never explicitly awaited. Python's [`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html#task-groups)
-cancels siblings after a non-cancellation exception and groups
-failures after the children finish.
+Suppose a child fails while the parent waits for unrelated input.
+
+| System | What happens to the wait? |
+| --- | --- |
+| [Python `TaskGroup`](https://docs.python.org/3.14/library/asyncio-task.html#task-groups) | An ordinary child exception interrupts the active parent's `await`. The group waits for its children and reports the failures together. |
+| [Kotlin `coroutineScope`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/coroutine-scope.html) | The failing child cancels the scope body and its siblings. A cancellable wait stops. The caller receives the failure and can handle it. |
+| [Swift `async let`](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0317-async-let.md) | The child error surfaces at an explicit throwing await. Leaving the binding unread can discard the error entirely. |
+| [Go `errgroup.WithContext`](https://pkg.go.dev/golang.org/x/sync/errgroup#WithContext) | A child error cancels the derived context. An unrelated network read needs [a way to respond](https://pkg.go.dev/context#example-AfterFunc-Connection), such as setting a read deadline. |
 
 ```finch
 par let header = readHeader()?
@@ -91,7 +116,9 @@ return .ok(assemble(header, body))
 
 **Finch decision.** Park `readHeader`, then fail `readBody`. The `?`
 on the second declaration triggers [immediate cancellation](parallel.md)
-even while the parent waits for `header`. Cleanup can still take time.
+even while the parent waits for `header`. It also interrupts a
+[separate read](parallel.md#what-if-the-parent-is-waiting-elsewhere)
+in the parent. Cleanup can still take time.
 Remove that `?` and handle `body` as a `Result`. The same failure now
 leaves the header read running. A compiler that simply joins in source
 order could hang on the first version.
@@ -176,6 +203,20 @@ and tracks delivery. It can rotate between ready queues and register
 waiters without racing two reads. Defer reservations across independent
 sources.
 
+### Atomic ordering
+
+[Go's memory model](https://go.dev/ref/mem) gives data-race-free
+programs sequential consistency and orders atomic operations across
+locations. [Rust](https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html)
+and [Swift](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0410-atomics.md)
+let callers choose an ordering. [Rust's join](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join)
+also specifies when a completed thread's effects become visible.
+
+**Finch decision.** Use one public ordering as in Go. The
+[two-counter example](parallel.md#what-other-tasks-can-observe)
+rules out two zero reads on every supported architecture. A child
+join also orders its cleanup before the caller continues.
+
 ### Atomic counter results
 
 Start an integer counter at 10, add 4 and read it again with no other
@@ -193,6 +234,29 @@ each return one integer. For the same starting value and delta,
 `add(4)` returns 14 for the new total and `fetchAdd(4)` returns 10
 for the starting offset. Finch checks overflow before storing the
 sum. Rust's `fetch_add` and Swift's `wrappingAdd` wrap on overflow.
+
+### Cancelling an operation
+
+[Erlang processes](https://www.erlang.org/doc/system/ref_man_processes.html)
+can receive exit signals. A monitor reports termination separately
+with a `DOWN` message. An [OTP supervisor](https://www.erlang.org/doc/apps/stdlib/supervisor.html)
+can request shutdown and escalate to a kill after a configured wait.
+Abandoning a [server reply](https://www.erlang.org/doc/apps/stdlib/gen_server.html#receive_response/2)
+alone leaves the server free to finish its work.
+
+[Go's `CancelFunc`](https://pkg.go.dev/context#CancelFunc) is safe
+to call repeatedly and returns without waiting for completion.
+[Trio](https://trio.readthedocs.io/en/stable/reference-core.html#trio.CancelScope)
+can deliver a request at the next checkpoint inside a cancellation
+scope, even if the request came before entry.
+[OCaml Eio](https://ocaml-multicore.github.io/eio/eio/Eio/Cancel/index.html)
+lets a fiber run under a nested cancellation context and restores
+its previous context on exit.
+
+**Finch direction.** Target [one operation](tasks.md#cancelling-one-operation)
+on the current task. Let the boundary drain its children and let
+the caller continue after a local cancellation. Forced termination
+could strand an assigned permit or skip an armed exit action.
 
 ### Sharing a fetch
 

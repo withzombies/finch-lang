@@ -15,6 +15,9 @@ See [inferred sharing and cycle facts](markers.md) for derivation rules.
 Finch uses `Send` to mean **safe to share**. The compiler derives it for
 scalars, strings, and value aggregates whose contents are all shareable.
 Every class is task-local, even one with only immutable fields.
+A [`Socket`](resources.md#sharing-a-socket) is a trusted shared handle.
+Two tasks may use copies of the handle without transferring ownership.
+Wrapping it in a class still leaves that class task-local.
 The initial safe subset excludes module-level `var`, manual
 assertions of `Send`, and capturing mutable local slots by reference across
 tasks. [Module bindings](state.md) permit only constants, atomics and

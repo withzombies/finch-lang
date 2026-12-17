@@ -166,14 +166,15 @@ Here is the version for a concrete view.
 class Registration {
     weak var owner: View?
     let slot: Slot
-    let handler: (View, Event) -> Void
+    var handler: ((View, Event) -> Void)?
 }
 
 impl Registration {
     func deliver(_ event: Event) -> Bool {
         if !self.slot.active { return false }
         guard let view = self.owner else { return false }
-        self.handler(view, event)
+        guard let handler = self.handler else { return false }
+        handler(view, event)
         return true
     }
 }
@@ -181,9 +182,16 @@ impl Registration {
 
 The model stores the registration. Give the caller a [subscription
 handle](resources.md#a-subscription-handle) pointing to the same `Slot`.
-Calling `cancel()` or releasing the final handle sets `active` to
-`false`. Keep the handler on the registration so the handle never
-needs to own its captures. On a false result, remove the registration.
+On `cancel()`, disable the slot, unlink the registration and clear its
+handler before returning. A saved list of registrations can then skip
+this entry without keeping its captures alive. A running call retains
+its local handler. On a false result, remove the registration if present.
+
+Suppose a callback holds the only reference to a pool checkout.
+Cancel before the first event. With no call in progress the checkout
+returns to the pool immediately, even if the model never emits again.
+Dropping the last subscription handle also stops delivery immediately,
+with removal deferred to the owning task's next cleanup point.
 
 The callback must use its `view` argument. Capturing the outer `self`
 recreates the cycle. If a target disappears while delivery is parked,
@@ -201,13 +209,13 @@ listener on entry and cancel it on [scope exit](scoped.md).
 return scoped(acquire: screen.subscribe) { subscription in
     screen.run()
 } onExit: { subscription in
-    subscription.cancel()
+    subscription.disable()
 }
 ```
 
-Assume cancellation marks the subscription inactive locally. It must
-finish even if called from inside the handler. Drain in-flight delivery
-separately. Test an idle screen that closes before its first event.
+**Reject** replacing `disable()` with `cancel()` here. Releasing an
+arbitrary callback can tear down an unbounded collection in `onExit`.
+Drain in-flight delivery separately.
 An API accepting only a bare callback needs [another way to store the
 weak link](weak.md#what-we-lose-without-weak-captures).
 

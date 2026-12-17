@@ -36,7 +36,9 @@ that dependency at the writer and bound any reordering there.
 | Finish one source before opening the next | Proposed [`streams.chain`](merge.md#chain-zip-and-merge) | The consuming loop |
 | Pair corresponding items | [`streams.zip`](merge.md#chain-zip-and-merge) | The consuming loop |
 | Several independent sources feeding one loop | `streams.merge` over compatible streams | The consuming loop |
-| First completed call or a deadline | `tasks.parRace` or `tasks.withTimeout` | The operation's child scope |
+| First completed call | `tasks.parRace` | The scope supervising the competitors |
+| Time budget for a call | `tasks.withTimeout` | A nested scope on the calling task |
+| Stop one operation on request | [`tasks.withCancellation`](tasks.md#cancelling-one-operation) | A nested scope on the calling task |
 | A stateful service | An ordinary method on a shareable handle | A supervised owner task |
 | Pooled resource | A query method or `pool.checkout()?` | Final strong release of the connection |
 
@@ -46,21 +48,44 @@ through modules and call collection methods on their receivers.
 
 ## Choosing a parallelism limit
 
-**Decision.** `parMap` accepts an optional positive `limit:` on
-batches and streams. Omit it to let the library schedule independent
-work. Supply it to cap outstanding work, for example when a remote
-service limits simultaneous requests.
+**Decision.** By default, each batch or stream traversal admits up to
+**1,024** outstanding items. Use `limit:` to choose a smaller or larger
+window for one call. For example, use eight when a remote service
+allows eight simultaneous requests.
 
 ```finch
 let reports = ids.parMap { id in loadReport(for: id) }
 ```
 
-**Default policy to test.** For a finite array, allow every element
-to run concurrently. For a potentially endless stream, use a bounded
-library window when the caller omits the limit. Otherwise a fast
-source can create tasks indefinitely while the consumer is parked.
-Measure window sizes with CPU work, parked I/O and slow consumers.
-The default size remains open.
+If the first 1,024 calls park, item 1,025 waits for a slot. Reserve
+the slot before taking an input or starting work for it. Starting a
+task per ID and making each wait for a permit would still allocate
+a million tasks for a million IDs.
+
+**Proposed runtime flag.** Start the program with
+`--finch-par-map-default=256` to change the default for the process.
+An explicit `limit: 8` still admits up to eight and `limit: 2048` up
+to 2,048. Read the setting once at startup. **Reject** a malformed,
+nonpositive or out-of-range value before entering `main`. Pass arguments
+after `--` through to the application. This setting affects only
+`parMap` calls that omit the limit. It leaves the number of OS workers,
+other mapping stages with explicit limits, and `streams.merge` unchanged.
+
+Try a [bounded pool of child tasks](comparisons.md#bounding-parallel-work)
+per operation. Start workers on demand. A three-item input needs at
+most three mapping workers. Each can process several items in succession.
+An array worker can take the next index as soon as it appends a result
+to the output array. A stream keeps the slot until the consumer takes
+the result. A single task advances the stream cursor. A pending pull
+counts against the same limit, and a parked pull must leave completed
+results available to the consumer.
+
+Concurrent calls have separate budgets. An eager result array still
+needs space for every output. At the [trial stack size](workers.md),
+1,024 parked workers would reserve 64 MiB for stacks before guards and
+task records. Measure resident memory separately. The initial default
+aims to overlap many I/O waits. Test it with CPU work, parked I/O,
+nested maps and slow consumers.
 
 ## A bounded batch
 
@@ -70,10 +95,16 @@ let reports = ids.parMap(limit: 8) { id in
 }
 ```
 
-Run up to eight calls at once. The limit applies before pulling more
-work or creating tasks. Append results in completion order. For an input of
-100 IDs, the library need not start 100 waiting tasks. An empty input
-returns an empty array. Require a positive limit.
+Run up to eight calls at once. If the first eight park, the ninth
+input stays in the array. When the third call finishes first, append
+its result first and admit one more input. An empty input returns an
+empty array. **Reject** `ids.parMap(limit: 0) { id in loadReport(for: id) }`.
+Zero slots could never admit the first item. Check the limit before
+starting work, including when the input is empty.
+
+On cancellation, stop admission, wake waiting tasks and drain the
+workers. Release any results left in the unfinished array. A task
+blocked in a [foreign call](workers.md) can delay that drain.
 
 An eager batch returns the array once all calls finish. Carry an ID
 in each result when identity matters. To act on the first completion
@@ -95,9 +126,12 @@ listener.connections().parEach(limit: 128) { socket in
 
 Assume the iterator handles listener errors internally for this example.
 The operation owns its worker tasks. Acquire a permit before pulling
-the next socket. Transfer each accepted socket exactly once to its
-handler. A slow handler consumes one permit. At capacity the accept loop
-waits. Each child releases its permit and its socket on every exit.
+the next socket. Dispatch one handler per accepted connection. The
+[socket handle](resources.md#sharing-a-socket) satisfies `Send`, so
+ordinary parallel iteration can pass a copy to the handler. A slow
+handler consumes one permit. At capacity the accept loop waits. Each
+child releases its permit and its socket reference on every exit.
+Other copies keep the connection alive.
 
 On normal exhaustion wait for admitted work. On cancellation stop pulling,
 wake parked operations, and join all children. This distinction matters
@@ -132,7 +166,9 @@ func countRows(pool: Pool) -> Result<Int, DbError> {
 ```
 
 Assume a single error type and a row source that reports failures as
-elements. The loop closes the cursor before commit. Propagation leaves
+elements. Here the loop releases the [last cursor reference](iteration.md#keeping-a-database-cursor)
+before commit. A saved active cursor could make commit report busy.
+Propagation leaves
 the function, skipping commit on a read error. The transaction retains
 the connection. Track active and finished states in the library.
 Reject a second transaction on a busy connection and operations through

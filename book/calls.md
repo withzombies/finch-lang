@@ -128,6 +128,32 @@ by its [standard library declaration](scoped.md#where-scoped-comes-from).
 A parameter named `onExit` in an ordinary library
 function has no special behavior.
 
+### Braces in control flow
+
+In an `if` or `while` condition, a `for` source or a `match` subject,
+the first opening brace at the outermost expression level starts the
+body. In `if ready() { start() }` the block belongs to `if`, regardless
+of the signature of `ready`. Inside parentheses, ordinary call rules
+apply. Put the closure inside the argument list or group the whole call.
+
+```finch
+if users.contains({ user in user.active }) {
+    print("found")
+}
+if (users.contains { user in user.active }) {
+    print("found")
+}
+```
+
+Assume `contains(_:)` tests whether any user satisfies its predicate.
+With one active user, expect two lines reading `found`. With none,
+expect no output.
+
+**Reject** `if users.contains { user in user.active } { print("found") }`.
+The parser treats the first block as the body, where `user in` cannot
+start a statement. Suggest either parenthesized form above. A second
+block or a line break never changes the meaning of the first brace.
+
 ### Default arguments and copying
 
 The compiler checks [synthesized `copy`](construction.md#synthesized-copy)

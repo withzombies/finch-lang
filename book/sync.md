@@ -142,8 +142,11 @@ return scoped(acquire: self.acquire) {
 ```
 
 Keep `acquire`, `snapshot`, `install` and `unlock` private.
-Require a bounded, non-parking unlock. Install the replacement in
-one non-parking step in the body.
+Install the replacement in one non-parking step in the body.
+Use the [audited runtime rule](scoped.md#what-the-runtime-can-do-during-cleanup)
+for unlock. It may contend for the internal queue lock. Keep the
+handoff work bounded once inside, with no scan of an arbitrary
+backlog of cancelled waiters. Unlink withdrawn waiters on cancellation.
 The exit action only unlocks. Mask cancellation during the short
 handoff and mandatory cleanup. Test cancellation on both sides
 of handoff and verify the next waiter can acquire exactly once.
@@ -270,9 +273,9 @@ read that already consumed bytes cannot be undone.
 
 Keep long waits outside the lock when possible. A [foreign call](workers.md)
 that never returns can keep a lock indefinitely even when queued work
-moves to another worker. Mandatory [exit actions](scoped.md#what-the-compiler-and-runtime-supply)
-and the unlock itself must still be bounded and non-parking. Never
-park while holding the runtime's internal queue lock.
+moves to another worker. Mandatory [exit actions](scoped.md#what-the-runtime-can-do-during-cleanup)
+cannot park. An internal queue lock holder must be able to finish
+without waiting for the worker trying to unlock.
 
 ### Locks further down the call chain
 
@@ -336,7 +339,9 @@ as a mutex for a waiting `withPermit`. Withdrawing from the
 queue owes nothing. A committed grant must be returned once, even if
 cancellation skips the body. A release can grant the permit directly
 to a queued waiter or increase available capacity. Never do both.
-Count each grant in transit once when checking capacity.
+Count each grant in transit once when checking capacity. Permit
+release follows the same [internal synchronization rule](scoped.md#what-the-runtime-can-do-during-cleanup)
+as mutex unlock.
 
 [`tryWithPermit`](scoped.md#fallible-acquisition) makes one immediate
 attempt. If busy it skips the user's work. The internal exit action
@@ -494,12 +499,15 @@ concrete `R`.
 3. Serialize withdrawal and dispatch. If withdrawal wins, skip the
    work. If dispatch wins, the owner may finish even after the caller
    stops waiting. Never retain a pointer to an abandoned stack frame.
-4. Let reply delivery, cancellation and shutdown compete for a single
+4. Let reply publication, cancellation and shutdown compete for a single
    terminal outcome for that wait. Wake a parked caller once. Release
    an unclaimed reply exactly once. Do not reuse a slot while an old
    producer can still write to it.
-5. On scope exit, close admission and wake both capacity and reply
-   waiters. Retire queued closures and cancel the owner. The owner
+5. On scope exit, close admission. Serialize shutdown with dispatch
+   and reply publication. For each wait shutdown wins, publish
+   [`.closed` before dispatch or `.outcomeUnknown` after it](state.md#did-the-service-run-my-request).
+   Preserve an already published reply. Wake capacity and reply
+   waiters, retire queued closures and cancel the owner. The owner
    releases its state during cleanup. Join it before leaving the scope.
 
 A synchronous call back into the same service must fail before waiting

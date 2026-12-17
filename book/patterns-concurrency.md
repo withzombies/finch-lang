@@ -113,8 +113,9 @@ for result in transaction.rows() {
 ```
 
 The check follows processing so the loop never pulls another item
-after reaching its limit. A driver may buffer data separately. An early
-exit must close the [scoped traversal](iteration.md#single-pass-sources-and-resource-cleanup).
+after reaching its limit. A driver may buffer data separately. Early
+exit releases the loop's cursor reference. A [saved cursor](iteration.md#keeping-a-database-cursor)
+can continue reading on the same task.
 
 ## Pipes and Filters
 
@@ -304,6 +305,13 @@ deadline never becomes the shared deadline.
 cancellation immediately. If C arrives during cleanup, start a fresh
 fetch as soon as capacity permits. Other callers join that replacement.
 
+Give each fetch its own [operation cancellation handle](tasks.md#cancelling-one-operation).
+Install it with the pending entry before scheduling work. On the last
+withdrawal take the old handle while removing the entry. Release the
+lock, then request cancellation through that handle. Looking up the
+key again could cancel C's replacement. The scope supervising the
+fetches stays alive for other keys.
+
 Two physical reads of the same key can overlap while cancellation
 takes effect. Use this policy for repeatable reads. A service that
 forbids overlap must serialize access to the upstream separately.
@@ -327,6 +335,9 @@ Share the same success or failure with remaining waiters. Remove
 completed entries. A later lookup starts fresh unless a separate
 cache supplies a hit. Use the full authorization and tenant context
 in the key. This mechanism cannot guarantee exactly-once writes.
+With [Cache Aside](patterns-reliability.md#cache-aside), invalidation
+can separate two groups of live waiters for the same key. Each group
+keeps its own fetch identity and cancellation handle.
 See [how Go and .NET handle shared work](comparisons.md#sharing-a-fetch).
 
 ## Select

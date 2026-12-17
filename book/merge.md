@@ -101,8 +101,9 @@ task-local database connection as input. Later evaluate exclusive `sending`
 sources using the ordinary transfer checker.
 
 No tasks start until iteration begins. Open both sources concurrently
-under one supervised scope. If either startup fails, cancel and drain
-the other reader. Use descriptions that open fresh, independent readers
+under one supervised scope. A [source that fails to open](#when-a-source-fails-to-open)
+can report its error while the other reader continues.
+Use descriptions that open fresh, independent readers
 for each traversal. Each reader lives for one loop. Reopening a live
 feed does not promise replay. Keep existing [single-pass handles](iteration.md#single-pass-sources-and-resource-cleanup)
 out of this first API. Fallible inputs below report failures as elements.
@@ -123,8 +124,8 @@ for event in streams.merge(feeds) {
 
 Open every source concurrently in the traversal scope, with one
 green thread per source. An empty array ends immediately. One parked
-open or read must leave the others free to publish. On startup failure,
-drain every reader already started. A thousand sources mean up to
+open or read must leave the others free to publish. Apply the same
+opening error rule as for two inputs. A thousand sources mean up to
 a thousand pending reads or items, plus source-owned buffers.
 Use `buffer(capacity:)` explicitly for additional read-ahead.
 
@@ -204,6 +205,48 @@ A caller that wants partial results can instead `match` each item.
 An error item alone never cancels the other input. A source can end
 after emitting a terminal error. Exhaustion remains distinct from
 an optional payload whose value is `nil`.
+
+## When a source fails to open
+
+**Decision.** A fallible source reports an opening failure as its
+first item and then ends. For a feed of `Result<Event, FeedError>`,
+`cursor(in:)` can return a cursor holding the opening error. Its
+first `next()` returns `.some(.err(reason))` and every subsequent
+call returns `nil`. A source that connects on its first read follows
+the same rule. Release any partially acquired resources on failure.
+
+Suppose the primary delivers event 1 while the replica is connecting.
+The replica then reports a refused connection. Only after the caller
+handles that error does the primary publish event 2.
+
+```finch
+for result in streams.merge(primary.events(), replica.events()) {
+    match result {
+        case let .ok(event) => process(event)
+        case let .err(reason) => log(reason)
+    }
+}
+```
+
+Expect the caller to process 1, log one refusal and process 2.
+Replace the `match` with `let event = result?` followed by
+`process(event)` to propagate the refusal and drain the other reader.
+Event 1 stays processed. **Reject** merging a source of `Event`
+with one of `Result<Event, FeedError>` directly. Both must agree on
+the item type. The caller can map plain events to successes first.
+
+The merge treats every item alike. The error occupies the source's
+single slot and takes its normal turn in the ready queue. There is
+no wait for all sources to open and no special error priority.
+
+If the scope closes during reader startup, stop admission, cancel
+and drain admitted readers and release undelivered items. Propagate
+the scope outcome. Never invent a `FeedError` or silently report
+exhaustion. For recoverable overload, check the whole set of inputs
+against an explicit budget before starting the traversal. A hidden
+reader limit could leave the only ready source unstarted. Unrecoverable
+[task allocation failure](tasks.md#task-limits-and-runtime-exhaustion)
+is fatal, with no cleanup guarantee.
 
 ## Cancellation and delivery
 

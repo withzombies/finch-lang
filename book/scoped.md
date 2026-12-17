@@ -43,6 +43,38 @@ local declaration with matching labels would silently replace the
 prelude operation, diagnose the ambiguous call and show both declarations.
 An unrelated name such as `let scoped = true` remains legal.
 
+### Passing scoped as a function
+
+Prefer a direct call in application code. A library author might run
+one cancellation test against both the standard operation and a tracing
+wrapper. Here the test accepts either operation with `T` fixed to `Void`.
+
+```finch
+func exercise(_ run: (() -> Void, () -> Void) -> Void) {
+    run({ waitForEvent() }, { metrics.countFinished() })
+}
+
+let plain: (() -> Void, () -> Void) -> Void = scoped(_:onExit:)
+exercise(plain)
+exercise(tracedScope)
+```
+
+Assume `tracedScope` records entry and forwards both arguments to
+`scoped`. Use the same bounded counter as above. Cancel each test
+while the body waits. Expect one increment per test.
+
+Preserve the selected declaration and the exit argument's position
+through aliases and [forwarding helpers](closures.md#compiler-checks).
+Check every possible target. If any target requires a bounded exit
+action, verify the supplied callback at that position. Reject passing
+the operation into storage or code that would lose this obligation.
+The ordinary function type alone cannot establish safety.
+
+**Reject** replacing the counter update with `waitForEvent()` in
+the second argument. That call can park. The same operation is fine
+in the first argument. A wrapper must itself arrange cleanup by calling
+`scoped`. Matching the signature alone supplies no cleanup guarantee.
+
 ## Results and cancellation take different paths
 
 A dispatcher can inspect both ordinary outcomes of a handler.
@@ -357,9 +389,10 @@ new generation. Repeat with a body returning an error through `?`.
 
 **Decision.** Infer whether an exit action is safe at compile time.
 Follow every reachable call in the `onExit` block of prelude `scoped`.
-Reject the action if any path can park, block a worker, start a child,
+Reject application code that can park, block a worker, start a child,
 propagate a failure or perform work without a proven bound. An infinite
-loop can run forever without waiting for I/O.
+loop can run forever without waiting for I/O. Apply the same checks to
+[`Drop` hooks](resources.md#user-defined-cleanup).
 
 Keep ordinary functions colorless. The same helper can be legal in
 the body and rejected in cleanup. No annotation is required.
@@ -408,6 +441,48 @@ without a proven bound, even if they never park. Replacing a field
 can release the last reference to an object and run its cleanup.
 A proof about the handwritten calls alone misses that path. This checks
 a bound on work, without promising a wall-clock deadline.
+
+### What the runtime can do during cleanup
+
+**Decision.** An audited runtime primitive such as [mutex unlock](sync.md#task-owned-mutual-exclusion)
+or semaphore release may synchronize with another worker to update
+its internal queue. If that worker was preempted while holding the
+queue lock, release can stall until it runs again. We assume the
+holder makes progress. Keep the work inside the lock bounded and
+free of user callbacks, I/O and task suspension. Never wait for the
+next owner to run before returning from release.
+
+Recognize each trusted operation by declaration identity and review
+its contended path. Calling an ordinary blocking helper `unlock` or
+placing it in the standard library grants no exemption. A slow
+retirement path needs reserved capacity so cleanup never waits for
+queue space.
+
+### When an assignment releases a collection
+
+Suppose `loadSubscriptions()` returns an array of arbitrary length
+holding the last references to distinct [subscriptions](resources.md#user-defined-cleanup).
+
+```finch
+var subscriptions = loadSubscriptions()
+var finished = false
+scoped {
+    subscriptions = []
+} onExit: {
+    finished = true
+}
+```
+
+On normal completion every subscription has been disabled and
+`finished` is true. Ordinary [ARC destruction](memory.md) can take
+time proportional to the number of elements.
+
+**Reject** moving `subscriptions = []` into `onExit` if the compiler
+cannot bound that release. Each hook may be cheap while the number
+of hooks is unknown. The same check applies inside a `Drop` hook.
+Accept a release with a proven bound and verified cleanup throughout.
+Preserve the timing of observable hooks even when deferring storage
+reclamation.
 
 ### Why an open trait is insufficient
 

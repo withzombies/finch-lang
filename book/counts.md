@@ -8,6 +8,11 @@ modes are automatic. A Finch programmer writes `[String]` either way.
 The reference implementation for concurrent tests uses atomic counts
 everywhere. This chapter specifies a second implementation to compare
 against it. Both must give the same ownership and isolation results.
+The [language memory model](parallel.md#what-other-tasks-can-observe)
+constrains observable behavior. Internal reference counts may use
+weaker ordering only with a proof that publication, access and
+destruction preserve those guarantees. A retain alone supplies no
+application synchronization.
 
 ## A physical object, a logical owner
 

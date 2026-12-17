@@ -156,8 +156,36 @@ the unwrapped binding. Use `case let` in a `match` when the shape of an
 enum matters, as in `case let .found(value)` above. The binding belongs
 to the matching arm and never leaks into the next arm.
 
-When accessing an optional member, `row?.score` can preserve absence
-and `row?.score ?? 0` can supply a default. `row!` force-unwraps the optional and
+## Optional chaining
+
+For an optional receiver, `?.` skips the access and yields `nil` when
+the receiver is absent. A member of nonoptional type `T` gives a
+result of type `T?`. If the member already returns an optional,
+keep its type and pass its value through unchanged.
+
+```finch
+struct User {
+    let nickname: String?
+}
+
+func displayName(_ user: User?) -> String {
+    let name = user?.nickname
+    return name ?? "Guest"
+}
+```
+
+Here `name` has type `String?`. Expect `"Guest"` for both an absent
+user and a user with no nickname. A nickname of `.some("Ada")` gives
+`"Ada"`. To distinguish the two reasons for absence, unwrap `user`
+with `guard let` before reading the field.
+
+Chaining adds no layer to an already optional member. A field of
+type `String??` still yields `String??`, preserving `.some(nil)` on a
+present receiver. [Dictionary lookup](everyday.md#dictionary-writes-and-removal)
+still adds its own layer for key presence.
+
+**Reject** `let name: String = user?.nickname` because the chain can
+yield `nil`. The expression `user!` force-unwraps the receiver and
 traps on absence. Neither operation handles a failed query. See the
 [punctuation rules](errors.md#where-question-marks-collide) for a
 fallible query returning an optional.
@@ -166,6 +194,7 @@ For the prototype, `Int` is a signed 64-bit integer. Ordinary arithmetic
 overflow and out-of-range array indexing trap consistently across build
 modes. Use [wrapping operators](everyday.md) to request modular arithmetic.
 A fatal trap terminates the process without a cleanup guarantee.
-Ordinary errors and cancellation have
-[specified cleanup](parallel.md). This distinction keeps arithmetic behavior
-testable while we decide which checked library operations to offer.
+Ordinary errors and cancellation have [specified cleanup](parallel.md).
+Use [checked methods](everyday.md#recovering-from-overflow) to handle
+overflow as absence or [saturating methods](everyday.md#saturating-at-an-integer-limit)
+to clamp the result to the integer range.

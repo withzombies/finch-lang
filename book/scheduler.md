@@ -60,7 +60,33 @@ pass through that owner's cleanup. The scheduler never retries a
 committed acquisition or invokes application cleanup on the waking
 worker.
 
-Use level-triggered readiness first with one waiter per direction per socket.
+## Interrupting a wait
+
+Check external cancellation, [local timeout expiry](patterns-reliability.md#cancellation-and-cleanup)
+and [failure in an enclosing scope](parallel.md#what-if-the-parent-is-waiting-elsewhere). A wake
+can be coalesced with readiness or arrive before a waiter exists.
+Record the cause independently. Recheck it after publishing the
+registration and on resumption, before retrying or sleeping again.
+An idle socket must never need a second event to release the parent.
+
+For a scope failure, preserve the identity of the failing scope through
+cleanup. A [committed grant](scoped.md#cancelled-after-a-grant-but-before-resuming)
+still passes to its protected owner first. Masked cleanup may wait for
+children to drain. Leave the cause pending without repeatedly waking
+that wait. Resume delivery when the mask ends.
+
+## Sharing a poll registration
+
+Use level-triggered readiness first. A [shared socket](resources.md#sharing-a-socket)
+has one active poll waiter per direction. Queue additional operations
+on that direction with cancellable task waits. Allow the other direction
+to progress independently. Never hold an internal lock across a park.
+On completion or cancellation pass the turn to the next live waiter.
+Serialize cancellation, progress and close so a retry cannot repeat a
+completed operation. Close stops new admissions and wakes both active
+and queued waiters. Keep the descriptor alive through any in-flight
+native access and check the generation before retrying.
+
 Test kqueue on macOS and epoll on Linux. Route timers, joins, and channel
 waits through the same parking rules. Wake an idle poller when new work
 arrives. Keep blocking file operations, DNS, and foreign calls off the

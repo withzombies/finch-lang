@@ -185,6 +185,33 @@ A second implementation for the same pair would violate coherence.
 For the reverse direction, see [decoding a validated port](decoding.md#validating-a-port)
 with the same two formats.
 
+## Nested optionals in JSON
+
+When the encoder supports optionals, keep the ordinary JSON spelling
+for values that [decode back to the original](decoding.md#what-the-format-library-supplies).
+For this proposed API, assume an `EncodeError.ambiguousNull` case.
+
+```finch
+import Json
+
+let absent: String?? = .none
+let cleared: String?? = .some(nil)
+let named: String?? = .some(.some("Ada"))
+let a = Json.encode(absent)
+let b = Json.encode(cleared)
+let c = Json.encode(named)
+```
+
+Expect `a` to contain the JSON text `null` and `c` to contain the
+quoted JSON string `"Ada"`. **Reject** encoding `cleared` at runtime
+with `.err(.ambiguousNull)`. Decoding `null` would give `.none` and
+lose the outer `.some`. All three values are valid Finch values.
+
+At any depth, reject a present optional whose payload would encode
+as bare `null`. Apply the check to the payload itself. An object with
+a nullable field still encodes as an object. Never silently omit an
+ambiguous field. Use an explicit tagged wrapper to preserve all states.
+
 ## Beyond the experiment
 
 Before stabilizing `Encoder`, test strings and escaping, booleans,

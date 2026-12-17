@@ -1,9 +1,12 @@
 # Implementation plan
 
-The first goal is a native Finch executable. The next is to run many
-Finch tasks on several workers and keep a service responsive while a
-foreign call is stuck. Rust imports belong in this first sequence.
-Everything below is an acceptance target. No milestone has passed yet.
+This plan collects acceptance tests for the language design. The
+numbered milestones suggest one possible build order. They can move
+as the design evolves. No milestone has passed yet.
+
+The first proposed demonstrations are a native Finch executable, a
+Rust import and a service that stays responsive on several workers
+while a foreign call is stuck.
 See the [comparisons](comparisons.md) for the failure cases behind
 these tests.
 
@@ -77,12 +80,55 @@ Add first-read joins, lexical cancellation, masked drains, and
 unverified captures. Test a child cancelled before it starts, a sibling
 failure while the parent waits elsewhere, and an early return.
 
+**Task capacity test.** Run [serveBatch](tasks.md#task-limits-and-runtime-exhaustion)
+with a full gate. Expect `.err(.busy)` and zero starts. Free one permit,
+process three items and expect `.ok(3)` with the permit restored.
+Reject `?` on ordinary spawn. Close a scope between two spawns and
+verify the first child drains and the second never starts. Separately
+inject unrecoverable task storage failure in subprocesses for `par let`,
+`scope.spawn` and merge startup. Require process failure without a
+returned error, silent exhaustion or indefinite wait. Make no assertion
+about cleanup in these fatal cases.
+
+**Pending capture test.** Hold the [user fetch](parallel.md#capturing-a-pending-result)
+until `doOtherWork()` signals progress. Call through two aliases and
+read directly. Expect one join. Skip the read on a branch and repeat
+without invoking the closure. Require cancellation and drain on exit
+with no earlier join. Fail a propagated child before any read and
+require immediate signalling. Return a closure, store one outside
+the scope and forward one to another task through a helper. Hold the
+fetch and verify each publication waits. Interrupt that wait and check
+that no closure escapes. Reject a pending read in `onExit` and a
+nonshareable resolved capture sent for sharing. Compare both optimization
+modes and a separately compiled helper.
+
 **Failure timing test.** Park one child on a socket and the parent on
 that child's join. Make a second child declared with `?` fail. Assert
 that the first child wakes for cancellation before any read of the
 second binding. Hold cleanup open and verify the parent cannot leave
 until both children finish. Repeat without `?` and verify the first child
 stays active until the test supplies data.
+
+**Competing failures test.** Force both signal orders in
+[`checkout`](parallel.md#scope-exit-and-failure). Hold child cleanup
+after its signal and let the parent propagate before child publication.
+Expect `.outOfStock` when the child signals first and `.invalidCard`
+when the parent signals first. Verify the second error remains diagnostic
+only and both paths finish cleanup before return. Repeat with ancestor
+cancellation during drain and require cancellation in both orders.
+Reject propagation of an unmapped `PaymentError` in the parent.
+
+**Interrupted parent test.** Run [`answer`](parallel.md#what-if-the-parent-is-waiting-elsewhere)
+with the parent two calls deep on an idle socket. Fail the child before
+registration, during the switch and after parking. Coalesce the wake
+with readiness and inject a duplicate. Supply no bytes. Require the
+helper to exit through cleanup exactly once, the parent to wait for
+child cleanup and the caller to receive the lookup error and continue.
+Repeat across an inner timeout and with a committed permit. Preserve
+the permit through cleanup and return it once. Cancel the ancestor
+during the drain and require cancellation to win. Without `?`, require
+the read to wait for data. Reject a mismatched propagated error type
+at the `?`.
 
 Bring up the small native, import, and M:N milestones on the remaining
 platforms in order. Keep the same scheduler invariants across ports.
@@ -98,11 +144,42 @@ concurrent batch, and Rust result import. Add UTF-8 strings, arrays,
 ARC, and [resource classes](resources.md). Use atomic counts for any
 heap object that may cross workers in the baseline.
 
+**Optional chaining test.** Run [displayName](values.md#optional-chaining)
+with no user, no nickname and the nickname `"Ada"`. Expect `"Guest"`,
+`"Guest"` and `"Ada"`. Check that fields of type `String`, `String?`
+and `String??` yield `String?`, `String?` and `String??` respectively.
+Preserve `.some(nil)` in the last case. Skip a method and its argument
+evaluation on an absent receiver. Reject assigning the chained nickname
+directly to a `String`.
+
 Test [struct updates](construction.md) by swapping two fields in one
 `copy` call, keeping a snapshot across a nested update, and failing a
 later argument after an earlier one acquired a string. Check that each
 claim is released once. Reject writes to struct `self` and bypassing
 a private constructor through public `copy`.
+
+**Integer arithmetic test.** Exercise all four [overflow policies](everyday.md#integer-arithmetic)
+for addition, subtraction and multiplication. Test both endpoints,
+zero and ordinary values. For `Int`, try maximum plus one, minimum
+minus one, minimum times −1 and minimum times two. Require checked
+methods to return `nil` and saturation to give maximum, minimum,
+maximum and minimum respectively. Verify exact in-range results,
+including `.some(0)`. Run the byte count and brightness examples.
+Reject implicit optional unwrapping and mixed operand types. Verify
+each operand runs once. Compare folded and runtime results in both
+build modes. Run ordinary runtime overflow traps in subprocesses
+and verify wrapping keeps the low bits.
+
+**Score bounds test.** Run the [report](request.md) with history 30
+and samples 5 and 7. Expect 42. Check empty input, a million samples
+at each extreme, and matching extreme history. Expect final magnitudes
+of 1,000,001,000,000 for the extreme cases. Check that input validation
+rejects excessive counts and out-of-range samples before spawning.
+Force [parallel scores](closures.md#crossing-a-task-boundary) to arrive
+in different orders. Require equal bounded sums. As a control outside
+the example's domain, try all six permutations of maximum, 1 and −1.
+Expect two checked folds to stop at `nil` and four to yield the maximum.
+With saturation expect two results one below maximum and four at maximum.
 
 **Public construction test.** Compile [`Point`](construction.md#exporting-a-plain-record)
 and its client separately. Expect `4` then `8`. Rename `x` to `column`
@@ -116,7 +193,11 @@ through this rule.
 **Validation test.** Run [`Interval.create`](construction.md#protecting-a-validated-value)
 with valid and reversed bounds. Expect a readable interval and
 `.err(.invalidRange)` respectively. Reject direct construction and
-fieldwise `copy` in the client. Remove only the private initializer,
+fieldwise `copy` in the client. Reject a sibling module's `impl geometry.Interval`
+at the block header, including through an alias. Repeat with just
+`width()` and just a static method. Accept `width()` in a second file
+in `geometry` and separately as a client trait implementation using
+the public bounds. Remove only the private initializer in `geometry`,
 leaving the factory in place. Verify that both unchecked operations
 now compile. Restore the initializer and verify both calls fail again.
 Check that incremental and clean builds agree at each step.
@@ -168,6 +249,13 @@ Test the chosen Unicode version's [grapheme boundary cases](https://www.unicode.
 Measure traversal time and allocations for ASCII, long combining
 sequences and joined emoji.
 
+**Dictionary write test.** Run the [scores example](everyday.md#dictionary-writes-and-removal).
+Match the three results against `.some(nil)`, `.none` and
+`.some(.some(42))`. Insert `nil` directly into an empty optional-valued
+dictionary and verify iteration visits the key once. Remove it twice
+and expect no entries. Reject `nil` for an `Int` entry and reject
+subscript assignment through the immutable snapshot.
+
 **String slicing test.** Reject integer and integer-range subscripts
 on `String`. Accept `text.utf8[0]` as `UInt8`. Check [byte slices](everyday.md#slicing-at-a-byte-offset)
 at every offset in both spellings of `é`. Expect an empty string
@@ -199,6 +287,18 @@ queue handoff, and scoped data-owning mutexes. Check aliases across
 branches and loops.
 Use the [cyclic message](handoff.md) as a design test before enabling a
 collector. Refuse unsafe aliasing even when collection is disabled.
+
+**Incoming ownership test.** Use [`A ⇄ B → Buffer`](handoff.md#when-a-cycle-owns-the-buffer).
+Keep the buffer type acyclic throughout. Send a private buffer without
+a drain. Then drop both outside roots of the ring while retaining the
+buffer. If the transfer relies on collecting the ring, require two
+claims before the drain and only the outgoing claim at publication.
+Force a pending release after the sweep and verify it completes first.
+Drop the buffer immediately on receipt and run the sender's collector
+again. Require one destruction and no later sender access. Reject a
+live ring owner, an unproven incoming claim and a transfer relying on
+a disabled collector. Remove the required drain in MIR and require
+verifier rejection. Repeat with all-atomic counts and with local counts.
 
 **Promotion experiment.** Compare [promotion](comparisons.md#promoting-a-graph-to-atomic-counts)
 with all-atomic counts on a diamond graph. Keep an old alias in the
@@ -301,6 +401,22 @@ hook order. Reject a missing, repeated or swapped label at its source
 span before checking bodies. Check that `?` following the last block
 consumes the whole call.
 
+**Control flow brace test.** Run [both predicates](calls.md#braces-in-control-flow)
+with and without an active user. Expect two lines and zero lines
+respectively. For `if`, `while`, `for` and `match`, parse a plain call
+followed by a body, then both parenthesized closure forms. Move the
+body brace to the next line and require the same parse. Reject the
+ungrouped two-block example and suggest parentheses. Keep ordinary
+trailing closures valid in a local initializer.
+
+**Indirect scoped test.** Run [the shared cancellation test](scoped.md#passing-scoped-as-a-function)
+through an alias and a separately compiled forwarding helper with and
+without inlining. Require exactly one exit action on normal return and
+on cancellation after arming. Repeat with the acquisition form. Reject
+a parking exit argument, a target set containing `scoped` paired with
+an unsafe action and a call that loses the cleanup obligation. Verify
+an ordinary function of identical type gets no automatic cleanup.
+
 **Prelude test.** Resolve [all five names](prelude.md) without imports
 in two independent modules. Print an integer and a string through the
 same declaration. Count argument evaluations and run false checks in
@@ -320,12 +436,66 @@ Repeat through an indirect call. Check that the saved callback keeps
 the checkout alive. Reject sharing it between parallel workers.
 Verify that a parked local callback can resume safely.
 
+**Stored closure test.** Run [`pair(fixed)`](closures.md#sharing-a-stored-closure)
+and a capture-free job. Require `(42, 42)` for both. Call the counter
+locally twice and expect 1 then 2. Reject `pair(counter)` and point
+to the captured slot through `Job.run`. Accept a direct child capture
+of an array of safe jobs. Add the counter to a copy on one branch.
+Reject sharing the merged copy and still accept the original snapshot.
+Accept `identity(42)` and reject `identity(fixed)` and the safe array
+under `T: Send`. Repeat through a separately compiled forwarding helper.
+Change local execution to parallel execution and require clean and
+incremental builds to agree. Reject sharing a result whose environment
+is unknown. Verify the same diagnostics with inlining enabled.
+
+**Consuming capture test.** Run [`once`](closures.md#giving-away-a-capture)
+through a forwarding helper in another module. Accept one invocation
+on either exclusive branch. Change the helper to call twice without
+changing its signature. Require clean and incremental builds to reject
+the same capture. Repeat through two aliases, a loop, a reentrant
+callback and an unknown target. Reject a read through a second binding
+after transfer. Accept a fresh allocation per call and the reusable
+counter. Cancel a child after handoff but before dispatch. Require
+zero invocations and one final release.
+
+**Shared socket test.** Run [`ping`](resources.md#sharing-a-socket)
+on two workers. Park the read first and expect 42. Repeat with writes
+blocked and a readable peer. Pass the socket through a generic
+`T: Send` helper, `spawn` and `parEach`. Reject sharing a class
+containing the handle and mutable parser state. Race two one-byte
+reads on distinct bytes and check each byte is delivered once. Force
+short writes and verify no duplication or interleaving within a call.
+Cancel active and queued waits separately and verify the next waiter
+progresses. Drop one alias while another reads. Close through an alias
+with both directions busy, then repeat close and reuse the descriptor.
+Require all waiters to finish, preserve committed bytes, ignore stale
+wakes and count one native close. Repeat with final release alone.
+
 **Module state test.** Race two tasks in different scopes on a fresh
 [module counter](state.md#a-singleton-for-short-updates). Require 1 and 2 in
 either order. Repeat with two explicitly constructed counters and
 require 1 from each. Check that aliases share increments. Reject module
 `var`, a class, a mutex hidden in a struct and an initializer that
 starts a task or can fail. Accept passing a local mutex explicitly.
+
+**Memory model test.** Enumerate all six interleavings of the
+[two increments and two reads](parallel.md#what-other-tasks-can-observe)
+that preserve each task's order. Require exactly three distinct
+results in the model. Run the program repeatedly on two workers on
+each target with optimizations off and on. Forbid `(0, 0)` in every
+run. Native scheduling need never produce every permitted result.
+Reject the extra `ordering:` label at its source location.
+
+**Visibility test.** Force each [handoff](parallel.md#when-one-action-happens-before-another)
+across workers where supported. Check initialized captures, a complete
+transferred graph, request and reply payloads, direct grants and saved
+locals after resumption. Have a child increment a fresh atomic counter
+in verified cleanup. Expect 1 after a join and after a cancelled
+scope drains an unread child with cleanup already armed. Pause the
+child between failure notification and cleanup. Require the parent
+to wait for terminal publication before reading the error. Repeat
+with baseline and optimized ARC. Review the synchronization behind
+each handoff even when stress runs pass.
 
 **Atomic counter test.** Run the [counter table](state.md#what-should-atomic-addition-return)
 with fresh counters. Adding 4 to 10 must store 14 exactly once.
@@ -405,6 +575,26 @@ change. Count one release of its late reply and check that a new caller
 receives only its own reply. Exercise self-calls with a full mailbox.
 Check owned captures after the original caller's frame is gone.
 
+**Lost reply test.** Use a [caller outside the service scope](state.md#did-the-service-run-my-request).
+Close while waiting for capacity and while queued. Require `.closed`
+and zero invocations. Pause immediately after dispatch, then separately
+after a durable write. Let shutdown win both waits and require
+`.outcomeUnknown`. In the second run, reconcile by ID and count one
+order. Discard a late reply once. Publish a success or a domain error
+before shutdown and delay caller resumption. Preserve the published
+reply. Repeat with caller cancellation and local expiry winning first.
+Require cancellation and `.expired` respectively. Reject an exhaustive
+match that omits `.outcomeUnknown` without a fallback.
+
+**Cursor conformance test.** Accept `Scores` as a struct returning
+`ScoreCursor`. Reject [the empty struct](iteration.md#which-types-can-implement-cursor)
+at its `impl` with a class requirement diagnostic even without a
+caller. Change it to a class and expect repeated `nil` results.
+Reject sharing that instance between children. In another module,
+accept the struct for an unrelated trait also named `Cursor`.
+Repeat through imports. For [two aliases and a fresh cursor](iteration.md#aliases-and-independent-positions)
+expect 10, 20 and 10 with optimizations on and off.
+
 **Cursor test.** Implement [class cursors](iteration.md) with heap
 storage first. Compare optimized and baseline runs for nested loops,
 explicit aliases, and an escaping cursor. Require zero cursor heap
@@ -413,7 +603,20 @@ direct range and array sums. Inspect the [native loop](cranelift.md#an-array-cur
 Test a [transaction with fallible rows](flows.md#where-callbacks-still-pile-up).
 Check a second traversal through an alias returns an error. Return
 a snapshot cursor from a helper and keep reading on the same task.
-Check loop cleanup before commit and retirement after a read error.
+Check commit after the loop releases the last cursor reference and
+retirement after a read error.
+
+**Early exit test.** Run [`Remaining`](iteration.md#single-pass-sources-and-resource-cleanup)
+with and without optimization. Break after 10. Expect 20 from the
+saved cursor, then 30 and repeated `nil`. Reject sharing the cursor
+between tasks. Repeat with a direct database cursor held by an adapter.
+Require a busy commit while active. A second opening through a source
+alias must yield `.err(.alreadyStarted)` without advancing the saved
+cursor. Resume with the next row. Check commit succeeds after exhaustion
+and separately after final release before exhaustion. Count one query
+cleanup in each case. A loop that saves no cursor can commit immediately.
+For a buffered reader opened in an outer scope, break the inner loop
+and resume in the outer scope. Verify the producer drains on outer exit.
 
 **Derivation test.** Use [compiler synthesis](reflection.md) for
 `Encode` and `Debug`. Reuse one generated `Encode` implementation with
@@ -421,6 +624,14 @@ Check loop cleanup before commit and retirement after a read error.
 Inspect the expansion and MIR. Test a field rename
 without a layout change and a field whose type lacks the required trait.
 Keep the first native executable independent of this work.
+
+**Nested optional JSON test.** Run the [three encodings](encoding.md#nested-optionals-in-json).
+Round-trip outer absence and the fully present string. Expect
+`.err(.ambiguousNull)` for `.some(nil)` and for `.some(.some(nil))`
+at depth three. Repeat in a record and an array. Require failure of
+the whole encoding without a partial string. Accept a present record
+containing an ordinary optional field set to `nil` and emit that
+field as `null`. Verify that missing-field defaults still apply.
 
 **Synthesis syntax test.** Compile [`struct Point: Encode, Debug`](reflection.md#requesting-synthesis-without-an-attribute)
 and `enum Lookup: Debug`. Check that both `Lookup` cases format and
@@ -527,13 +738,57 @@ diagnostics with optimization enabled and disabled. Cancel the valid
 body and count one finish. Measure how many callers require rechecking
 after the edit.
 
+**Contended cleanup test.** Pause a worker inside the internal queue
+lock while another releases a [mutex](sync.md#task-owned-mutual-exclusion).
+Repeat for a semaphore and with cancellation pending. Allow a stall
+until the holder resumes. Then require one release, no lost wake and
+conserved ownership or capacity. Hold the granted waiter off the CPU
+and verify release completes without it. Check that neither critical
+section parks or calls user code. Reject an ordinary blocking helper
+named `unlock`. Fill the retirement queue and verify reserved capacity
+for outstanding obligations. Measure contention and cleanup latency.
+
+**Release cost test.** Clear [a subscription array](scoped.md#when-an-assignment-releases-a-collection)
+in ordinary code with zero, one and 100,000 distinct final owners.
+Count one hook per owner before the next statement. Measure worker
+time and stack use separately. Reject the same assignment with an
+unknown array length in `onExit` and in a `Drop` hook, including
+through an imported helper. Accept a single verified bounded release.
+Require the diagnostic to identify the implicit release and its cause.
+
+**Replacement order test.** Run the [screen example](memory.md#what-cleanup-sees-during-assignment)
+with optimizations off and on. Require one hook, version 2 and an
+empty token field at hook entry. Check that a weak reference to the
+token is already empty. Reverse field layout and repeat. Reject a
+direct write to `version`. Self-assignment must preserve identity
+without triggering cleanup. Retain the old token through another
+binding, install version 3 and release that binding. Expect 3.
+Repeat replacement through a local, an optional, an array element
+and a dictionary entry. Reject MIR that releases the old token
+between field writes. Verify a failing replacement expression
+leaves the destination intact.
+
+**Idle observer test.** Give an [observer](patterns-behavior.md#observer)
+the only claim on a checkout from a one-entry pool. Keep the publisher
+and a snapshot of its registrations alive. Send no events. After
+`cancel()` expect immediate reuse. Repeat with final handle release
+and scoped `disable()`. Verify immediate suppression and reuse at the
+next owner cleanup point, including a parked owner and task exit.
+Cancel a pending removal twice and register a replacement. Verify one
+release and no effect on the replacement. Cancel inside a callback
+and let it finish with its checkout. Repeat with an independent alias
+and expect reuse only after final release. Reject unbounded `cancel()`
+in `onExit`.
+
 **User-defined cleanup test.** Run the [subscription example](resources.md#user-defined-cleanup)
 with and without optimization. Expect `true` then `false` and one hook.
 Repeat with a struct copy, a saved closure, early cancellation and
 an explicit `cancel()`. Verify weak reads fail before hook entry,
 fields survive through return and partial construction skips the hook.
-Transfer the only handle with `sending` and verify the receiving task
-runs the hook on final release. Reject implementations on structs or
+Detach the slot from the publisher and transfer the only handle with
+`sending`. Verify the receiving task runs the hook on final release.
+Reject transfer while a live publisher retains the mutable slot.
+Reject implementations on structs or
 outside the class's module, direct and generic calls to the hook, a
 bound hook, an escaping receiver and a suspending helper. Reject a
 handle that owns a possibly cyclic graph even if the handle itself
@@ -575,8 +830,10 @@ session. Cancel after pairing and before delivery. Verify the reply
 slot transfers one claim to cleanup, no user code runs and the manager
 gets one return or retirement. Exercise shutdown with outstanding aliases.
 Use a one-connection pool for the [nested query](comparisons.md#the-pool-can-deadlock-without-a-mutex).
-Observe the second checkout waiting, cancel it, then query through the
-original transaction. Verify one total grant and no abandoned waiter.
+Wrap only the second checkout in `tasks.withTimeout`. Fire its timer
+while the checkout is waiting. Expect `.err(.expired)`, then query
+through the original transaction on the same task. Verify one total
+grant and no abandoned waiter. The timeout never touched the driver.
 
 **Mutex test.** Start a [counter](sync.md#the-mutex-owns-its-data)
 at 10. Save a `read()` snapshot and increment through two aliases with
@@ -675,6 +932,57 @@ populate a cache.
 Repeat at capacity one and require the retiring read to occupy its
 slot until exit. Check shutdown drains both generations.
 
+**Cache invalidation test.** Pause two readers sharing one
+[profile load](patterns-reliability.md#cache-aside) after reading
+“Ryan”. Commit “Bob”, invalidate twice and admit two more readers.
+With capacity for two loads expect one fetch per group. Finish in both
+orders. The first group gets “Ryan”, the second gets “Bob” and a
+subsequent hit returns “Bob” without running its loader. Repeat with
+the old group's last waiter withdrawing. Only the old read receives
+cancellation. Fail the new load and finish the old one late. Require
+a fresh load on retry. Reject a task-local transaction capture.
+
+**Cancellation result test.** Run [the profile lookup](tasks.md#cancelling-one-operation).
+Check `.ok(profile)`, `.err(.cancelled)` after local cleanup and
+`.err(.operation(reason))` for a returned failure, including a domain
+case also called `.cancelled`. Propagate either error with one `?`.
+Accept an explicit success with `CancellationError<Never>`. Reject
+a bare integer body and a match missing local cancellation. Capture a
+task-local transaction and update a local counter. Fire an outer timer
+while the lookup is parked. Require the outer `.expired` and no inner
+recovery. Cancel the ancestor during cleanup and require propagation.
+
+**Operation cancellation test.** Run [two parked reads](tasks.md#keeping-other-work-running).
+Cancel 42 and hold its cleanup open. Require the request to return,
+43 to remain active and the continuation of 42 to wait for cleanup.
+Verify the task identity across the boundary. Check ancestor cancellation
+and reject capturing the enclosing scope. In Single Flight,
+pause the last withdrawal after removing the old entry. Start its
+replacement and deliver the old cancellation. Only the retired fetch
+should stop. Require both generations to drain on service shutdown.
+
+**Grouped cancellation test.** Run [two reads with one handle](tasks.md#cancelling-several-operations-together).
+Race cancellation through two copies on different workers. Require
+one cleanup and one cancelled result per parked operation. Hold one
+drain open and let the other finish. Verify a later call skips its
+body, including through a copy made after cancellation. Race a new
+registration against cancellation and check for lost wakes. Publish
+one success or operation failure before cancellation while its peer
+is parked. Preserve the published result and cancel only the peer.
+Reject `reset()`. Verify an old copy cannot affect a fresh group and
+that no registrations remain after all operations and wakes retire.
+
+**Timeout task test.** Run [`timedLookup`](patterns-reliability.md#a-timeout-stays-on-the-calling-task).
+Compare task identity before, inside and after the timeout. Require
+no child task for the body. Park the query after entry, expire it,
+then expect one cleanup, printed 1 and `.err(.expired)`. Reject
+passing the same transaction to an explicit child. Verify an inner
+expiry lets the outer body continue. Fire the outer timer first in
+a separate run. Require inside-out cleanup and no inner recovery.
+Start children within the timed scope and verify they drain while
+an unrelated sibling in the enclosing scope continues. Deliver an
+old timer wake during the next timeout and verify it has no effect.
+
 **Timeout test.** Check [`tasks.withTimeout`](patterns-reliability.md#timeout)
 for `.ok(profile)`, `.err(.operation(reason))` on upstream failure
 including upstream timeout, and `.err(.expired)` on local expiry.
@@ -724,11 +1032,45 @@ identical enumeration. Verify array index order. Compare `parMap`
 with omitted, one and eight as limits. Reject zero and negative
 limits. Stall a stream consumer and measure peak pending work.
 
+**Bounded map test.** Start with no runtime flag. Omit `limit:` on a
+[batch](flows.md#choosing-a-parallelism-limit) of a million IDs.
+Park 1,024 calls. Require no admission of item 1,025 and no task or
+waiter per remaining ID. Publish the third result first and admit
+just one replacement. Finish the batch and check
+one result per ID in publication order. Repeat with an error result
+and with cancellation at capacity. Require all workers to drain.
+
+Repeat on a stream with a stalled consumer. Count an outstanding
+pull, running calls and queued results against the same 1,024 slots.
+Publishing a result alone frees no slot. Taking it allows one more pull.
+
+Run both forms with `--finch-par-map-default=4`. Check four slots
+when omitted and one or eight when supplied explicitly. Check a runtime
+default above 1,024 too. Reject invalid settings before `main` and
+leave application arguments after `--` untouched. Reject nonpositive
+call limits before any pull or invocation, even on empty input.
+Check that tiny inputs start only the workers needed. Measure concurrent
+and nested maps, peak live tasks and stack memory separately from output
+storage.
+
 **Collection merge test.** Try zero, one and 1,000 sources. Park
 999 during opening or reading. Verify the remaining feed advances.
 Wake all sources and verify no starvation or duplicate ready IDs.
 Break and count live readers. Compare delivery costs with ten and
 1,000 idle readers and check for a scan on each item.
+
+**Merge opening error test.** Run the [refused replica](merge.md#when-a-source-fails-to-open)
+with two inputs and with a collection. Use barriers to deliver 1
+before the refusal and hold 2 until the caller handles it. With
+`match`, require 1, one error and 2. With `?`, preserve 1, propagate
+the error and drain the parked peer before returning. Repeat with
+opening deferred to the first read. Stall the consumer and check
+that the error uses one slot. Let all sources fail and consume each
+error once before exhaustion. Reject mismatched item types. Separately
+cancel the scope between reader admissions and verify cleanup of all
+admitted readers without synthesizing a source error. Refuse an
+over-budget input set at an explicit application gate before starting
+any readers. Verify no partial traversal in that case.
 
 **Ready-first test.** Hold the preferred merge source idle. Require
 three successive items from its peer without releasing the stalled

@@ -1,6 +1,6 @@
 # Resource ownership with RAII
 
-**Decision.** Use reference-counted classes for resources. Assigning a
+**Decision.** Use reference-counted classes for task-local resources. Assigning a
 file, passing it to a function, or storing it in a struct keeps the
 original binding usable. Finch has no move-only types or `Copyable`
 bound. The last strong release runs cleanup for an ordinary acyclic
@@ -33,6 +33,47 @@ closure, or a cache can keep it alive beyond this function.
 This rule applies to ordinary function parameters too. A helper can
 retain the file within its task. The compiler can omit retain and
 release pairs when doing so preserves the observable lifetime.
+
+## Sharing a socket
+
+**Decision.** A connected `Socket` is a thread-safe standard library
+handle with reference semantics. It satisfies [`Send`](markers.md).
+Copying the handle retains the same connection through ARC. A read
+through either copy consumes bytes from the same stream.
+
+Assume `readByte(_:)` returns `Result<Int, IOError>` and
+`writePing(_:)` returns `Result<Void, IOError>`. The peer waits for
+the ping before replying with the byte 42.
+
+```finch
+func ping(_ socket: Socket) -> Result<Int, IOError> {
+    let reader = socket
+    par let reply = readByte(reader)?
+    writePing(socket)?
+    return .ok(reply)
+}
+```
+
+Expect `.ok(42)` even if the read parks first. Holding one lock
+across both directions would stall the exchange. The library
+[coordinates each direction independently](scheduler.md#sharing-a-poll-registration).
+
+- Two reads take turns. If the peer sends two bytes, two successful
+  one-byte reads receive one each. Either caller can get the first.
+- Two writes take turns per call. A partial write can leave a prefix
+  on the wire. If a message takes multiple calls, coordinate its writers
+  or use one writer task to preserve message boundaries.
+- Cancelling a wait removes only that operation. Other copies remain
+  usable. Bytes already read or written stay consumed or sent.
+- Explicit close affects every copy. Wake pending operations and
+  report `.err(.closed)` for uncommitted reads and writes. Preserve
+  committed progress. Repeated close is harmless. Each operation holds
+  a claim while active, so dropping another copy cannot interrupt it.
+  Final release retires an open connection once.
+
+**Reject** capturing a task-local class containing a socket and a
+mutable parser in two children. Share the socket alone. A shared
+transport gives no permission to share the parser.
 
 ## Independent read positions
 
@@ -152,6 +193,8 @@ shared flag within one task. The publisher keeps the flag so it can
 skip inactive registrations. The subscriber owns the handle that
 disables it. If the publisher also kept the handle, giving up the
 last subscriber reference would leave the subscription active.
+This excerpt shows the flag and handle. For a registered slot the
+library supplies two operations described below.
 
 ```finch
 class Slot {
@@ -171,20 +214,43 @@ class Subscription {
 impl Subscription {
     func cancel() {
         self.slot.disable()
+        self.slot.detach()
+    }
+
+    func disable() {
+        self.slot.disable()
+        self.slot.requestRemoval()
     }
 }
 
 impl Drop for Subscription {
     func drop() {
         self.slot.disable()
+        self.slot.requestRemoval()
     }
 }
 ```
 
-Give each subscription a fresh slot. The publisher skips disabled
-slots and can remove them later. Disabling never waits for a handler
-already in flight. Explicit `cancel()` lets the caller stop delivery
-early. Clearing the same flag again on final release is harmless.
+Give each subscription a fresh slot. Both paths prevent new calls
+immediately and let an active handler finish, even during self-cancellation.
+
+- In ordinary code, `cancel()` detaches the registration and releases
+  the publisher's claim on the handler before returning. Other references
+  follow ordinary ARC rules.
+- In `onExit` use `disable()`. Like final release, it requests removal
+  without tearing down arbitrary captures inside the exit action.
+  Reserve a removal record at registration. The request only marks it
+  pending and signals the owning task through a bounded runtime operation.
+  Drain pending removals outside exit actions at the next task cleanup
+  point, before parking or finishing. Wake a parked owner for cleanup
+  without completing its wait. No publisher event is required.
+
+Keep the handler out of the slot's strong graph. For example, use a
+weak link to the registry and a stable registration ID. Only ordinary
+detachment needs to promote that link. A pending request carries the ID,
+never the dying handle. Repeated requests and removal of an absent ID
+are harmless. Explicit cancellation still detaches a pending entry.
+The standalone flag below has no registry, so both operations do nothing.
 
 ```finch
 let slot = Slot(active: true)
@@ -201,7 +267,7 @@ the same instance. The last assignment releases its final claim.
 If a struct or a saved callback also holds the subscription, the flag
 stays active until that claim goes away or someone calls `cancel()`.
 A library that needs registration to end at a particular scope exit
-should call `cancel()` from [`onExit`](scoped.md).
+should call `disable()` from [`onExit`](scoped.md).
 
 ### What the compiler checks
 
@@ -219,7 +285,12 @@ should call `cancel()` from [`onExit`](scoped.md).
 - Apply [the same checks as `onExit`](scoped.md#checking-exit-actions)
   to the hook and its callees, including implicit releases. **Reject**
   a socket flush, a lock acquisition that may park, a child spawn or
-  an unverified callback. Keep fallible work in an explicit method.
+  an unverified callback. [Audited queue synchronization](scoped.md#what-the-runtime-can-do-during-cleanup)
+  is allowed. Count releases caused by the hook, including field
+  replacements. After the hook returns, ordinary field teardown can
+  scale with the remaining graph. If an enclosing exit action caused
+  the final release, its check includes that teardown too. Keep
+  fallible work in an explicit method.
 - Initially require [`reaches_cycle`](cycles.md#two-facts-for-the-compiler)
   to be false for the class. Reject an unknown graph conservatively.
   A diagnostic should show the field path that prevented the proof.
@@ -236,6 +307,11 @@ releases initialized fields without invoking the incomplete object's
 hook. Cancellation releases a task's claims and preserves surviving
 aliases. A successful `sending` transfer moves the release obligation
 with the owner.
+
+When [assignment](memory.md#what-cleanup-sees-during-assignment)
+causes final release, the entire replacement is visible before
+the displaced object's hook runs. The hook can still read its own
+initialized fields.
 
 A reference cycle can keep even a simple subscription alive. If a dead
 ring owns the last handle, [finish the sweep](cycles.md#an-acyclic-resource-owned-by-a-cycle)

@@ -56,7 +56,9 @@ access and makes every alias on the sending side unusable.
   not suspend. Overlap is explicit and children have a lexical lifetime.
 - **Model the choices.** Use value types, traits, enums with payloads,
   exhaustive matching, and explicit handling of absence and failure.
-- **Safe code must be memory safe and data-race free.** Use automatic
+- **Safe code must be memory safe and data-race free.** Tasks observe
+  [sequentially consistent memory operations](parallel.md#what-other-tasks-can-observe).
+  Use automatic
   reference counting (ARC) for lifetime and static isolation for access.
   Application authors should not have to annotate lifetimes.
 - **Compile to the machine.** Start with Cranelift and a Rust runtime. Give

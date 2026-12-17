@@ -35,6 +35,8 @@ what its caller must provide.
 | `keep` | Yes, through the result | Returning a closure leaves its existing task restrictions intact. |
 | `distribute` | No, the workers drain first | Several child tasks can invoke it concurrently. |
 | `scope.spawn` | Yes, until its owning scope drains | A single child task. |
+| [`tasks.withTimeout`](patterns-reliability.md#a-timeout-stays-on-the-calling-task) | No | On the caller's task, at most once. |
+| [`tasks.withCancellation`](tasks.md#cancelling-one-operation) | No | On the caller's task, at most once. |
 
 A stored callback can require an ARC environment even if it always
 runs on the same task. A parallel loop can finish every invocation
@@ -117,6 +119,8 @@ environment. Rewrite all same-task accesses to that slot, including
 accesses in other closures. Do not silently snapshot it on return.
 Capture a `let` by its ordinary field semantics. To freeze a value,
 introduce a `let snapshot = count` before creating the closure.
+For a [pending parallel result](parallel.md#capturing-a-pending-result),
+delay the read until first use, scope escape or cross-task handoff.
 
 A callback stored by an [observer](patterns-behavior.md#observer)
 also escapes. A callback retaining its owning class can form a
@@ -157,6 +161,15 @@ let scores = values.parMap(limit: 4) { value in score(value) }
 let total = sum(scores)
 ```
 
+Assume at most one million scores between −1,000,000 and 1,000,000
+each, as in the [report](request.md). Every partial sum fits in
+`Int` in any [completion order](flows.md#fan-in-and-a-bounded-pipeline).
+With unrestricted scores, even a final sum that fits can be misleading.
+Let M be the maximum `Int`. Adding M, 1, −1 traps on the second step.
+Adding M, −1, 1 succeeds. [Checked addition](everyday.md#recovering-from-overflow)
+can report the first overflow. Saturating each step gives M − 1 in
+the first order and M in the second.
+
 When a child closure directly reads a local `var`, take a shareable
 snapshot at admission. A preexisting closure that already captures a
 mutable slot cannot cross tasks. Copying its environment would silently
@@ -185,12 +198,113 @@ last call. Trace the write back to the captured variable and show
 that `distribute` forwards `work` into `parEach`. The closure must be
 safe to share even though its source type says only `(Int) -> Void`.
 
-Infer [`Send`](markers.md) for closure values from their captures.
+Check whether a particular closure can be shared from its captures.
 A named generic type parameter still needs its ordinary bounds.
 A parallel invocation cannot share a task-local class or a mutable
 slot. A single child may receive an exclusive transfer only under
 the existing [handoff rules](isolation.md). Never silently consume a
 caller's aliases to make a callback compile.
+
+## Sharing a stored closure
+
+**Decision.** For direct task arguments and captures, check the
+particular value crossing the boundary. For a [`T: Send` bound](markers.md#derive-from-the-representation),
+require a guarantee that holds for every value of the type.
+
+```finch
+struct Job {
+    let run: () -> Int
+}
+
+func execute(_ job: Job) -> Int {
+    job.run()
+}
+
+func pair(_ job: Job) -> (Int, Int) {
+    par let left = execute(job)
+    par let right = execute(job)
+    return (left, right)
+}
+
+let answer = 42
+let fixed = Job(run: { answer })
+let counter = Job(run: makeCounter())
+let results = pair(fixed)
+```
+
+Expect `(42, 42)`. Both children can read the immutable integer.
+`pair` requires its caller to supply a job safe to share. Infer this
+requirement from the two child calls and forward it through helpers.
+Calling `execute(counter)` twice on the current task still returns
+1 and then 2.
+
+**Reject** `pair(counter)`. Trace the child argument through `Job.run`
+to the mutable `count` in [`makeCounter`](#a-counter-that-survives-its-creator).
+Copying the job preserves the captured slot. A `let` field fixes which
+closure runs, while the closure can still change its state.
+
+```finch
+func identity<T: Send>(_ value: T) -> T {
+    value
+}
+```
+
+Accept `identity(answer)`. **Reject** `identity(fixed)`. Here `T` is
+`Job`, which also admits `counter`. The diagnostic should explain
+that the unrestricted function field prevents deriving `Job: Send`.
+
+For a direct capture of an array of jobs, check every possible
+element. A snapshot containing only `fixed` is safe. Inserting
+`counter` into a later copy disqualifies that copy. At a branch
+merge, require proof on every incoming path. If an opaque call loses
+the proof, keep the result usable locally and reject sharing it.
+
+## Giving away a capture
+
+**Decision.** Keep ordinary closure syntax. When a closure gives
+away a captured object, prove it can do so at most once across all
+aliases and forwarding calls. Use [`Scratch` and `process`](markers.md#derive-from-the-representation)
+from the sharing example. The parameter of `process` is `sending Scratch`.
+
+```finch
+func once(_ work: () -> Void) {
+    work()
+}
+
+func twice(_ work: () -> Void) {
+    work()
+    work()
+}
+
+let buffer = Scratch(bytes: [10])
+once { process(buffer) }
+```
+
+The call appends 1 once and gives up the caller's access to `buffer`.
+**Reject** replacing `once` with `twice`. Even on one task, the second
+call would give away the same capture again. Point to the consuming
+call and the helper's repeated invocation.
+
+```finch
+let other = Scratch(bytes: [20])
+let run = { process(other) }
+let again = run
+run()
+again()
+```
+
+**Reject** `again()`. Copying the closure creates another path to the
+same capture. Also reject a later read through a saved alias of
+`other`. In contrast, `twice { process(Scratch(bytes: [20])) }`
+creates a fresh object on each invocation and is valid. A closure
+that just reads a [shared socket](resources.md#sharing-a-socket)
+can run repeatedly too.
+
+For `scope.spawn`, the child entry runs zero or one times. An exclusive
+handoff relinquishes the sender's aliases when the operation takes
+the capture. A cancelled child that never starts still releases it.
+Proving one invocation alone never authorizes sharing a mutable slot
+or bypasses the [isolation checks](isolation.md).
 
 ## Compiler checks
 
@@ -202,8 +316,12 @@ take another branch. Include cancellation paths and child drains.
 
 1. Record whether the callback can survive this call, which results
    or storage retain it, and which task boundaries it can cross.
-   Forward the requirements of callees. Iterate recursive groups
-   until their requirements stabilize.
+   Track how often it can run. Combine sequential uses across aliases
+   and take the maximum across mutually exclusive branches. Check loop
+   back edges, forwarding, recursion and possible reentry. Treat unknown
+   use or unchecked retention as potentially repeated. Reject a consuming
+   capture when a second invocation cannot be ruled out. Keep ordinary
+   reusable callbacks legal. Iterate recursive groups until stable.
 2. Export these facts in the [module summary](compiler.md#separate-compilation-and-incremental-builds).
    Check callers against the summary without loading the callee body.
    Show inferred behavior in API documentation and editor hovers.

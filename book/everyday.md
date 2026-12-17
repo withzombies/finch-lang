@@ -126,6 +126,31 @@ need a contextual type. Start with `map`, `filter`, and `compactMap`
 for transformations. Use a loop when the body needs `break`, `continue`,
 or early return. Defer a separate comprehension syntax.
 
+### Dictionary writes and removal
+
+Subscript assignment takes a `V` and inserts or replaces one entry.
+Lookup returns `V?`. Only lookup adds the outer optional for presence.
+
+```finch
+var scores: [String: Int?] = [:]
+scores["Ada"] = .some(42)
+let saved = scores
+scores["Ada"] = nil
+let present = scores["Ada"]
+scores = scores.removing("Ada")
+let absent = scores["Ada"]
+```
+
+Expect `present` to be `.some(nil)` and `absent` to be `.none`.
+The saved dictionary still returns `.some(.some(42))`.
+Like [appending to an array](construction.md#boxing-and-storage-reuse),
+`removing(_:)` returns a replacement. Removing a missing key leaves
+the contents unchanged.
+
+**Reject** `counts["Ada"] = nil` for a writable `[String: Int]`.
+The entry requires an `Int`. To delete it, use
+`counts = counts.removing("Ada")`.
+
 ## Unordered enumeration
 
 **Decision.** Dictionary and set traversal promise no particular order.
@@ -286,11 +311,11 @@ are explicit. Default arithmetic traps on overflow in every build mode.
 Adopt the [Swift wrapping operators](https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/AdvancedOperators.md)
 for deliberate modular arithmetic.
 
-| Checked | Wrapping | Meaning |
-| --- | --- | --- |
-| `+` | `&+` | Addition |
-| `-` | `&-` | Subtraction |
-| `*` | `&*` | Multiplication |
+| Operation | Trap on overflow | Wrap | Return `nil` | Saturate |
+| --- | --- | --- | --- | --- |
+| Add | `a + b` | `a &+ b` | `a.checkedAdd(b)` | `a.saturatingAdd(b)` |
+| Subtract | `a - b` | `a &- b` | `a.checkedSubtract(b)` | `a.saturatingSubtract(b)` |
+| Multiply | `a * b` | `a &* b` | `a.checkedMultiply(b)` | `a.saturatingMultiply(b)` |
 
 ```finch
 let max: UInt8 = 255
@@ -303,6 +328,49 @@ The three results are 0, 255, and 254. The corresponding ordinary
 operations would trap. Keep the low bits at the operand width for
 wrapping operations. Apply the same rules in constant folding and native
 execution. Wrapping does not disable bounds checks or change ARC counts.
+
+### Recovering from overflow
+
+**Decision.** For a fixed-width integer type `T`, each standard
+library method takes one unlabeled argument of the same type.
+The checked methods return `T?`. They yield `.some(result)` if the
+mathematical result fits and `nil` otherwise. Evaluate each operand
+once. The arithmetic itself never traps on overflow in these methods.
+
+```finch
+func byteCount(_ count: Int, width: Int, header: Int) -> Int? {
+    guard let payload = count.checkedMultiply(width) else { return nil }
+    return payload.checkedAdd(header)
+}
+```
+
+For nonnegative inputs, `byteCount(10, width: 4, header: 2)` gives
+`.some(42)`. Either step can return `nil`. **Reject**
+`let size: Int = count.checkedMultiply(width)` because the caller must
+handle the optional. Check domain constraints such as nonnegative
+lengths separately.
+
+### Saturating at an integer limit
+
+Use a saturating method when the nearest representable value is
+the intended answer. It returns `T` directly. Clamp an exact result
+below the minimum to the minimum and one above the maximum to the
+maximum. In-range results are unchanged.
+
+```finch
+let brightness: UInt8 = 240
+let brighter = brightness.saturatingAdd(30)
+let darker = brightness.saturatingSubtract(250)
+let doubled = brightness.saturatingMultiply(2)
+```
+
+Expect 255, 0 and 255. For signed `Int`, multiplying the minimum by
+−1 saturates at the maximum. **Reject** passing an `Int` variable
+to `brightness.saturatingAdd`. Convert it explicitly to `UInt8`.
+
+Saturation applies at each call. Starting at the maximum, adding 1
+then subtracting 1 ends one below the maximum. Reversing those calls
+returns the maximum. Take care when [combining parallel results](closures.md#crossing-a-task-boundary).
 
 ## Operators and derived behavior
 

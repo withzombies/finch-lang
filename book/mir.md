@@ -47,6 +47,12 @@ failure, and cancellation. For ordinary Finch code assume a call may
 park. These are compiler facts, with no `async` overload in source.
 For unknown foreign code require a wrapper contract.
 
+The cancellation edge also carries a [targeted interruption](tasks.md#runtime-records-and-lowering)
+when a parallel child propagates an error. Preserve its scope identity
+through helpers, including ones with no error return. Keep the exit
+distinct from a local `Result` error. Only the target can take the
+child's payload after draining. Mandatory cleanup runs on either path.
+
 Check [initialization](construction.md#setting-a-private-let-once)
 per stored field. At a control-flow join, a field is definitely set
 if every incoming path sets it. A `let` may be initialized only if no
@@ -67,6 +73,14 @@ An overridden field needs no extra retain for the result. For
 `u = u.copy(name: readName()?)`, assign to `u` only on success. On
 failure or cancellation, clean up initialized temporaries and leave the
 old binding live for normal scope cleanup.
+
+For [replacement](memory.md#what-cleanup-sees-during-assignment),
+preserve the old claims in temporaries until all destination writes
+are complete. End exclusive access before any displaced `RcDec`
+can invoke a hook. A hook can access the destination through another
+path. Never write back a stale temporary after the hook runs. Preserve
+this order when splitting aggregates, reusing collection storage or
+eliminating retains on self-assignment.
 
 ## Resource references and mutable captures
 
@@ -101,7 +115,10 @@ Route exhaustion, `break`, `return`, `?` and cancellation through the
 loop's cleanup edges. Preserve the outgoing value and control target
 while cancelling and draining children. Handle cancellation during
 cursor creation even if the factory started a child before it parked.
-Release only initialized locals. Keep the enclosing task scope alive.
+Release only initialized locals. Drop the loop's cursor claim once.
+Never synthesize a close or mark a [retained cursor](iteration.md#single-pass-sources-and-resource-cleanup)
+exhausted on `break`. Preserve its current position through every
+alias. Keep the enclosing task scope alive.
 
 Check scope escape before choosing storage. Start with the same
 `AllocClass` as handwritten code. Elide traversal scope setup and
@@ -203,10 +220,22 @@ this check to the parent's first `Join` could leave it waiting forever
 for another child. For `par let x = f()`, publish the whole result as
 a value without signalling failure.
 
+For a [captured parallel binding](parallel.md#capturing-a-pending-result),
+give the parent and its local closures one logical result slot. Emit
+`Join` only on paths where the slot is still pending at a read or a
+required escape or handoff. On success install the resolved value once.
+Route interruption through ordinary cleanup before publishing any
+closure. Resolve a returned closure before cancelling unused children.
+Only resolved captures can leave the scope or cross tasks. Apply normal
+isolation checks to the resolved values. Never send the parent's slot.
+Eliminate redundant checks where a successful join dominates the use.
+
 ## Lowering a scope exit
 
-A return first moves the pending value into a protected slot. On parent
-failure record the error in the scope. Cancel unfinished children, call
+A return first moves the pending value into a protected slot. If the
+parent propagates an error, record its signal in the
+[same first-error slot](parallel.md#scope-exit-and-failure) used by
+children, preserving any earlier winner. Cancel unfinished children, call
 `rt_scope_drain`, and resolve the outcome. The drain may park with the
 parent's cancellation masked. Drop a superseded return value. Run armed
 exit actions and release initialized locals in reverse ownership order.
@@ -220,6 +249,12 @@ A trap has no cleanup guarantee. Never model a
 Finch failure by unwinding Rust through native Finch frames.
 
 ## Scoped operations
+
+For an [indirect call](scoped.md#passing-scoped-as-a-function), keep
+the cleanup paths on the standard declaration's callable entry or
+specialize a known call to the direct form. Check the exit callback
+before erasing target information. An ordinary target on another
+dispatch path keeps its own body. Inlining must preserve these rules.
 
 For [`scoped`](scoped.md), track an armed `onExit` action separately
 from ARC claims. Prepare the closure environments before acquisition.

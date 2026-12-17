@@ -15,7 +15,7 @@ and explicit operations in MIR.
 | --- | --- |
 | Copy | Retain every owned reference in the copied value. |
 | MIR move | Transfer a claim between compiler slots and clear the source slot. |
-| Replace | Acquire the new value before releasing the old one, including on self-assignment. |
+| Replace | Acquire and install the complete new value before releasing the old one, including on self-assignment. |
 | Return | Move the result out before local cleanup. |
 | Scope exit | Release each still-initialized owner once on that path. |
 
@@ -37,6 +37,56 @@ An internal move can avoid copying a dead temporary. Assignment in Finch
 keeps the original binding usable. [Resource handles](resources.md)
 follow the same ARC rules as other classes. A scoped operation such as
 `withLock` has a separate [`onExit` obligation](scoped.md) to unlock.
+
+## What cleanup sees during assignment
+
+**Decision.** Evaluate the replacement once and secure its references.
+Set aside the displaced claims, install the entire replacement and end
+the write access. Only then release the displaced claims. Apply this
+order to locals, stored properties, optionals, array elements and
+dictionary entries. A whole struct assignment is one replacement.
+
+Here the screen owns a token. The token can look back at the live
+screen through a [weak property](weak.md).
+
+```finch
+struct ScreenState {
+    let version: Int
+    let token: Token?
+}
+
+class Screen {
+    var state: ScreenState
+    var observed: Int
+}
+
+class Token {
+    weak var screen: Screen?
+}
+
+impl Drop for Token {
+    func drop() {
+        guard let screen = self.screen else { return }
+        screen.observed = screen.state.version
+    }
+}
+
+let screen = Screen(state: ScreenState(version: 0, token: nil), observed: 0)
+screen.state = ScreenState(version: 1, token: .some(Token(screen: .some(screen))))
+screen.state = ScreenState(version: 2, token: nil)
+print(screen.observed)
+```
+
+Expect 2. The second assignment releases the last strong reference
+to the token. Its hook sees version 2 and an empty token field.
+Weak references to the dying token already yield `nil`. The screen
+itself is still alive. If another owner keeps the token, its hook
+runs at final release and sees the state then current.
+
+**Reject** `screen.state.version = 2` because `version` is a `let`
+field. Replacing the whole state through the writable `state` property
+is legal. This order governs what cleanup can observe within a task.
+It supplies no synchronization between tasks.
 
 ## A copy-on-write trace
 
@@ -91,6 +141,10 @@ Shared cycles need a separate policy.
 Measure maximum release depth and tail latency for a long list dropped
 on a small stack. A recursive destructor chain can overflow even where the
 source program uses no recursion. Experiment with a bounded worklist.
+A worklist can limit stack use while still visiting every element.
+Ordinary ARC destruction can scale with the graph released, including
+at scope exit. Inside [an exit action or hook](scoped.md#when-an-assignment-releases-a-collection),
+include the whole release triggered by the action in its work bound.
 No pause-time guarantee follows from choosing ARC.
 
 ## Concrete buffer layout experiment

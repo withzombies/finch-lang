@@ -19,8 +19,9 @@ on edges. Compute strongly connected components (SCCs).
   if construction cannot tie a knot through initialization, captured
   state, unsafe code, or a foreign handle.
 - `reaches_cycle` means that the value itself or something it owns could
-  participate. Propagate that bit backwards through the graph. This is
-  the conservative `isCyclic` at a transfer boundary.
+  participate. Propagate that bit backwards through the graph. Check
+  [incoming ownership](handoff.md#when-a-cycle-owns-the-buffer) separately
+  before skipping a transfer drain.
 
 | Value | Can be a member | May reach a cycle |
 | --- | --- | --- |

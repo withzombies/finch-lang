@@ -172,6 +172,11 @@ trait Sink {
 }
 ```
 
+The standard [`Cursor` trait requires a class](iteration.md#which-types-can-implement-cursor).
+The compiler recognizes that declaration by identity. A library's
+unrelated trait named `Cursor` can still accept structs. Ordinary
+traits such as `Sink` have no class restriction.
+
 For a generic `C: Cursor`, `C.Item` names the type produced by `C`.
 This is an *associated type*. A trait can require a bound on it.
 For example, `associatedtype Iter: Cursor` promises that `Iter` has
@@ -284,6 +289,12 @@ no `Scored` implementation for `Int`. Neither cursor needs to implement
 
 ## A small coherence rule
 
+Only the module declaring a type can write `impl Type` for it. The
+block can live in any file in that module. This covers initializers,
+static methods and instance methods, even on types with public fields.
+An alias leaves ownership unchanged. See [validated construction](construction.md#protecting-a-validated-value).
+
+The following package rule applies to `impl Trait for Type` only.
 For the first package system, accept only concrete implementations.
 The package defining the trait or the nominal type may provide the
 implementation. Reject duplicates across the resolved dependency graph.

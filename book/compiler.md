@@ -101,7 +101,11 @@ so tests can inspect decisions such as the release on a failed call.
 
 The unit of [inference](traits.md#infer-the-binding-once) is one
 conformance. A thousand calls to `next()` should reuse the same answer.
-The checker can separate binding from validation.
+The checker can separate binding from validation. After resolving
+the trait and receiver, check any declaration-specific restrictions
+before inferring associated types. For the standard [`Cursor`](iteration.md#which-types-can-implement-cursor),
+diagnose a non-class receiver at its `impl` even if no loop uses it.
+Use the same declaration identity across module boundaries.
 
 1. Collect signatures. Resolve the trait and receiver, then pair methods
    by name and ordered labels. Bind `Self` and align the methods' type
@@ -158,11 +162,18 @@ Track the prelude version and the names consulted during lookup so
 a newly introduced ambiguity invalidates the affected calls.
 
 [Callback summaries](closures.md#compiler-checks) are part of the
-checked interface. Changing a private helper to retain a callback or
-invoke it in a worker can change the obligations of callers several
-modules away. Propagate changes through forwarding functions before
+checked interface. Changing a private helper to retain a callback,
+invoke it twice or run it in a worker can change the obligations of
+callers several modules away. Propagate changes through forwarding functions before
 reusing compiled calls. The source signature alone cannot certify
 compatibility.
+
+For [stored closures](closures.md#sharing-a-stored-closure), export
+which incoming values must be safe to share and which results retain
+their environments. Propagate these requirements through forwarding
+calls. Reject a crossing if any possible target lacks the required
+proof. Keep these facts separate from type conformance. Inlining or
+specialization must never turn one safe argument into a `T: Send` proof.
 
 For [exit actions](scoped.md#checking-exit-actions), infer and export
 whether a function may park, block a worker, spawn a child, propagate

@@ -98,14 +98,15 @@ subtracts. Use `_ = count.add(1)` to discard the result. **Reject**
 `count.add(4).oldValue`. The result is already an `Int`. See the
 [comparison with Go, Rust and Swift](comparisons.md#atomic-counter-results).
 
-Use sequentially consistent operations in the first experiment.
+All public atomic operations follow the same
+[sequentially consistent order](parallel.md#what-other-tasks-can-observe).
 Follow [checked arithmetic](everyday.md#integer-arithmetic) in every
 build. Trap on overflow before publishing a wrapped value. A runtime
 can compute the checked sum and use compare-and-exchange, retrying
 with the latest value if another task won. From the successful
 attempt, `add` returns the sum and `fetchAdd` returns the value it
-replaced. Measure contention before adding ordering controls or
-promising lock-free behavior.
+replaced. Measure contention. The API makes no lock-free progress
+guarantee.
 
 **Reject** `total.update { n in n + 1 }`. A retry could repeat user
 effects. Use [`Mutex.update`](sync.md#the-mutex-owns-its-data) for a
@@ -247,16 +248,54 @@ exposing the handle. No task needs to search its parent scopes.
 
 | Event | Behavior |
 | --- | --- |
-| Request before readiness | Return an unavailable error immediately. |
+| Request before readiness | Return `.err(.unavailable)` immediately. The operation never runs. |
 | Start | Claim the handle once. Run the factory on the owner task. Return success once ready. Reject a concurrent second start. |
 | Startup fails | Join the failed owner, return the error and allow retry. |
 | Caller cancels | Withdraw queued work if possible. After dispatch the owner can finish. Drop a late reply and preserve completed changes. |
 | Scope exits | Stop admission, wake waiters, cancel remaining work and join the owner after it cleans up its state. |
-| Request after shutdown | Return a closed error. Retained handles cannot prolong the task. Use a fresh handle for a new lifetime. |
+| Request after shutdown | Return `.err(.closed)` without running the operation. Retained handles cannot prolong the task. Use a fresh handle for a new lifetime. |
 
 Reject synchronous calls from the owner to itself. Longer dependency
 cycles can still deadlock. Shutdown during a blocked foreign call
 follows the [worker rules](workers.md).
+
+### Did the service run my request?
+
+**Decision.** Dispatch is the instant the owner claims a request
+for execution. Until then, shutdown can guarantee the closure never
+runs. Once dispatched, only a delivered reply tells the caller what
+the operation reported.
+
+| What wins the [reply slot](sync.md#one-reply-slot-per-service-call)? | Result for a waiting caller |
+| --- | --- |
+| Shutdown before dispatch, including a wait for capacity | `.err(.closed)`. The operation never runs. |
+| Shutdown after dispatch but before reply publication | `.err(.outcomeUnknown)`. The operation may have changed state or may still do so. |
+| Reply publication before shutdown | `.ok(reply)`, even if the caller resumes after shutdown. The reply can itself be a domain error. |
+
+Assume `store.createOrder(request)` returns a shareable order ID and
+the request carries a stable identifier. The caller lives outside
+the service owner's scope.
+
+```finch
+let reply = orders.call { store in store.createOrder(request) }
+match reply {
+    case let .ok(id) => display(id)
+    case .err(.outcomeUnknown) => reconcile(request.id)
+    case .err(.closed) => reconnect()
+    case .err(.unavailable) => retryLater()
+}
+```
+
+Pause the owner after the order commits. If shutdown wins before
+the reply, reconcile the existing request by ID. A blind retry could
+create a duplicate. **Reject** deleting the `.outcomeUnknown` arm
+without another matching case. The match would be incomplete.
+
+Caller cancellation still propagates as cancellation. If a surrounding
+[timeout](patterns-reliability.md#timeout) wins, the caller gets
+`.err(.expired)`. Neither outcome proves that a write was skipped.
+Use [deduplication](patterns-reliability.md#idempotent-consumer)
+when a write might be replayed.
 
 The earlier **service key** proposal looked up a handler through the
 caller's enclosing scopes. Two server scopes could bind different
@@ -428,7 +467,8 @@ func fetchUser(for id: Int) -> Result<User, UserError> {
 }
 ```
 
-A closed mailbox yields `.err(.service(.closed))`. A query failure
+A request refused at shutdown yields `.err(.service(.closed))`.
+Losing a dispatched reply to shutdown yields `.err(.service(.outcomeUnknown))`. A query failure
 yields `.err(.database(reason))` and leaves the service running.
 Callers can propagate either failure with `fetchUser(for: id)?` in a
 function returning the same error type.

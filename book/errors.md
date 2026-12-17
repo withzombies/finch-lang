@@ -6,6 +6,11 @@ A function can also return an existing result of the right type directly.
 There is no implicit wrapping, default error type, or alternative result
 notation. Finch has no `try`, `catch`, `throw`, or `throws`.
 
+Prefer a named enum when outcomes call for different responses.
+For example, [`CancellationError<E>`](tasks.md#cancelling-one-operation)
+lets a caller dismiss a cancelled request or report an operation
+failure with its original cause. Use an optional for simple absence.
+
 ```finch
 enum Result<T, E> {
     case ok(T)
@@ -189,9 +194,10 @@ return .ok(Checkout(user: user, cart: cart))
 If the cart call returns `.err(reason)`, its `?` immediately signals the
 scope to cancel unfinished siblings and wake the parent. This happens
 even if the parent is waiting for `user` and never reads `cart`. The
-parent observes the failure at its next scope check or join. The scope
-waits for cleanup before propagating `.err(reason)`. Sibling cancellation
-cannot replace that error.
+parent observes the failure at its next cancellation check or join,
+including [an unrelated wait inside a helper](parallel.md#what-if-the-parent-is-waiting-elsewhere).
+The scope waits for cleanup before propagating `.err(reason)`.
+Sibling cancellation cannot replace that error.
 
 The compiler checks the propagated error type against the enclosing
 function. Both stored results and propagated errors must satisfy
@@ -222,6 +228,8 @@ handled. A bounded fallback can relinquish or invalidate the resource.
 ARC and eventual cycle collection cannot guarantee timely shutdown.
 
 Cancellation is a separate control-flow edge. An ordinary match or error
-handler cannot swallow it. A failure returned as data takes the normal
+handler cannot swallow it. Only the matching operation boundary turns
+its own cancellation request into `.err(.cancelled)` or its own timer
+expiry into `.err(.expired)`. A failure returned as data takes the normal
 return path. The compiler may split that path into success and error
 branches as an optimization.

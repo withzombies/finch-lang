@@ -123,6 +123,11 @@ for explicit null and otherwise decodes `T` and wraps success in
 A JSON reader ignores the record name. [Tiny](encoding.md#one-value-two-formats)
 checks it against the name preceding the opening brace.
 
+For `String??`, JSON `null` gives `.none` and `"Ada"` gives
+`.some(.some("Ada"))`. Neither represents `.some(nil)`, so the
+[JSON encoder rejects that value](encoding.md#nested-optionals-in-json).
+An omitted field still follows the record's default rules.
+
 For [`SettingsInput`](reflection.md#what-must-appear-in-the-input),
 generated code can read the fields this way inside `decode(from:)`.
 

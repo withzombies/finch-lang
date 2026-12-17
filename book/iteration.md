@@ -1,11 +1,12 @@
 # Who advances an iterator?
 
 **Decision.** Collections and streams implement `Iterable`. Each
-traversal calls `cursor(in:)` once to create a task-local class
+traversal calls `cursor(in:)` once to obtain a task-local class
 instance. Each call to
 `next() -> Item?` advances its position. The collection can stay a
 struct with immutable methods. A class gives the cursor identity.
-The compiler can often represent that identity with local variables.
+Only classes may implement the standard library's `Cursor` trait.
+The compiler can still represent that identity with local variables.
 
 ## One cursor per traversal
 
@@ -96,6 +97,26 @@ A `break` makes no further calls. Once exhausted, a cursor keeps
 returning `nil`. For optional elements, `.some(nil)` is an item.
 Only the outer `nil` ends the loop.
 
+## Which types can implement Cursor?
+
+The class requirement applies to the cursor, including one written
+in an application. A struct such as `Scores` can implement `Iterable`
+by returning a class such as `ScoreCursor`.
+
+```finch
+struct EmptyCursor {}
+
+impl Cursor for EmptyCursor {
+    func next() -> Int? { nil }
+}
+```
+
+**Reject** the conformance at `EmptyCursor` in the `impl`. The method
+has the right signature, but a struct lacks the class identity that
+callers of `Cursor` can rely on. Change `struct` to `class` and the
+implementation is valid. Every call to `next()` then returns `nil`.
+Even this stateless cursor follows the task-local class rules.
+
 ## Aliases and independent positions
 
 An array can also provide a concrete `cursor()` helper for manual
@@ -126,7 +147,39 @@ reader to another binding shares its position.
 
 ## Single-pass sources and resource cleanup
 
-**Proposed library rule.** A repeatable collection supplies a snapshot.
+**Decision.** Leaving a loop releases the loop's reference to its
+cursor. A saved reference keeps the same cursor and position.
+`break` never implicitly closes or exhausts a cursor.
+
+Here a small adapter gives the loop an existing [score cursor](#one-cursor-per-traversal).
+
+```finch
+struct Remaining {
+    let reader: ScoreCursor
+}
+
+impl Iterable for Remaining {
+    func cursor(in scope: Scope) -> ScoreCursor {
+        self.reader
+    }
+}
+
+let saved = ScoreCursor(values: [10, 20, 30], index: 0)
+let remaining = Remaining(reader: saved)
+for value in remaining {
+    print(value)
+    break
+}
+let next = saved.next()
+```
+
+The loop prints 10. `next` is `.some(20)`. Only the loop stops
+asking for items. **Reject** two children sharing `saved`, even
+through copies of `remaining`. The cursor is still task-local.
+
+### Keeping a database cursor
+
+A repeatable collection supplies a snapshot.
 Aliases of a single-pass query share a [reference-counted handle](resources.md)
 whose state records whether the query is fresh, active, or closed.
 
@@ -140,23 +193,25 @@ for result in rows {
 transaction.commit()?
 ```
 
-The first loop opens a scoped traversal. A second loop through any
-alias yields one `.err(.alreadyStarted)` and ends, even after an early
-break. An unsuccessful opening must leave the first traversal alone.
-A fresh call to `transaction.rows()` requests another query. A commit
-while a traversal is active returns a busy error. Test these library
-checks with an alias stored in a struct.
+Here `rows` tracks whether the query has started without keeping a
+strong reference to its cursor. The loop holds the only cursor reference.
+On early exit, final release ends the active read before commit.
+Any slow driver cleanup belongs on a [supervised path](resources.md#when-cleanup-happens).
 
-The loop owns its traversal. On exhaustion, `break`, `return`, `?` or
-cancellation, stop pending reads and drain any producer. Finish the
-traversal before commit. The source records that traversal has ended.
-Release the loop's references once. A blocked producer join belongs
-to scope cleanup. Final ARC release must remain bounded.
+Keep two kinds of aliases distinct.
 
-A manually obtained cursor follows ordinary ARC. Returning it or
-saving a closure that uses it is legal within its task. A cursor that
-still needs a session retains its [connection](sync.md#checking-out-a-connection).
-An active manual traversal can delay commit. Never reuse a driver
+- **Source alias.** A second loop through `rows` or a copy of it
+  yields one `.err(.alreadyStarted)` and ends. The first cursor is
+  unaffected. Call `transaction.rows()` again for a new query.
+- **Cursor alias.** If an adapter saves the actual database cursor,
+  `next()` on that cursor resumes at the following row after `break`.
+  The cursor retains its [connection](sync.md#checking-out-a-connection).
+  A commit while the query is active returns a busy error. Exhausting
+  the cursor or releasing its last strong reference ends the active
+  query. Further reads after exhaustion yield `nil`.
+
+The same ARC rules apply to a manually obtained cursor or one kept
+in a closure on the same task. Never reuse a driver
 buffer behind a live row. Return owned data or retain stable storage
 for the row's lifetime. Use `Result<Row, DbError>` as the item type so
 a read failure remains distinct from exhaustion.
@@ -177,7 +232,7 @@ func first<S: Iterable>(_ source: S) -> S.Iter.Item? {
 }
 ```
 
-The loop owns this traversal. If the source starts producers, the early
+The loop owns the scope it supplies. If the source starts producers in it, the early
 return stops and drains them before `first` returns the item. An empty
 source yields `nil`. The helper needs no scope parameter because it
 finishes its own work. Even inside a longer-lived service scope, each
@@ -224,10 +279,12 @@ withScope { scope in
 The merged source declares only `cursor(in:)`. Suggest the missing
 `in:` argument. `reader.next()` takes no scope and may still suspend.
 
-A retained reader cannot extend the lifetime of its producer. On scope
-exit, close the receiving end and discard unclaimed items. Reads through
-any alias then return `nil`. A plain snapshot cursor has no dependency
-on the scope and remains usable within its task under ordinary ARC.
+A retained reader cannot extend the lifetime of its producer. When
+the producer's own scope ends, close the receiving end and discard
+unclaimed items. Reads through any alias then return `nil`. To resume
+after an inner loop, open the reader in an enclosing `withScope` and
+use it while that scope is active. A plain snapshot or direct database
+cursor needs no producer task and follows ordinary ARC.
 
 A separate `Stream` trait with `open(in:)` would give `for` two possible
 factories when a type implements both traits. A single factory also

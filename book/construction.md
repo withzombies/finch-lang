@@ -190,7 +190,29 @@ interval. **Reject** direct construction such as
 **Reject** `interval.copy(low: 9)` because the explicit initializer
 suppresses fieldwise `copy`. Ordinary assignment still copies the value.
 
-Removing that initializer would let clients bypass validation. Review
+**Reject** this entire block in a sibling module, even in the same package.
+
+```finch
+import geometry
+
+impl geometry.Interval {
+    init(unchecked: Int) {
+        self.low = 9
+        self.high = 2
+    }
+
+    func width() -> Int {
+        return self.high - self.low
+    }
+}
+```
+
+Only `geometry` can add [inherent implementations](traits.md#a-small-coherence-rule)
+to `Interval`. Removing the initializer still leaves an invalid block.
+The client can write a free function or implement a local trait using
+the public bounds. Neither grants permission to initialize stored fields.
+
+Removing the private initializer in `geometry` would let clients bypass validation. Review
 the generated API when removing an initializer, publishing the last
 required private field or giving it a default.
 

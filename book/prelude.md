@@ -117,7 +117,7 @@ for event in streams.merge(local.events(), remote.events()) {
 
 | Source | Examples |
 | --- | --- |
-| Explicit library imports | `tasks.parRace`, `tasks.withTimeout`, `streams.chain`, [`streams.zip`](merge.md#chain-zip-and-merge), `streams.merge`, [`sync.withLocks`](sync.md#locking-several-mutexes), `Json.encode` |
+| Explicit library imports | `tasks.parRace`, `tasks.withTimeout`, [`tasks.withCancellation`](tasks.md#cancelling-one-operation), `streams.chain`, [`streams.zip`](merge.md#chain-zip-and-merge), `streams.merge`, [`sync.withLocks`](sync.md#locking-several-mutexes), `Json.encode` |
 | Receiver methods | `scope.spawn`, `scope.serve`, `service.call`, [`result.mapError`](errors.md#result-methods), `items.map`, `items.parMap`, `jobs.parEach`, [`mutex.read`, `mutex.update`, `mutex.withLock`](sync.md#the-mutex-owns-its-data) |
 | Locally defined helpers | [`retry`](calls.md#defaults-and-trailing-closures), `fetchProfile`, `show` |
 | Language forms | `par let`, `guard let`, `match`, postfix `?`, [`struct Point: Encode, Debug`](reflection.md#requesting-synthesis-without-an-attribute) |

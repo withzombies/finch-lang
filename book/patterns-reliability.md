@@ -11,21 +11,41 @@ database, broker or upstream service must guarantee.
 
 ## Cache Aside
 
-Keep the ordinary read path short.
+This proposed library combines a cache with
+[Single Flight](patterns-concurrency.md#single-flight). Assume a
+service-scoped cache, a shareable store handle and a single tenant.
 
 ```finch
 func profile(_ id: Int) -> Result<Profile, StoreError> {
-    if let hit = cache.find(id) { return .ok(hit) }
-    let value = store.load(id)?
-    cache.insert(value, for: id)
-    return .ok(value)
+    return cache.getOrLoad(id) {
+        store.load(id)
+    }
 }
 ```
 
-A cache hit skips storage. A failed load leaves this request with
-nothing to insert. Expiry and invalidation belong to the cache.
-For overlapping misses, [Single Flight](patterns-concurrency.md#single-flight)
-lets readers share a pending lookup without retaining completed values.
+A hit skips the closure. On a miss, the first caller supplies the
+loader for that generation of the key. Other callers join its read.
+Include every input affecting the answer in the key. **Reject** a
+loader capturing a task-local transaction because the service can
+run it on another task.
+
+Suppose A reads “Ryan” for profile 42 and pauses before publishing.
+After committing “Bob” to storage, the writer calls `cache.invalidate(42)`.
+B now starts a fresh read and caches “Bob”. A can still receive “Ryan”,
+but the next hit must return “Bob”.
+
+Under one short lock, check for a hit, join a pending read or install
+a fresh one. Invalidation under that lock removes both the cached value
+and the link to the current read. Each new read has a unique identity,
+even after eviction and reinsertion. Check that identity and install a
+successful value together under the lock. Never cache a failure.
+Perform I/O and deliver replies outside the lock.
+
+An invalidated read keeps its own waiters. Its completion can answer
+only those waiters. Apply [last-waiter cancellation](patterns-concurrency.md#when-the-last-waiter-leaves)
+to each read independently. Keep charging each read against capacity
+until it exits. Writers outside this cache need a way to signal changes
+or an expiry policy that tolerates stale hits.
 
 ## Retry
 
@@ -48,7 +68,9 @@ The [local helper](calls.md#defaults-and-trailing-closures)
 calls the first closure at most three times. Only a busy error with
 budget remaining leads to a pause. Success and permanent errors return
 immediately. Cancel during backoff and check that no new attempt starts.
-A write with an unknown outcome needs its own replay policy.
+A write with an [unknown outcome](state.md#did-the-service-run-my-request)
+may already have committed. Check the original request ID or use
+an [idempotent operation](#idempotent-consumer) before retrying.
 
 ## Timeout
 
@@ -90,13 +112,55 @@ func waitForCount() -> Result<Int, TimeoutError<Never>> {
 **Reject** a body returning a bare `Int`. No overload chooses
 a different error shape by inspecting the return type.
 
+### A timeout stays on the calling task
+
+**Decision.** Run the body on the caller's task inside a nested
+cancellation scope. The timer can interrupt that scope. The body
+can use task-local resources and update captured variables just like
+an ordinary call. The timeout adds no `Send` requirement to captures,
+results or errors.
+
+```finch
+import tasks
+
+func timedLookup(_ id: Int, in tx: Transaction)
+    -> Result<User?, TimeoutError<DbError>> {
+    var attempts = 0
+    let result = tasks.withTimeout(milliseconds: 250) {
+        attempts += 1
+        return findUser(id, in: tx)
+    }
+    print(attempts)
+    return result
+}
+```
+
+Let [the query](sync.md#one-query-across-three-receivers) start and
+park, then fire the timer. After cleanup the caller prints 1 and
+returns `.err(.expired)`. The transaction stays on its original task.
+Whether the driver can continue that transaction depends on what the
+cancelled operation did. Expiry cannot undo a completed write.
+
+**Reject** replacing the query with `par let user = findUser(id, in: tx)`
+and `return user`. The explicit child would share the caller's
+task-local transaction. The timeout leaves ordinary isolation checks
+in force.
+
 ### Cancellation and cleanup
 
 The first outcome published wins. The body and timer atomically
 claim the same pending slot. The body publishes either success or
 an operation error and disarms the timer. If the timer wins, it
-immediately requests cancellation of the child scope and the caller
-gets `.err(.expired)`. A late callback or body cannot change the winner.
+immediately requests cancellation of the timed body and its children.
+Interrupt the body at its next cooperative check, including a parked
+wait. Unwind to this timeout, drain its children and resume the caller
+with `.err(.expired)`. A late callback or body cannot change the winner.
+
+Each nested timeout handles only its own expiry. An inner expiry
+returns to the outer body, which can handle it and continue. If the
+outer timer wins while the inner body is waiting, clean up inside
+out and deliver expiry at the outer boundary. The inner timeout
+cannot turn an outer interruption into a local result.
 
 For a 250 ms timeout, suppose the body publishes at 253 ms and the
 timer callback runs at 258 ms. Keep the body's result. There is no
