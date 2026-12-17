@@ -1,0 +1,455 @@
+/// Multi-client `kqueue` TCP key-value and tag store server showcase.
+///
+/// Architecture:
+/// - `io.Listener.bind("127.0.0.1:0")` wrapped in `scoped { ... } onExit: { listener.close() }`.
+/// - `Service<KvStore>` actor (`scope.serve`) owning `[String: String]` values,
+///   `[String: Set<String>]` tag sets, and `[String]` audit log, plus an `Atomic<Int>` counter.
+/// - Dedicated per-connection green threads spawned by the acceptor for 16 concurrent
+///   clients (15 multi-command sessions + 1 full-duplex `par let` pipelined session sharing
+///   one `Socket` across concurrent reader/writer tasks) plus 1 final verifier session.
+/// - Line-framed TCP protocol: `SET k v`, `GET k`, `TAG k t`, `TAGS k`, `DEL k`, `STATS`, `QUIT`.
+
+import io
+import sync
+import tasks
+
+func stringLess(_ a: String, _ b: String) -> Bool {
+    let ab = a.utf8.toArray()
+    let bb = b.utf8.toArray()
+    let limit = if ab.count < bb.count { ab.count } else { bb.count }
+    var i = 0
+    while i < limit {
+        let av = Int(ab[i])
+        let bv = Int(bb[i])
+        if av != bv {
+            return av < bv
+        }
+        i += 1
+    }
+    return ab.count < bb.count
+}
+
+func sortedStrings(_ items: [String]) -> [String] {
+    return items.sorted(by: { a, b in stringLess(a, b) })
+}
+
+struct StoreStats: Equatable, Debug {
+    let keys: Int
+    let totalTags: Int
+    let auditCount: Int
+}
+
+class KvStore {
+    var values: [String: String]
+    var tags: [String: Set<String>]
+    var auditLog: [String]
+}
+
+impl KvStore {
+    func appendAudit(_ entry: String) {
+        let copy = self.auditLog.map { x in x }
+        self.auditLog = copy.appending(entry)
+    }
+
+    func set(key: String, value: String) {
+        self.values[key] = value
+        self.appendAudit("SET \(key)")
+    }
+
+    func get(key: String) -> String? {
+        return self.values[key]
+    }
+
+    func addTag(key: String, tag: String) {
+        let existing: Set<String> = self.tags[key] ?? Set<String>()
+        self.tags = self.tags.inserting(existing.inserting(tag), forKey: key)
+        self.appendAudit("TAG \(key) \(tag)")
+    }
+
+    func sortedTags(for key: String) -> [String] {
+        let set: Set<String> = self.tags[key] ?? Set<String>()
+        return sortedStrings(set.toArray())
+    }
+
+    func delete(key: String) -> Bool {
+        if self.values.containsKey(key) {
+            self.values = self.values.removing(key)
+            self.tags = self.tags.removing(key)
+            self.appendAudit("DEL \(key)")
+            return true
+        }
+        return false
+    }
+
+    func stats() -> StoreStats {
+        var totalTags = 0
+        for tagSet in self.tags.values() {
+            totalTags += tagSet.count
+        }
+        return StoreStats(
+            keys: self.values.count,
+            totalTags: totalTags,
+            auditCount: self.auditLog.count
+        )
+    }
+}
+
+func makeStore() -> Result<KvStore, Never> {
+    return .ok(KvStore(values: [:], tags: [:], auditLog: []))
+}
+
+struct KvActor {
+    let owner: Service<KvStore>
+    let commandCounter: Atomic<Int>
+}
+
+impl KvActor {
+    static func start(in scope: Scope) -> Result<KvActor, StartupError<Never>> {
+        let owner = Service<KvStore>()
+        scope.serve(owner, makeStore)?
+        return .ok(KvActor(owner: owner, commandCounter: Atomic(0)))
+    }
+
+    func execute(_ rawLine: String) -> Result<(String, Bool), ServiceError> {
+        let line = rawLine.trimmed()
+        let cmdCount = self.commandCounter.add(1)
+        let parts = line.split(separator: " ")
+        if parts.isEmpty {
+            return .ok(("ERR empty", false))
+        }
+        let op = parts[0]
+        if op == "QUIT" {
+            return .ok(("BYE", true))
+        }
+        if op == "SET" && parts.count >= 3 {
+            let key = parts[1]
+            let val = parts[2]
+            self.owner.call { store in store.set(key: key, value: val) }?
+            return .ok(("OK", false))
+        }
+        if op == "GET" && parts.count >= 2 {
+            let key = parts[1]
+            let found = self.owner.call { store in store.get(key: key) }?
+            let reply = match found {
+                case let .some(v) => "VAL \(v)"
+                case .none => "MISSING"
+            }
+            return .ok((reply, false))
+        }
+        if op == "TAG" && parts.count >= 3 {
+            let key = parts[1]
+            let tag = parts[2]
+            self.owner.call { store in store.addTag(key: key, tag: tag) }?
+            return .ok(("OK", false))
+        }
+        if op == "TAGS" && parts.count >= 2 {
+            let key = parts[1]
+            let tags = self.owner.call { store in store.sortedTags(for: key) }?
+            return .ok(("TAGS \(tags.join(","))", false))
+        }
+        if op == "DEL" && parts.count >= 2 {
+            let key = parts[1]
+            let deleted = self.owner.call { store in store.delete(key: key) }?
+            let reply = if deleted { "DELETED" } else { "MISSING" }
+            return .ok((reply, false))
+        }
+        if op == "STATS" {
+            let st = self.owner.call { store in store.stats() }?
+            return .ok(("STATS keys=\(st.keys) tags=\(st.totalTags) audit=\(st.auditCount) cmds=\(cmdCount)", false))
+        }
+        return .ok(("ERR unknown", false))
+    }
+}
+
+func handleConnection(_ socket: Socket, actor: KvActor, handledConns: Atomic<Int>) -> Result<Void, IOError> {
+    let res: Result<Void, IOError> = scoped {
+        var keepGoing = true
+        while keepGoing {
+            var line = ""
+            match socket.readLine() {
+                case let .ok(text) => {
+                    line = text
+                }
+                case .err(.closed) => {
+                    keepGoing = false
+                }
+                case let .err(e) => {
+                    return .err(e)
+                }
+            }
+            if !keepGoing {
+                break
+            }
+            let outcome = actor.execute(line)
+            match outcome {
+                case let .ok((reply, shouldQuit)) => {
+                    socket.writeAll("\(reply)\n")?
+                    if shouldQuit {
+                        keepGoing = false
+                    }
+                }
+                case .err(_) => {
+                    socket.writeAll("ERR service\n")?
+                    keepGoing = false
+                }
+            }
+        }
+        return .ok(())
+    } onExit: {
+        socket.close()
+        _ = handledConns.add(1)
+    }
+    return res
+}
+
+func runServerAcceptor(
+    _ listener: Listener,
+    expectedConnections: Int,
+    actor: KvActor,
+    connErrors: Atomic<Int>
+) -> Result<Int, IOError> {
+    let handledConns = Atomic(0)
+    let acceptResult: Result<Void, IOError> = withScope { connScope in
+        var accepted = 0
+        while accepted < expectedConnections {
+            let clientSocket = listener.accept()?
+            accepted += 1
+            connScope.spawn {
+                match handleConnection(clientSocket, actor: actor, handledConns: handledConns) {
+                    case .ok(_) => {}
+                    case .err(_) => { _ = connErrors.add(1) }
+                }
+            }
+        }
+        while handledConns.read() < expectedConnections {
+            tasks.yieldNow()
+        }
+        return .ok(())
+    }
+    acceptResult?
+    return .ok(handledConns.read())
+}
+
+func sendAndExpect(_ socket: Socket, command: String, expected: String) -> Result<Void, IOError> {
+    socket.writeAll("\(command)\n")?
+    let reply = socket.readLine()?
+    assert(reply == expected)
+    return .ok(())
+}
+
+func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
+    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    let res: Result<Void, IOError> = scoped {
+        if clientId % 3 == 0 {
+            tasks.yieldNow()
+        }
+        sendAndExpect(socket, command: "SET item-\(clientId) val-\(clientId)", expected: "OK")?
+        sendAndExpect(socket, command: "SET tmp-\(clientId) scratch", expected: "OK")?
+        sendAndExpect(socket, command: "TAG item-\(clientId) worker-\(clientId % 4)", expected: "OK")?
+        sendAndExpect(socket, command: "TAG shared:cluster shard-\(clientId % 4)", expected: "OK")?
+        sendAndExpect(socket, command: "GET item-\(clientId)", expected: "VAL val-\(clientId)")?
+        sendAndExpect(socket, command: "DEL tmp-\(clientId)", expected: "DELETED")?
+        sendAndExpect(socket, command: "GET tmp-\(clientId)", expected: "MISSING")?
+        sendAndExpect(socket, command: "QUIT", expected: "BYE")?
+        return .ok(())
+    } onExit: {
+        socket.close()
+    }
+    return res
+}
+
+/// Full-duplex `par let` pipelined client sharing one `Socket` across concurrent
+/// reader and writer green threads (`book/resources.md#sharing-a-socket`).
+func readPipelinedResponses(_ reader: Socket, count: Int) -> Result<[String], IOError> {
+    var replies: [String] = []
+    var i = 0
+    while i < count {
+        let line = reader.readLine()?
+        replies = replies.appending(line)
+        i += 1
+    }
+    return .ok(replies)
+}
+
+func runPipelinedDuplexClient(port: Int) -> Result<String, IOError> {
+    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    var summary = ""
+    let res: Result<Void, IOError> = scoped {
+        let reader = socket
+        par let replies = readPipelinedResponses(reader, count: 6)?
+
+        // Pipeline 6 commands back-to-back while the `par let` reader consumes replies concurrently.
+        let batch = "SET pipe-a alpha\nSET pipe-b beta\nTAG pipe-a duplex\nTAG pipe-a fast\nGET pipe-a\nQUIT\n"
+        socket.writeAll(batch)?
+
+        assert(replies.count == 6)
+        assert(replies[0] == "OK")
+        assert(replies[1] == "OK")
+        assert(replies[2] == "OK")
+        assert(replies[3] == "OK")
+        assert(replies[4] == "VAL alpha")
+        assert(replies[5] == "BYE")
+        summary = replies.join("|")
+        return .ok(())
+    } onExit: {
+        socket.close()
+    }
+    res?
+    return .ok(summary)
+}
+
+func runVerifierClient(port: Int) -> Result<[String], IOError> {
+    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    var report: [String] = []
+    let res: Result<Void, IOError> = scoped {
+        socket.writeAll("GET item-7\n")?
+        let r1 = socket.readLine()?
+        assert(r1 == "VAL val-7")
+        report = report.appending("get_item7=\(r1)")
+
+        socket.writeAll("GET tmp-7\n")?
+        let r2 = socket.readLine()?
+        assert(r2 == "MISSING")
+        report = report.appending("get_tmp7=\(r2)")
+
+        socket.writeAll("GET pipe-b\n")?
+        let r3 = socket.readLine()?
+        assert(r3 == "VAL beta")
+        report = report.appending("get_pipeb=\(r3)")
+
+        socket.writeAll("TAGS shared:cluster\n")?
+        let r4 = socket.readLine()?
+        assert(r4 == "TAGS shard-0,shard-1,shard-2,shard-3")
+        report = report.appending("tags_cluster=\(r4)")
+
+        socket.writeAll("TAGS pipe-a\n")?
+        let r5 = socket.readLine()?
+        assert(r5 == "TAGS duplex,fast")
+        report = report.appending("tags_pipea=\(r5)")
+
+        socket.writeAll("STATS\n")?
+        let r6 = socket.readLine()?
+        assert(r6 == "STATS keys=17 tags=21 audit=79 cmds=132")
+        report = report.appending("stats=\(r6)")
+
+        socket.writeAll("QUIT\n")?
+        let r7 = socket.readLine()?
+        assert(r7 == "BYE")
+        return .ok(())
+    } onExit: {
+        socket.close()
+    }
+    res?
+    return .ok(report)
+}
+
+func runClients(port: Int) -> Result<(Int, String, [String]), IOError> {
+    let workerDone = Atomic(0)
+    let clientErrors = Atomic(0)
+    let pipeSummary = Mutex("")
+
+    withScope { clientScope in
+        var i = 0
+        while i < 15 {
+            let cid = i
+            i += 1
+            clientScope.spawn {
+                match runWorkerClient(port: port, clientId: cid) {
+                    case .ok(_) => {}
+                    case .err(_) => { _ = clientErrors.add(1) }
+                }
+                _ = workerDone.add(1)
+            }
+        }
+        clientScope.spawn {
+            match runPipelinedDuplexClient(port: port) {
+                case let .ok(text) => {
+                    _ = pipeSummary.update { _ in text }
+                }
+                case .err(_) => { _ = clientErrors.add(1) }
+            }
+            _ = workerDone.add(1)
+        }
+        while workerDone.read() < 16 {
+            tasks.yieldNow()
+        }
+    }
+
+    assert(clientErrors.read() == 0)
+    let report = runVerifierClient(port: port)?
+    return .ok((workerDone.read(), pipeSummary.read(), report))
+}
+
+func runServerAndClients(
+    _ listener: Listener,
+    port: Int,
+    actor: KvActor
+) -> Result<Void, IOError> {
+    let connErrors = Atomic(0)
+
+    par let serverHandled = runServerAcceptor(
+        listener,
+        expectedConnections: 17,
+        actor: actor,
+        connErrors: connErrors
+    )?
+    par let clientTuple = runClients(port: port)?
+
+    let (concurrentClients, pipeSummary, verifierLines) = clientTuple
+    assert(serverHandled == 17)
+    assert(connErrors.read() == 0)
+    assert(concurrentClients == 16)
+    assert(actor.commandCounter.read() == 133)
+
+    print("listener_bound=true")
+    print("connections_handled=\(serverHandled) concurrent_clients=\(concurrentClients)")
+    print("duplex_pipeline=\(pipeSummary)")
+    for line in verifierLines {
+        print(line)
+    }
+    print("total_commands=\(actor.commandCounter.read())")
+    return .ok(())
+}
+
+func runKvServerShowcase() -> Result<Void, IOError> {
+    let listener = io.Listener.bind("127.0.0.1:0")?
+    let res: Result<Void, IOError> = scoped {
+        let port = listener.localPort()
+        assert(port > 0)
+
+        let startup: Result<Result<Void, IOError>, StartupError<Never>> = withScope { scope in
+            let actor = KvActor.start(in: scope)?
+            return .ok(runServerAndClients(listener, port: port, actor: actor))
+        }
+
+        return match startup {
+            case let .ok(inner) => inner
+            case .err(.service(_)) => .err(.other("actor startup failed"))
+        }
+    } onExit: {
+        listener.close()
+    }
+    return res
+}
+
+func main() {
+    match runKvServerShowcase() {
+        case .ok(_) => {}
+        case .err(.closed) => {
+            print("kv_error=closed")
+            assert(false)
+        }
+        case .err(.unsupported) => {
+            print("kv_error=unsupported")
+            assert(false)
+        }
+        case .err(.notFound) => {
+            print("kv_error=notFound")
+            assert(false)
+        }
+        case let .err(.other(msg)) => {
+            print("kv_error=other:\(msg)")
+            assert(false)
+        }
+    }
+}

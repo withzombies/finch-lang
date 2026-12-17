@@ -1,0 +1,432 @@
+/// Massive M:N stackful green-thread fan-out & concurrent collection processing showcase.
+///
+/// Spawns 250+ concurrent green threads across:
+/// - `withScope` (`scope.spawn`): 120 concurrent worker green threads updating
+///   `Mutex<Map<String, Int>>` histograms, `Mutex<[String: [Int]]>` grouped buckets,
+///   and per-shard `Mutex<Set<String>>` tag sets with interleaved `tasks.sleep` and `tasks.yieldNow`.
+/// - `Array.parMap(limit: 32)`: 96 parallel UTF-8 text normalization & scoring jobs.
+/// - `par let` + `withScope`: 34 concurrent multi-vault rebalancing green threads
+///   exercising deadlock-free identity-ordered `sync.withLocks` across 4 `Mutex`es.
+///
+/// Exercises `Array` (`map`, `filter`, `compactMap`, `reduce`, `sorted`),
+/// `Map`/`Dictionary`, `Set` (`union`, `intersection`, `subtracting`),
+/// UTF-8 `String` (`normalized(.nfc)`, grapheme clusters, `split`, `trimmed`, `join`),
+/// immutable struct `.copy(...)`, and `Atomic<Int>` counters.
+
+import sync
+import tasks
+
+struct WorkItem: Equatable, Debug {
+    let id: Int
+    let region: String
+    let label: String
+    let clusterCount: Int
+    let score: Int
+}
+
+enum RebalanceOutcome: Equatable, Debug {
+    case applied
+    case insufficient
+}
+
+func makeRangeArray(_ count: Int) -> [Int] {
+    var items: [Int] = []
+    var i = 0
+    while i < count {
+        items = items.appending(i)
+        i += 1
+    }
+    return items
+}
+
+func countClusters(_ text: String) -> Int {
+    var total = 0
+    for cluster in text {
+        if !cluster.isEmpty {
+            total += 1
+        }
+    }
+    return total
+}
+
+func shardName(_ shard: Int) -> String {
+    return "shard-\(shard)"
+}
+
+func formatIntList(_ items: [Int]) -> String {
+    let strs = items.map { n in "\(n)" }
+    return strs.join(",")
+}
+
+func stringLess(_ a: String, _ b: String) -> Bool {
+    let ab = a.utf8.toArray()
+    let bb = b.utf8.toArray()
+    let limit = if ab.count < bb.count { ab.count } else { bb.count }
+    var i = 0
+    while i < limit {
+        let av = Int(ab[i])
+        let bv = Int(bb[i])
+        if av != bv {
+            return av < bv
+        }
+        i += 1
+    }
+    return ab.count < bb.count
+}
+
+func sortedStrings(_ items: [String]) -> [String] {
+    return items.sorted(by: { a, b in stringLess(a, b) })
+}
+
+func runShardWorker(
+    workerId: Int,
+    histogram: Mutex<Map<String, Int>>,
+    grouped: Mutex<[String: [Int]]>,
+    shard0: Mutex<Set<String>>,
+    shard1: Mutex<Set<String>>,
+    shard2: Mutex<Set<String>>,
+    shard3: Mutex<Set<String>>,
+    completed: Atomic<Int>
+) {
+    let shard = workerId % 4
+    let key = shardName(shard)
+
+    // Interleave cooperative yields and timed kqueue/timer sleeps across OS workers.
+    tasks.yieldNow()
+    if workerId % 6 == 0 {
+        tasks.sleep(milliseconds: 1)
+    }
+
+    _ = histogram.update { counts in
+        let prev = counts.get(key, default: 0)
+        return counts.inserting(prev + 1, forKey: key)
+    }
+
+    tasks.yieldNow()
+
+    _ = grouped.update { buckets in
+        let existing: [Int] = buckets[key] ?? []
+        let fresh = existing.map { x in x }
+        return buckets.inserting(fresh.appending(workerId), forKey: key)
+    }
+
+    // Alternate composed and decomposed UTF-8 forms; `.normalized(.nfc)` deduplicates both.
+    let rawCafe = if workerId % 2 == 0 { "caf\u{E9}" } else { "cafe\u{301}" }
+    let cafeTag = rawCafe.normalized(.nfc)
+    let parityTag = if workerId % 2 == 0 { "even" } else { "odd" }
+    let shardTag = "only-\(shard)"
+
+    if shard == 0 {
+        _ = shard0.update { tags in
+            tags.inserting(cafeTag).inserting("shared").inserting(parityTag).inserting(shardTag)
+        }
+    } else if shard == 1 {
+        _ = shard1.update { tags in
+            tags.inserting(cafeTag).inserting("shared").inserting(parityTag).inserting(shardTag)
+        }
+    } else if shard == 2 {
+        _ = shard2.update { tags in
+            tags.inserting(cafeTag).inserting("shared").inserting(parityTag).inserting(shardTag)
+        }
+    } else {
+        _ = shard3.update { tags in
+            tags.inserting(cafeTag).inserting("shared").inserting(parityTag).inserting(shardTag)
+        }
+    }
+
+    _ = completed.add(1)
+}
+
+func processParMapItem(_ id: Int, counter: Atomic<Int>) -> WorkItem {
+    tasks.yieldNow()
+    if id % 12 == 0 {
+        tasks.sleep(milliseconds: 1)
+    }
+
+    let regionIdx = id % 3
+    let rawLine = if id % 2 == 0 {
+        "  cafe\u{301} , region-\(regionIdx) , e\u{301}👩🏽‍💻  "
+    } else {
+        "  caf\u{E9} , region-\(regionIdx) , e\u{301}👩🏽‍💻  "
+    }
+
+    let trimmed = rawLine.trimmed()
+    let parts = trimmed.split(separator: ",")
+    let normLabel = parts[0].trimmed().normalized(.nfc)
+    let region = parts[1].trimmed()
+    let badge = parts[2].trimmed()
+    let clusters = countClusters(badge)
+
+    let base = WorkItem(
+        id: id,
+        region: region,
+        label: normLabel,
+        clusterCount: clusters,
+        score: (id % 10) + 1
+    )
+    // Exercise immutable struct synthesized `.copy(...)`.
+    let boosted = if id % 4 == 0 {
+        base.copy(score: base.score * 2)
+    } else {
+        base
+    }
+
+    _ = counter.add(1)
+    return boosted
+}
+
+func rebalanceFromA(
+    vaultA: Mutex<Int>,
+    vaultB: Mutex<Int>,
+    vaultC: Mutex<Int>,
+    vaultD: Mutex<Int>,
+    audit: Mutex<[String]>,
+    ops: Atomic<Int>
+) -> Int {
+    let applied = Atomic(0)
+    let finished = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            let step = i
+            i += 1
+            scope.spawn {
+                tasks.yieldNow()
+                if step % 4 == 0 {
+                    tasks.sleep(milliseconds: 1)
+                }
+                let decision = sync.withLocks(vaultA, vaultB, vaultC, vaultD) { a, b, c, d in
+                    if a < 2 {
+                        return ((a, b, c, d), RebalanceOutcome.insufficient)
+                    }
+                    return ((a - 2, b + 1, c + 1, d), RebalanceOutcome.applied)
+                }
+                match decision {
+                    case .applied => {
+                        _ = audit.update { entries in entries.map { x in x }.appending("A->BC:\(step)") }
+                        _ = applied.add(1)
+                        _ = ops.add(1)
+                    }
+                    case .insufficient => {}
+                }
+                _ = finished.add(1)
+            }
+        }
+        while finished.read() < 16 {
+            tasks.yieldNow()
+        }
+    }
+    return applied.read()
+}
+
+func rebalanceFromD(
+    vaultA: Mutex<Int>,
+    vaultB: Mutex<Int>,
+    vaultC: Mutex<Int>,
+    vaultD: Mutex<Int>,
+    audit: Mutex<[String]>,
+    ops: Atomic<Int>
+) -> Int {
+    let applied = Atomic(0)
+    let finished = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            let step = i
+            i += 1
+            scope.spawn {
+                tasks.yieldNow()
+                if step % 4 == 1 {
+                    tasks.sleep(milliseconds: 1)
+                }
+                // Deliberately pass locks in reversed order to prove deadlock-free identity sorting.
+                let decision = sync.withLocks(vaultD, vaultC, vaultB, vaultA) { d, c, b, a in
+                    if d < 2 {
+                        return ((d, c, b, a), RebalanceOutcome.insufficient)
+                    }
+                    return ((d - 2, c + 1, b + 1, a), RebalanceOutcome.applied)
+                }
+                match decision {
+                    case .applied => {
+                        _ = audit.update { entries in entries.map { x in x }.appending("D->BC:\(step)") }
+                        _ = applied.add(1)
+                        _ = ops.add(1)
+                    }
+                    case .insufficient => {}
+                }
+                _ = finished.add(1)
+            }
+        }
+        while finished.read() < 16 {
+            tasks.yieldNow()
+        }
+    }
+    return applied.read()
+}
+
+func main() {
+    // --- Stage 1: 120 concurrent `withScope` (`scope.spawn`) green threads ---
+    let histogram = Mutex<Map<String, Int>>([:])
+    let grouped = Mutex<[String: [Int]]>([:])
+    let shard0 = Mutex<Set<String>>(Set<String>())
+    let shard1 = Mutex<Set<String>>(Set<String>())
+    let shard2 = Mutex<Set<String>>(Set<String>())
+    let shard3 = Mutex<Set<String>>(Set<String>())
+    let spawnedDone = Atomic(0)
+
+    withScope { scope in
+        var i = 0
+        while i < 120 {
+            let workerId = i
+            i += 1
+            scope.spawn {
+                runShardWorker(
+                    workerId: workerId,
+                    histogram: histogram,
+                    grouped: grouped,
+                    shard0: shard0,
+                    shard1: shard1,
+                    shard2: shard2,
+                    shard3: shard3,
+                    completed: spawnedDone
+                )
+            }
+        }
+        while spawnedDone.read() < 120 {
+            tasks.yieldNow()
+        }
+    }
+
+    assert(spawnedDone.read() == 120)
+
+    let histSnap = histogram.read()
+    let sortedHistKeys = sortedStrings(histSnap.keys())
+    assert(sortedHistKeys.count == 4)
+    let histParts = sortedHistKeys.map { k in "\(k)=\(histSnap.get(k, default: 0))" }
+    assert(histSnap.get("shard-0", default: 0) == 30)
+    assert(histSnap.get("shard-1", default: 0) == 30)
+    assert(histSnap.get("shard-2", default: 0) == 30)
+    assert(histSnap.get("shard-3", default: 0) == 30)
+
+    let groupedSnap = grouped.read()
+    let s0Sorted = (groupedSnap["shard-0"] ?? []).sorted()
+    let s1Sorted = (groupedSnap["shard-1"] ?? []).sorted()
+    let s2Sorted = (groupedSnap["shard-2"] ?? []).sorted()
+    let s3Sorted = (groupedSnap["shard-3"] ?? []).sorted()
+    assert(s0Sorted.count == 30 && s1Sorted.count == 30 && s2Sorted.count == 30 && s3Sorted.count == 30)
+
+    let allWorkerIds = s0Sorted
+        .appending(contentsOf: s1Sorted)
+        .appending(contentsOf: s2Sorted)
+        .appending(contentsOf: s3Sorted)
+        .sorted()
+    let sumAllIds = allWorkerIds.reduce(0) { acc, n in acc + n }
+    // Sum of 0..119 = 119 * 120 / 2 = 7140
+    assert(allWorkerIds.count == 120)
+    assert(sumAllIds == 7140)
+    assert((allWorkerIds.first ?? -1) == 0)
+    assert((allWorkerIds.last ?? -1) == 119)
+
+    // Set algebra across concurrent worker shards (sorted before printing).
+    let tags0 = shard0.read()
+    let tags1 = shard1.read()
+    let tags2 = shard2.read()
+    let tags3 = shard3.read()
+
+    let unionTags = tags0.union(tags1).union(tags2).union(tags3)
+    let commonTags = tags0.intersection(tags1).intersection(tags2).intersection(tags3)
+    let onlyZero = tags0.subtracting(tags1).subtracting(tags2).subtracting(tags3)
+
+    let unionSorted = sortedStrings(unionTags.toArray())
+    let commonSorted = sortedStrings(commonTags.toArray())
+    let onlyZeroSorted = sortedStrings(onlyZero.toArray())
+
+    // `shard0` and `shard2` contain only even worker IDs; `shard1` and `shard3` only odd.
+    // Common across all 4 shards: `caf\u{E9}` (NFC) and `shared`.
+    assert(commonSorted.count == 2)
+    assert(unionSorted.count == 8)
+    assert(onlyZeroSorted.count == 1)
+    assert(onlyZeroSorted[0] == "only-0")
+
+    // --- Stage 2: 96 concurrent `Array.parMap(limit: 32)` green threads + Array/UTF-8 pipelines ---
+    let parMapDone = Atomic(0)
+    let inputs = makeRangeArray(96)
+    let results = inputs.parMap(limit: 32) { id in
+        processParMapItem(id, counter: parMapDone)
+    }
+    assert(parMapDone.read() == 96)
+    assert(results.count == 96)
+
+    // Verify UTF-8 exact vs NFC normalization and grapheme cluster counts on processed items.
+    let composed = "caf\u{E9}"
+    let decomposed = "cafe\u{301}"
+    assert(composed != decomposed)
+    assert(composed.normalized(.nfc) == decomposed.normalized(.nfc))
+
+    let highScores = results
+        .filter { item in item.score >= 10 }
+        .map { item in item.score }
+        .sorted()
+    let regionZeroIds = results.compactMap { item in
+        if item.region == "region-0" {
+            return .some(item.id)
+        }
+        return nil
+    }
+    let totalScore = results.reduce(0) { acc, item in acc + item.score }
+    let allLabelsNfc = results.allSatisfy { item in
+        item.label == composed.normalized(.nfc) && item.clusterCount == 2
+    }
+    assert(allLabelsNfc)
+    assert(regionZeroIds.count == 32)
+
+    // --- Stage 3: `par let` + 32 nested `withScope` green threads with 4-mutex `sync.withLocks` ---
+    let vaultA = Mutex(100)
+    let vaultB = Mutex(100)
+    let vaultC = Mutex(100)
+    let vaultD = Mutex(100)
+    let audit = Mutex<[String]>([])
+    let rebalanceOps = Atomic(0)
+
+    par let countA = rebalanceFromA(
+        vaultA: vaultA,
+        vaultB: vaultB,
+        vaultC: vaultC,
+        vaultD: vaultD,
+        audit: audit,
+        ops: rebalanceOps
+    )
+    par let countD = rebalanceFromD(
+        vaultA: vaultA,
+        vaultB: vaultB,
+        vaultC: vaultC,
+        vaultD: vaultD,
+        audit: audit,
+        ops: rebalanceOps
+    )
+
+    // Join both `par let` rebalancing coordinators before reading final vault snapshots.
+    assert(countA == 16 && countD == 16)
+    let finalA = vaultA.read()
+    let finalB = vaultB.read()
+    let finalC = vaultC.read()
+    let finalD = vaultD.read()
+    let totalVaults = finalA + finalB + finalC + finalD
+    assert(rebalanceOps.read() == 32)
+    assert(audit.read().count == 32)
+    assert(totalVaults == 400)
+    assert(finalA == 68 && finalB == 132 && finalC == 132 && finalD == 68)
+
+    let totalGreenThreads = spawnedDone.read() + parMapDone.read() + rebalanceOps.read() + 2
+    assert(totalGreenThreads == 250)
+
+    print("greenthreads_total=\(totalGreenThreads)")
+    print("histogram=\(histParts.join(","))")
+    print("grouped_sum=\(sumAllIds)")
+    print("set_common=\(commonSorted.join(","))")
+    print("set_union_count=\(unionSorted.count)")
+    print("set_only0=\(onlyZeroSorted.join(","))")
+    print("parmap_count=\(results.count) region0=\(regionZeroIds.count) high_scores=\(highScores.count) total_score=\(totalScore)")
+    print("utf8_nfc_ok=\(allLabelsNfc) sample_high=\(formatIntList(highScores.slice(0..<5)))")
+    print("vaults=A:\(finalA),B:\(finalB),C:\(finalC),D:\(finalD) total=\(totalVaults) ops=\(rebalanceOps.read())")
+}
