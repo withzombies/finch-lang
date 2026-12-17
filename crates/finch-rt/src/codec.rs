@@ -1,0 +1,1229 @@
+//! Native runtime `Json` (strict RFC 8259) and `Tiny` (`Name{k=v;}`) encoder,
+//! parser, and `Decoder`/`RecordDecoder` arena supporting both synthesized and
+//! handwritten `Encode`/`Decode` implementations (`book/encoding.md`,
+//! `book/decoding.md`, `book/reflection.md`).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
+
+use crate::collections::string::{rt_string_byte_len, rt_string_bytes_ptr, rt_string_from_utf8};
+
+// ---------------------------------------------------------------------------
+// Shared Finch String Helpers
+// ---------------------------------------------------------------------------
+
+unsafe fn read_finch_str(handle: *const BufferHeader) -> String {
+    if handle.is_null() {
+        return String::new();
+    }
+    // SAFETY: Caller guarantees `handle` is null or a valid live Finch `String` buffer.
+    let len = unsafe { rt_string_byte_len(handle) };
+    if len == 0 {
+        return String::new();
+    }
+    // SAFETY: `handle` is valid and `len > 0` guarantees a valid UTF-8 byte slice.
+    let ptr = unsafe { rt_string_bytes_ptr(handle) };
+    // SAFETY: Finch strings always store valid UTF-8 bytes of length `len`.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn alloc_finch_str(s: &str) -> *mut BufferHeader {
+    if s.is_empty() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let mut out = EMPTY_BUFFER_HANDLE;
+    // SAFETY: `s.as_ptr()` is valid UTF-8 for `s.len()` bytes and `&mut out` is valid.
+    let _ = unsafe { rt_string_from_utf8(s.as_ptr(), s.len(), &mut out) };
+    out
+}
+
+unsafe fn write_err_msg(out_err_msg: *mut *mut BufferHeader, msg: &str) {
+    if !out_err_msg.is_null() {
+        let s = alloc_finch_str(msg);
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { *out_err_msg = s };
+    }
+}
+
+fn escape_json_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('"');
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn is_valid_tiny_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Escapes `s` as a valid RFC 8259 JSON string literal (`Json.quote`).
+///
+/// # Safety
+/// `s` must be null or a valid live Finch `String` handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_json_quote(s: *const BufferHeader) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees `s` is a valid Finch `String` handle.
+    let text = unsafe { read_finch_str(s) };
+    let quoted = escape_json_string(&text);
+    alloc_finch_str(&quoted)
+}
+
+// ---------------------------------------------------------------------------
+// Runtime Encoder (`Json` and `Tiny`)
+// ---------------------------------------------------------------------------
+
+const ENC_OK: i32 = -1;
+const ENC_ERR_UNSUPPORTED_NAME: i32 = 2;
+
+/// Mutable runtime encoder backing `Json.encode` (`is_tiny == false`) and
+/// `Tiny.encode` (`is_tiny == true`).
+pub struct RtCodecEncoder {
+    is_tiny: bool,
+    buf: String,
+    /// Per-open-record stack of `is_first_field` flags.
+    record_stack: Vec<bool>,
+}
+
+/// Allocates a new runtime encoder (`is_tiny == 0` for JSON, `1` for Tiny).
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_codec_enc_new(is_tiny: u8) -> *mut RtCodecEncoder {
+    Box::into_raw(Box::new(RtCodecEncoder {
+        is_tiny: is_tiny != 0,
+        buf: String::new(),
+        record_stack: Vec::new(),
+    }))
+}
+
+/// Begins encoding a record (`Encoder.beginRecord`).
+///
+/// # Safety
+/// - `enc` must be a live pointer returned by `rt_codec_enc_new`.
+/// - `name` must be null or a valid Finch `String` handle.
+/// - `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_begin_record(
+    enc: *mut RtCodecEncoder,
+    name: *const BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
+    let rec_name = unsafe { read_finch_str(name) };
+    if e.is_tiny {
+        if !is_valid_tiny_ident(&rec_name) {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, &rec_name) };
+            return ENC_ERR_UNSUPPORTED_NAME;
+        }
+        e.buf.push_str(&rec_name);
+        e.buf.push('{');
+    } else {
+        e.buf.push('{');
+    }
+    e.record_stack.push(true);
+    ENC_OK
+}
+
+/// Writes the field key prefix before encoding a field's value (`Encoder.field`).
+///
+/// # Safety
+/// - `enc` must be a live pointer returned by `rt_codec_enc_new`.
+/// - `name` must be null or a valid Finch `String` handle.
+/// - `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_field_key(
+    enc: *mut RtCodecEncoder,
+    name: *const BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
+    let field_name = unsafe { read_finch_str(name) };
+    if e.is_tiny {
+        if !is_valid_tiny_ident(&field_name) {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, &field_name) };
+            return ENC_ERR_UNSUPPORTED_NAME;
+        }
+        if let Some(first) = e.record_stack.last_mut() {
+            *first = false;
+        }
+        e.buf.push_str(&field_name);
+        e.buf.push('=');
+    } else {
+        if let Some(first) = e.record_stack.last_mut() {
+            if !*first {
+                e.buf.push(',');
+            }
+            *first = false;
+        }
+        e.buf.push_str(&escape_json_string(&field_name));
+        e.buf.push(':');
+    }
+    ENC_OK
+}
+
+/// Writes the field terminator suffix (`;` for Tiny, nothing for JSON).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_field_end(enc: *mut RtCodecEncoder) {
+    if enc.is_null() {
+        return;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    if e.is_tiny {
+        e.buf.push(';');
+    }
+}
+
+/// Ends encoding the current record (`Encoder.endRecord`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_end_record(
+    enc: *mut RtCodecEncoder,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    let _ = e.record_stack.pop();
+    e.buf.push('}');
+    ENC_OK
+}
+
+/// Encodes an integer (`Encoder.integer`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_integer(
+    enc: *mut RtCodecEncoder,
+    value: i64,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    e.buf.push_str(&value.to_string());
+    ENC_OK
+}
+
+/// Encodes a string (`Encoder.string`).
+///
+/// # Safety
+/// - `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+/// - `value` must be null or a valid Finch `String` handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_string(
+    enc: *mut RtCodecEncoder,
+    value: *const BufferHeader,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    // SAFETY: Caller guarantees `value` is a valid Finch `String` handle.
+    let s = unsafe { read_finch_str(value) };
+    e.buf.push_str(&escape_json_string(&s));
+    ENC_OK
+}
+
+/// Encodes a boolean (`Encoder.boolean`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_boolean(
+    enc: *mut RtCodecEncoder,
+    value: u8,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    e.buf.push_str(if value != 0 { "true" } else { "false" });
+    ENC_OK
+}
+
+/// Encodes a null value (`Encoder.null`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_null(
+    enc: *mut RtCodecEncoder,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    let e = unsafe { &mut *enc };
+    e.buf.push_str("null");
+    ENC_OK
+}
+
+/// Consumes `enc`, frees it, and returns the encoded Finch `String`.
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new` (consumed once).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_finish(enc: *mut RtCodecEncoder) -> *mut BufferHeader {
+    if enc.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller transfers ownership of `enc` allocated by `rt_codec_enc_new`.
+    let boxed = unsafe { Box::from_raw(enc) };
+    alloc_finch_str(&boxed.buf)
+}
+
+/// Frees `enc` without producing output (used on encoding error paths).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new` (consumed once).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_enc_free(enc: *mut RtCodecEncoder) {
+    if enc.is_null() {
+        return;
+    }
+    // SAFETY: Caller transfers ownership of `enc` allocated by `rt_codec_enc_new`.
+    unsafe { drop(Box::from_raw(enc)) };
+}
+
+// ---------------------------------------------------------------------------
+// Strict RFC 8259 JSON & Tiny Parsers + Arena-Backed Decoder/RecordDecoder
+// ---------------------------------------------------------------------------
+
+const PARSE_OK: i32 = -1;
+const PARSE_ERR_SYNTAX: i32 = 0;
+const PARSE_ERR_DUPLICATE_KEY: i32 = 3;
+
+const DEC_OK: i32 = -1;
+const DEC_ERR_UNKNOWN_KEY: i32 = 1;
+const DEC_ERR_INVALID_VALUE: i32 = 3;
+
+#[derive(Debug, Clone)]
+enum CodecNode {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(#[allow(dead_code)] f64),
+    Str(String),
+    Array(#[allow(dead_code)] Vec<usize>),
+    Object {
+        /// Optional Tiny record tag name (`None` for JSON).
+        type_name: Option<String>,
+        /// Insertion-ordered keys for deterministic unknown-key reporting.
+        keys: Vec<String>,
+        /// Map from unescaped key to child node index.
+        entries: HashMap<String, usize>,
+    },
+}
+
+struct OpenedRecord {
+    node_idx: usize,
+    visited: HashSet<String>,
+}
+
+struct CodecDoc {
+    nodes: Vec<CodecNode>,
+    opened_records: Vec<OpenedRecord>,
+    /// Arena keeping child `RtCodecHandle` allocations pinned until root teardown
+    /// (stored as raw pointer addresses so `CodecDoc` remains `Send`).
+    child_handles: Vec<usize>,
+}
+
+impl Drop for CodecDoc {
+    fn drop(&mut self) {
+        for addr in self.child_handles.drain(..) {
+            let ptr = addr as *mut RtCodecHandle;
+            // SAFETY: Every address in `child_handles` was allocated with `Box::into_raw`
+            // exclusively by this `CodecDoc` and is freed exactly once here.
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
+    }
+}
+
+/// Handle passed as `Decoder` or `RecordDecoder` to Finch `Decode.decode(from:)`.
+pub struct RtCodecHandle {
+    doc: Arc<Mutex<CodecDoc>>,
+    /// For `Decoder`: index into `doc.nodes`. For `RecordDecoder`: index into `doc.opened_records`.
+    index: usize,
+}
+
+enum ParseErr {
+    Syntax(String),
+    DuplicateKey(String),
+}
+
+// ---- Strict RFC 8259 JSON Parser ----
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    nodes: Vec<CodecNode>,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+            nodes: Vec::new(),
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn push_node(&mut self, node: CodecNode) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(node);
+        idx
+    }
+
+    fn parse_root(mut self) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return Err(ParseErr::Syntax("empty JSON input".to_owned()));
+        }
+        let root = self.parse_value()?;
+        self.skip_ws();
+        if self.pos < self.bytes.len() {
+            return Err(ParseErr::Syntax(format!(
+                "trailing bytes at byte offset {}",
+                self.pos
+            )));
+        }
+        Ok((self.nodes, root))
+    }
+
+    fn parse_value(&mut self) -> Result<usize, ParseErr> {
+        self.skip_ws();
+        let Some(b) = self.peek() else {
+            return Err(ParseErr::Syntax("unexpected end of JSON input".to_owned()));
+        };
+        match b {
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'"' => {
+                let s = self.parse_string()?;
+                Ok(self.push_node(CodecNode::Str(s)))
+            }
+            b't' => self.parse_literal(b"true", CodecNode::Bool(true)),
+            b'f' => self.parse_literal(b"false", CodecNode::Bool(false)),
+            b'n' => self.parse_literal(b"null", CodecNode::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            other => Err(ParseErr::Syntax(format!(
+                "unexpected character '{}' at offset {}",
+                other as char, self.pos
+            ))),
+        }
+    }
+
+    fn parse_literal(&mut self, lit: &[u8], node: CodecNode) -> Result<usize, ParseErr> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(self.push_node(node))
+        } else {
+            Err(ParseErr::Syntax(format!(
+                "invalid literal at offset {}",
+                self.pos
+            )))
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, ParseErr> {
+        if self.peek() != Some(b'"') {
+            return Err(ParseErr::Syntax(format!(
+                "expected '\"' at offset {}",
+                self.pos
+            )));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let Some(&esc) = self.bytes.get(self.pos) else {
+                        return Err(ParseErr::Syntax("unterminated escape sequence".to_owned()));
+                    };
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{08}'),
+                        b'f' => out.push('\u{0C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                // High surrogate must be followed by \uXXXX low surrogate.
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return Err(ParseErr::Syntax(
+                                        "unpaired UTF-16 high surrogate".to_owned(),
+                                    ));
+                                }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(ParseErr::Syntax(
+                                        "invalid UTF-16 low surrogate".to_owned(),
+                                    ));
+                                }
+                                let combined = 0x10000
+                                    + ((u32::from(code) - 0xD800) << 10)
+                                    + (u32::from(low) - 0xDC00);
+                                let ch = char::from_u32(combined).ok_or_else(|| {
+                                    ParseErr::Syntax("invalid unicode scalar".to_owned())
+                                })?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err(ParseErr::Syntax(
+                                    "unexpected UTF-16 low surrogate".to_owned(),
+                                ));
+                            } else {
+                                let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
+                                    ParseErr::Syntax("invalid unicode scalar".to_owned())
+                                })?;
+                                out.push(ch);
+                            }
+                        }
+                        _ => {
+                            return Err(ParseErr::Syntax(format!(
+                                "invalid string escape '\\{}'",
+                                esc as char
+                            )));
+                        }
+                    }
+                }
+                0x00..=0x1F => {
+                    return Err(ParseErr::Syntax(
+                        "unescaped control character in JSON string".to_owned(),
+                    ));
+                }
+                _ => {
+                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                        .map_err(|_| ParseErr::Syntax("invalid UTF-8 in JSON string".to_owned()))?;
+                    let ch = rest.chars().next().ok_or_else(|| {
+                        ParseErr::Syntax("unexpected end of JSON string".to_owned())
+                    })?;
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+        Err(ParseErr::Syntax("unterminated JSON string".to_owned()))
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, ParseErr> {
+        let Some(slice) = self.bytes.get(self.pos..self.pos + 4) else {
+            return Err(ParseErr::Syntax("truncated \\uXXXX escape".to_owned()));
+        };
+        let s = std::str::from_utf8(slice)
+            .map_err(|_| ParseErr::Syntax("invalid \\uXXXX escape".to_owned()))?;
+        let v = u16::from_str_radix(s, 16)
+            .map_err(|_| ParseErr::Syntax(format!("invalid hex in \\u{s}")))?;
+        self.pos += 4;
+        Ok(v)
+    }
+
+    fn parse_number(&mut self) -> Result<usize, ParseErr> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(ParseErr::Syntax("leading zero in JSON number".to_owned()));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => {
+                return Err(ParseErr::Syntax(format!(
+                    "invalid number at offset {start}"
+                )));
+            }
+        }
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(ParseErr::Syntax(
+                    "expected digit after decimal point".to_owned(),
+                ));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(ParseErr::Syntax("expected digit in exponent".to_owned()));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| ParseErr::Syntax("invalid number bytes".to_owned()))?;
+        if !is_float && let Ok(i) = text.parse::<i64>() {
+            return Ok(self.push_node(CodecNode::Int(i)));
+        }
+        let f = text
+            .parse::<f64>()
+            .map_err(|_| ParseErr::Syntax(format!("number out of range: {text}")))?;
+        Ok(self.push_node(CodecNode::Float(f)))
+    }
+
+    fn parse_array(&mut self) -> Result<usize, ParseErr> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        let mut elems = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(self.push_node(CodecNode::Array(elems)));
+        }
+        loop {
+            let v = self.parse_value()?;
+            elems.push(v);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(self.push_node(CodecNode::Array(elems)));
+                }
+                _ => {
+                    return Err(ParseErr::Syntax(format!(
+                        "expected ',' or ']' in array at offset {}",
+                        self.pos
+                    )));
+                }
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<usize, ParseErr> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut keys = Vec::new();
+        let mut entries = HashMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(self.push_node(CodecNode::Object {
+                type_name: None,
+                keys,
+                entries,
+            }));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(ParseErr::Syntax(format!(
+                    "expected ':' after key \"{key}\" at offset {}",
+                    self.pos
+                )));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            if entries.contains_key(&key) {
+                return Err(ParseErr::DuplicateKey(key));
+            }
+            keys.push(key.clone());
+            entries.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(self.push_node(CodecNode::Object {
+                        type_name: None,
+                        keys,
+                        entries,
+                    }));
+                }
+                _ => {
+                    return Err(ParseErr::Syntax(format!(
+                        "expected ',' or '}}' in object at offset {}",
+                        self.pos
+                    )));
+                }
+            }
+        }
+    }
+}
+
+// ---- Tiny Format Parser (`Name{k=v;}`) ----
+
+struct TinyParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    nodes: Vec<CodecNode>,
+}
+
+impl<'a> TinyParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+            nodes: Vec::new(),
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn push_node(&mut self, node: CodecNode) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(node);
+        idx
+    }
+
+    fn parse_root(mut self) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return Err(ParseErr::Syntax("empty Tiny input".to_owned()));
+        }
+        let root = self.parse_value()?;
+        self.skip_ws();
+        if self.pos < self.bytes.len() {
+            return Err(ParseErr::Syntax(format!(
+                "trailing bytes in Tiny input at offset {}",
+                self.pos
+            )));
+        }
+        Ok((self.nodes, root))
+    }
+
+    fn parse_ident(&mut self) -> Result<String, ParseErr> {
+        let start = self.pos;
+        let Some(&first) = self.bytes.get(self.pos) else {
+            return Err(ParseErr::Syntax("expected identifier".to_owned()));
+        };
+        if !(first.is_ascii_alphabetic() || first == b'_') {
+            return Err(ParseErr::Syntax(format!(
+                "invalid Tiny identifier at offset {start}"
+            )));
+        }
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| ParseErr::Syntax("invalid UTF-8 identifier".to_owned()))?;
+        Ok(s.to_owned())
+    }
+
+    fn parse_value(&mut self) -> Result<usize, ParseErr> {
+        self.skip_ws();
+        let Some(b) = self.peek() else {
+            return Err(ParseErr::Syntax("unexpected end of Tiny input".to_owned()));
+        };
+        match b {
+            b'"' => {
+                // Reuse strict JSON string parser on remaining slice.
+                let mut jp = JsonParser {
+                    bytes: self.bytes,
+                    pos: self.pos,
+                    nodes: Vec::new(),
+                };
+                let s = jp.parse_string()?;
+                self.pos = jp.pos;
+                Ok(self.push_node(CodecNode::Str(s)))
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = self.pos;
+                if self.peek() == Some(b'-') {
+                    self.pos += 1;
+                }
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+                let text = std::str::from_utf8(&self.bytes[start..self.pos])
+                    .map_err(|_| ParseErr::Syntax("invalid Tiny integer".to_owned()))?;
+                let n = text
+                    .parse::<i64>()
+                    .map_err(|_| ParseErr::Syntax(format!("invalid Tiny integer: {text}")))?;
+                Ok(self.push_node(CodecNode::Int(n)))
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                let ident = self.parse_ident()?;
+                self.skip_ws();
+                if self.peek() == Some(b'{') {
+                    self.parse_record(ident)
+                } else {
+                    match ident.as_str() {
+                        "true" => Ok(self.push_node(CodecNode::Bool(true))),
+                        "false" => Ok(self.push_node(CodecNode::Bool(false))),
+                        "null" => Ok(self.push_node(CodecNode::Null)),
+                        _ => Err(ParseErr::Syntax(format!(
+                            "unexpected Tiny identifier `{ident}`"
+                        ))),
+                    }
+                }
+            }
+            other => Err(ParseErr::Syntax(format!(
+                "unexpected character '{}' in Tiny input",
+                other as char
+            ))),
+        }
+    }
+
+    fn parse_record(&mut self, type_name: String) -> Result<usize, ParseErr> {
+        self.pos += 1; // '{'
+        let mut keys = Vec::new();
+        let mut entries = HashMap::new();
+        loop {
+            self.skip_ws();
+            if self.peek() == Some(b'}') {
+                self.pos += 1;
+                return Ok(self.push_node(CodecNode::Object {
+                    type_name: Some(type_name),
+                    keys,
+                    entries,
+                }));
+            }
+            let key = self.parse_ident()?;
+            self.skip_ws();
+            if self.peek() != Some(b'=') {
+                return Err(ParseErr::Syntax(format!(
+                    "expected '=' after Tiny field `{key}`"
+                )));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            self.skip_ws();
+            if self.peek() != Some(b';') {
+                return Err(ParseErr::Syntax(format!(
+                    "expected ';' after Tiny field `{key}`"
+                )));
+            }
+            self.pos += 1;
+            if entries.contains_key(&key) {
+                return Err(ParseErr::DuplicateKey(key));
+            }
+            keys.push(key.clone());
+            entries.insert(key, val);
+        }
+    }
+}
+
+fn finish_parse(
+    parsed: Result<(Vec<CodecNode>, usize), ParseErr>,
+    out_dec: *mut *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    match parsed {
+        Ok((nodes, root_idx)) => {
+            let doc = Arc::new(Mutex::new(CodecDoc {
+                nodes,
+                opened_records: Vec::new(),
+                child_handles: Vec::new(),
+            }));
+            let handle = Box::into_raw(Box::new(RtCodecHandle {
+                doc,
+                index: root_idx,
+            }));
+            if !out_dec.is_null() {
+                // SAFETY: Caller guarantees `out_dec` is writable when non-null.
+                unsafe { *out_dec = handle };
+            }
+            PARSE_OK
+        }
+        Err(ParseErr::Syntax(msg)) => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, &msg) };
+            PARSE_ERR_SYNTAX
+        }
+        Err(ParseErr::DuplicateKey(key)) => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, &key) };
+            PARSE_ERR_DUPLICATE_KEY
+        }
+    }
+}
+
+/// Strictly parses an RFC 8259 JSON string into a runtime decoder handle.
+///
+/// # Safety
+/// - `input` must be null or a valid live Finch `String` handle.
+/// - `out_dec` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_parse_json(
+    input: *const BufferHeader,
+    out_dec: *mut *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: Caller guarantees `input` is a valid Finch `String` handle.
+    let s = unsafe { read_finch_str(input) };
+    let parsed = JsonParser::new(&s).parse_root();
+    finish_parse(parsed, out_dec, out_err_msg)
+}
+
+/// Strictly parses a `Tiny` (`Name{k=v;}`) string into a runtime decoder handle.
+///
+/// # Safety
+/// - `input` must be null or a valid live Finch `String` handle.
+/// - `out_dec` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_parse_tiny(
+    input: *const BufferHeader,
+    out_dec: *mut *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: Caller guarantees `input` is a valid Finch `String` handle.
+    let s = unsafe { read_finch_str(input) };
+    let parsed = TinyParser::new(&s).parse_root();
+    finish_parse(parsed, out_dec, out_err_msg)
+}
+
+/// Opens a record decoder on `dec` (`Decoder.record`).
+///
+/// # Safety
+/// - `dec` must be a live handle returned by `rt_codec_parse_*` or `rt_codec_rec_field_decoder`.
+/// - `name` must be null or a valid Finch `String` handle.
+/// - `out_rec` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_record(
+    dec: *mut RtCodecHandle,
+    name: *const BufferHeader,
+    out_rec: *mut *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { write_err_msg(out_err_msg, "null decoder") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle` pointer.
+    let h = unsafe { &*dec };
+    // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
+    let expected_name = unsafe { read_finch_str(name) };
+    let mut doc = h.doc.lock().expect("codec doc poisoned");
+    let is_valid_obj = match doc.nodes.get(h.index) {
+        Some(CodecNode::Object { type_name, .. }) => {
+            !matches!(type_name, Some(actual) if !expected_name.is_empty() && actual != &expected_name)
+        }
+        _ => false,
+    };
+    if !is_valid_obj {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { write_err_msg(out_err_msg, &expected_name) };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    let rec_idx = doc.opened_records.len();
+    doc.opened_records.push(OpenedRecord {
+        node_idx: h.index,
+        visited: HashSet::new(),
+    });
+    let rec_ptr = Box::into_raw(Box::new(RtCodecHandle {
+        doc: Arc::clone(&h.doc),
+        index: rec_idx,
+    }));
+    doc.child_handles.push(rec_ptr as usize);
+    if !out_rec.is_null() {
+        // SAFETY: Caller guarantees `out_rec` is writable when non-null.
+        unsafe { *out_rec = rec_ptr };
+    }
+    DEC_OK
+}
+
+/// Decodes an integer from `dec` (`Decoder.integer`).
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_integer(
+    dec: *mut RtCodecHandle,
+    out_val: *mut i64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { write_err_msg(out_err_msg, "Int") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().expect("codec doc poisoned");
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Int(n)) => {
+            if !out_val.is_null() {
+                // SAFETY: Caller guarantees `out_val` is writable when non-null.
+                unsafe { *out_val = *n };
+            }
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, "Int") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Decodes a string from `dec` (`Decoder.string`).
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_string(
+    dec: *mut RtCodecHandle,
+    out_val: *mut *mut BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { write_err_msg(out_err_msg, "String") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().expect("codec doc poisoned");
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Str(s)) => {
+            let out = alloc_finch_str(s);
+            if !out_val.is_null() {
+                // SAFETY: Caller guarantees `out_val` is writable when non-null.
+                unsafe { *out_val = out };
+            }
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, "String") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Decodes a boolean from `dec` (`Decoder.boolean`).
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_boolean(
+    dec: *mut RtCodecHandle,
+    out_val: *mut u8,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        unsafe { write_err_msg(out_err_msg, "Bool") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().expect("codec doc poisoned");
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Bool(b)) => {
+            if !out_val.is_null() {
+                // SAFETY: Caller guarantees `out_val` is writable when non-null.
+                unsafe { *out_val = u8::from(*b) };
+            }
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            unsafe { write_err_msg(out_err_msg, "Bool") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Returns `1` if `dec` currently points at JSON/Tiny `null`, `0` otherwise.
+///
+/// # Safety
+/// `dec` must be null or a live `RtCodecHandle`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_is_null(dec: *mut RtCodecHandle) -> u8 {
+    if dec.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().expect("codec doc poisoned");
+    u8::from(matches!(doc.nodes.get(h.index), Some(CodecNode::Null)))
+}
+
+/// Looks up `name` in `rec`, marks `name` as visited, and returns a child `Decoder` handle
+/// (or null if `name` is absent).
+///
+/// # Safety
+/// - `rec` must be a live record decoder handle returned by `rt_codec_dec_record`.
+/// - `name` must be null or a valid Finch `String` handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_rec_field_decoder(
+    rec: *mut RtCodecHandle,
+    name: *const BufferHeader,
+) -> *mut RtCodecHandle {
+    if rec.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: Caller guarantees `rec` is a live `RtCodecHandle`.
+    let h = unsafe { &*rec };
+    // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
+    let key = unsafe { read_finch_str(name) };
+    let mut doc = h.doc.lock().expect("codec doc poisoned");
+    let Some(opened) = doc.opened_records.get_mut(h.index) else {
+        return std::ptr::null_mut();
+    };
+    let node_idx = opened.node_idx;
+    opened.visited.insert(key.clone());
+
+    let child_idx = match doc.nodes.get(node_idx) {
+        Some(CodecNode::Object { entries, .. }) => entries.get(&key).copied(),
+        _ => None,
+    };
+    let Some(cidx) = child_idx else {
+        return std::ptr::null_mut();
+    };
+    let child_ptr = Box::into_raw(Box::new(RtCodecHandle {
+        doc: Arc::clone(&h.doc),
+        index: cidx,
+    }));
+    doc.child_handles.push(child_ptr as usize);
+    child_ptr
+}
+
+/// Verifies that every key in every opened record under `root_dec` was visited.
+/// Returns `-1` if clean, or `1` (`unknownKey`) writing the first unvisited key to `*out_err_msg`.
+///
+/// # Safety
+/// - `root_dec` must be null or a live root handle returned by `rt_codec_parse_*`.
+/// - `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_check_unknown(
+    root_dec: *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if root_dec.is_null() {
+        return DEC_OK;
+    }
+    // SAFETY: Caller guarantees `root_dec` is a live `RtCodecHandle`.
+    let h = unsafe { &*root_dec };
+    let doc = h.doc.lock().expect("codec doc poisoned");
+    for opened in &doc.opened_records {
+        if let Some(CodecNode::Object { keys, .. }) = doc.nodes.get(opened.node_idx) {
+            for k in keys {
+                if !opened.visited.contains(k) {
+                    // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+                    unsafe { write_err_msg(out_err_msg, k) };
+                    return DEC_ERR_UNKNOWN_KEY;
+                }
+            }
+        }
+    }
+    DEC_OK
+}
+
+/// Frees the root decoder handle and all arena-allocated child handles.
+///
+/// # Safety
+/// `root_dec` must be null or a live root handle returned by `rt_codec_parse_*` (consumed once).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_codec_dec_free(root_dec: *mut RtCodecHandle) {
+    if root_dec.is_null() {
+        return;
+    }
+    // SAFETY: Caller transfers ownership of `root_dec` allocated by `rt_codec_parse_*`.
+    unsafe { drop(Box::from_raw(root_dec)) };
+}

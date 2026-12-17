@@ -13,7 +13,10 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use finch_abi::{OUTCOME_HEADER_SIZE, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols};
+use finch_abi::{
+    CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
+    OUTCOME_STATUS_OFFSET, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols,
+};
 use finch_mir::{
     AggregateKind, ClassId, FuncId, MirModule, MirType, Rvalue, StatementKind, WitnessTableId,
 };
@@ -21,7 +24,8 @@ use finch_mir::{
 use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
+use crate::lower::func::emit_memcpy;
 
 // Compile-time assertions locking our byte-serialization offsets to `finch_abi`.
 const _: () = {
@@ -43,6 +47,9 @@ const _: () = {
     assert!(offset_of!(WitnessTable, method_count) == 16);
     assert!(offset_of!(WitnessTable, methods) == 24);
 };
+
+/// Byte offset of `WitnessTable::method_count`.
+pub const WITNESS_METHOD_COUNT_OFFSET: i32 = offset_of!(WitnessTable, method_count) as i32;
 
 /// Byte offset of `WitnessTable::methods` (pointer to static method array).
 pub const WITNESS_METHODS_OFFSET: i32 = offset_of!(WitnessTable, methods) as i32;
@@ -265,6 +272,10 @@ impl DescriptorTable {
             table.witness_box_descs.insert(wt.id, box_desc_id);
 
             // Emit static read-only method pointer array.
+            // Slots `0..N` store raw monomorphized method pointers (used by direct
+            // raw witness calls), and slots `N..2*N` store uniform `ThreeExit`
+            // existential-unboxing thunks `(outcome_ptr, payload_obj_ptr, args...) -> u8`
+            // dispatched dynamically through `ExistentialBox.witness`.
             let methods_sym = format!(
                 "__finch_wt_methods_{}_{}",
                 wt.id.raw(),
@@ -274,12 +285,8 @@ impl DescriptorTable {
                 .declare_data(&methods_sym, Linkage::Local, false, false)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
 
-            let mut methods_desc = DataDescription::new();
-            methods_desc.set_align(8);
-            let array_bytes = (wt.methods.len().max(1)) * PTR_SIZE;
-            // Must use `define` (not `define_zeroinit`) because relocations are illegal
-            // in Mach-O `S_ZEROFILL` (`__bss`) sections!
-            methods_desc.define(vec![0u8; array_bytes].into_boxed_slice());
+            let n_methods = wt.methods.len();
+            let mut thunk_ids = Vec::with_capacity(n_methods);
             for (slot, &method_fid) in wt.methods.iter().enumerate() {
                 let clif_fid = *func_ids.get(&method_fid).ok_or_else(|| {
                     CodegenError::InvalidMir {
@@ -291,8 +298,41 @@ impl DescriptorTable {
                         span: finch_diagnostics::Span::DUMMY,
                     }
                 })?;
+                let method_abi = &func_abis[&method_fid];
+                let imports = ensure_rt_imports(object_module, call_conv, &mut rt_imports)?;
+                let thunk_sym = format!(
+                    "__finch_wt_thunk_{}_{}_s{slot}",
+                    wt.id.raw(),
+                    sanitize_symbol(&wt.name)
+                );
+                let thunk_id = emit_witness_method_thunk(
+                    object_module,
+                    mir_module,
+                    layouts,
+                    call_conv,
+                    &thunk_sym,
+                    &wt.concrete_ty,
+                    method_fid,
+                    clif_fid,
+                    method_abi,
+                    imports,
+                    &mut table.clif_dumps,
+                )?;
+                thunk_ids.push((clif_fid, thunk_id));
+            }
+
+            let mut methods_desc = DataDescription::new();
+            methods_desc.set_align(8);
+            let array_bytes = (n_methods.saturating_mul(2).max(1)) * PTR_SIZE;
+            // Must use `define` (not `define_zeroinit`) because relocations are illegal
+            // in Mach-O `S_ZEROFILL` (`__bss`) sections!
+            methods_desc.define(vec![0u8; array_bytes].into_boxed_slice());
+            for (slot, &(clif_fid, thunk_id)) in thunk_ids.iter().enumerate() {
                 let func_ref = object_module.declare_func_in_data(clif_fid, &mut methods_desc);
                 methods_desc.write_function_addr((slot * PTR_SIZE) as u32, func_ref);
+
+                let thunk_ref = object_module.declare_func_in_data(thunk_id, &mut methods_desc);
+                methods_desc.write_function_addr(((n_methods + slot) * PTR_SIZE) as u32, thunk_ref);
             }
             object_module
                 .define_data(methods_data_id, &methods_desc)
@@ -1426,6 +1466,187 @@ pub fn emit_walk_arc_value<F>(
             fb.switch_to_block(done_bb);
         }
     }
+}
+
+/// Emits a uniform `ThreeExit` existential unboxing thunk
+/// `(outcome_ptr, payload_obj_ptr, user_args...) -> u8` for one method in a
+/// `WitnessTable`.
+///
+/// The thunk extracts the concrete `self` value from `payload_obj_ptr` (retaining
+/// ARC handles because the callee consumes its `self` parameter), forwards any
+/// additional arguments, invokes `method_clif_id`, and returns `CallStatus`.
+#[allow(clippy::too_many_arguments)]
+fn emit_witness_method_thunk(
+    object_module: &mut ObjectModule,
+    mir_module: &MirModule,
+    layouts: &mut LayoutCache,
+    call_conv: CallConv,
+    symbol: &str,
+    concrete_ty: &MirType,
+    method_fid: FuncId,
+    method_clif_id: ClifFuncId,
+    method_abi: &FuncAbi,
+    imports: DescriptorRuntimeImports,
+    clif_dumps: &mut Vec<(String, String)>,
+) -> Result<ClifFuncId, CodegenError> {
+    let method_fn = mir_module
+        .function(method_fid)
+        .ok_or_else(|| CodegenError::InvalidMir {
+            function: symbol.to_owned(),
+            message: format!("unknown witness method function {method_fid}"),
+            span: finch_diagnostics::Span::DUMMY,
+        })?;
+    let mut sig = Signature::new(call_conv);
+    sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // outcome_ptr
+    sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload_obj_ptr
+    for &param_local in method_fn.params.iter().skip(1) {
+        let pty = &method_fn.locals[param_local.index()].ty;
+        let playout = layouts.type_layout(mir_module, pty);
+        match playout.repr {
+            StorageRepr::ZeroSized => {}
+            StorageRepr::Scalar(t) => sig.params.push(AbiParam::new(t)),
+            StorageRepr::Memory { .. } => sig.params.push(AbiParam::new(PTR_CLIF_TYPE)),
+        }
+    }
+    sig.returns.push(AbiParam::new(types::I8));
+
+    let fn_id = object_module
+        .declare_function(symbol, Linkage::Local, &sig)
+        .map_err(|e| CodegenError::Module(e.to_string()))?;
+
+    let mut ctx = object_module.make_context();
+    ctx.func.signature = sig;
+    let mut fb_ctx = FunctionBuilderContext::new();
+    {
+        let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+        let entry_bb = fb.create_block();
+        fb.append_block_params_for_function_params(entry_bb);
+        fb.switch_to_block(entry_bb);
+
+        let entry_params: Vec<Value> = fb.block_params(entry_bb).to_vec();
+        let outcome_ptr = entry_params[0];
+        let payload_obj_ptr = entry_params[1];
+
+        let mut call_args = Vec::new();
+        let payload_out_addr = fb.ins().iadd_imm_s(outcome_ptr, OUTCOME_HEADER_SIZE as i64);
+        match method_abi.mode {
+            FuncAbiMode::ThreeExit => {
+                call_args.push(outcome_ptr);
+            }
+            FuncAbiMode::Direct => {
+                if method_abi.has_sret {
+                    call_args.push(payload_out_addr);
+                }
+            }
+        }
+
+        if let Some(&self_local) = method_fn.params.first() {
+            let self_ty = method_fn.locals[self_local.index()].ty.clone();
+            let self_layout = layouts.type_layout(mir_module, &self_ty);
+            let rc_inc_ref = object_module.declare_func_in_func(imports.rc_inc, fb.func);
+
+            if matches!(concrete_ty, MirType::Class(_)) {
+                fb.ins().call(rc_inc_ref, &[payload_obj_ptr]);
+                call_args.push(payload_obj_ptr);
+            } else {
+                let box_layout = layouts.boxed_value_layout(mir_module, concrete_ty);
+                let payload_addr = fb
+                    .ins()
+                    .iadd_imm_s(payload_obj_ptr, box_layout.payload_offset as i64);
+                if self_ty.needs_arc(mir_module) {
+                    emit_walk_arc_value(
+                        &mut fb,
+                        mir_module,
+                        layouts,
+                        payload_addr,
+                        &self_ty,
+                        &mut |fb, handle_val, _is_cyclic| {
+                            fb.ins().call(rc_inc_ref, &[handle_val]);
+                        },
+                    );
+                }
+                match self_layout.repr {
+                    StorageRepr::ZeroSized => {}
+                    StorageRepr::Scalar(clif_ty) => {
+                        let v = fb
+                            .ins()
+                            .load(clif_ty, MemFlagsData::trusted(), payload_addr, 0);
+                        call_args.push(v);
+                    }
+                    StorageRepr::Memory { size, align } => {
+                        let ss = fb.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            size.max(8) as u32,
+                            align.max(8).trailing_zeros() as u8,
+                        ));
+                        let copy_addr = fb.ins().stack_addr(PTR_CLIF_TYPE, ss, 0);
+                        emit_memcpy(&mut fb, copy_addr, payload_addr, size, align);
+                        call_args.push(copy_addr);
+                    }
+                }
+            }
+        }
+
+        for &extra_arg in &entry_params[2..] {
+            call_args.push(extra_arg);
+        }
+
+        let method_fref = object_module.declare_func_in_func(method_clif_id, fb.func);
+        let call_inst = fb.ins().call(method_fref, &call_args);
+
+        match method_abi.mode {
+            FuncAbiMode::ThreeExit => {
+                let status = fb.inst_results(call_inst)[0];
+                fb.ins().return_(&[status]);
+            }
+            FuncAbiMode::Direct => {
+                let ret_layout = layouts.type_layout(mir_module, &method_fn.return_ty);
+                if !method_abi.has_sret && ret_layout.size > 0 {
+                    let ret_val = fb.inst_results(call_inst)[0];
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), ret_val, payload_out_addr, 0);
+                }
+                let status_ok = fb.ins().iconst(types::I8, CallStatus::Ok.as_u8() as i64);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    status_ok,
+                    outcome_ptr,
+                    OUTCOME_STATUS_OFFSET as i32,
+                );
+                let flags_val = if ret_layout.size > 0 {
+                    OUTCOME_FLAG_PAYLOAD_INITIALIZED
+                } else {
+                    0
+                };
+                let flags_c = fb.ins().iconst(types::I8, flags_val as i64);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    flags_c,
+                    outcome_ptr,
+                    OUTCOME_FLAGS_OFFSET as i32,
+                );
+                fb.ins().return_(&[status_ok]);
+            }
+        }
+
+        fb.seal_all_blocks();
+        fb.finalize(object_module.target_config());
+    }
+
+    let ir_text = ctx.func.display().to_string();
+    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
+        CodegenError::ClifVerify {
+            symbol: symbol.to_owned(),
+            details: e.to_string(),
+            clif: ir_text.clone(),
+        }
+    })?;
+    clif_dumps.push((symbol.to_owned(), ir_text));
+    object_module
+        .define_function(fn_id, &mut ctx)
+        .map_err(|e| CodegenError::Module(e.to_string()))?;
+    object_module.clear_context(&mut ctx);
+    Ok(fn_id)
 }
 
 /// Deterministic FNV-1a 64-bit hash for generating stable `TypeDesc::type_id` values.

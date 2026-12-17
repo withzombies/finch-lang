@@ -178,6 +178,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                     return Operand::move_local(tmp);
                 }
+                let elem_sema_ty = match &resolved {
+                    Ty::Array(inner) => Some((**inner).clone()),
+                    _ => None,
+                };
                 let elem_mty = match &mty {
                     MirType::Array(inner) => (**inner).clone(),
                     _ => MirType::i64(),
@@ -188,6 +192,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     if !self.is_live() {
                         return Operand::const_void();
                     }
+                    let op = if let Some(ref exp_ty) = elem_sema_ty {
+                        self.coerce_to_expected(op, &e.ty, exp_ty, e.span)
+                    } else {
+                        op
+                    };
                     ops.push(op);
                 }
                 let tmp = self.b.new_temp(mty, Some("arr_lit".into()), span);
@@ -203,7 +212,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
 
             HirExprKind::DictLit(entries) => {
-                let mty = self.lower_ty(&expr.ty);
+                let resolved = self.resolve_ty(&expr.ty);
+                let (k_sema_ty, v_sema_ty) = match &resolved {
+                    Ty::Dict(k, v) => (Some((**k).clone()), Some((**v).clone())),
+                    _ => (None, None),
+                };
+                let mty = self.ctx.lower_ty(&resolved);
                 let tmp = self.b.new_temp(mty.clone(), Some("dict_lit".into()), span);
                 self.b.assign(
                     tmp,
@@ -216,6 +230,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     if !self.is_live() {
                         return Operand::const_void();
                     }
+                    let kop = if let Some(ref kt) = k_sema_ty {
+                        self.coerce_to_expected(kop, &k.ty, kt, k.span)
+                    } else {
+                        kop
+                    };
+                    let vop = if let Some(ref vt) = v_sema_ty {
+                        self.coerce_to_expected(vop, &v.ty, vt, v.span)
+                    } else {
+                        vop
+                    };
                     let next = self.b.new_temp(mty.clone(), None, span);
                     self.emit_runtime_call(
                         symbols::RT_DICT_INSERT,
@@ -763,7 +787,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         {
             let lmty = self.ctx.lower_ty(&lhs_ty);
             let ltmp = self.b.new_temp(lmty.clone(), None, lhs.span);
-            let rtmp = self.b.new_temp(lmty, None, rhs.span);
+            let rtmp = self.b.new_temp(lmty.clone(), None, rhs.span);
             self.b.assign(ltmp, Rvalue::Use(lval), lhs.span);
             self.b.assign(rtmp, Rvalue::Use(rval), rhs.span);
             let eq = self.ctx.emit_value_equals(
@@ -773,6 +797,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 &lhs_ty,
                 span,
             );
+            if lmty.needs_arc(&self.ctx.module) {
+                let cyclic = lmty.reaches_cycle(&self.ctx.module);
+                self.b.rc_dec(Place::local(ltmp), cyclic, span);
+                self.b.storage_dead(ltmp, span);
+                self.b.rc_dec(Place::local(rtmp), cyclic, span);
+                self.b.storage_dead(rtmp, span);
+            }
             if op == AstBinOp::Ne {
                 let ne = self.b.new_temp(MirType::Bool, None, span);
                 self.b.assign(
@@ -1921,7 +1952,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 method_def,
                 type_args,
             } => {
-                let targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_ty(t)).collect();
+                let mut targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_ty(t)).collect();
                 let mut call_args = Vec::with_capacity(args.len() + 1);
                 let concrete_self = if let Some((rop, rty)) = eval_rec {
                     call_args.push(rop);
@@ -1937,6 +1968,37 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         other => targs.first().cloned().unwrap_or_else(|| other.clone()),
                     }
                 };
+                // Infer missing generic method type arguments for codec trait calls.
+                if targs.is_empty() {
+                    let resolved_ret = self.resolve_ty(ret_ty);
+                    if (*trait_def == WellKnown::Encode.def_id()
+                        || *trait_def == WellKnown::Decode.def_id())
+                        && let Some(arg0) = args.first()
+                    {
+                        targs.push(self.resolve_ty(&arg0.ty));
+                    } else if *method_def == WellKnown::EncoderFieldMethod.def_id()
+                        && let Some(arg1) = args.get(1)
+                    {
+                        targs.push(self.resolve_ty(&arg1.ty));
+                    } else if *method_def == WellKnown::RecordDecoderFieldMethod.def_id() {
+                        if let Ty::Result { ok, .. } = &resolved_ret
+                            && let Ty::Enum { def, args: ea, .. } = ok.as_ref()
+                            && *def == WellKnown::Field.def_id()
+                            && let Some(inner) = ea.first()
+                        {
+                            targs.push(inner.clone());
+                        }
+                    } else if *method_def == WellKnown::RecordDecoderRequiredMethod.def_id() {
+                        if let Ty::Result { ok, .. } = &resolved_ret {
+                            targs.push((**ok).clone());
+                        }
+                    } else if *method_def == WellKnown::DecoderOptionalMethod.def_id()
+                        && let Ty::Result { ok, .. } = &resolved_ret
+                        && let Ty::Optional(inner) = ok.as_ref()
+                    {
+                        targs.push((**inner).clone());
+                    }
+                }
                 let expected_param_tys: Vec<Ty> = self
                     .ctx
                     .functions
@@ -2134,7 +2196,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 c_symbol,
                 is_blocking,
                 ..
-            } => self.lower_external_ffi_call(c_symbol, *is_blocking, args, ret_ty, span),
+            } => self.lower_external_ffi_call(eval_rec, c_symbol, *is_blocking, args, ret_ty, span),
 
             CallTarget::StructInit {
                 struct_def,
@@ -2443,14 +2505,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lowers an external Rust FFI call with buffer borrow pinning and optional blocking pool bridge.
     fn lower_external_ffi_call(
         &mut self,
+        eval_rec: Option<(Operand, Ty)>,
         c_symbol: &str,
         is_blocking: bool,
         args: &[HirExpr],
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let mut eval_args = Vec::with_capacity(args.len());
+        let mut eval_args = Vec::with_capacity(args.len() + usize::from(eval_rec.is_some()));
         let mut pinned_bufs = Vec::new();
+        if let Some((rec_op, rec_ty)) = eval_rec {
+            let rec_mty = self.ctx.lower_ty(&rec_ty);
+            let rec_tmp = self
+                .b
+                .new_temp(rec_mty.clone(), Some("ffi_self".into()), span);
+            self.b.assign(rec_tmp, Rvalue::Use(rec_op), span);
+            if matches!(rec_mty, MirType::String | MirType::Array(_)) {
+                self.emit_runtime_call(
+                    symbols::RT_BUFFER_BORROW_PIN,
+                    vec![Operand::copy_local(rec_tmp)],
+                    None,
+                    span,
+                );
+                pinned_bufs.push(rec_tmp);
+            }
+            eval_args.push(Operand::copy_local(rec_tmp));
+        }
         for a in args {
             let op = self.lower_expr(a);
             if !self.is_live() {

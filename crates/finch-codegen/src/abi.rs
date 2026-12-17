@@ -443,6 +443,63 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             make(&[PTR_CLIF_TYPE], &[])
         }
 
+        // High-level Finch I/O wrappers (`finch-rt/src/io/finch_io.rs`)
+        "rt_finch_listener_bind"
+        | "rt_finch_listener_accept"
+        | "rt_finch_socket_connect"
+        | "rt_finch_socket_read_byte"
+        | "rt_finch_socket_read_line"
+        | "rt_finch_file_open"
+        | "rt_finch_file_read_line"
+        | "rt_finch_file_read_all"
+        | "rt_finch_file_reader"
+        | "rt_finch_reader_read_line" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_finch_socket_read" | "rt_finch_reader_read_bytes" => make(
+            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_finch_socket_write_all" | "rt_finch_file_write_all" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_finch_listener_local_port" => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        "rt_finch_listener_close" | "rt_finch_socket_close" | "rt_finch_file_close" => {
+            make(&[PTR_CLIF_TYPE], &[])
+        }
+
+        // Runtime Json & Tiny codecs (`finch-rt/src/codec.rs`)
+        "rt_codec_json_quote" | "rt_codec_enc_finish" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_codec_enc_new" => make(&[types::I8], &[PTR_CLIF_TYPE]),
+        "rt_codec_enc_field_end" | "rt_codec_enc_free" | "rt_codec_dec_free" => {
+            make(&[PTR_CLIF_TYPE], &[])
+        }
+        "rt_codec_dec_is_null" => make(&[PTR_CLIF_TYPE], &[types::I8]),
+        "rt_codec_rec_field_decoder" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_codec_enc_begin_record" | "rt_codec_enc_field_key" | "rt_codec_enc_string" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_codec_enc_end_record" | "rt_codec_enc_null" | "rt_codec_dec_check_unknown" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32])
+        }
+        "rt_codec_enc_integer" => make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I32]),
+        "rt_codec_enc_boolean" => make(&[PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE], &[types::I32]),
+        "rt_codec_parse_json"
+        | "rt_codec_parse_tiny"
+        | "rt_codec_dec_integer"
+        | "rt_codec_dec_string"
+        | "rt_codec_dec_boolean" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_codec_dec_record" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+
         _ => return None,
     })
 }

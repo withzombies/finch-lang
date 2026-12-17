@@ -19,7 +19,7 @@ use finch_mir::{
 };
 
 use crate::abi::{FuncAbiMode, OutcomeAllocation, compute_indirect_sig};
-use crate::descriptors::WITNESS_METHODS_OFFSET;
+use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up};
@@ -380,6 +380,87 @@ fn lower_call(
         }
 
         MirCallee::Witness { table, slot } => {
+            if let Some((ex_val, MirType::Existential { .. })) = lowered_args.first() {
+                // Dynamic existential dispatch through `ExistentialBox { payload, witness }`:
+                // load the runtime `WitnessTable` pointer from word 1 and invoke the
+                // uniform `ThreeExit` unboxing thunk at `methods[method_count + slot]`.
+                let ex_addr = match *ex_val {
+                    LoweredValue::Addr { addr, .. } => addr,
+                    _ => {
+                        return Err(CodegenError::InvalidMir {
+                            function: fl.mir_fn.symbol.clone(),
+                            message: "Existential receiver must be addressable 2-word box"
+                                .to_owned(),
+                            span,
+                        });
+                    }
+                };
+                let payload_obj_ptr =
+                    fb.ins()
+                        .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), ex_addr, 0);
+                let dynamic_wt_ptr = fb.ins().load(
+                    PTR_CLIF_TYPE,
+                    MemFlagsData::trusted(),
+                    ex_addr,
+                    PTR_SIZE as i32,
+                );
+                let method_count = fb.ins().load(
+                    PTR_CLIF_TYPE,
+                    MemFlagsData::trusted(),
+                    dynamic_wt_ptr,
+                    WITNESS_METHOD_COUNT_OFFSET,
+                );
+                let methods_ptr = fb.ins().load(
+                    PTR_CLIF_TYPE,
+                    MemFlagsData::trusted(),
+                    dynamic_wt_ptr,
+                    WITNESS_METHODS_OFFSET,
+                );
+                let thunk_idx = fb.ins().iadd_imm_s(method_count, *slot as i64);
+                let byte_off = fb.ins().ishl_imm_u(thunk_idx, 3);
+                let slot_addr = fb.ins().iadd(methods_ptr, byte_off);
+                let thunk_ptr = fb
+                    .ins()
+                    .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), slot_addr, 0);
+
+                let call_conv = default_call_conv(fl.cg.target);
+                let mut sig = Signature::new(call_conv);
+                sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // outcome_ptr
+                sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload_obj_ptr
+                for (_, arg_ty) in lowered_args.iter().skip(1) {
+                    let alayout = fl.type_layout(arg_ty);
+                    match alayout.repr {
+                        StorageRepr::ZeroSized => {}
+                        StorageRepr::Scalar(t) => sig.params.push(AbiParam::new(t)),
+                        StorageRepr::Memory { .. } => sig.params.push(AbiParam::new(PTR_CLIF_TYPE)),
+                    }
+                }
+                sig.returns.push(AbiParam::new(types::I8));
+                let sig_ref = fb.import_signature(sig);
+
+                let payload_sz = dest_layout.size.max(fl.abi.err_size).max(8);
+                let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
+                let (outcome_ptr, is_heap) = alloc_outcome_record(fl, fb, payload_sz, total_sz)?;
+                let mut clif_args = vec![outcome_ptr, payload_obj_ptr];
+                push_marshaled_args(fl, fb, &lowered_args[1..], &mut clif_args);
+                let call_inst = fb.ins().call_indirect(sig_ref, thunk_ptr, &clif_args);
+                let status = fb.inst_results(call_inst)[0];
+                return dispatch_three_exit(
+                    fl,
+                    fb,
+                    status,
+                    outcome_ptr,
+                    is_heap,
+                    fl.abi.err_size,
+                    dest,
+                    &dest_layout,
+                    ok_bb,
+                    err_bb,
+                    cancel_bb,
+                    span,
+                );
+            }
+
             let wt_def = fl.cg.mir.witness_table(*table).cloned().ok_or_else(|| {
                 CodegenError::InvalidMir {
                     function: fl.mir_fn.symbol.clone(),
@@ -958,15 +1039,102 @@ fn lower_specialized_runtime_call(
 
         symbols::RT_SCOPE_DRAIN if lowered_args.len() == 1 => {
             let scope_ptr = fl.expect_scalar(lowered_args[0].0, "rt_scope_drain scope", span)?;
-            let null_out = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            let (_, out_err_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero, out_err_addr, 0);
             let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_DRAIN)?;
-            let call_inst = fb.ins().call(fref, &[scope_ptr, null_out]);
+            let call_inst = fb.ins().call(fref, &[scope_ptr, out_err_addr]);
             let status = fb.inst_results(call_inst)[0];
-            if err_bb.is_some() || cancel_bb.is_some() {
-                dispatch_status_only(fb, status, ok_bb, err_bb, cancel_bb);
+
+            let free_ref = fl.runtime_func_ref(fb, "rt_free_raw")?;
+            let bb_ok_branch = fb.create_block();
+            let bb_err_branch = fb.create_block();
+            let bb_cancel_branch = fb.create_block();
+
+            let mut sw = Switch::new();
+            sw.set_entry(u128::from(CallStatus::Ok.as_u8()), bb_ok_branch);
+            sw.set_entry(u128::from(CallStatus::Err.as_u8()), bb_err_branch);
+            sw.set_entry(u128::from(CallStatus::Cancel.as_u8()), bb_cancel_branch);
+            sw.emit(fb, status, bb_ok_branch);
+
+            // Ok branch: if dest is requested (err_box_ptr: i64), store 0.
+            fb.switch_to_block(bb_ok_branch);
+            if let Some(place) = dest
+                && dest_layout.size > 0
+            {
+                fl.write_place(fb, place, LoweredValue::Scalar(zero), span)?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+
+            // Err branch: if dest is requested and err_bb is None, return err_box_ptr via dest
+            // and jump to ok_bb (for MIR definite-init compatibility); otherwise free box & jump.
+            fb.switch_to_block(bb_err_branch);
+            let err_box_ptr =
+                fb.ins()
+                    .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_err_addr, 0);
+            if let Some(place) = dest
+                && err_bb.is_none()
+                && dest_layout.size > 0
+            {
+                fl.write_place(fb, place, LoweredValue::Scalar(err_box_ptr), span)?;
+                fb.ins().jump(ok_bb, &[]);
             } else {
+                let is_non_null = fb.ins().icmp_imm_s(IntCC::NotEqual, err_box_ptr, 0);
+                let bb_free = fb.create_block();
+                let bb_err_done = err_bb.unwrap_or(ok_bb);
+                fb.ins().brif(is_non_null, bb_free, &[], bb_err_done, &[]);
+                fb.switch_to_block(bb_free);
+                let total_sz = fb
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), err_box_ptr, 0);
+                fb.ins().call(free_ref, &[err_box_ptr, total_sz]);
+                fb.ins().jump(bb_err_done, &[]);
+            }
+
+            // Cancel branch
+            fb.switch_to_block(bb_cancel_branch);
+            if let Some(cb) = cancel_bb {
+                fb.ins().jump(cb, &[]);
+            } else {
+                if let Some(place) = dest
+                    && dest_layout.size > 0
+                {
+                    fl.write_place(fb, place, LoweredValue::Scalar(zero), span)?;
+                }
                 fb.ins().jump(ok_bb, &[]);
             }
+            Ok(true)
+        }
+
+        "rt_unpack_par_err" if lowered_args.len() == 1 => {
+            let err_box_ptr = fl.expect_scalar(lowered_args[0].0, "rt_unpack_par_err box", span)?;
+            if let Some(place) = dest
+                && dest_layout.size > 0
+            {
+                let payload_addr = fb.ins().iadd_imm_s(err_box_ptr, 8);
+                let val = match dest_layout.repr {
+                    StorageRepr::ZeroSized => LoweredValue::ZeroSized,
+                    StorageRepr::Scalar(clif_ty) => LoweredValue::Scalar(fb.ins().load(
+                        clif_ty,
+                        MemFlagsData::trusted(),
+                        payload_addr,
+                        0,
+                    )),
+                    StorageRepr::Memory { size, align } => LoweredValue::Addr {
+                        addr: payload_addr,
+                        size,
+                        align,
+                    },
+                };
+                fl.write_place(fb, place, val, span)?;
+            }
+            let total_sz = fb
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), err_box_ptr, 0);
+            let free_ref = fl.runtime_func_ref(fb, "rt_free_raw")?;
+            fb.ins().call(free_ref, &[err_box_ptr, total_sz]);
+            fb.ins().jump(ok_bb, &[]);
             Ok(true)
         }
 
@@ -997,21 +1165,44 @@ fn lower_specialized_runtime_call(
             let scope_ptr =
                 fl.expect_scalar(lowered_args[0].0, "rt_scope_signal_err scope", span)?;
             let child_id = fb.ins().iconst(types::I64, 0);
-            let err_word = match lowered_args[1].0 {
-                LoweredValue::Scalar(v) => {
-                    let vty = fb.func.dfg.value_type(v);
-                    if vty == types::I64 {
-                        v
-                    } else if vty.is_int() {
-                        fb.ins().uextend(types::I64, v)
-                    } else {
-                        fb.ins().iconst(types::I64, 0)
+            let (err_val, err_ty) = lowered_args[1].clone();
+            let err_layout = fl.type_layout(&err_ty);
+            let box_total_size = align_up(8 + err_layout.size, 16);
+            let alloc_ref = fl.runtime_func_ref(fb, "rt_alloc_raw")?;
+            let box_sz_v = fb.ins().iconst(types::I64, box_total_size as i64);
+            let alloc_call = fb.ins().call(alloc_ref, &[box_sz_v]);
+            let err_box_ptr = fb.inst_results(alloc_call)[0];
+            fb.ins()
+                .store(MemFlagsData::trusted(), box_sz_v, err_box_ptr, 0);
+
+            if err_layout.size > 0 {
+                let payload_addr = fb.ins().iadd_imm_s(err_box_ptr, 8);
+                match err_val {
+                    LoweredValue::ZeroSized => {}
+                    LoweredValue::Scalar(v) => {
+                        fb.ins().store(MemFlagsData::trusted(), v, payload_addr, 0);
+                    }
+                    LoweredValue::Addr { addr, .. } => {
+                        emit_memcpy(fb, payload_addr, addr, err_layout.size, err_layout.align);
                     }
                 }
-                _ => fb.ins().iconst(types::I64, 0),
-            };
+                if err_ty.needs_arc(fl.cg.mir) {
+                    let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
+                    crate::descriptors::emit_walk_arc_value(
+                        fb,
+                        fl.cg.mir,
+                        &mut fl.cg.layouts,
+                        payload_addr,
+                        &err_ty,
+                        &mut |fb, handle_val, _is_cyclic| {
+                            fb.ins().call(make_shared_ref, &[handle_val]);
+                        },
+                    );
+                }
+            }
+
             let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_SIGNAL_ERR)?;
-            fb.ins().call(fref, &[scope_ptr, child_id, err_word]);
+            fb.ins().call(fref, &[scope_ptr, child_id, err_box_ptr]);
             fb.ins().jump(ok_bb, &[]);
             Ok(true)
         }
@@ -1651,6 +1842,432 @@ fn lower_specialized_runtime_call(
                 let ek_i32 = fb.ins().uextend(types::I32, ek_sub);
                 let err_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
                 fb.ins().store(MemFlagsData::trusted(), ek_i32, err_dst, 0);
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_write);
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        "rt_finch_listener_bind"
+        | "rt_finch_listener_accept"
+        | "rt_finch_socket_connect"
+        | "rt_finch_socket_read"
+        | "rt_finch_socket_read_byte"
+        | "rt_finch_socket_read_line"
+        | "rt_finch_socket_write_all"
+        | "rt_finch_file_open"
+        | "rt_finch_file_read_line"
+        | "rt_finch_file_read_all"
+        | "rt_finch_file_write_all"
+        | "rt_finch_file_reader"
+        | "rt_finch_reader_read_line"
+        | "rt_finch_reader_read_bytes" => {
+            let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_ok_addr, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_err_msg_addr, 0);
+
+            let mut clif_args = Vec::with_capacity(lowered_args.len() + 2);
+            for (val, _) in lowered_args {
+                let sv = fl.expect_scalar(*val, name, span)?;
+                clif_args.push(sv);
+            }
+            clif_args.push(out_ok_addr);
+            clif_args.push(out_err_msg_addr);
+
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &clif_args);
+            let status = fb.inst_results(call_inst)[0];
+
+            // `-2` => task cancelled while parked in kqueue
+            let is_cancel = fb.ins().icmp_imm_s(IntCC::Equal, status, -2);
+            let bb_not_cancel = fb.create_block();
+            if let Some(cb) = cancel_bb {
+                fb.ins().brif(is_cancel, cb, &[], bb_not_cancel, &[]);
+            } else {
+                fb.ins().jump(bb_not_cancel, &[]);
+            }
+
+            fb.switch_to_block(bb_not_cancel);
+            if let Some(place) = dest
+                && let MirType::Enum(out_eid) = dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, *out_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                // Zero-init `tmp_dest` so padding/unused payload slots are deterministic.
+                let zero_sz = dest_layout.size;
+                let mut zoff = 0usize;
+                while zoff + 8 <= zero_sz {
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), zero64, tmp_dest, zoff as i32);
+                    zoff += 8;
+                }
+                while zoff < zero_sz {
+                    let z8 = fb.ins().iconst(types::I8, 0);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), z8, tmp_dest, zoff as i32);
+                    zoff += 1;
+                }
+
+                let is_ok = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                let bb_res_ok = fb.create_block();
+                let bb_res_err = fb.create_block();
+                let bb_write = fb.create_block();
+                fb.ins().brif(is_ok, bb_res_ok, &[], bb_res_err, &[]);
+
+                // `.ok(val)`
+                fb.switch_to_block(bb_res_ok);
+                let ok_tag = fb.ins().iconst(types::I32, 0);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    ok_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let ok_has_payload = out_el
+                    .variants
+                    .first()
+                    .and_then(|v| v.fields.first())
+                    .is_some_and(|f| f.size > 0);
+                if ok_has_payload {
+                    let ok_val = fb
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), out_ok_addr, 0);
+                    let ok_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                    fb.ins().store(MemFlagsData::trusted(), ok_val, ok_dst, 0);
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                // `.err(IOError)`
+                fb.switch_to_block(bb_res_err);
+                let err_tag = fb.ins().iconst(types::I32, 1);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    err_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let err_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                if let Some(MirType::Enum(io_err_eid)) = out_el
+                    .variants
+                    .get(1)
+                    .and_then(|v| v.fields.first())
+                    .map(|f| &f.ty)
+                {
+                    let err_el = fl.cg.layouts.enum_layout(fl.cg.mir, *io_err_eid).clone();
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        status,
+                        err_dst,
+                        err_el.tag_offset as i32,
+                    );
+                    let err_msg =
+                        fb.ins()
+                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_err_msg_addr, 0);
+                    let err_payload_dst =
+                        fb.ins().iadd_imm_s(err_dst, err_el.payload_offset as i64);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), err_msg, err_payload_dst, 0);
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_write);
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        "rt_codec_enc_begin_record"
+        | "rt_codec_enc_field_key"
+        | "rt_codec_enc_end_record"
+        | "rt_codec_enc_integer"
+        | "rt_codec_enc_string"
+        | "rt_codec_enc_boolean"
+        | "rt_codec_enc_null"
+        | "rt_codec_dec_check_unknown" => {
+            let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_err_msg_addr, 0);
+
+            let mut clif_args = Vec::with_capacity(lowered_args.len() + 1);
+            for (val, _) in lowered_args {
+                clif_args.push(fl.expect_scalar(*val, name, span)?);
+            }
+            clif_args.push(out_err_msg_addr);
+
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &clif_args);
+            let status = fb.inst_results(call_inst)[0];
+
+            if let Some(place) = dest
+                && let MirType::Enum(out_eid) = dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, *out_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                let mut zoff = 0usize;
+                while zoff + 8 <= dest_layout.size {
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), zero64, tmp_dest, zoff as i32);
+                    zoff += 8;
+                }
+                while zoff < dest_layout.size {
+                    let z8 = fb.ins().iconst(types::I8, 0);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), z8, tmp_dest, zoff as i32);
+                    zoff += 1;
+                }
+
+                let is_ok = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                let bb_res_ok = fb.create_block();
+                let bb_res_err = fb.create_block();
+                let bb_write = fb.create_block();
+                fb.ins().brif(is_ok, bb_res_ok, &[], bb_res_err, &[]);
+
+                fb.switch_to_block(bb_res_ok);
+                let ok_tag = fb.ins().iconst(types::I32, 0);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    ok_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_res_err);
+                let err_tag = fb.ins().iconst(types::I32, 1);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    err_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let err_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                if let Some(MirType::Enum(inner_err_eid)) = out_el
+                    .variants
+                    .get(1)
+                    .and_then(|v| v.fields.first())
+                    .map(|f| &f.ty)
+                {
+                    let err_el = fl.cg.layouts.enum_layout(fl.cg.mir, *inner_err_eid).clone();
+                    let err_tag_val = if name == "rt_codec_dec_check_unknown" {
+                        let unk_tag = fl
+                            .cg
+                            .mir
+                            .enum_def(*inner_err_eid)
+                            .and_then(|ed| {
+                                ed.variants
+                                    .iter()
+                                    .find(|v| v.name == "unknownKey")
+                                    .map(|v| v.tag)
+                            })
+                            .unwrap_or(1);
+                        fb.ins().iconst(types::I32, i64::from(unk_tag))
+                    } else {
+                        status
+                    };
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        err_tag_val,
+                        err_dst,
+                        err_el.tag_offset as i32,
+                    );
+                    let err_msg =
+                        fb.ins()
+                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_err_msg_addr, 0);
+                    let err_payload_dst =
+                        fb.ins().iadd_imm_s(err_dst, err_el.payload_offset as i64);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), err_msg, err_payload_dst, 0);
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_write);
+                fl.write_place(
+                    fb,
+                    place,
+                    LoweredValue::Addr {
+                        addr: tmp_dest,
+                        size: dest_layout.size,
+                        align: dest_layout.align,
+                    },
+                    span,
+                )?;
+            }
+            fb.ins().jump(ok_bb, &[]);
+            Ok(true)
+        }
+
+        "rt_codec_parse_json"
+        | "rt_codec_parse_tiny"
+        | "rt_codec_dec_record"
+        | "rt_codec_dec_integer"
+        | "rt_codec_dec_string"
+        | "rt_codec_dec_boolean" => {
+            let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            let zero64 = fb.ins().iconst(types::I64, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_ok_addr, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), zero64, out_err_msg_addr, 0);
+
+            let mut clif_args = Vec::with_capacity(lowered_args.len() + 2);
+            for (val, _) in lowered_args {
+                clif_args.push(fl.expect_scalar(*val, name, span)?);
+            }
+            clif_args.push(out_ok_addr);
+            clif_args.push(out_err_msg_addr);
+
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &clif_args);
+            let status = fb.inst_results(call_inst)[0];
+
+            if let Some(place) = dest
+                && let MirType::Enum(out_eid) = dest_ty
+            {
+                let out_el = fl.cg.layouts.enum_layout(fl.cg.mir, *out_eid).clone();
+                let (_, tmp_dest) = FuncLowering::alloc_temp_slot(
+                    fb,
+                    dest_layout.size.max(8),
+                    dest_layout.align.max(8),
+                );
+                let mut zoff = 0usize;
+                while zoff + 8 <= dest_layout.size {
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), zero64, tmp_dest, zoff as i32);
+                    zoff += 8;
+                }
+                while zoff < dest_layout.size {
+                    let z8 = fb.ins().iconst(types::I8, 0);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), z8, tmp_dest, zoff as i32);
+                    zoff += 1;
+                }
+
+                let is_ok = fb.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                let bb_res_ok = fb.create_block();
+                let bb_res_err = fb.create_block();
+                let bb_write = fb.create_block();
+                fb.ins().brif(is_ok, bb_res_ok, &[], bb_res_err, &[]);
+
+                fb.switch_to_block(bb_res_ok);
+                let ok_tag = fb.ins().iconst(types::I32, 0);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    ok_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let ok_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                if name == "rt_codec_dec_boolean" {
+                    let b = fb
+                        .ins()
+                        .load(types::I8, MemFlagsData::trusted(), out_ok_addr, 0);
+                    fb.ins().store(MemFlagsData::trusted(), b, ok_dst, 0);
+                } else {
+                    let v = fb
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), out_ok_addr, 0);
+                    fb.ins().store(MemFlagsData::trusted(), v, ok_dst, 0);
+                }
+                fb.ins().jump(bb_write, &[]);
+
+                fb.switch_to_block(bb_res_err);
+                let err_tag = fb.ins().iconst(types::I32, 1);
+                fb.ins().store(
+                    MemFlagsData::trusted(),
+                    err_tag,
+                    tmp_dest,
+                    out_el.tag_offset as i32,
+                );
+                let err_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
+                if let Some(MirType::Enum(inner_err_eid)) = out_el
+                    .variants
+                    .get(1)
+                    .and_then(|v| v.fields.first())
+                    .map(|f| &f.ty)
+                {
+                    let err_el = fl.cg.layouts.enum_layout(fl.cg.mir, *inner_err_eid).clone();
+                    let err_tag_val = if name == "rt_codec_parse_json"
+                        || name == "rt_codec_parse_tiny"
+                    {
+                        let syn_tag = fl
+                            .cg
+                            .mir
+                            .enum_def(*inner_err_eid)
+                            .and_then(|ed| {
+                                ed.variants
+                                    .iter()
+                                    .find(|v| v.name == "invalidSyntax" || v.name == "invalidValue")
+                                    .map(|v| v.tag)
+                            })
+                            .unwrap_or(0);
+                        let dup_tag = fl
+                            .cg
+                            .mir
+                            .enum_def(*inner_err_eid)
+                            .and_then(|ed| {
+                                ed.variants
+                                    .iter()
+                                    .find(|v| v.name == "duplicateKey")
+                                    .map(|v| v.tag)
+                            })
+                            .unwrap_or(syn_tag);
+                        let is_dup = fb.ins().icmp_imm_s(IntCC::Equal, status, 3);
+                        let syn_c = fb.ins().iconst(types::I32, i64::from(syn_tag));
+                        let dup_c = fb.ins().iconst(types::I32, i64::from(dup_tag));
+                        fb.ins().select(is_dup, dup_c, syn_c)
+                    } else {
+                        status
+                    };
+                    fb.ins().store(
+                        MemFlagsData::trusted(),
+                        err_tag_val,
+                        err_dst,
+                        err_el.tag_offset as i32,
+                    );
+                    let err_msg =
+                        fb.ins()
+                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_err_msg_addr, 0);
+                    let err_payload_dst =
+                        fb.ins().iadd_imm_s(err_dst, err_el.payload_offset as i64);
+                    fb.ins()
+                        .store(MemFlagsData::trusted(), err_msg, err_payload_dst, 0);
+                }
                 fb.ins().jump(bb_write, &[]);
 
                 fb.switch_to_block(bb_write);

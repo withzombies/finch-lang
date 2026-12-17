@@ -427,6 +427,109 @@ impl<'pkg> LowerCtx<'pkg> {
                     MirType::Enum(res_eid),
                 )
             }
+            Some(WellKnown::Encoder) => {
+                let enc_res_eid = self.ensure_result_enum(
+                    &Ty::Void,
+                    &Ty::well_known_enum(WellKnown::EncodeError, vec![]),
+                );
+                let params = match WellKnown::from_def_id(method_def) {
+                    Some(WellKnown::EncoderBeginRecordMethod) => vec![
+                        (Some("self".into()), mtarget, Span::DUMMY),
+                        (Some("name".into()), MirType::String, Span::DUMMY),
+                    ],
+                    Some(WellKnown::EncoderFieldMethod) => {
+                        let val_mty = type_args
+                            .first()
+                            .map(|t| self.lower_ty(t))
+                            .unwrap_or(MirType::Void);
+                        vec![
+                            (Some("self".into()), mtarget, Span::DUMMY),
+                            (Some("name".into()), MirType::String, Span::DUMMY),
+                            (Some("value".into()), val_mty, Span::DUMMY),
+                        ]
+                    }
+                    Some(WellKnown::EncoderIntegerMethod) => vec![
+                        (Some("self".into()), mtarget, Span::DUMMY),
+                        (Some("value".into()), MirType::i64(), Span::DUMMY),
+                    ],
+                    Some(WellKnown::EncoderStringMethod) => vec![
+                        (Some("self".into()), mtarget, Span::DUMMY),
+                        (Some("value".into()), MirType::String, Span::DUMMY),
+                    ],
+                    Some(WellKnown::EncoderBooleanMethod) => vec![
+                        (Some("self".into()), mtarget, Span::DUMMY),
+                        (Some("value".into()), MirType::Bool, Span::DUMMY),
+                    ],
+                    _ => vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                };
+                (params, MirType::Enum(enc_res_eid))
+            }
+            Some(WellKnown::Decoder) => {
+                let dec_err = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+                match WellKnown::from_def_id(method_def) {
+                    Some(WellKnown::DecoderRecordMethod) => {
+                        let rec_ty = Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]);
+                        let res_eid = self.ensure_result_enum(&rec_ty, &dec_err);
+                        (
+                            vec![
+                                (Some("self".into()), mtarget, Span::DUMMY),
+                                (Some("name".into()), MirType::String, Span::DUMMY),
+                            ],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    Some(WellKnown::DecoderIntegerMethod) => {
+                        let res_eid = self.ensure_result_enum(&Ty::int(), &dec_err);
+                        (
+                            vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    Some(WellKnown::DecoderStringMethod) => {
+                        let res_eid = self.ensure_result_enum(&Ty::String, &dec_err);
+                        (
+                            vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    Some(WellKnown::DecoderBooleanMethod) => {
+                        let res_eid = self.ensure_result_enum(&Ty::Bool, &dec_err);
+                        (
+                            vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    Some(WellKnown::DecoderOptionalMethod) => {
+                        let inner = type_args.first().cloned().unwrap_or(Ty::Void);
+                        let opt_ty = Ty::Optional(Box::new(inner));
+                        let res_eid = self.ensure_result_enum(&opt_ty, &dec_err);
+                        (
+                            vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    _ => (
+                        vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                        MirType::Void,
+                    ),
+                }
+            }
+            Some(WellKnown::RecordDecoder) => {
+                let dec_err = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+                let inner = type_args.first().cloned().unwrap_or(Ty::Void);
+                let ok_ty = match WellKnown::from_def_id(method_def) {
+                    Some(WellKnown::RecordDecoderRequiredMethod) => inner,
+                    _ => Ty::well_known_enum(WellKnown::Field, vec![inner]),
+                };
+                let res_eid = self.ensure_result_enum(&ok_ty, &dec_err);
+                (
+                    vec![
+                        (Some("self".into()), mtarget, Span::DUMMY),
+                        (Some("name".into()), MirType::String, Span::DUMMY),
+                    ],
+                    MirType::Enum(res_eid),
+                )
+            }
             _ => (
                 vec![(Some("self".into()), mtarget, Span::DUMMY)],
                 MirType::Void,
@@ -558,6 +661,50 @@ impl<'pkg> LowerCtx<'pkg> {
                     type_args.to_vec(),
                 ));
             }
+        }
+
+        // Built-in runtime `Encoder` / `Decoder` / `RecordDecoder` handles (`Json` / `Tiny`).
+        if matches!(
+            (WellKnown::from_def_id(trait_def), concrete_self),
+            (
+                Some(WellKnown::Encoder),
+                Ty::Opaque { def, .. }
+            ) if *def == WellKnown::Encoder.def_id()
+        ) || matches!(
+            (WellKnown::from_def_id(trait_def), concrete_self),
+            (
+                Some(WellKnown::Decoder),
+                Ty::Opaque { def, .. }
+            ) if *def == WellKnown::Decoder.def_id()
+        ) || matches!(
+            (WellKnown::from_def_id(trait_def), concrete_self),
+            (
+                Some(WellKnown::RecordDecoder),
+                Ty::Opaque { def, .. }
+            ) if *def == WellKnown::RecordDecoder.def_id()
+        ) {
+            return Some(self.request_synthesized_trait_method(
+                trait_def,
+                concrete_self.clone(),
+                method_def,
+                type_args.to_vec(),
+            ));
+        }
+
+        // Built-in `Encode` / `Decode` for primitives & `Optional<T>`.
+        if matches!(
+            WellKnown::from_def_id(trait_def),
+            Some(WellKnown::Encode | WellKnown::Decode)
+        ) && matches!(
+            concrete_self,
+            Ty::Int(_) | Ty::Bool | Ty::String | Ty::Optional(_)
+        ) {
+            return Some(self.request_synthesized_trait_method(
+                trait_def,
+                concrete_self.clone(),
+                method_def,
+                type_args.to_vec(),
+            ));
         }
 
         // Check synthesized / built-in fallback for primitive types on `Equatable`, `Debug`, `Display`, `Encode`, `Decode`, `Hashable`.
@@ -780,13 +927,14 @@ impl<'pkg> LowerCtx<'pkg> {
         self.module.functions[wrap_fid.index()] = b.finish();
     }
 
-    /// Generates MIR body for compiler-synthesized `: Equatable`, `: Hashable`, `: Debug`, `: Encode`, `: Decode`.
+    /// Generates MIR body for compiler-synthesized `: Equatable`, `: Hashable`, `: Debug`, `: Encode`, `: Decode`,
+    /// and runtime `Encoder` / `Decoder` / `RecordDecoder` handle methods.
     fn lower_synthesized_trait_method(
         &mut self,
         func_id: FuncId,
         trait_def: DefId,
         target_ty: Ty,
-        _method_def: DefId,
+        method_def: DefId,
         type_args: Vec<Ty>,
     ) {
         let template = self.module.functions[func_id.index()].clone();
@@ -811,6 +959,15 @@ impl<'pkg> LowerCtx<'pkg> {
             Some(WellKnown::Decode) => {
                 let dec_ty = type_args.first().cloned().unwrap_or(Ty::Void);
                 self.emit_synth_decode(&mut b, &target_ty, &dec_ty, span);
+            }
+            Some(WellKnown::Encoder) => {
+                self.emit_rt_encoder_method(&mut b, method_def, &type_args, span);
+            }
+            Some(WellKnown::Decoder) => {
+                self.emit_rt_decoder_method(&mut b, method_def, &type_args, span);
+            }
+            Some(WellKnown::RecordDecoder) => {
+                self.emit_rt_record_decoder_method(&mut b, method_def, &type_args, span);
             }
             _ => {
                 b.assign(
@@ -1286,6 +1443,221 @@ impl<'pkg> LowerCtx<'pkg> {
             &Ty::well_known_enum(WellKnown::EncodeError, vec![]),
         );
 
+        // Primitives: Int, String, Bool
+        let prim_method = match target_ty {
+            Ty::Int(_) => Some(WellKnown::EncoderIntegerMethod.def_id()),
+            Ty::String => Some(WellKnown::EncoderStringMethod.def_id()),
+            Ty::Bool => Some(WellKnown::EncoderBooleanMethod.def_id()),
+            _ => None,
+        };
+        if let Some(mdef) = prim_method
+            && let Some(mfid) =
+                self.resolve_trait_method_func(WellKnown::Encoder.def_id(), mdef, enc_ty, &[])
+        {
+            let bb_after = b.new_block();
+            let bb_cancel = b.new_block();
+            b.call(
+                MirCallee::Direct(mfid),
+                vec![
+                    Operand::copy_local(enc_local),
+                    Operand::copy_local(self_local),
+                ],
+                Some(Place::local(LocalId::RETURN_PLACE)),
+                bb_after,
+                None,
+                Some(bb_cancel),
+                false,
+                span,
+            );
+            b.switch_to_block(bb_cancel);
+            b.propagate_cancel(span);
+            b.switch_to_block(bb_after);
+            b.ret(span);
+            return;
+        }
+
+        // Optional<Inner> (including nested Optional<Optional<Leaf>> -> .ambiguousNull on .some(nil))
+        if let Ty::Optional(inner_ty) = target_ty {
+            let tag = b.new_temp(MirType::i64(), None, span);
+            b.assign(tag, Rvalue::Discriminant(Place::local(self_local)), span);
+            let bb_none = b.new_block();
+            let bb_some = b.new_block();
+            b.switch_int(
+                Operand::move_local(tag),
+                vec![(i128::from(OPT_NONE_TAG), bb_none)],
+                bb_some,
+                span,
+            );
+
+            // `.none` -> `encoder.null()`
+            b.switch_to_block(bb_none);
+            if let Some(null_fid) = self.resolve_trait_method_func(
+                WellKnown::Encoder.def_id(),
+                WellKnown::EncoderNullMethod.def_id(),
+                enc_ty,
+                &[],
+            ) {
+                let bb_after = b.new_block();
+                let bb_cancel = b.new_block();
+                b.call(
+                    MirCallee::Direct(null_fid),
+                    vec![Operand::copy_local(enc_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_after,
+                    None,
+                    Some(bb_cancel),
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_cancel);
+                b.propagate_cancel(span);
+                b.switch_to_block(bb_after);
+                b.ret(span);
+            } else {
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::const_void()],
+                    },
+                    span,
+                );
+                b.ret(span);
+            }
+
+            // `.some(inner)`
+            b.switch_to_block(bb_some);
+            let inner_mty = self.lower_ty(inner_ty);
+            let inner_val = b.new_temp(inner_mty, None, span);
+            b.assign(
+                inner_val,
+                Rvalue::Use(Operand::Copy(
+                    Place::local(self_local).variant_payload(OPT_SOME_TAG, 0),
+                )),
+                span,
+            );
+            if let Ty::Optional(leaf_ty) = inner_ty.as_ref() {
+                let itag = b.new_temp(MirType::i64(), None, span);
+                b.assign(itag, Rvalue::Discriminant(Place::local(inner_val)), span);
+                let bb_ambig = b.new_block();
+                let bb_leaf = b.new_block();
+                b.switch_int(
+                    Operand::move_local(itag),
+                    vec![(i128::from(OPT_NONE_TAG), bb_ambig)],
+                    bb_leaf,
+                    span,
+                );
+
+                b.switch_to_block(bb_ambig);
+                let enc_err_eid = self.ensure_enum(WellKnown::EncodeError.def_id(), &[]);
+                let ambig_tag = self.find_enum_tag(enc_err_eid, &["ambiguousNull"], 1);
+                let err_val = b.new_temp(MirType::Enum(enc_err_eid), None, span);
+                b.assign(
+                    err_val,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: enc_err_eid,
+                            tag: ambig_tag,
+                        },
+                        operands: Vec::new(),
+                    },
+                    span,
+                );
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: res_eid,
+                            tag: RES_ERR_TAG,
+                        },
+                        operands: vec![Operand::move_local(err_val)],
+                    },
+                    span,
+                );
+                b.ret(span);
+
+                b.switch_to_block(bb_leaf);
+                let leaf_mty = self.lower_ty(leaf_ty);
+                let leaf_val = b.new_temp(leaf_mty, None, span);
+                b.assign(
+                    leaf_val,
+                    Rvalue::Use(Operand::Copy(
+                        Place::local(inner_val).variant_payload(OPT_SOME_TAG, 0),
+                    )),
+                    span,
+                );
+                if let Some(enc_fid) = self.resolve_trait_method_func(
+                    WellKnown::Encode.def_id(),
+                    WellKnown::EncodeMethod.def_id(),
+                    leaf_ty,
+                    std::slice::from_ref(enc_ty),
+                ) {
+                    let bb_after = b.new_block();
+                    let bb_cancel = b.new_block();
+                    b.call(
+                        MirCallee::Direct(enc_fid),
+                        vec![
+                            Operand::move_local(leaf_val),
+                            Operand::copy_local(enc_local),
+                        ],
+                        Some(Place::local(LocalId::RETURN_PLACE)),
+                        bb_after,
+                        None,
+                        Some(bb_cancel),
+                        false,
+                        span,
+                    );
+                    b.switch_to_block(bb_cancel);
+                    b.propagate_cancel(span);
+                    b.switch_to_block(bb_after);
+                    b.ret(span);
+                    return;
+                }
+            } else if let Some(enc_fid) = self.resolve_trait_method_func(
+                WellKnown::Encode.def_id(),
+                WellKnown::EncodeMethod.def_id(),
+                inner_ty,
+                std::slice::from_ref(enc_ty),
+            ) {
+                let bb_after = b.new_block();
+                let bb_cancel = b.new_block();
+                b.call(
+                    MirCallee::Direct(enc_fid),
+                    vec![
+                        Operand::move_local(inner_val),
+                        Operand::copy_local(enc_local),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_after,
+                    None,
+                    Some(bb_cancel),
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_cancel);
+                b.propagate_cancel(span);
+                b.switch_to_block(bb_after);
+                b.ret(span);
+                return;
+            }
+            b.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: res_eid,
+                        tag: RES_OK_TAG,
+                    },
+                    operands: vec![Operand::const_void()],
+                },
+                span,
+            );
+            b.ret(span);
+            return;
+        }
+
         // If `enc_ty` has `Encoder` methods (`beginRecord`, `field`, `endRecord`), invoke them.
         if let Ty::Struct { def, .. } = target_ty {
             let sname = self.package.def_name(*def);
@@ -1416,13 +1788,72 @@ impl<'pkg> LowerCtx<'pkg> {
         b.ret(span);
     }
 
-    fn emit_synth_decode(&mut self, b: &mut MirBuilder, target_ty: &Ty, _dec_ty: &Ty, span: Span) {
-        let res_eid = self.ensure_result_enum(
-            target_ty,
-            &Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-        );
-        // Construct default-initialized target or error on empty decoder.
+    fn emit_synth_decode(&mut self, b: &mut MirBuilder, target_ty: &Ty, dec_ty: &Ty, span: Span) {
+        let dec_local = LocalId::new(1);
+        let dec_err_ty = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+        let res_eid = self.ensure_result_enum(target_ty, &dec_err_ty);
+
+        // Primitives: Int, String, Bool
+        let prim_method = match target_ty {
+            Ty::Int(_) => Some(WellKnown::DecoderIntegerMethod.def_id()),
+            Ty::String => Some(WellKnown::DecoderStringMethod.def_id()),
+            Ty::Bool => Some(WellKnown::DecoderBooleanMethod.def_id()),
+            _ => None,
+        };
+        if let Some(mdef) = prim_method
+            && let Some(mfid) =
+                self.resolve_trait_method_func(WellKnown::Decoder.def_id(), mdef, dec_ty, &[])
+        {
+            let bb_after = b.new_block();
+            let bb_cancel = b.new_block();
+            b.call(
+                MirCallee::Direct(mfid),
+                vec![Operand::copy_local(dec_local)],
+                Some(Place::local(LocalId::RETURN_PLACE)),
+                bb_after,
+                None,
+                Some(bb_cancel),
+                false,
+                span,
+            );
+            b.switch_to_block(bb_cancel);
+            b.propagate_cancel(span);
+            b.switch_to_block(bb_after);
+            b.ret(span);
+            return;
+        }
+
+        // Optional<Inner> -> `decoder.optional<Inner>()`
+        if let Ty::Optional(inner_ty) = target_ty
+            && let Some(opt_fid) = self.resolve_trait_method_func(
+                WellKnown::Decoder.def_id(),
+                WellKnown::DecoderOptionalMethod.def_id(),
+                dec_ty,
+                std::slice::from_ref(inner_ty.as_ref()),
+            )
+        {
+            let bb_after = b.new_block();
+            let bb_cancel = b.new_block();
+            b.call(
+                MirCallee::Direct(opt_fid),
+                vec![Operand::copy_local(dec_local)],
+                Some(Place::local(LocalId::RETURN_PLACE)),
+                bb_after,
+                None,
+                Some(bb_cancel),
+                false,
+                span,
+            );
+            b.switch_to_block(bb_cancel);
+            b.propagate_cancel(span);
+            b.switch_to_block(bb_after);
+            b.ret(span);
+            return;
+        }
+
+        // Struct: `let rec = decoder.record("S")?;` then decode every stored field via `rec.field(fname)?`.
         if let Ty::Struct { def, .. } = target_ty {
+            let sname = self.package.def_name(*def);
             let sid = self.ensure_struct(
                 *def,
                 match target_ty {
@@ -1430,52 +1861,223 @@ impl<'pkg> LowerCtx<'pkg> {
                     _ => &[],
                 },
             );
-            let fields_info: Vec<(MirType, Option<finch_sema::ConstValue>)> =
-                if let Some(hs) = self.structs.get(def).copied() {
-                    let subst = self.build_owner_subst(*def, false, target_ty);
-                    hs.fields
-                        .iter()
-                        .map(|f| {
-                            let rty = self.resolve_ty(&f.ty, &subst, Some(target_ty));
-                            (self.lower_ty(&rty), f.default_const.clone())
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-            let mut field_ops = Vec::with_capacity(fields_info.len());
-            for (mty, dconst) in fields_info {
-                let op = if let Some(cv) = dconst {
-                    self.lower_const_value(&cv, &mty)
-                } else {
-                    self.default_const_operand(&mty)
-                };
-                let tmp = b.new_temp(mty, None, span);
-                b.assign(tmp, Rvalue::Use(op), span);
-                field_ops.push(Operand::move_local(tmp));
-            }
-            let val_tmp = b.new_temp(MirType::Struct(sid), None, span);
-            b.assign(
-                val_tmp,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Struct(sid),
-                    operands: field_ops,
-                },
-                span,
-            );
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
+            let rec_ty = match dec_ty {
+                Ty::Opaque { def: d, .. } if *d == WellKnown::Decoder.def_id() => {
+                    Some(Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]))
+                }
+                _ => self
+                    .find_conformance(dec_ty, WellKnown::Decoder.def_id())
+                    .and_then(|c| c.assoc_bindings.get("Record").cloned()),
+            };
+            if let (Some(rec_ty), Some(rec_fid)) = (
+                rec_ty,
+                self.resolve_trait_method_func(
+                    WellKnown::Decoder.def_id(),
+                    WellKnown::DecoderRecordMethod.def_id(),
+                    dec_ty,
+                    &[],
+                ),
+            ) {
+                let rec_res_eid = self.ensure_result_enum(&rec_ty, &dec_err_ty);
+                let rec_res = b.new_temp(MirType::Enum(rec_res_eid), None, span);
+                let sname_tmp = b.new_temp(MirType::String, None, span);
+                b.assign(sname_tmp, Rvalue::Use(Operand::const_str(sname)), span);
+                let bb_after = b.new_block();
+                let bb_cancel = b.new_block();
+                b.call(
+                    MirCallee::Direct(rec_fid),
+                    vec![
+                        Operand::copy_local(dec_local),
+                        Operand::move_local(sname_tmp),
+                    ],
+                    Some(Place::local(rec_res)),
+                    bb_after,
+                    None,
+                    Some(bb_cancel),
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_cancel);
+                b.propagate_cancel(span);
+                b.switch_to_block(bb_after);
+                self.check_res_or_return_err_into(b, rec_res, rec_res_eid, res_eid, span);
+
+                let rec_mty = self.lower_ty(&rec_ty);
+                let rec_local = b.new_temp(rec_mty, Some("dec_rec".into()), span);
+                b.assign(
+                    rec_local,
+                    Rvalue::Use(Operand::Copy(
+                        Place::local(rec_res).variant_payload(RES_OK_TAG, 0),
+                    )),
+                    span,
+                );
+
+                let fields_info: Vec<(String, Ty, MirType, bool, Option<finch_sema::ConstValue>)> =
+                    if let Some(hs) = self.structs.get(def).copied() {
+                        let subst = self.build_owner_subst(*def, false, target_ty);
+                        hs.fields
+                            .iter()
+                            .map(|f| {
+                                let rty = self.resolve_ty(&f.ty, &subst, Some(target_ty));
+                                let mty = self.lower_ty(&rty);
+                                (
+                                    f.name.clone(),
+                                    rty,
+                                    mty,
+                                    f.has_default,
+                                    f.default_const.clone(),
+                                )
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+
+                let dec_err_eid = self.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
+                let missing_tag = self.find_enum_tag(dec_err_eid, &["missingKey"], 0);
+                let mut field_ops = Vec::with_capacity(fields_info.len());
+
+                for (fname, fty, fmty, has_default, dconst) in fields_info {
+                    let field_enum_ty = Ty::well_known_enum(WellKnown::Field, vec![fty.clone()]);
+                    let fres_eid = self.ensure_result_enum(&field_enum_ty, &dec_err_ty);
+                    let fval_local = b.new_temp(fmty.clone(), Some(format!("f_{fname}")), span);
+
+                    if let Some(rfid) = self.resolve_trait_method_func(
+                        WellKnown::RecordDecoder.def_id(),
+                        WellKnown::RecordDecoderFieldMethod.def_id(),
+                        &rec_ty,
+                        &[fty],
+                    ) {
+                        let fname_tmp = b.new_temp(MirType::String, None, span);
+                        b.assign(
+                            fname_tmp,
+                            Rvalue::Use(Operand::const_str(fname.clone())),
+                            span,
+                        );
+                        let fres = b.new_temp(MirType::Enum(fres_eid), None, span);
+                        let bb_after_f = b.new_block();
+                        let bb_cancel_f = b.new_block();
+                        b.call(
+                            MirCallee::Direct(rfid),
+                            vec![
+                                Operand::copy_local(rec_local),
+                                Operand::move_local(fname_tmp),
+                            ],
+                            Some(Place::local(fres)),
+                            bb_after_f,
+                            None,
+                            Some(bb_cancel_f),
+                            false,
+                            span,
+                        );
+                        b.switch_to_block(bb_cancel_f);
+                        b.propagate_cancel(span);
+                        b.switch_to_block(bb_after_f);
+                        self.check_res_or_return_err_into(b, fres, fres_eid, res_eid, span);
+
+                        let field_enum_mty = self.lower_ty(&field_enum_ty);
+                        let fenum = b.new_temp(field_enum_mty, None, span);
+                        b.assign(
+                            fenum,
+                            Rvalue::Use(Operand::Copy(
+                                Place::local(fres).variant_payload(RES_OK_TAG, 0),
+                            )),
+                            span,
+                        );
+                        let ftag = b.new_temp(MirType::i64(), None, span);
+                        b.assign(ftag, Rvalue::Discriminant(Place::local(fenum)), span);
+
+                        let bb_missing = b.new_block();
+                        let bb_present = b.new_block();
+                        let bb_done_f = b.new_block();
+                        b.switch_int(
+                            Operand::move_local(ftag),
+                            vec![(0, bb_missing)],
+                            bb_present,
+                            span,
+                        );
+
+                        b.switch_to_block(bb_present);
+                        b.assign(
+                            fval_local,
+                            Rvalue::Use(Operand::Copy(Place::local(fenum).variant_payload(1, 0))),
+                            span,
+                        );
+                        b.goto(bb_done_f, span);
+
+                        b.switch_to_block(bb_missing);
+                        if has_default {
+                            let def_op = if let Some(cv) = dconst {
+                                self.lower_const_value(&cv, &fmty)
+                            } else {
+                                self.default_const_operand(&fmty)
+                            };
+                            b.assign(fval_local, Rvalue::Use(def_op), span);
+                            b.goto(bb_done_f, span);
+                        } else {
+                            let mstr = b.new_temp(MirType::String, None, span);
+                            b.assign(mstr, Rvalue::Use(Operand::const_str(fname)), span);
+                            let err_v = b.new_temp(MirType::Enum(dec_err_eid), None, span);
+                            b.assign(
+                                err_v,
+                                Rvalue::Aggregate {
+                                    kind: AggregateKind::Enum {
+                                        enum_id: dec_err_eid,
+                                        tag: missing_tag,
+                                    },
+                                    operands: vec![Operand::move_local(mstr)],
+                                },
+                                span,
+                            );
+                            b.assign(
+                                LocalId::RETURN_PLACE,
+                                Rvalue::Aggregate {
+                                    kind: AggregateKind::Enum {
+                                        enum_id: res_eid,
+                                        tag: RES_ERR_TAG,
+                                    },
+                                    operands: vec![Operand::move_local(err_v)],
+                                },
+                                span,
+                            );
+                            b.ret(span);
+                        }
+
+                        b.switch_to_block(bb_done_f);
+                    } else {
+                        let def_op = if let Some(cv) = dconst {
+                            self.lower_const_value(&cv, &fmty)
+                        } else {
+                            self.default_const_operand(&fmty)
+                        };
+                        b.assign(fval_local, Rvalue::Use(def_op), span);
+                    }
+                    field_ops.push(Operand::move_local(fval_local));
+                }
+
+                let val_tmp = b.new_temp(MirType::Struct(sid), None, span);
+                b.assign(
+                    val_tmp,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Struct(sid),
+                        operands: field_ops,
                     },
-                    operands: vec![Operand::move_local(val_tmp)],
-                },
-                span,
-            );
-            b.ret(span);
-            return;
+                    span,
+                );
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::move_local(val_tmp)],
+                    },
+                    span,
+                );
+                b.ret(span);
+                return;
+            }
         }
 
         let dec_err_eid = self.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
@@ -1512,11 +2114,633 @@ impl<'pkg> LowerCtx<'pkg> {
         b.ret(span);
     }
 
+    fn emit_rt_encoder_method(
+        &mut self,
+        b: &mut MirBuilder,
+        method_def: DefId,
+        type_args: &[Ty],
+        span: Span,
+    ) {
+        let enc_local = LocalId::new(1);
+        let res_eid = self.ensure_result_enum(
+            &Ty::Void,
+            &Ty::well_known_enum(WellKnown::EncodeError, vec![]),
+        );
+
+        match WellKnown::from_def_id(method_def) {
+            Some(WellKnown::EncoderBeginRecordMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_begin_record"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderFieldMethod) => {
+                let name_local = LocalId::new(2);
+                let val_local = LocalId::new(3);
+                let key_res = b.new_temp(MirType::Enum(res_eid), None, span);
+                let bb_after_key = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_field_key"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(name_local),
+                    ],
+                    Some(Place::local(key_res)),
+                    bb_after_key,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_after_key);
+                self.check_res_or_return_err(b, key_res, res_eid, span);
+
+                if let Some(val_ty) = type_args.first() {
+                    let rt_enc_ty = Ty::well_known_opaque(WellKnown::Encoder, vec![]);
+                    if let Some(enc_fid) = self.resolve_trait_method_func(
+                        WellKnown::Encode.def_id(),
+                        WellKnown::EncodeMethod.def_id(),
+                        val_ty,
+                        &[rt_enc_ty],
+                    ) {
+                        let val_res = b.new_temp(MirType::Enum(res_eid), None, span);
+                        let bb_after_val = b.new_block();
+                        let bb_cancel = b.new_block();
+                        b.call(
+                            MirCallee::Direct(enc_fid),
+                            vec![
+                                Operand::copy_local(val_local),
+                                Operand::copy_local(enc_local),
+                            ],
+                            Some(Place::local(val_res)),
+                            bb_after_val,
+                            None,
+                            Some(bb_cancel),
+                            false,
+                            span,
+                        );
+                        b.switch_to_block(bb_cancel);
+                        b.propagate_cancel(span);
+                        b.switch_to_block(bb_after_val);
+                        self.check_res_or_return_err(b, val_res, res_eid, span);
+                    }
+                }
+
+                let bb_done = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_field_end"),
+                    vec![Operand::copy_local(enc_local)],
+                    None,
+                    bb_done,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_done);
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::const_void()],
+                    },
+                    span,
+                );
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderEndRecordMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_end_record"),
+                    vec![Operand::copy_local(enc_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderIntegerMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_integer"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderStringMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_string"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderBooleanMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_boolean"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::EncoderNullMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_null"),
+                    vec![Operand::copy_local(enc_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            _ => {
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::const_void()],
+                    },
+                    span,
+                );
+                b.ret(span);
+            }
+        }
+    }
+
+    fn emit_rt_decoder_method(
+        &mut self,
+        b: &mut MirBuilder,
+        method_def: DefId,
+        type_args: &[Ty],
+        span: Span,
+    ) {
+        let dec_local = LocalId::new(1);
+        match WellKnown::from_def_id(method_def) {
+            Some(WellKnown::DecoderRecordMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_record"),
+                    vec![
+                        Operand::copy_local(dec_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::DecoderIntegerMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_integer"),
+                    vec![Operand::copy_local(dec_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::DecoderStringMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_string"),
+                    vec![Operand::copy_local(dec_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::DecoderBooleanMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_boolean"),
+                    vec![Operand::copy_local(dec_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::DecoderOptionalMethod) => {
+                let inner_ty = type_args.first().cloned().unwrap_or(Ty::Void);
+                let opt_ty = Ty::Optional(Box::new(inner_ty.clone()));
+                let dec_err_ty = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+                let opt_eid = self.ensure_optional_enum(&inner_ty);
+                let ret_res_eid = self.ensure_result_enum(&opt_ty, &dec_err_ty);
+
+                let is_null = b.new_temp(MirType::Bool, None, span);
+                let bb_check = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_is_null"),
+                    vec![Operand::copy_local(dec_local)],
+                    Some(Place::local(is_null)),
+                    bb_check,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_check);
+                let bb_null = b.new_block();
+                let bb_non_null = b.new_block();
+                b.switch_int(
+                    Operand::move_local(is_null),
+                    vec![(1, bb_null)],
+                    bb_non_null,
+                    span,
+                );
+
+                // `null` -> `.ok(nil)`
+                b.switch_to_block(bb_null);
+                let none_v = b.new_temp(MirType::Enum(opt_eid), None, span);
+                b.assign(
+                    none_v,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: opt_eid,
+                            tag: OPT_NONE_TAG,
+                        },
+                        operands: Vec::new(),
+                    },
+                    span,
+                );
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: ret_res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::move_local(none_v)],
+                    },
+                    span,
+                );
+                b.ret(span);
+
+                // Non-null -> `Inner.decode(from: self)` -> `.ok(.some(v))`
+                b.switch_to_block(bb_non_null);
+                let rt_dec_ty = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
+                if let Some(inner_dec_fid) = self.resolve_trait_method_func(
+                    WellKnown::Decode.def_id(),
+                    WellKnown::DecodeMethod.def_id(),
+                    &inner_ty,
+                    &[rt_dec_ty],
+                ) {
+                    let inner_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
+                    let inner_res = b.new_temp(MirType::Enum(inner_res_eid), None, span);
+                    let bb_after = b.new_block();
+                    let bb_cancel = b.new_block();
+                    b.call(
+                        MirCallee::Direct(inner_dec_fid),
+                        vec![Operand::copy_local(dec_local)],
+                        Some(Place::local(inner_res)),
+                        bb_after,
+                        None,
+                        Some(bb_cancel),
+                        false,
+                        span,
+                    );
+                    b.switch_to_block(bb_cancel);
+                    b.propagate_cancel(span);
+                    b.switch_to_block(bb_after);
+                    self.check_res_or_return_err_into(
+                        b,
+                        inner_res,
+                        inner_res_eid,
+                        ret_res_eid,
+                        span,
+                    );
+
+                    let some_v = b.new_temp(MirType::Enum(opt_eid), None, span);
+                    b.assign(
+                        some_v,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Enum {
+                                enum_id: opt_eid,
+                                tag: OPT_SOME_TAG,
+                            },
+                            operands: vec![Operand::Copy(
+                                Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
+                            )],
+                        },
+                        span,
+                    );
+                    b.assign(
+                        LocalId::RETURN_PLACE,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Enum {
+                                enum_id: ret_res_eid,
+                                tag: RES_OK_TAG,
+                            },
+                            operands: vec![Operand::move_local(some_v)],
+                        },
+                        span,
+                    );
+                    b.ret(span);
+                } else {
+                    b.terminate(crate::ir::TerminatorKind::Unreachable, span);
+                }
+            }
+            _ => {
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Use(Operand::const_void()),
+                    span,
+                );
+                b.ret(span);
+            }
+        }
+    }
+
+    fn emit_rt_record_decoder_method(
+        &mut self,
+        b: &mut MirBuilder,
+        method_def: DefId,
+        type_args: &[Ty],
+        span: Span,
+    ) {
+        let rec_local = LocalId::new(1);
+        let name_local = LocalId::new(2);
+        let inner_ty = type_args.first().cloned().unwrap_or(Ty::Void);
+        let dec_err_ty = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+        let rt_dec_ty = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
+        let rt_dec_mty = self.lower_ty(&rt_dec_ty);
+        let is_required =
+            WellKnown::from_def_id(method_def) == Some(WellKnown::RecordDecoderRequiredMethod);
+
+        let child_dec = b.new_temp(rt_dec_mty, Some("child_dec".into()), span);
+        let bb_check = b.new_block();
+        b.call(
+            MirCallee::runtime("rt_codec_rec_field_decoder"),
+            vec![
+                Operand::copy_local(rec_local),
+                Operand::copy_local(name_local),
+            ],
+            Some(Place::local(child_dec)),
+            bb_check,
+            None,
+            None,
+            false,
+            span,
+        );
+        b.switch_to_block(bb_check);
+        let is_null = b.new_temp(MirType::Bool, None, span);
+        b.assign(
+            is_null,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Eq,
+                lhs: Operand::copy_local(child_dec),
+                rhs: Operand::Const(crate::ir::MirConst::NullPtr),
+            },
+            span,
+        );
+        let bb_missing = b.new_block();
+        let bb_present = b.new_block();
+        b.switch_int(
+            Operand::move_local(is_null),
+            vec![(1, bb_missing)],
+            bb_present,
+            span,
+        );
+
+        if is_required {
+            let ret_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
+            let dec_err_eid = self.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
+            let missing_tag = self.find_enum_tag(dec_err_eid, &["missingKey"], 0);
+
+            b.switch_to_block(bb_missing);
+            let err_v = b.new_temp(MirType::Enum(dec_err_eid), None, span);
+            b.assign(
+                err_v,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: dec_err_eid,
+                        tag: missing_tag,
+                    },
+                    operands: vec![Operand::copy_local(name_local)],
+                },
+                span,
+            );
+            b.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: ret_res_eid,
+                        tag: RES_ERR_TAG,
+                    },
+                    operands: vec![Operand::move_local(err_v)],
+                },
+                span,
+            );
+            b.ret(span);
+
+            b.switch_to_block(bb_present);
+            if let Some(inner_dec_fid) = self.resolve_trait_method_func(
+                WellKnown::Decode.def_id(),
+                WellKnown::DecodeMethod.def_id(),
+                &inner_ty,
+                &[rt_dec_ty],
+            ) {
+                let bb_after = b.new_block();
+                let bb_cancel = b.new_block();
+                b.call(
+                    MirCallee::Direct(inner_dec_fid),
+                    vec![Operand::copy_local(child_dec)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_after,
+                    None,
+                    Some(bb_cancel),
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_cancel);
+                b.propagate_cancel(span);
+                b.switch_to_block(bb_after);
+                b.ret(span);
+            } else {
+                b.terminate(crate::ir::TerminatorKind::Unreachable, span);
+            }
+        } else {
+            let field_ty = Ty::well_known_enum(WellKnown::Field, vec![inner_ty.clone()]);
+            let field_eid =
+                self.ensure_enum(WellKnown::Field.def_id(), std::slice::from_ref(&inner_ty));
+            let ret_res_eid = self.ensure_result_enum(&field_ty, &dec_err_ty);
+
+            b.switch_to_block(bb_missing);
+            let miss_v = b.new_temp(MirType::Enum(field_eid), None, span);
+            b.assign(
+                miss_v,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: field_eid,
+                        tag: 0,
+                    },
+                    operands: Vec::new(),
+                },
+                span,
+            );
+            b.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Enum {
+                        enum_id: ret_res_eid,
+                        tag: RES_OK_TAG,
+                    },
+                    operands: vec![Operand::move_local(miss_v)],
+                },
+                span,
+            );
+            b.ret(span);
+
+            b.switch_to_block(bb_present);
+            if let Some(inner_dec_fid) = self.resolve_trait_method_func(
+                WellKnown::Decode.def_id(),
+                WellKnown::DecodeMethod.def_id(),
+                &inner_ty,
+                &[rt_dec_ty],
+            ) {
+                let inner_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
+                let inner_res = b.new_temp(MirType::Enum(inner_res_eid), None, span);
+                let bb_after = b.new_block();
+                let bb_cancel = b.new_block();
+                b.call(
+                    MirCallee::Direct(inner_dec_fid),
+                    vec![Operand::copy_local(child_dec)],
+                    Some(Place::local(inner_res)),
+                    bb_after,
+                    None,
+                    Some(bb_cancel),
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_cancel);
+                b.propagate_cancel(span);
+                b.switch_to_block(bb_after);
+                self.check_res_or_return_err_into(b, inner_res, inner_res_eid, ret_res_eid, span);
+
+                let pres_v = b.new_temp(MirType::Enum(field_eid), None, span);
+                b.assign(
+                    pres_v,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: field_eid,
+                            tag: 1,
+                        },
+                        operands: vec![Operand::Copy(
+                            Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
+                        )],
+                    },
+                    span,
+                );
+                b.assign(
+                    LocalId::RETURN_PLACE,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: ret_res_eid,
+                            tag: RES_OK_TAG,
+                        },
+                        operands: vec![Operand::move_local(pres_v)],
+                    },
+                    span,
+                );
+                b.ret(span);
+            } else {
+                b.terminate(crate::ir::TerminatorKind::Unreachable, span);
+            }
+        }
+    }
+
     fn check_res_or_return_err(
         &self,
         b: &mut MirBuilder,
         res_local: LocalId,
         res_eid: crate::ir::EnumId,
+        span: Span,
+    ) {
+        self.check_res_or_return_err_into(b, res_local, res_eid, res_eid, span);
+    }
+
+    fn check_res_or_return_err_into(
+        &self,
+        b: &mut MirBuilder,
+        res_local: LocalId,
+        src_res_eid: crate::ir::EnumId,
+        dst_res_eid: crate::ir::EnumId,
         span: Span,
     ) {
         let tag = b.new_temp(MirType::i64(), None, span);
@@ -1533,7 +2757,7 @@ impl<'pkg> LowerCtx<'pkg> {
         b.switch_to_block(bb_err);
         let err_val = b.new_temp(
             self.module
-                .enum_def(res_eid)
+                .enum_def(src_res_eid)
                 .and_then(|e| e.variant_by_tag(RES_ERR_TAG))
                 .and_then(|v| v.fields.first())
                 .cloned()
@@ -1543,7 +2767,7 @@ impl<'pkg> LowerCtx<'pkg> {
         );
         b.assign(
             err_val,
-            Rvalue::Use(Operand::Move(
+            Rvalue::Use(Operand::Copy(
                 Place::local(res_local).variant_payload(RES_ERR_TAG, 0),
             )),
             span,
@@ -1552,7 +2776,7 @@ impl<'pkg> LowerCtx<'pkg> {
             LocalId::RETURN_PLACE,
             Rvalue::Aggregate {
                 kind: AggregateKind::Enum {
-                    enum_id: res_eid,
+                    enum_id: dst_res_eid,
                     tag: RES_ERR_TAG,
                 },
                 operands: vec![Operand::move_local(err_val)],

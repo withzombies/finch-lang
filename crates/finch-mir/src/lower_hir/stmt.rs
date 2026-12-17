@@ -198,7 +198,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 span,
             );
             self.cleanup_stack
-                .push(CleanupFrame::ChildScope { scope_local: s });
+                .push(CleanupFrame::ParScope { scope_local: s });
             s
         });
 
@@ -232,7 +232,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let resolved_mty = self.ctx.lower_ty(&resolved_ty);
 
-        // Extract direct callee & evaluated arguments if `init` is a direct/trait call;
+        // Extract direct callee & evaluated arguments if `init` is a direct/trait/IO-builtin call;
         // otherwise evaluate `init` via a synthesized child helper.
         let (callee, args, arg_tys, handoff_args) = if let HirExprKind::Call {
             receiver,
@@ -241,9 +241,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             ..
         } = &init.kind
         {
-            if let Some((fid, rec_op, rec_ty)) =
-                self.try_resolve_direct_call_for_par(receiver.as_deref(), target, span)
-            {
+            if let Some((fid, rec_op, rec_ty)) = self.try_resolve_direct_call_for_par(
+                receiver.as_deref(),
+                target,
+                call_args,
+                &init_ty,
+                span,
+            ) {
                 let mut eval_args = Vec::new();
                 let mut eval_tys = Vec::new();
                 let mut handoffs = Vec::new();
@@ -347,13 +351,79 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         &mut self,
         receiver: Option<&HirExpr>,
         target: &CallTarget,
-        _span: Span,
+        call_args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
     ) -> Option<(crate::ir::FuncId, Option<Operand>, Option<Ty>)> {
         match target {
             CallTarget::Direct { def_id, type_args } => {
-                // Skip well-known intrinsics so they evaluate normally in fallback.
-                if WellKnown::from_def_id(*def_id).is_some() {
-                    return None;
+                if let Some(wk) = WellKnown::from_def_id(*def_id) {
+                    let rt_sym = match wk {
+                        WellKnown::ListenerBindMethod => Some("rt_finch_listener_bind"),
+                        WellKnown::ListenerAcceptMethod => Some("rt_finch_listener_accept"),
+                        WellKnown::SocketConnectMethod => Some("rt_finch_socket_connect"),
+                        WellKnown::SocketReadMethod => Some("rt_finch_socket_read"),
+                        WellKnown::SocketReadByteMethod => Some("rt_finch_socket_read_byte"),
+                        WellKnown::SocketReadLineMethod => Some("rt_finch_socket_read_line"),
+                        WellKnown::SocketWriteAllMethod => Some("rt_finch_socket_write_all"),
+                        WellKnown::FileOpenMethod => Some("rt_finch_file_open"),
+                        WellKnown::FileReadLineMethod => Some("rt_finch_file_read_line"),
+                        WellKnown::FileReadAllMethod => Some("rt_finch_file_read_all"),
+                        WellKnown::FileWriteAllMethod => Some("rt_finch_file_write_all"),
+                        WellKnown::FileReaderMethod => Some("rt_finch_file_reader"),
+                        WellKnown::ReaderReadLineMethod => Some("rt_finch_reader_read_line"),
+                        WellKnown::ReaderReadBytesMethod => Some("rt_finch_reader_read_bytes"),
+                        _ => None,
+                    }?;
+                    let (rec_op, rec_ty) = if let Some(r) = receiver {
+                        let op = self.lower_expr(r);
+                        let rty = self.resolve_ty(&r.ty);
+                        (Some(op), Some(rty))
+                    } else {
+                        (None, None)
+                    };
+                    let mut params = Vec::new();
+                    if let Some(rt) = &rec_ty {
+                        params.push((Some("self".into()), self.ctx.lower_ty(rt), span));
+                    }
+                    for (i, a) in call_args.iter().enumerate() {
+                        let aty = self.lower_ty(&a.ty);
+                        params.push((Some(format!("a{i}")), aty, span));
+                    }
+                    let ret_mty = self.ctx.lower_ty(ret_ty);
+                    let sym = format!("$par_io_{}", self.ctx.fresh_synthetic_id());
+                    let param_count = params.len();
+                    let fid = self.ctx.reserve_func(sym, params, ret_mty.clone(), span);
+                    let mut tb = crate::builder::MirBuilder::new(
+                        self.ctx.module.functions[fid.index()].clone(),
+                    );
+                    tb.func_mut().is_cancellable = true;
+                    let bb_ok = tb.new_block();
+                    let bb_cancel = tb.new_block();
+                    let fwd_args: Vec<Operand> = (0..param_count)
+                        .map(|i| Operand::move_local(LocalId::new((i + 1) as u32)))
+                        .collect();
+                    let dest = if ret_mty.is_void() {
+                        None
+                    } else {
+                        Some(Place::local(LocalId::RETURN_PLACE))
+                    };
+                    tb.call(
+                        MirCallee::runtime(rt_sym),
+                        fwd_args,
+                        dest,
+                        bb_ok,
+                        None,
+                        Some(bb_cancel),
+                        false,
+                        span,
+                    );
+                    tb.switch_to_block(bb_ok);
+                    tb.ret(span);
+                    tb.switch_to_block(bb_cancel);
+                    tb.propagate_cancel(span);
+                    self.ctx.module.functions[fid.index()] = tb.finish();
+                    return Some((fid, rec_op, rec_ty));
                 }
                 if !self.ctx.functions.contains_key(def_id) {
                     return None;

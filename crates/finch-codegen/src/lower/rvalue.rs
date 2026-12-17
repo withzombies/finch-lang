@@ -81,6 +81,15 @@ pub fn lower_assign_rvalue(
                     let target_obj = extract_weak_target_ptr(fl, fb, val, &val_ty, span)?;
                     let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
                     fb.ins().call(weak_store_ref, &[field_addr, target_obj]);
+                    if matches!(field_op, Operand::Move(_)) && val_ty.needs_arc(fl.cg.mir) {
+                        let dec_sym = if val_ty.reaches_cycle(fl.cg.mir) {
+                            symbols::RT_RC_DEC_CYCLIC
+                        } else {
+                            symbols::RT_RC_DEC_ACYCLIC
+                        };
+                        let dec_ref = fl.runtime_func_ref(fb, dec_sym)?;
+                        fb.ins().call(dec_ref, &[target_obj]);
+                    }
                 } else {
                     store_value_at(fb, field_addr, val, field_layout.size, field_layout.align);
                 }

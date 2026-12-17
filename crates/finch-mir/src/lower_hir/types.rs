@@ -184,6 +184,9 @@ impl<'pkg> LowerCtx<'pkg> {
                         ]);
                     }
                     (Ty::Set(elem), "Item") => return (**elem).clone(),
+                    (Ty::Opaque { def, .. }, "Record") if *def == WellKnown::Decoder.def_id() => {
+                        return Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]);
+                    }
                     _ => {}
                 }
                 Ty::AssocProj {
@@ -812,15 +815,18 @@ impl<'pkg> LowerCtx<'pkg> {
                 EnumVariantDef::new(2, "unsupportedName", vec![MirType::String]),
             ],
             WellKnown::DecodeError => vec![
-                EnumVariantDef::new(0, "missingField", vec![MirType::String]),
-                EnumVariantDef::new(1, "unknownField", vec![MirType::String]),
-                EnumVariantDef::new(2, "duplicateField", vec![MirType::String]),
+                EnumVariantDef::new(0, "missingKey", vec![MirType::String]),
+                EnumVariantDef::new(1, "unknownKey", vec![MirType::String]),
+                EnumVariantDef::new(2, "duplicateKey", vec![MirType::String]),
                 EnumVariantDef::new(3, "invalidValue", vec![MirType::String]),
             ],
             WellKnown::JsonError => vec![
                 EnumVariantDef::new(0, "invalidSyntax", vec![MirType::String]),
-                EnumVariantDef::new(1, "missingField", vec![MirType::String]),
-                EnumVariantDef::new(2, "invalidValue", vec![MirType::String]),
+                EnumVariantDef::new(1, "missingKey", vec![MirType::String]),
+                EnumVariantDef::new(2, "unknownKey", vec![MirType::String]),
+                EnumVariantDef::new(3, "duplicateKey", vec![MirType::String]),
+                EnumVariantDef::new(4, "invalidValue", vec![MirType::String]),
+                EnumVariantDef::new(5, "ambiguousNull", Vec::new()),
             ],
             WellKnown::IOError => vec![
                 EnumVariantDef::new(0, "closed", Vec::new()),

@@ -83,11 +83,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::AtomicFetchAddMethod
                 | WellKnown::ChannelSendMethod
                 | WellKnown::ChannelRecvMethod
+                | WellKnown::SocketConnectMethod
                 | WellKnown::SocketReadMethod
                 | WellKnown::SocketReadByteMethod
                 | WellKnown::SocketReadLineMethod
                 | WellKnown::SocketWriteAllMethod
                 | WellKnown::SocketCloseMethod
+                | WellKnown::ListenerBindMethod
+                | WellKnown::ListenerAcceptMethod
+                | WellKnown::ListenerLocalPortMethod
+                | WellKnown::ListenerConnectionsMethod
+                | WellKnown::ListenerCloseMethod
                 | WellKnown::FileOpenMethod
                 | WellKnown::FileReadLineMethod
                 | WellKnown::FileReadAllMethod
@@ -95,6 +101,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::FileReaderMethod
                 | WellKnown::FileCloseMethod
                 | WellKnown::ReaderReadLineMethod
+                | WellKnown::ReaderReadBytesMethod
                 | WellKnown::StringNormalizedMethod
                 | WellKnown::StringPrefixMethod
                 | WellKnown::StringSliceUtf8Method
@@ -1094,11 +1101,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::FileReaderMethod
             | WellKnown::FileCloseMethod
             | WellKnown::ReaderReadLineMethod
+            | WellKnown::ReaderReadBytesMethod
+            | WellKnown::SocketConnectMethod
             | WellKnown::SocketReadMethod
             | WellKnown::SocketReadByteMethod
             | WellKnown::SocketReadLineMethod
             | WellKnown::SocketWriteAllMethod
-            | WellKnown::SocketCloseMethod => {
+            | WellKnown::SocketCloseMethod
+            | WellKnown::ListenerBindMethod
+            | WellKnown::ListenerAcceptMethod
+            | WellKnown::ListenerLocalPortMethod
+            | WellKnown::ListenerConnectionsMethod
+            | WellKnown::ListenerCloseMethod => {
                 self.lower_io_builtin(wk, eval_rec, args, ret_ty, span)
             }
 
@@ -7594,17 +7608,38 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             call_args.push(op);
         }
 
-        let sym = match wk {
-            WellKnown::FileOpenMethod => symbols::RT_FILE_OPEN,
-            WellKnown::FileReadLineMethod | WellKnown::FileReadAllMethod => symbols::RT_FILE_READ,
-            WellKnown::FileWriteAllMethod => symbols::RT_FILE_WRITE,
-            WellKnown::FileCloseMethod => symbols::RT_FILE_CLOSE,
-            WellKnown::ReaderReadLineMethod => symbols::RT_FILE_PREAD,
-            WellKnown::SocketReadMethod
-            | WellKnown::SocketReadByteMethod
-            | WellKnown::SocketReadLineMethod => symbols::RT_SOCKET_READ,
-            WellKnown::SocketWriteAllMethod => symbols::RT_SOCKET_WRITE,
-            WellKnown::SocketCloseMethod => symbols::RT_SOCKET_CLOSE,
+        if wk == WellKnown::ListenerConnectionsMethod {
+            let out_mty = self.lower_ty(ret_ty);
+            let out = self
+                .b
+                .new_temp(out_mty.clone(), Some("conn_stream".into()), span);
+            self.b.assign(
+                out,
+                Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty))),
+                span,
+            );
+            return Operand::move_local(out);
+        }
+
+        let (sym, is_cancellable_io) = match wk {
+            WellKnown::ListenerBindMethod => ("rt_finch_listener_bind", true),
+            WellKnown::ListenerAcceptMethod => ("rt_finch_listener_accept", true),
+            WellKnown::ListenerLocalPortMethod => ("rt_finch_listener_local_port", false),
+            WellKnown::ListenerCloseMethod => ("rt_finch_listener_close", false),
+            WellKnown::SocketConnectMethod => ("rt_finch_socket_connect", true),
+            WellKnown::SocketReadMethod => ("rt_finch_socket_read", true),
+            WellKnown::SocketReadByteMethod => ("rt_finch_socket_read_byte", true),
+            WellKnown::SocketReadLineMethod => ("rt_finch_socket_read_line", true),
+            WellKnown::SocketWriteAllMethod => ("rt_finch_socket_write_all", true),
+            WellKnown::SocketCloseMethod => ("rt_finch_socket_close", false),
+            WellKnown::FileOpenMethod => ("rt_finch_file_open", true),
+            WellKnown::FileReadLineMethod => ("rt_finch_file_read_line", true),
+            WellKnown::FileReadAllMethod => ("rt_finch_file_read_all", true),
+            WellKnown::FileWriteAllMethod => ("rt_finch_file_write_all", true),
+            WellKnown::FileReaderMethod => ("rt_finch_file_reader", true),
+            WellKnown::FileCloseMethod => ("rt_finch_file_close", false),
+            WellKnown::ReaderReadLineMethod => ("rt_finch_reader_read_line", true),
+            WellKnown::ReaderReadBytesMethod => ("rt_finch_reader_read_bytes", true),
             _ => {
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty.clone(), None, span);
@@ -7624,7 +7659,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             Some(self.b.new_temp(out_mty, Some("io_res".into()), span))
         };
         let bb_ok = self.b.new_block();
-        let cancel = Some(self.make_cancel_block(span));
+        let cancel = if is_cancellable_io && self.b.func().is_cancellable {
+            Some(self.make_cancel_block(span))
+        } else {
+            None
+        };
         self.b.call(
             MirCallee::runtime(sym),
             call_args,

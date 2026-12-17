@@ -3,6 +3,7 @@
 //! for Finch.
 
 pub mod arc;
+pub mod codec;
 pub mod collections;
 pub mod core_io;
 pub mod ffi;

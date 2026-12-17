@@ -441,8 +441,11 @@ impl RuntimeInner {
         }
         // No idle worker available -> spawn a spare OS worker up to the configured limit.
         if let Ok(Some(new_idx)) = self.spawn_worker_thread() {
-            let workers = self.workers.lock().expect("workers lock poisoned");
-            if let Some(w) = workers.get(new_idx) {
+            let new_worker = {
+                let workers = self.workers.lock().expect("workers lock poisoned");
+                workers.get(new_idx).cloned()
+            };
+            if let Some(w) = new_worker {
                 w.wake();
             }
         }
@@ -699,11 +702,12 @@ impl RuntimeInner {
         }
         self.poller.wake();
         self.permits.notify_all_waiters();
-        {
+        let snapshot: Vec<Arc<WorkerSlot>> = {
             let workers = self.workers.lock().expect("workers lock poisoned");
-            for w in workers.iter() {
-                w.wake();
-            }
+            workers.clone()
+        };
+        for w in &snapshot {
+            w.wake();
         }
         if let Some(h) = self
             .sysmon_thread

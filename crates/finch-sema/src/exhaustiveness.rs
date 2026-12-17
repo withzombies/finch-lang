@@ -352,6 +352,37 @@ fn is_useful(ctx: &SemaContext, matrix: &[Vec<Pat>], row: &[Pat], tys: &[Ty]) ->
     find_witness(ctx, matrix, row, tys).is_some()
 }
 
+fn is_uninhabited(ctx: &SemaContext, ty: &Ty, depth: usize) -> bool {
+    if depth > 12 {
+        return false;
+    }
+    match ty {
+        Ty::Never => true,
+        Ty::Tuple(fields) => fields.iter().any(|f| is_uninhabited(ctx, &f.ty, depth + 1)),
+        Ty::Result { ok, err } => {
+            is_uninhabited(ctx, ok, depth + 1) && is_uninhabited(ctx, err, depth + 1)
+        }
+        Ty::Enum { def, args } => {
+            let Some(einfo) = ctx.enums.get(def) else {
+                return false;
+            };
+            if einfo.cases.is_empty() {
+                return true;
+            }
+            let mut subst = HashMap::new();
+            for (gp, arg) in einfo.generics.iter().zip(args.iter()) {
+                subst.insert(gp.id, arg.clone());
+            }
+            einfo.cases.iter().all(|c| {
+                c.payload
+                    .iter()
+                    .any(|p| is_uninhabited(ctx, &p.substitute(&subst, None), depth + 1))
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Maranget's `U_rec`: returns `Some(witness_row)` if `row` matches at least one
 /// value not matched by `matrix`, or `None` if `row` is completely covered.
 fn find_witness(
@@ -399,14 +430,21 @@ fn find_witness(
         }
         Pat::Wild => {
             // Check if `head_ty` has a closed finite signature of constructors.
-            if let Some(all_ctors) = all_constructors(ctx, head_ty) {
+            if let Some(raw_ctors) = all_constructors(ctx, head_ty) {
+                // Exclude variants whose payload contains an uninhabited type (e.g. `Never`,
+                // `StartupError<Never>.initialization(Never)`, `Result<T, Never>.err(Never)`).
+                let all_ctors: Vec<_> = raw_ctors
+                    .into_iter()
+                    .filter(|(_, sub_tys)| !sub_tys.iter().any(|t| is_uninhabited(ctx, t, 0)))
+                    .collect();
+
                 // Collect constructors that appear in column 0 of `matrix`.
                 let mut present = Vec::new();
                 for mrow in matrix {
                     collect_head_ctors(&mrow[0], &mut present);
                 }
 
-                // If `head_ty` is `Never`, `all_ctors` is empty -> no witness exists (always exhaustive!).
+                // If `head_ty` is uninhabited (`Never` or all variants uninhabited), no witness exists.
                 if all_ctors.is_empty() {
                     return None;
                 }

@@ -60,13 +60,24 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
     let mut stats = ArcElaborateStats::default();
     let orig_local_count = func.locals.len();
 
-    // Locals pinned live for `scoped` `onExit` actions cannot be last-use-moved
-    // out before `ConsumeExitAction`.
-    let pinned_resources: BTreeSet<LocalId> = func
+    // Locals pinned live for `scoped` `onExit` actions or user-declared `Drop`
+    // resource bindings cannot be last-use-moved out before `ConsumeExitAction`,
+    // explicit reassignment, or scope exit (`book/resources.md`).
+    let mut pinned_resources: BTreeSet<LocalId> = func
         .exit_actions
         .iter()
         .filter_map(|ea| ea.resource_local)
         .collect();
+    for (idx, decl) in func.locals.iter().enumerate() {
+        let is_drop_class = match &decl.ty {
+            MirType::Class(cid) => module.class_def(*cid).is_some_and(|c| c.has_drop),
+            MirType::OpaqueHandle(oid) => module.opaque_def(*oid).is_some_and(|o| o.has_drop),
+            _ => false,
+        };
+        if matches!(decl.kind, LocalKind::User) && is_drop_class {
+            pinned_resources.insert(LocalId::new(idx as u32));
+        }
+    }
 
     // 1. Backwards liveness + Phase 1: Last-use `Copy -> Move` promotion!
     //    Running promotion BEFORE `compute_init_states` ensures downstream blocks
@@ -1177,6 +1188,14 @@ fn compute_init_states(
                     });
                     if dest.is_local() {
                         state[dest.local.index()] = InitState::Init;
+                    }
+                }
+                StatementKind::WeakStore { value, .. } => {
+                    if let Operand::Move(p) = value
+                        && p.is_local()
+                        && local_needs_arc(module, func, p.local)
+                    {
+                        state[p.local.index()] = InitState::Uninit;
                     }
                 }
                 StatementKind::RcDec { place, .. } if place.is_local() => {

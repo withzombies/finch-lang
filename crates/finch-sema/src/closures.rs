@@ -635,7 +635,12 @@ fn walk_expr_summary(
                         if s.requires_shareable_arg {
                             computed[p_idx].requires_shareable_arg = true;
                         }
-                        if s.forwards_scoped_exit_arg || (is_direct_scoped && ai + 1 == args.len())
+                        if (s.forwards_scoped_exit_arg
+                            || (is_direct_scoped && ai + 1 == args.len()))
+                            && func
+                                .params
+                                .get(p_idx)
+                                .is_some_and(|p| matches!(p.ty, Ty::Fn { .. }))
                         {
                             computed[p_idx].forwards_scoped_exit_arg = true;
                             computed[p_idx].trace.push(format!(

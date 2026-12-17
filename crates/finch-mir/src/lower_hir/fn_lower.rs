@@ -13,8 +13,8 @@ use finch_sema::{
 
 use crate::builder::{MirBuilder, ParLetSlot};
 use crate::ir::{
-    AggregateKind, BlockId, ClassId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue,
-    StructId, TerminatorKind,
+    AggregateKind, BlockId, ClassId, EnumId, FuncId, LocalId, MirCallee, MirType, Operand, Place,
+    Rvalue, StructId, TerminatorKind,
 };
 
 use super::LowerCtx;
@@ -59,10 +59,13 @@ pub enum LocalBinding {
 }
 
 /// Active cleanup obligation on the lexical scope stack.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum CleanupFrame {
     /// Active runtime child scope (`rt_scope_begin`) that must be drained on exit.
     ChildScope { scope_local: LocalId },
+    /// Active `par let` child scope whose `rt_scope_drain` may return a child's
+    /// propagated `Result.err(e)` payload to the enclosing `Result<T, E>` function.
+    ParScope { scope_local: LocalId },
 }
 
 /// Enclosing loop target metadata for `break` and `continue`.
@@ -137,29 +140,263 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         !self.is_terminated()
     }
 
-    /// Emits cleanup drains for all `ChildScope` frames down to `target_depth` (innermost first).
+    /// If the current function returns `Result<T, E>`, returns `Some((result_enum_id, err_mir_ty))`.
+    pub fn result_return_err_info(&mut self) -> Option<(EnumId, MirType)> {
+        let ret_resolved = self.resolve_ty(&self.ret_ty);
+        if let Ty::Result { err, .. } = &ret_resolved {
+            let ret_mty = self.ctx.lower_ty(&ret_resolved);
+            if let MirType::Enum(res_eid) = ret_mty {
+                let err_mty = self.ctx.lower_ty(err);
+                return Some((res_eid, err_mty));
+            }
+        }
+        None
+    }
+
+    /// Emits teardown for a `par let` child scope. When `propagate_par_err` is true
+    /// and this function returns `Result<T, E>`, a child's `par let ...?` failure
+    /// returned by `rt_scope_drain` materializes `Result.err(e)` into `RETURN_PLACE`,
+    /// drains `remaining_outer`, and returns cleanly (while ancestor cancellation
+    /// still routes to `on_cancel`).
+    pub fn emit_par_scope_drain(
+        &mut self,
+        scope_local: LocalId,
+        cancel_first: bool,
+        propagate_par_err: bool,
+        remaining_outer: &[CleanupFrame],
+        on_cancel: Option<BlockId>,
+        span: Span,
+    ) {
+        let res_err_info = if propagate_par_err {
+            self.result_return_err_info()
+        } else {
+            None
+        };
+        if res_err_info.is_none() {
+            if cancel_first {
+                let _ = self.b.emit_scope_exit_drain(scope_local, span);
+            } else {
+                self.b.set_cancel_mask(true, span);
+                let bb_end = self.b.new_block();
+                let bb_done = self.b.new_block();
+                self.b.call(
+                    MirCallee::runtime(symbols::RT_SCOPE_DRAIN),
+                    vec![Operand::copy_local(scope_local)],
+                    None,
+                    bb_end,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                self.b.switch_to_block(bb_end);
+                self.b.call(
+                    MirCallee::runtime(symbols::RT_SCOPE_END),
+                    vec![Operand::copy_local(scope_local)],
+                    None,
+                    bb_done,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                self.b.switch_to_block(bb_done);
+                self.b.set_cancel_mask(false, span);
+            }
+            return;
+        }
+
+        let (res_eid, err_mty) = res_err_info.expect("checked above");
+        if cancel_first {
+            let bb_after_cancel = self.b.new_block();
+            self.b.call(
+                MirCallee::runtime(symbols::RT_SCOPE_CANCEL),
+                vec![Operand::copy_local(scope_local)],
+                None,
+                bb_after_cancel,
+                None,
+                None,
+                false,
+                span,
+            );
+            self.b.switch_to_block(bb_after_cancel);
+        }
+
+        self.b.set_cancel_mask(true, span);
+        let err_box_local = self
+            .b
+            .new_temp(MirType::i64(), Some("par_scope_err_box".into()), span);
+        let err_local = self.b.new_temp(err_mty, Some("par_scope_err".into()), span);
+        let bb_check = self.b.new_block();
+        let bb_ok_end = self.b.new_block();
+        let bb_ok_done = self.b.new_block();
+        let bb_err_end = self.b.new_block();
+        let bb_err_done = self.b.new_block();
+        let bb_err_ret = self.b.new_block();
+        let bb_cancel_end = on_cancel.map(|_| self.b.new_block());
+        let bb_cancel_done = on_cancel.map(|_| self.b.new_block());
+
+        self.b.call(
+            MirCallee::runtime(symbols::RT_SCOPE_DRAIN),
+            vec![Operand::copy_local(scope_local)],
+            Some(Place::local(err_box_local)),
+            bb_check,
+            None,
+            bb_cancel_end,
+            false,
+            span,
+        );
+
+        self.b.switch_to_block(bb_check);
+        self.b.switch_int(
+            Operand::copy_local(err_box_local),
+            vec![(0, bb_ok_end)],
+            bb_err_end,
+            span,
+        );
+
+        // Error exit: end this scope, unmask, drain any remaining outer scopes, unpack `E`, and return `.err(e)`.
+        self.b.switch_to_block(bb_err_end);
+        self.b.call(
+            MirCallee::runtime(symbols::RT_SCOPE_END),
+            vec![Operand::copy_local(scope_local)],
+            None,
+            bb_err_done,
+            None,
+            None,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_err_done);
+        self.b.set_cancel_mask(false, span);
+        for outer in remaining_outer.iter().rev() {
+            let s = match *outer {
+                CleanupFrame::ChildScope { scope_local }
+                | CleanupFrame::ParScope { scope_local } => scope_local,
+            };
+            let _ = self.b.emit_scope_exit_drain(s, span);
+        }
+        self.b.call(
+            MirCallee::runtime("rt_unpack_par_err"),
+            vec![Operand::copy_local(err_box_local)],
+            Some(Place::local(err_local)),
+            bb_err_ret,
+            None,
+            None,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_err_ret);
+        let err_res = self
+            .b
+            .new_temp(MirType::Enum(res_eid), Some("par_prop_err".into()), span);
+        self.b.assign(
+            err_res,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: res_eid,
+                    tag: RES_ERR_TAG,
+                },
+                operands: vec![Operand::move_local(err_local)],
+            },
+            span,
+        );
+        self.b.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Use(Operand::move_local(err_res)),
+            span,
+        );
+        self.b.ret(span);
+
+        // Ancestor-cancel exit: end this scope, unmask, and jump to `on_cancel`.
+        if let (Some(bb_ce), Some(bb_cd), Some(cancel_target)) =
+            (bb_cancel_end, bb_cancel_done, on_cancel)
+        {
+            self.b.switch_to_block(bb_ce);
+            self.b.call(
+                MirCallee::runtime(symbols::RT_SCOPE_END),
+                vec![Operand::copy_local(scope_local)],
+                None,
+                bb_cd,
+                None,
+                None,
+                false,
+                span,
+            );
+            self.b.switch_to_block(bb_cd);
+            self.b.set_cancel_mask(false, span);
+            self.b.goto(cancel_target, span);
+        }
+
+        // Normal ok exit: end this scope, unmask, and continue.
+        self.b.switch_to_block(bb_ok_end);
+        self.b.call(
+            MirCallee::runtime(symbols::RT_SCOPE_END),
+            vec![Operand::copy_local(scope_local)],
+            None,
+            bb_ok_done,
+            None,
+            None,
+            false,
+            span,
+        );
+        self.b.switch_to_block(bb_ok_done);
+        self.b.set_cancel_mask(false, span);
+    }
+
+    /// Emits cleanup drains for all active scope frames down to `target_depth` (innermost first).
     pub fn drain_child_scopes_to(&mut self, target_depth: usize, span: Span) {
+        self.drain_child_scopes_to_with(target_depth, true, false, span);
+    }
+
+    /// Emits cleanup drains down to `target_depth` with explicit control over `ParScope` handling.
+    pub fn drain_child_scopes_to_with(
+        &mut self,
+        target_depth: usize,
+        cancel_par: bool,
+        propagate_par_err: bool,
+        span: Span,
+    ) {
         let frames: Vec<CleanupFrame> = self.cleanup_stack[target_depth..].to_vec();
-        for frame in frames.into_iter().rev() {
-            let CleanupFrame::ChildScope { scope_local } = frame;
-            let _ = self.b.emit_scope_exit_drain(scope_local, span);
+        for idx in (0..frames.len()).rev() {
+            match frames[idx] {
+                CleanupFrame::ChildScope { scope_local } => {
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::ParScope { scope_local } => {
+                    let outer = &frames[..idx];
+                    self.emit_par_scope_drain(
+                        scope_local,
+                        cancel_par,
+                        propagate_par_err,
+                        outer,
+                        None,
+                        span,
+                    );
+                }
+            }
         }
     }
 
-    /// Creates a cancellation landing block that drains all active child scopes and propagates cancellation.
+    /// Creates a cancellation landing block that drains all active child scopes.
+    /// If an active `ParScope` failed due to a child `par let ...?` error (rather than
+    /// ancestor cancellation), returns `Result.err(e)` cleanly; otherwise propagates cancellation.
     pub fn make_cancel_block(&mut self, span: Span) -> BlockId {
-        let child_scopes: Vec<LocalId> = self
-            .cleanup_stack
-            .iter()
-            .rev()
-            .map(|CleanupFrame::ChildScope { scope_local }| *scope_local)
-            .collect();
+        let frames: Vec<CleanupFrame> = self.cleanup_stack.clone();
 
         let saved_bb = self.b.current_block();
         let bb_cancel = self.b.new_block();
         self.b.switch_to_block(bb_cancel);
-        for scope_local in child_scopes {
-            let _ = self.b.emit_scope_exit_drain(scope_local, span);
+        for idx in (0..frames.len()).rev() {
+            match frames[idx] {
+                CleanupFrame::ChildScope { scope_local } => {
+                    let _ = self.b.emit_scope_exit_drain(scope_local, span);
+                }
+                CleanupFrame::ParScope { scope_local } => {
+                    let outer = &frames[..idx];
+                    self.emit_par_scope_drain(scope_local, true, true, outer, None, span);
+                }
+            }
         }
         self.b.propagate_cancel(span);
         self.b.switch_to_block(saved_bb);
@@ -357,12 +594,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(tmp)
             }
             LocalBinding::ParLet { slot } => {
-                let cancel = if self.b.func().is_cancellable {
-                    Some(self.make_cancel_block(span))
-                } else {
-                    None
-                };
-                let val_local = self.b.emit_par_let_read(&slot, None, cancel, span);
+                let err_or_cancel =
+                    if self.b.func().is_cancellable || self.result_return_err_info().is_some() {
+                        Some(self.make_cancel_block(span))
+                    } else {
+                        None
+                    };
+                let val_local = self
+                    .b
+                    .emit_par_let_read(&slot, err_or_cancel, err_or_cancel, span);
                 Operand::copy_local(val_local)
             }
             LocalBinding::CapturedField {
@@ -557,7 +797,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // Drain any active child scopes before returning!
-        self.drain_child_scopes_to(0, span);
+        // For `par let` scopes, wait for unread children without pre-cancelling so any
+        // unread `par let ...?` failure still propagates `.err(e)`.
+        self.drain_child_scopes_to_with(0, false, true, span);
         self.b.ret(span);
     }
 
@@ -889,7 +1131,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 block.span,
             );
             self.cleanup_stack
-                .push(CleanupFrame::ChildScope { scope_local });
+                .push(CleanupFrame::ParScope { scope_local });
             Some(scope_local)
         } else {
             None
@@ -912,13 +1154,25 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             // Pop before draining so subsequent exits don't double-drain.
             if matches!(
                 self.cleanup_stack.last(),
-                Some(CleanupFrame::ChildScope { scope_local: s }) if *s == scope_local
+                Some(CleanupFrame::ParScope { scope_local: s }) if *s == scope_local
             ) {
                 self.cleanup_stack.pop();
             }
             if self.is_live() {
-                // Save tail operand in a temp if needed, drain par scope, then return temp.
-                let _ = self.b.emit_scope_exit_drain(scope_local, block.span);
+                let remaining_outer = self.cleanup_stack.clone();
+                let on_cancel = if self.b.func().is_cancellable {
+                    Some(self.make_cancel_block(block.span))
+                } else {
+                    None
+                };
+                self.emit_par_scope_drain(
+                    scope_local,
+                    false,
+                    true,
+                    &remaining_outer,
+                    on_cancel,
+                    block.span,
+                );
             }
         }
 

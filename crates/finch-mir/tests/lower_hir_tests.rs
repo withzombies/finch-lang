@@ -364,12 +364,12 @@ func main() {
 "#;
     let (_, dump) = lower_ok(src);
     assert!(
-        dump.contains("rt_string_concat"),
-        "expected JSON/Tiny string building:\n{dump}"
+        dump.contains("rt_codec_enc_new") && dump.contains("rt_codec_parse_json"),
+        "expected trait-dispatched JSON/Tiny runtime codec calls:\n{dump}"
     );
     assert!(
-        dump.contains("ambiguous nested null"),
-        "expected nested optional null check:\n{dump}"
+        dump.contains("ambiguousNull"),
+        "expected nested optional ambiguousNull handling:\n{dump}"
     );
 }
 

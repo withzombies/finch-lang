@@ -42,6 +42,18 @@ pub fn lower_statement(
             let target_ptr = extract_weak_target_ptr(fl, fb, val, &val_ty, span)?;
             let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
             fb.ins().call(weak_store_ref, &[slot_addr, target_ptr]);
+            // `rt_weak_store` registers a weak slot without consuming a strong reference.
+            // If MIR moved an owned strong claim (e.g. temporary `Optional<Class>.some(obj)`)
+            // into `WeakStore`, release that strong claim now so the object is not leaked.
+            if matches!(value, finch_mir::Operand::Move(_)) && val_ty.needs_arc(fl.cg.mir) {
+                let dec_sym = if val_ty.reaches_cycle(fl.cg.mir) {
+                    symbols::RT_RC_DEC_CYCLIC
+                } else {
+                    symbols::RT_RC_DEC_ACYCLIC
+                };
+                let dec_ref = fl.runtime_func_ref(fb, dec_sym)?;
+                fb.ins().call(dec_ref, &[target_ptr]);
+            }
             Ok(())
         }
 
