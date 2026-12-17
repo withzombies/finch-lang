@@ -79,10 +79,16 @@ pub fn lower_terminator(
                 return Ok(());
             }
 
+            let discr_bits = fb.func.dfg.value_type(discr_val).bits();
+            let mask: u128 = if discr_bits >= 128 {
+                u128::MAX
+            } else {
+                (1u128 << discr_bits) - 1
+            };
             let mut switch = Switch::new();
             for &(arm_val, arm_bb_id) in targets {
                 let arm_bb = fl.block(arm_bb_id)?;
-                switch.set_entry(arm_val as u128, arm_bb);
+                switch.set_entry((arm_val as u128) & mask, arm_bb);
             }
             switch.emit(fb, discr_val, otherwise_bb);
             Ok(())

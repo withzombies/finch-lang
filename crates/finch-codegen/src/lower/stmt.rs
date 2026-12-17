@@ -238,8 +238,8 @@ fn lower_rc_op(
     }
 }
 
-/// Extracts `*mut ObjHeader` (or null for `.none`) from a `WeakStore` operand.
-fn extract_weak_target_ptr(
+/// Extracts `*mut ObjHeader` (or null for `.none`) from a `WeakStore` or `AllocClass` weak operand.
+pub(crate) fn extract_weak_target_ptr(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
     val: LoweredValue,

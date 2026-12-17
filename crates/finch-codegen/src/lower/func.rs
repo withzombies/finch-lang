@@ -11,7 +11,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId as ClifFuncId, Module};
 use finch_abi::{OBJ_HEADER_SIZE, symbols};
 use finch_diagnostics::Span;
-use finch_mir::{BlockId, LocalId, MirFunction, MirType, Operand, Place, Projection};
+use finch_mir::{BlockId, MirFunction, MirType, Operand, Place, Projection};
 
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
@@ -33,6 +33,15 @@ pub enum LocalStorage {
     },
 }
 
+/// Storage location holding the array handle for an [`ResolvedPlace::ArrayElem`] write-back.
+#[derive(Debug, Clone, Copy)]
+pub enum ArrayOwner {
+    /// Array handle is a direct scalar SSA variable (`arr[i] = v`).
+    Var(Variable),
+    /// Array handle lives in memory at `addr` (e.g. `obj->items[i] = v` or `s.items[i] = v`).
+    Addr(Value),
+}
+
 /// Resolved target of a MIR [`Place`].
 #[derive(Debug, Clone, Copy)]
 pub enum ResolvedPlace {
@@ -48,14 +57,14 @@ pub enum ResolvedPlace {
         scalar_ty: Option<types::Type>,
         is_weak: bool,
     },
-    /// Bounds-checked `Array<T>` element access (`arr_handle`, `index_val`, `elem_layout`).
+    /// Bounds-checked `Array<T>` element access (`arr_handle`, `index_val`, `elem_layout`, `owner`).
     ArrayElem {
         arr_handle: Value,
         index_val: Value,
         elem_size: usize,
         elem_align: usize,
         elem_scalar: Option<types::Type>,
-        arr_place_local: LocalId,
+        owner: ArrayOwner,
     },
 }
 
@@ -523,11 +532,15 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 }
 
                 Projection::Index(idx_local) => {
-                    let arr_handle = if let Some(val) = cur_scalar_val {
-                        val
-                    } else if let Some(addr) = cur_addr {
-                        fb.ins()
-                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0)
+                    let (arr_handle, owner) = if let Some(addr) = cur_addr {
+                        let h = fb
+                            .ins()
+                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0);
+                        (h, ArrayOwner::Addr(addr))
+                    } else if let (Some(val), LocalStorage::Var { var, .. }) =
+                        (cur_scalar_val, base_storage)
+                    {
+                        (val, ArrayOwner::Var(var))
                     } else {
                         return Err(CodegenError::InvalidMir {
                             function: self.mir_fn.symbol.clone(),
@@ -572,7 +585,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                                 elem_size: elem_layout.size,
                                 elem_align: elem_layout.align,
                                 elem_scalar,
-                                arr_place_local: place.local,
+                                owner,
                             },
                             *elem_ty,
                         ));
@@ -722,7 +735,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     index_val,
                     elem_size,
                     elem_align,
-                    arr_place_local,
+                    owner,
                     ..
                 },
                 val,
@@ -739,8 +752,11 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 let set_ref = self.runtime_func_ref(fb, symbols::RT_ARRAY_SET)?;
                 let call = fb.ins().call(set_ref, &[arr_handle, index_val, src_addr]);
                 let new_handle = fb.inst_results(call)[0];
-                if let LocalStorage::Var { var, .. } = self.locals[arr_place_local.index()] {
-                    fb.def_var(var, new_handle);
+                match owner {
+                    ArrayOwner::Var(var) => fb.def_var(var, new_handle),
+                    ArrayOwner::Addr(addr) => {
+                        fb.ins().store(MemFlagsData::trusted(), new_handle, addr, 0);
+                    }
                 }
                 Ok(())
             }

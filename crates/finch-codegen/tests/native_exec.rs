@@ -250,6 +250,19 @@ void rt_array_get(const void *raw, size_t idx, uint8_t *out) {
     memcpy(out, arr->data + idx * arr->ops.elem_size, arr->ops.elem_size);
 }
 
+void *rt_array_set(void *raw, size_t idx, const uint8_t *elem) {
+    MockArray *old_arr = (MockArray *)raw;
+    if (!old_arr || idx >= old_arr->len) abort();
+    // Always allocate a fresh CoW clone and release the old buffer so tests prove
+    // that generated code writes back `new_handle` to the array's real storage slot!
+    MockArray *cloned = (MockArray *)rt_array_new(old_arr->cap, &old_arr->ops);
+    cloned->len = old_arr->len;
+    memcpy(cloned->data, old_arr->data, old_arr->len * old_arr->ops.elem_size);
+    memcpy(cloned->data + idx * cloned->ops.elem_size, elem, cloned->ops.elem_size);
+    rc_dec_common(old_arr);
+    return cloned;
+}
+
 void *rt_array_push(void *raw, const uint8_t *elem, const ElemOps *ops) {
     MockArray *arr = (MockArray *)raw;
     if (!arr) arr = (MockArray *)rt_array_new(4, ops);
@@ -1892,4 +1905,502 @@ fn native_weak_is_unique_box_existential_and_multi_way_switch() {
     );
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert_eq!(stdout, "true\n1\nlive=0\n");
+}
+
+#[test]
+fn native_alloc_class_initializes_optional_weak_var_from_some() {
+    // Regression test for Bug #1: `AllocClass` initializing a `weak var` field
+    // with `Optional<Class>::some(target)` must invoke `rt_weak_store` so `WeakLoad`
+    // upgrades back to `.some(target)` instead of `nil`.
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+
+    let mut m = MirModule::new("alloc_class_weak_some");
+    let target_cid = m.add_class(
+        "Target",
+        vec![FieldDef::immutable("secret", MirType::i64())],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let opt_target = m.add_enum(
+        "Optional<Target>",
+        vec![
+            EnumVariantDef::new(0, "none", vec![]),
+            EnumVariantDef::new(1, "some", vec![MirType::Class(target_cid)]),
+        ],
+        false,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    let holder_cid = m.add_class(
+        "Holder",
+        vec![FieldDef::weak("weak_ref", MirType::Enum(opt_target))],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = false;
+
+    let target = b.new_local(
+        MirType::Class(target_cid),
+        false,
+        Some("target".into()),
+        Span::DUMMY,
+    );
+    let opt_init = b.new_local(
+        MirType::Enum(opt_target),
+        false,
+        Some("opt_init".into()),
+        Span::DUMMY,
+    );
+    let holder = b.new_local(
+        MirType::Class(holder_cid),
+        false,
+        Some("holder".into()),
+        Span::DUMMY,
+    );
+    let loaded = b.new_local(
+        MirType::Enum(opt_target),
+        false,
+        Some("loaded".into()),
+        Span::DUMMY,
+    );
+    let tag = b.new_temp(MirType::u32(), Some("tag".into()), Span::DUMMY);
+    let secret = b.new_temp(MirType::i64(), Some("secret".into()), Span::DUMMY);
+
+    let bb_some = b.new_block();
+    let bb_none = b.new_block();
+    let bb_after_print = b.new_block();
+    let bb_done = b.new_block();
+
+    b.assign(
+        target,
+        Rvalue::AllocClass {
+            class_id: target_cid,
+            fields: vec![Operand::const_i64(42)],
+        },
+        Span::DUMMY,
+    );
+    b.rc_inc(target, Span::DUMMY);
+    b.assign(
+        opt_init,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Enum {
+                enum_id: opt_target,
+                tag: 1,
+            },
+            operands: vec![Operand::copy_local(target)],
+        },
+        Span::DUMMY,
+    );
+    // Construct `Holder` passing `Optional<Target>::some(target)` directly into `AllocClass`!
+    b.assign(
+        holder,
+        Rvalue::AllocClass {
+            class_id: holder_cid,
+            fields: vec![Operand::copy_local(opt_init)],
+        },
+        Span::DUMMY,
+    );
+    b.rc_dec(opt_init, false, Span::DUMMY);
+
+    // Upgrade weak field via `WeakLoad` and assert it yields `.some(target)` with `secret == 42`.
+    b.assign(
+        loaded,
+        Rvalue::WeakLoad(Place::local(holder).class_field(0)),
+        Span::DUMMY,
+    );
+    b.assign(tag, Rvalue::Discriminant(Place::local(loaded)), Span::DUMMY);
+    b.switch_int(
+        Operand::move_local(tag),
+        vec![(1, bb_some)],
+        bb_none,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_some);
+    b.assign(
+        secret,
+        Rvalue::Use(Operand::Copy(
+            Place::local(loaded).variant_payload(1, 0).class_field(0),
+        )),
+        Span::DUMMY,
+    );
+    b.rc_dec(loaded, false, Span::DUMMY);
+    b.rc_dec(holder, false, Span::DUMMY);
+    b.rc_dec(target, false, Span::DUMMY);
+    b.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(secret)],
+        None,
+        bb_after_print,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_none);
+    b.rc_dec(loaded, false, Span::DUMMY);
+    b.rc_dec(holder, false, Span::DUMMY);
+    b.rc_dec(target, false, Span::DUMMY);
+    b.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::const_i64(-1)],
+        None,
+        bb_after_print,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+
+    b.switch_to_block(bb_after_print);
+    b.call(
+        MirCallee::runtime("rt_print_live_allocs"),
+        vec![],
+        None,
+        bb_done,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb_done);
+    b.ret(Span::DUMMY);
+
+    let main_id = m.add_function(b.finish());
+    m.entry_fn = Some(main_id);
+
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "42\nlive=0\n");
+}
+
+#[test]
+fn native_switch_int_matches_negative_signed_arms() {
+    // Regression test for Bug #2: multi-arm `SwitchInt` with negative signed arm values
+    // (`-2`, `-1`, `0`, `1`) on both `Int` (`I64`) and `Int8` (`I8`).
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+
+    let mut m = MirModule::new("neg_switch");
+
+    // classify64(x: Int) -> Int: -2 => 10, -1 => 20, 0 => 30, 1 => 40, _ => 99
+    let mut b64 = MirBuilder::new_function(
+        FuncId::new(0),
+        "classify64",
+        vec![(Some("x".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b64.func_mut().is_cancellable = false;
+    let bb_m2 = b64.new_block();
+    let bb_m1 = b64.new_block();
+    let bb_0 = b64.new_block();
+    let bb_1 = b64.new_block();
+    let bb_other = b64.new_block();
+    b64.switch_int(
+        Operand::copy_local(LocalId::new(1)),
+        vec![(-2, bb_m2), (-1, bb_m1), (0, bb_0), (1, bb_1)],
+        bb_other,
+        Span::DUMMY,
+    );
+    for (bb, val) in [
+        (bb_m2, 10),
+        (bb_m1, 20),
+        (bb_0, 30),
+        (bb_1, 40),
+        (bb_other, 99),
+    ] {
+        b64.switch_to_block(bb);
+        b64.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Use(Operand::const_i64(val)),
+            Span::DUMMY,
+        );
+        b64.ret(Span::DUMMY);
+    }
+    let f64_id = m.add_function(b64.finish());
+
+    // classify8(x: Int8) -> Int: -2 => 100, -1 => 200, 0 => 300, 1 => 400, _ => 999
+    let mut b8 = MirBuilder::new_function(
+        FuncId::new(1),
+        "classify8",
+        vec![(Some("x".into()), MirType::i8(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b8.func_mut().is_cancellable = false;
+    let bb8_m2 = b8.new_block();
+    let bb8_m1 = b8.new_block();
+    let bb8_0 = b8.new_block();
+    let bb8_1 = b8.new_block();
+    let bb8_other = b8.new_block();
+    b8.switch_int(
+        Operand::copy_local(LocalId::new(1)),
+        vec![(-2, bb8_m2), (-1, bb8_m1), (0, bb8_0), (1, bb8_1)],
+        bb8_other,
+        Span::DUMMY,
+    );
+    for (bb, val) in [
+        (bb8_m2, 100),
+        (bb8_m1, 200),
+        (bb8_0, 300),
+        (bb8_1, 400),
+        (bb8_other, 999),
+    ] {
+        b8.switch_to_block(bb);
+        b8.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Use(Operand::const_i64(val)),
+            Span::DUMMY,
+        );
+        b8.ret(Span::DUMMY);
+    }
+    let f8_id = m.add_function(b8.finish());
+
+    let mut bm = MirBuilder::new_function(
+        FuncId::new(2),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    bm.func_mut().is_cancellable = false;
+    let tmp = bm.new_temp(MirType::i64(), None, Span::DUMMY);
+
+    let inputs64 = [-2i64, -1, 0, 1, 5];
+    for &inp in &inputs64 {
+        let bb_p = bm.new_block();
+        let bb_next = bm.new_block();
+        bm.call(
+            MirCallee::Direct(f64_id),
+            vec![Operand::const_i64(inp)],
+            Some(Place::local(tmp)),
+            bb_p,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        bm.switch_to_block(bb_p);
+        bm.call(
+            MirCallee::runtime(symbols::RT_PRINT_I64),
+            vec![Operand::copy_local(tmp)],
+            None,
+            bb_next,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        bm.switch_to_block(bb_next);
+    }
+
+    let inputs8 = [-2i128, -1, 0, 1, -128];
+    for &inp in &inputs8 {
+        let bb_p = bm.new_block();
+        let bb_next = bm.new_block();
+        bm.call(
+            MirCallee::Direct(f8_id),
+            vec![Operand::Const(MirConst::Int {
+                value: inp,
+                bits: 8,
+                signed: true,
+            })],
+            Some(Place::local(tmp)),
+            bb_p,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        bm.switch_to_block(bb_p);
+        bm.call(
+            MirCallee::runtime(symbols::RT_PRINT_I64),
+            vec![Operand::copy_local(tmp)],
+            None,
+            bb_next,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        bm.switch_to_block(bb_next);
+    }
+    bm.ret(Span::DUMMY);
+
+    let main_id = m.add_function(bm.finish());
+    m.entry_fn = Some(main_id);
+
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::DirectMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "10\n20\n30\n40\n99\n100\n200\n300\n400\n999\n");
+}
+
+#[test]
+fn native_projected_array_index_write_preserves_owner_and_updates_field() {
+    // Regression test for Bug #3: writing `obj->items[1] = 42` through a `ClassField -> Index`
+    // projection must write the CoW-cloned `new_handle` from `rt_array_set` back into
+    // `obj->items` (NOT overwrite `obj` itself!), preserving `obj.id == 999` and `live=0`.
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+
+    let mut m = MirModule::new("projected_array_write");
+    let bag_cid = m.add_class(
+        "Bag",
+        vec![
+            FieldDef::immutable("id", MirType::i64()),
+            FieldDef::mutable("items", MirType::array(MirType::i64())),
+        ],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = false;
+
+    let init_arr = b.new_local(
+        MirType::array(MirType::i64()),
+        false,
+        Some("init_arr".into()),
+        Span::DUMMY,
+    );
+    let bag = b.new_local(
+        MirType::Class(bag_cid),
+        false,
+        Some("bag".into()),
+        Span::DUMMY,
+    );
+    let idx1 = b.new_temp(MirType::i64(), Some("idx1".into()), Span::DUMMY);
+    let id_read = b.new_temp(MirType::i64(), Some("id_read".into()), Span::DUMMY);
+    let elem_read = b.new_temp(MirType::i64(), Some("elem_read".into()), Span::DUMMY);
+
+    b.assign(
+        init_arr,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Array(MirType::i64()),
+            operands: vec![Operand::const_i64(10), Operand::const_i64(20)],
+        },
+        Span::DUMMY,
+    );
+    b.assign(
+        bag,
+        Rvalue::AllocClass {
+            class_id: bag_cid,
+            fields: vec![Operand::const_i64(999), Operand::move_local(init_arr)],
+        },
+        Span::DUMMY,
+    );
+    b.assign(idx1, Rvalue::Use(Operand::const_i64(1)), Span::DUMMY);
+
+    // Mutate `bag->items[1] = 42`! `rt_array_set` clones and frees the old buffer, returning a new pointer.
+    b.assign(
+        Place::local(bag).class_field(1).index(idx1),
+        Rvalue::Use(Operand::const_i64(42)),
+        Span::DUMMY,
+    );
+
+    // Verify `bag->id` is still 999 AND `bag->items[1]` is now 42!
+    b.assign(
+        id_read,
+        Rvalue::Use(Operand::Copy(Place::local(bag).class_field(0))),
+        Span::DUMMY,
+    );
+    b.assign(
+        elem_read,
+        Rvalue::Use(Operand::Copy(Place::local(bag).class_field(1).index(idx1))),
+        Span::DUMMY,
+    );
+    b.rc_dec(bag, false, Span::DUMMY);
+
+    let bb1 = b.new_block();
+    let bb2 = b.new_block();
+    let bb3 = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(id_read)],
+        None,
+        bb1,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb1);
+    b.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(elem_read)],
+        None,
+        bb2,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb2);
+    b.call(
+        MirCallee::runtime("rt_print_live_allocs"),
+        vec![],
+        None,
+        bb3,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb3);
+    b.ret(Span::DUMMY);
+
+    let main_id = m.add_function(b.finish());
+    m.entry_fn = Some(main_id);
+
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "999\n42\nlive=0\n");
 }

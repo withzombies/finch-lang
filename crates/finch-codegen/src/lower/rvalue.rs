@@ -14,6 +14,7 @@ use finch_mir::{AggregateKind, BinaryOp, MirType, Operand, Place, Rvalue, UnaryO
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
+use crate::lower::stmt::extract_weak_target_ptr;
 
 /// Lowers `rvalue` and writes its result into `dest`.
 pub fn lower_assign_rvalue(
@@ -72,15 +73,14 @@ pub fn lower_assign_rvalue(
                     obj_ptr,
                     (class_layout.payload_offset + field_layout.offset) as i64,
                 );
-                let (val, _) = fl.eval_operand(fb, field_op, span)?;
+                let (val, val_ty) = fl.eval_operand(fb, field_op, span)?;
                 if field_layout.is_weak {
                     // Zero-initialize the weak slot pointer before calling `rt_weak_store`.
                     let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
                     fb.ins().store(MemFlagsData::trusted(), zero, field_addr, 0);
-                    if let LoweredValue::Scalar(target_obj) = val {
-                        let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
-                        fb.ins().call(weak_store_ref, &[field_addr, target_obj]);
-                    }
+                    let target_obj = extract_weak_target_ptr(fl, fb, val, &val_ty, span)?;
+                    let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
+                    fb.ins().call(weak_store_ref, &[field_addr, target_obj]);
                 } else {
                     store_value_at(fb, field_addr, val, field_layout.size, field_layout.align);
                 }
