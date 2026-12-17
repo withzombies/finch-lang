@@ -1,0 +1,133 @@
+/// Scoped concurrency, cancellation boundaries, timeouts, races, and cooperative
+/// scheduling helpers & `@Test` verification suite (`book/tasks.md`, `book/parallel.md`).
+
+import tasks
+
+pub enum FetchError: Equatable, Debug {
+    case cancelled
+    case offline
+    case timedOut
+}
+
+pub struct TaskProfile: Equatable, Debug {
+    pub let id: Int
+    pub let name: String
+}
+
+pub func fetchTaskProfile(_ id: Int) -> Result<TaskProfile, FetchError> {
+    if id <= 0 {
+        return .err(.offline)
+    }
+    return .ok(TaskProfile(id: id, name: "user-\(id)"))
+}
+
+pub func fetchWithDeadline(_ id: Int, timeoutMs: Int) -> Result<TaskProfile, TimeoutError<FetchError>> {
+    tasks.withTimeout(milliseconds: timeoutMs) {
+        fetchTaskProfile(id)
+    }
+}
+
+pub func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<TaskProfile, CancellationError<FetchError>> {
+    tasks.withCancellation(stop) {
+        fetchTaskProfile(id)
+    }
+}
+
+pub func infallibleCancelledCheck(_ stop: Cancellation) -> Result<Int, CancellationError<Never>> {
+    tasks.withCancellation(stop) {
+        .ok(42)
+    }
+}
+
+pub func infallibleTimedCheck() -> Result<Int, TimeoutError<Never>> {
+    tasks.withTimeout(milliseconds: 50) {
+        .ok(42)
+    }
+}
+
+pub func loadPair(_ leftId: Int, _ rightId: Int) -> Result<(TaskProfile, TaskProfile), FetchError> {
+    par let left = fetchTaskProfile(leftId)?
+    par let right = fetchTaskProfile(rightId)?
+    return .ok((left, right))
+}
+
+@Test
+func tasksCancellationErrorAndGroupedHandles() {
+    let stop = tasks.Cancellation()
+    let alias = stop
+    #expect(!stop.isCancelled())
+
+    let reply = fetchWithStop(42, stop: stop)
+    let ok = match reply {
+        case let .ok(profile) => profile.id == 42
+        case .err(.cancelled) => false
+        case let .err(.operation(_)) => false
+    }
+    #expect(ok)
+
+    // Domain `.cancelled` stays distinct inside `.operation(.cancelled)`
+    let domainCancel: Result<TaskProfile, CancellationError<FetchError>> =
+        .err(.operation(.cancelled))
+    let isDomain = match domainCancel {
+        case .ok(_) => false
+        case .err(.cancelled) => false
+        case .err(.operation(.cancelled)) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(isDomain)
+
+    // Infallible cancellation wrapper with `Never`
+    let neverCancel = infallibleCancelledCheck(stop)
+    #expect(neverCancel.unwrapOr(0) == 42)
+
+    // Grouped cancellation across aliases
+    alias.cancel()
+    stop.cancel()
+    #expect(stop.isCancelled())
+    #expect(alias.isCancelled())
+}
+
+@Test
+func tasksTimeoutErrorAndRace() {
+    let reply = fetchWithDeadline(7, timeoutMs: 250)
+    let matched = match reply {
+        case let .ok(profile) => profile.id == 7
+        case .err(.expired) => false
+        case let .err(.operation(_)) => false
+    }
+    #expect(matched)
+
+    let expired: Result<TaskProfile, TimeoutError<FetchError>> = .err(.expired)
+    let isExpired = match expired {
+        case .ok(_) => false
+        case .err(.expired) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(isExpired)
+
+    let neverTimed = infallibleTimedCheck()
+    #expect(neverTimed.unwrapOr(0) == 42)
+
+    let winner = tasks.parRace({ 10 }, { 20 })
+    #expect(winner == 10 || winner == 20)
+
+    tasks.sleep(milliseconds: 1)
+    tasks.yieldNow()
+}
+
+@Test
+func tasksParLetAndWithScope() {
+    let pair = loadPair(1, 2)
+    #expect(pair.isOk)
+
+    let hits = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            _ = hits.add(1)
+        }
+        scope.spawn {
+            _ = hits.add(2)
+        }
+    }
+    #expect(hits.read() == 3)
+}

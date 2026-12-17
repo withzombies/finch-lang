@@ -1,0 +1,97 @@
+/// UTF-8 `String`, extended grapheme clusters, `Utf8View`, `ScalarView`,
+/// normalization, and non-mutating text utilities (`book/everyday.md#utf-8-only`).
+
+pub func normalizedLookup(in table: [String: String], for key: String) -> String? {
+    table[key.normalized(.nfc)]
+}
+
+pub func countGraphemes(_ text: String) -> Int {
+    var total = 0
+    for cluster in text {
+        if !cluster.isEmpty {
+            total += 1
+        }
+    }
+    return total
+}
+
+pub func firstUtf8Byte(_ text: String) -> UInt8? {
+    if text.utf8.isEmpty {
+        return nil
+    }
+    return .some(text.utf8[0])
+}
+
+@Test
+func utf8ExactEqualityAndNormalization() {
+    let composed = "\u{E9}"
+    let decomposed = "e\u{301}"
+    #expect(composed != decomposed)
+
+    let exactMap = [composed: "saved"]
+    #expect((exactMap[decomposed] ?? "missing") == "missing")
+
+    let normalizedMap = [composed.normalized(.nfc): composed]
+    let found = normalizedLookup(in: normalizedMap, for: decomposed) ?? "missing"
+    #expect(found == composed)
+    #expect(!composed.normalized(.nfd).isEmpty)
+    #expect(!composed.normalized(.nfkc).isEmpty)
+    #expect(!composed.normalized(.nfkd).isEmpty)
+}
+
+@Test
+func graphemeViewsAndCheckedSlicing() {
+    let text = "e\u{301}👩🏽‍💻"
+    #expect(text.count == 2)
+    #expect(countGraphemes(text) == 2)
+    #expect(text.scalars.count == 6)
+    #expect(!text.scalars.isEmpty)
+    #expect(text.utf8.count == 18)
+    #expect(!text.utf8.isEmpty)
+    #expect(text.utf8.toArray().count == 18)
+    #expect(text.scalars.toArray().count == 6)
+    #expect(text.prefix(1) == "e\u{301}")
+    #expect(firstUtf8Byte(text).isSome)
+
+    let word = "e\u{301}"
+    #expect((word.slice(utf8: 0..<1) ?? "invalid") == "e")
+    #expect(word.slice(utf8: 0..<2).isNone)
+}
+
+@Test
+func modernSwiftStyleStringOperations() {
+    let raw = "  Hello, Finch!  "
+    let trimmed = raw.trimmed()
+    #expect(trimmed == "Hello, Finch!")
+    #expect(trimmed.hasPrefix("Hello"))
+    #expect(trimmed.hasSuffix("Finch!"))
+    #expect(trimmed.contains("Finch"))
+    #expect(trimmed.byteOffset(of: "Finch").unwrapOr(-1) == 7)
+
+    #expect(trimmed.lowercased() == "hello, finch!")
+    #expect(trimmed.uppercased() == "HELLO, FINCH!")
+    #expect(trimmed.replacing("Finch", with: "World") == "Hello, World!")
+    #expect(trimmed.prefix(5) == "Hello")
+    #expect(trimmed.suffix(6) == "Finch!")
+    #expect(trimmed.dropFirst() == "ello, Finch!")
+    #expect(trimmed.dropFirst(7) == "Finch!")
+    #expect(trimmed.dropLast() == "Hello, Finch")
+    #expect(trimmed.dropLast(7) == "Hello,")
+
+    let csv = "alpha,beta,gamma"
+    let parts = csv.split(separator: ",")
+    #expect(parts.count == 3)
+    #expect(parts.join("-") == "alpha-beta-gamma")
+
+    let multiline = """
+        line1
+        line2
+        """
+    #expect(multiline.lines().count == 2)
+    #expect("ab".repeating(3) == "ababab")
+
+    let regex = #"\d+\.finch"#
+    let label = "Finch"
+    let interpolated = #"Name: "\#(label)""#
+    #expect(!regex.isEmpty && !interpolated.isEmpty)
+}

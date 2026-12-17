@@ -1,0 +1,539 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use finch_diagnostics::render_plain;
+use finch_sema::{DefId, SemaConfig, SemaOutput, WellKnown, check_directory, check_source};
+
+fn assert_ok(src: &str) -> SemaOutput {
+    let out = check_source("test.finch", src);
+    if !out.is_ok() {
+        let mut msg = String::from("expected zero diagnostics, got:\n");
+        for d in out.diagnostics.diagnostics() {
+            msg.push_str(&render_plain(&out.source_map, d));
+            msg.push('\n');
+        }
+        panic!("{msg}");
+    }
+    out
+}
+
+fn assert_reject(src: &str, needle: &str) {
+    let out = check_source("test.finch", src);
+    assert!(
+        !out.is_ok(),
+        "expected rejection containing `{needle}`, but source passed cleanly:\n{src}"
+    );
+    let rendered: String = out
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| render_plain(&out.source_map, d))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains(needle),
+        "expected diagnostic containing `{needle}`, got:\n{rendered}"
+    );
+}
+
+fn collect_finch_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_finch_files(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+            out.push(path);
+        }
+    }
+}
+
+fn workspace_stdlib_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("stdlib")
+}
+
+#[test]
+fn stdlib_all_finch_files_typecheck_cleanly() {
+    let stdlib_root = workspace_stdlib_dir();
+    assert!(
+        stdlib_root.is_dir(),
+        "expected stdlib directory at {}",
+        stdlib_root.display()
+    );
+
+    let mut files = Vec::new();
+    collect_finch_files(&stdlib_root, &mut files);
+    assert!(
+        files.len() >= 10,
+        "expected at least 10 stdlib .finch files, found {}",
+        files.len()
+    );
+
+    // 1. Check each individual `.finch` file standalone
+    for file in &files {
+        let src = fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+        let rel = file.strip_prefix(&stdlib_root).unwrap_or(file);
+        let out = check_source(rel.display().to_string(), src);
+        if !out.is_ok() {
+            let mut msg = format!(
+                "stdlib file `{}` failed semantic checking:\n",
+                rel.display()
+            );
+            for d in out.diagnostics.diagnostics() {
+                msg.push_str(&render_plain(&out.source_map, d));
+                msg.push('\n');
+            }
+            panic!("{msg}");
+        }
+    }
+
+    // 2. Check each stdlib module directory via directory-as-module loader
+    for subdir in ["core", "tasks", "sync", "streams", "io", "codec"] {
+        let dir = stdlib_root.join(subdir);
+        assert!(dir.is_dir(), "missing stdlib/{subdir} directory");
+        let out = check_directory(&dir, format!("std_{subdir}"), SemaConfig::default())
+            .unwrap_or_else(|e| panic!("failed to load stdlib/{subdir}: {e}"));
+        if !out.is_ok() {
+            let mut msg = format!("stdlib directory `stdlib/{subdir}` failed semantic checking:\n");
+            for d in out.diagnostics.diagnostics() {
+                msg.push_str(&render_plain(&out.source_map, d));
+                msg.push('\n');
+            }
+            panic!("{msg}");
+        }
+    }
+}
+
+#[test]
+fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
+    // Verify existing discriminants 1..=192 remain unchanged for parallel ABI stability with `mir-lower`.
+    let existing: &[(u32, WellKnown)] = &[
+        (1, WellKnown::Print),
+        (2, WellKnown::Assert),
+        (3, WellKnown::Precondition),
+        (4, WellKnown::Scoped),
+        (5, WellKnown::ScopedAcquire),
+        (6, WellKnown::WithScope),
+        (10, WellKnown::Send),
+        (11, WellKnown::Drop),
+        (12, WellKnown::Cursor),
+        (13, WellKnown::Iterable),
+        (14, WellKnown::Encode),
+        (15, WellKnown::Encoder),
+        (16, WellKnown::Decode),
+        (17, WellKnown::Decoder),
+        (18, WellKnown::RecordDecoder),
+        (19, WellKnown::Debug),
+        (20, WellKnown::Display),
+        (21, WellKnown::Equatable),
+        (22, WellKnown::Hashable),
+        (23, WellKnown::Comparable),
+        (30, WellKnown::Optional),
+        (31, WellKnown::Result),
+        (32, WellKnown::Never),
+        (33, WellKnown::Field),
+        (40, WellKnown::EncodeError),
+        (41, WellKnown::DecodeError),
+        (59, WellKnown::Cancellation),
+        (60, WellKnown::TimeoutError),
+        (61, WellKnown::CancellationError),
+        (62, WellKnown::Socket),
+        (63, WellKnown::File),
+        (64, WellKnown::Reader),
+        (65, WellKnown::IOError),
+        (66, WellKnown::JsonError),
+        (80, WellKnown::TasksWithTimeout),
+        (81, WellKnown::TasksWithCancellation),
+        (85, WellKnown::SyncWithLocks2),
+        (93, WellKnown::SyncWithLocks10),
+        (94, WellKnown::StreamsMerge),
+        (95, WellKnown::StreamsChain),
+        (96, WellKnown::StreamsZip),
+        (188, WellKnown::EncoderBeginRecordMethod),
+        (189, WellKnown::EncoderFieldMethod),
+        (190, WellKnown::EncoderEndRecordMethod),
+        (191, WellKnown::EncoderBeginEnumMethod),
+        (192, WellKnown::EncoderEndEnumMethod),
+    ];
+    for &(raw, wk) in existing {
+        assert_eq!(wk as u32, raw);
+        assert_eq!(WellKnown::from_def_id(DefId(raw)), Some(wk));
+    }
+
+    // Verify new Wave 2B variants are strictly >= 200 and < FIRST_USER_DEF.
+    let added: &[WellKnown] = &[
+        WellKnown::MapAlias,
+        WellKnown::DefaultTrait,
+        WellKnown::DefaultValueMethod,
+        WellKnown::Listener,
+        WellKnown::Stream,
+        WellKnown::SetCtor,
+        WellKnown::SetFromMethod,
+        WellKnown::EncoderIntegerMethod,
+        WellKnown::EncoderStringMethod,
+        WellKnown::EncoderBooleanMethod,
+        WellKnown::EncoderNullMethod,
+        WellKnown::DecoderRecordMethod,
+        WellKnown::DecoderIntegerMethod,
+        WellKnown::DecoderStringMethod,
+        WellKnown::DecoderBooleanMethod,
+        WellKnown::DecoderOptionalMethod,
+        WellKnown::RecordDecoderFieldMethod,
+        WellKnown::RecordDecoderRequiredMethod,
+        WellKnown::ListenerBindMethod,
+        WellKnown::ListenerAcceptMethod,
+        WellKnown::ListenerLocalPortMethod,
+        WellKnown::ListenerConnectionsMethod,
+        WellKnown::ListenerCloseMethod,
+        WellKnown::StreamsMergeCollection,
+    ];
+    for &wk in added {
+        let raw = wk as u32;
+        assert!(
+            (200..WellKnown::FIRST_USER_DEF).contains(&raw),
+            "new WellKnown::{wk:?} has out-of-range discriminant {raw}"
+        );
+        assert_eq!(WellKnown::from_def_id(DefId(raw)), Some(wk));
+    }
+}
+
+#[test]
+fn book_exact_error_enum_variants_and_rejections() {
+    // CancellationError<E>: `.cancelled`, `.operation(E)` (`book/tasks.md` line 149)
+    assert_ok(
+        r#"
+import tasks
+enum MyErr { case boom }
+func run() -> Result<Int, CancellationError<MyErr>> {
+    let stop = tasks.Cancellation()
+    let r = tasks.withCancellation(stop) {
+        let v: Result<Int, MyErr> = .err(.boom)
+        return v
+    }
+    return match r {
+        case let .ok(n) => .ok(n)
+        case .err(.cancelled) => .err(.cancelled)
+        case let .err(.operation(e)) => .err(.operation(e))
+    }
+}
+"#,
+    );
+
+    // Reject obsolete `.failed` on CancellationError and TimeoutError
+    assert_reject(
+        r#"
+enum MyErr { case boom }
+func bad() -> CancellationError<MyErr> {
+    .failed(.boom)
+}
+"#,
+        "has no case `.failed`",
+    );
+    assert_reject(
+        r#"
+enum MyErr { case boom }
+func bad() -> TimeoutError<MyErr> {
+    .failed(.boom)
+}
+"#,
+        "has no case `.failed`",
+    );
+
+    // Reject bare integer body in `tasks.withCancellation` and `stop.reset()` (`book/tasks.md`)
+    assert_reject(
+        r#"
+import tasks
+func bad() {
+    let stop = tasks.Cancellation()
+    let _ = tasks.withCancellation(stop) { 42 }
+}
+"#,
+        "cannot infer generic type parameter",
+    );
+    assert_reject(
+        r#"
+import tasks
+func bad() {
+    let stop = tasks.Cancellation()
+    stop.reset()
+}
+"#,
+        "has no method `reset()`",
+    );
+
+    // Reject obsolete `.missingField` on DecodeError (`book/decoding.md` uses `.missingKey`)
+    assert_reject(
+        r#"
+func bad() -> DecodeError {
+    .missingField("name")
+}
+"#,
+        "has no case `.missingField`",
+    );
+}
+
+#[test]
+fn map_alias_default_trait_and_listener_rules() {
+    // Map<K, V>, Dictionary<K, V>, and [K: V] are fully interchangeable
+    assert_ok(
+        r#"
+func takeDict(_ d: Dictionary<String, Int>) -> Int {
+    d.get("k", default: 0)
+}
+func takeMap(_ m: Map<String, Int>) -> Int {
+    takeDict(m)
+}
+func main() {
+    let a: [String: Int] = ["k": 42]
+    let b: Map<String, Int> = a
+    let _ = takeMap(b)
+}
+"#,
+    );
+
+    // Reject non-Default custom struct passed to `<T: Default>`
+    assert_reject(
+        r#"
+struct NoDefault { let x: Int }
+func makeDefault<T: Default>() -> T { T.defaultValue() }
+func bad() -> NoDefault { makeDefault() }
+"#,
+        "does not satisfy required bound `Default`",
+    );
+
+    // Listener is Send across tasks, close() is exit-safe, accept() is rejected in onExit
+    assert_ok(
+        r#"
+import io
+func serve(_ listener: Listener) {
+    withScope { scope in
+        scope.spawn {
+            let _ = listener.localPort()
+        }
+    }
+}
+"#,
+    );
+    assert_reject(
+        r#"
+import io
+func bad(_ listener: Listener) {
+    scoped {
+        let _ = 1
+    } onExit: {
+        let _ = listener.accept()
+    }
+}
+"#,
+        "onExit",
+    );
+}
+
+#[test]
+fn streams_and_sync_with_locks_boundaries() {
+    // Reject `streams.merge(names, scores)` and `streams.chain(names, scores)` (`book/merge.md`)
+    assert_reject(
+        r#"
+import streams
+func bad() {
+    let names = ["Ada", "Lin"]
+    let scores = [10, 20, 30]
+    let _ = streams.merge(names, scores)
+}
+"#,
+        "equality constraint not satisfied",
+    );
+    assert_reject(
+        r#"
+import streams
+func bad() {
+    let names = ["Ada", "Lin"]
+    let scores = [10, 20, 30]
+    let _ = streams.chain(names, scores)
+}
+"#,
+        "equality constraint not satisfied",
+    );
+
+    // Reject `streams.merge` over non-Send class items
+    assert_reject(
+        r#"
+import streams
+class LocalItem { var n: Int }
+func bad(_ a: [LocalItem], _ b: [LocalItem]) {
+    let _ = streams.merge(a, b)
+}
+"#,
+        "does not satisfy required bound `Send`",
+    );
+
+    // Reject 1 mutex or 11 mutexes in `sync.withLocks` (`book/sync.md` lines 156 & 182)
+    assert_reject(
+        r#"
+import sync
+func bad(_ a: Mutex<Int>) -> Int {
+    sync.withLocks(a) { x in (x, x) }
+}
+"#,
+        "withLocks",
+    );
+    assert_reject(
+        r#"
+import sync
+func bad(_ m: Mutex<Int>) -> Int {
+    sync.withLocks(m, m, m, m, m, m, m, m, m, m, m) {
+        a, b, c, d, e, f, g, h, i, j, k in
+        ((a, b, c, d, e, f, g, h, i, j, k), a)
+    }
+}
+"#,
+        "withLocks",
+    );
+}
+
+#[test]
+fn codec_encoder_decoder_record_decoder_contracts() {
+    // Minimal `Tiny` encoder implementing beginRecord, field, endRecord, integer (defaulting string/boolean/null)
+    assert_ok(
+        r#"
+class MiniWriter { var out: String }
+impl Encoder for MiniWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        value.encode(to: self)
+    }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+}
+struct Port { let raw: Int }
+impl Encode for Port {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.raw.encode(to: encoder)
+    }
+}
+impl Decode for Port {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Port, DecodeError> {
+        let n = decoder.integer()?
+        if n < 1 { return .err(.invalidValue("Port")) }
+        return .ok(Port(raw: n))
+    }
+}
+"#,
+    );
+
+    // Reject `Encoder` impl missing required `integer(_:)`
+    assert_reject(
+        r#"
+class BadWriter {}
+impl Encoder for BadWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+}
+"#,
+        "missing required method `integer(_:)`",
+    );
+
+    // Reject `Decode` impl with non-static `decode`
+    assert_reject(
+        r#"
+struct BadPort { let raw: Int }
+impl Decode for BadPort {
+    func decode<D: Decoder>(from decoder: D) -> Result<BadPort, DecodeError> {
+        let n = decoder.integer()?
+        return .ok(BadPort(raw: n))
+    }
+}
+"#,
+        "is `static`, but implementation omits `static`",
+    );
+
+    // Reject `Decoder` impl missing required `optional()`
+    assert_reject(
+        r#"
+class Rec {}
+impl RecordDecoder for Rec {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { .ok(.missing) }
+}
+class BadDec {}
+impl Decoder for BadDec {
+    func record(_ name: String) -> Result<Rec, DecodeError> { .ok(Rec()) }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+}
+"#,
+        "missing required method `optional()`",
+    );
+}
+
+#[test]
+fn collection_and_string_label_boundaries() {
+    // Distinct labels coexist without type-based overloading
+    assert_ok(
+        r#"
+func check(_ xs: [Int], _ m: Map<String, Int>) {
+    let _ = xs.contains(1)
+    let _ = xs.contains(where: { x in x > 0 })
+    let _ = xs.sorted()
+    let _ = xs.sorted(by: { a, b in a < b })
+    let _ = xs.appending(1)
+    let _ = xs.appending(contentsOf: [2, 3])
+    let _ = xs.first
+    let _ = xs.first(where: { x in x > 0 })
+    let _ = m.get("a", default: 0)
+    let s = Set.from([1, 2, 3])
+    let _ = s.isSubset(of: s)
+    let _ = s.isSuperset(of: s)
+    let _ = s.isDisjoint(with: s)
+}
+"#,
+    );
+
+    // Reject empty `Set()` without type context
+    assert_reject(
+        r#"
+func bad() {
+    let s = Set()
+}
+"#,
+        "cannot infer element type of empty `Set()`",
+    );
+
+    // Reject `Set.from` with non-array
+    assert_reject(
+        r#"
+func bad() {
+    let _ = Set.from(42)
+}
+"#,
+        "`Set.from(_:)` expects an array `[T]`",
+    );
+
+    // Reject wrong label on `Dictionary.get(_:default:)`
+    assert_reject(
+        r#"
+func bad(_ m: Map<String, Int>) {
+    let _ = m.get("a")
+}
+"#,
+        "get",
+    );
+
+    // Reject integer indexing on `String`
+    assert_reject(
+        r#"
+func bad(_ s: String) {
+    let _ = s[0]
+}
+"#,
+        "cannot index `String`",
+    );
+}

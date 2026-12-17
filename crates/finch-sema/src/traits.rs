@@ -557,7 +557,8 @@ pub fn lookup_assoc_binding(
                 if *def == WellKnown::Range.def_id()
                     || *def == WellKnown::ClosedRange.def_id()
                     || *def == WellKnown::Utf8View.def_id()
-                    || *def == WellKnown::ScalarView.def_id() =>
+                    || *def == WellKnown::ScalarView.def_id()
+                    || *def == WellKnown::Stream.def_id() =>
             {
                 return Some(Ty::AssocProj {
                     base: Box::new(base.clone()),
@@ -618,6 +619,8 @@ pub fn builtin_iterable_item(ty: &Ty) -> Option<Ty> {
                 Some(Ty::u8())
             } else if *def == WellKnown::ScalarView.def_id() {
                 Some(Ty::well_known_opaque(WellKnown::UnicodeScalar, vec![]))
+            } else if *def == WellKnown::Stream.def_id() {
+                args.first().cloned()
             } else {
                 None
             }
@@ -909,8 +912,23 @@ fn satisfies_builtin_trait(
             Ty::Optional(inner) | Ty::Array(inner) => {
                 satisfies_trait(ctx, inner, WellKnown::Decode.def_id(), where_env)
             }
+            Ty::Dict(k, v) => {
+                *k.as_ref() == Ty::String
+                    && satisfies_trait(ctx, v, WellKnown::Decode.def_id(), where_env)
+            }
             _ => false,
         },
+        WellKnown::DefaultTrait => matches!(
+            ty,
+            Ty::Int(_)
+                | Ty::Float64
+                | Ty::Bool
+                | Ty::String
+                | Ty::Array(_)
+                | Ty::Dict(_, _)
+                | Ty::Set(_)
+                | Ty::Optional(_)
+        ),
         WellKnown::Iterable => builtin_iterable_item(ty).is_some(),
         _ => false,
     }

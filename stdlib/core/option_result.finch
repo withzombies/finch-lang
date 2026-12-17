@@ -1,0 +1,134 @@
+/// `Optional<T>`, `Result<T, E>`, `Never`, and `Field<T>` combinators and tests
+/// (`book/errors.md`, `book/values.md`, `book/decoding.md`).
+
+pub enum RowParseError: Equatable, Debug {
+    case emptyInput
+    case badFormat(String)
+}
+
+pub enum OrderImportError: Equatable, Debug {
+    case parse(RowParseError)
+    case nonPositiveId(Int)
+}
+
+pub struct ParsedRow {
+    pub let id: Int
+    pub let label: String
+}
+
+pub struct ValidatedOrder {
+    pub let id: Int
+    pub let label: String
+}
+
+pub func parseOrderRow(_ text: String) -> Result<ParsedRow, RowParseError> {
+    if text.isEmpty {
+        return .err(.emptyInput)
+    }
+    let parts = text.split(separator: ":")
+    if parts.count != 2 {
+        return .err(.badFormat(text))
+    }
+    return .ok(ParsedRow(id: parts[0].count, label: parts[1]))
+}
+
+pub func validateOrderRow(_ row: ParsedRow) -> Result<ValidatedOrder, OrderImportError> {
+    if row.id <= 0 {
+        return .err(.nonPositiveId(row.id))
+    }
+    return .ok(ValidatedOrder(id: row.id, label: row.label))
+}
+
+pub func importOrderId(_ text: String) -> Result<Int, OrderImportError> {
+    let parsed = parseOrderRow(text).mapError { reason in
+        OrderImportError.parse(reason)
+    }
+    let checked = parsed.andThen { row in validateOrderRow(row) }
+    return checked.map { order in order.id }
+}
+
+pub func infallibleAnswer() -> Result<Int, Never> {
+    .ok(42)
+}
+
+pub func describeOptionalResult(_ outcome: Result<String?, RowParseError>) -> String {
+    return match outcome {
+        case let .ok(.some(name)) => name
+        case .ok(.none) => "Guest"
+        case .err(.emptyInput) => "Empty"
+        case let .err(.badFormat(raw)) => "Bad: \(raw)"
+    }
+}
+
+pub func readImportedLabel(_ text: String) -> Result<String, OrderImportError> {
+    let parsed = parseOrderRow(text).mapError { reason in
+        OrderImportError.parse(reason)
+    }
+    return .ok((validateOrderRow(parsed?)?).label)
+}
+
+@Test
+func optionalCombinatorsAndPredicates() {
+    let present: Int? = .some(21)
+    let absent: Int? = nil
+
+    #expect(present.isSome)
+    #expect(!present.isNone)
+    #expect(absent.isNone)
+    #expect(!absent.isSome)
+
+    let doubled = present.map { n in n * 2 }
+    #expect(doubled.unwrapOr(0) == 42)
+    #expect(absent.map { n in n * 2 }.unwrapOr(7) == 7)
+
+    let chained = present.andThen { n in
+        if n > 0 { return .some(n + 1) }
+        return nil
+    }
+    #expect(chained.unwrapOr(0) == 22)
+    #expect((absent ?? 99) == 99)
+}
+
+@Test
+func resultCombinatorsAndExhaustiveMatch() {
+    let count: Result<Int, RowParseError> = .ok(21)
+    #expect(count.isOk)
+    #expect(!count.isErr)
+    let doubled = count.map { value in value * 2 }
+    #expect(doubled.unwrapOr(0) == 42)
+
+    let failed: Result<Int, RowParseError> = .err(.emptyInput)
+    #expect(failed.isErr)
+    #expect(!failed.isOk)
+    #expect(failed.unwrapOr(10) == 10)
+
+    let imported = importOrderId("ab:widget")
+    #expect(imported.unwrapOr(0) == 2)
+
+    let okNever: Result<Int, Never> = infallibleAnswer()
+    #expect(okNever.unwrapOr(0) == 42)
+
+    #expect(describeOptionalResult(.ok(.some("Ada"))) == "Ada")
+    #expect(describeOptionalResult(.ok(.none)) == "Guest")
+    #expect(describeOptionalResult(.err(.emptyInput)) == "Empty")
+
+    let missingField: Field<String?> = .missing
+    let clearedField: Field<String?> = .present(nil)
+    let namedField: Field<String?> = .present(.some("Rae"))
+    let summary = match missingField {
+        case .missing => 0
+        case .present(.none) => 1
+        case .present(.some(_)) => 2
+    }
+    let summaryCleared = match clearedField {
+        case .missing => 0
+        case .present(.none) => 1
+        case .present(.some(_)) => 2
+    }
+    let summaryNamed = match namedField {
+        case .missing => 0
+        case .present(.none) => 1
+        case .present(.some(_)) => 2
+    }
+    #expect(summary == 0 && summaryCleared == 1 && summaryNamed == 2)
+}
