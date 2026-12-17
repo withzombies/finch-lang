@@ -88,7 +88,11 @@ fn stdlib_all_finch_files_typecheck_cleanly() {
         let src = fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
         let rel = file.strip_prefix(&stdlib_root).unwrap_or(file);
-        let out = check_source(rel.display().to_string(), src);
+        // Use the repository-relative `stdlib/<module>/<file>.finch` name so
+        // standalone battery modules get their module-private `__rt_*`
+        // intrinsics seeded exactly as when they are imported.
+        let named = PathBuf::from("stdlib").join(rel);
+        let out = check_source(named.display().to_string(), src);
         if !out.is_ok() {
             let mut msg = format!(
                 "stdlib file `{}` failed semantic checking:\n",
@@ -740,8 +744,8 @@ func main() {}
         "unknown module `Tiny`",
     );
 
-    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER. The nine Wave 1
-    //    pure-Finch modules expose real APIs; the remaining slots are still placeholders.
+    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER. Wave 1 and
+    //    Wave 2 modules expose real APIs; any remaining slots are still placeholders.
     let all_new_imports = r#"
 import toml
 import asn1
@@ -774,16 +778,16 @@ func main() {
         mem.constantTimeEq([1], [1]),
         iter.chunked([1, 2, 3], size: 2),
         bignum.BigInt.parse("-12345678901234567890"),
-        datetime._placeholder(),
+        datetime.CivilDate.of(year: 2026, month: 12, day: 17),
         log.Level.parse("info"),
         trace.SpanId.parseHex("00f067aa0ba902b7"),
-        fs._placeholder(),
-        tempfile._placeholder(),
-        watch._placeholder(),
-        hash._placeholder(),
-        crypto._placeholder(),
-        compress._placeholder(),
-        regex._placeholder(),
+        fs.globMatch(pattern: "src/**/*.finch", path: "src/a/b.finch"),
+        tempfile.TempDir.create(prefix: "probe-"),
+        watch.MockWatcher.empty(),
+        hash.sha256([1, 2, 3]),
+        crypto.randomBytes(16),
+        compress.gzip([1, 2, 3]),
+        regex.Regex.compile("a+b"),
         sqlite._placeholder(),
         http._placeholder(),
         redis._placeholder(),
