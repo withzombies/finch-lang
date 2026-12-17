@@ -10,6 +10,9 @@ members = [
     "crates/finch-bindgen",
     "crates/finch-rt",
     "crates/finchc",
+    "crates/finch-lsp",
+    "crates/finch-fmt",
+    "crates/finch-pkg",
 ]
 
 [workspace.package]

@@ -273,12 +273,54 @@ name = "finch-diagnostics"
 version = "0.1.0"
 
 [[package]]
+name = "finch-fmt"
+version = "0.1.0"
+dependencies = [
+ "finch-diagnostics",
+ "finch-syntax",
+ "tempfile",
+]
+
+[[package]]
+name = "finch-lsp"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-bindgen",
+ "finch-diagnostics",
+ "finch-sema",
+ "finch-syntax",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "finch-mir"
 version = "0.1.0"
 dependencies = [
  "finch-abi",
  "finch-diagnostics",
  "finch-sema",
+]
+
+[[package]]
+name = "finch-pkg"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-bindgen",
+ "finch-codegen",
+ "finch-diagnostics",
+ "finch-fmt",
+ "finch-mir",
+ "finch-sema",
+ "finch-syntax",
+ "finchc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
