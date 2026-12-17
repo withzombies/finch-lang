@@ -1,0 +1,20 @@
+/// Multi-file Finch package importing a local Rust crate selectively via `finch.toml`
+/// (`book/interop.md`, `book/plan.md` Sections 1 & 6).
+///
+/// The compiled Mach-O binary links the generated C-ABI static wrapper archive and runs
+/// completely standalone without `cargo` or `finchc` on `PATH`.
+
+import stats
+
+func main() {
+    let weighted = stats.weightedSum(10, 4, 8)
+    print(weighted)
+
+    let acc = stats.Accumulator.new(10)
+    let afterFirst = acc.push(12)
+    let afterSecond = acc.push(20)
+    let finalTotal = acc.total()
+    print("push1=\(afterFirst)")
+    print("push2=\(afterSecond)")
+    print("total=\(finalTotal)")
+}

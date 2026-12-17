@@ -1,0 +1,94 @@
+/// Concurrent & pull stream pipeline demonstration (`book/flows.md`, `book/merge.md`).
+///
+/// Exercises:
+/// - `streams.chain` sequential composition across unequal inputs
+/// - `streams.zip` lock-step pairing of heterogeneous arrays
+/// - `streams.merge` (2-input, collection merge, and enum-wrapped heterogeneous feeds)
+/// - `Array.parMap(limit: 4)` bounded parallel mapping
+/// - `.buffer(capacity: 4)` explicit bounded prefetch with early `break` draining producers
+/// - `.latest()` snapshot replacement stream
+
+import streams
+
+enum FeedEvent: Equatable, Debug {
+    case metric(Int)
+    case tag(String)
+}
+
+func main() {
+    // 1. `streams.chain`: finish left before opening right.
+    var chainedTotal = 0
+    for item in streams.chain([1, 2, 3], [10, 20]) {
+        chainedTotal += item
+    }
+    print("chain_sum=\(chainedTotal)")
+
+    // 2. `streams.zip`: pair corresponding elements until either source ends.
+    let names = ["Ada", "Lin"]
+    let scores = [10, 20, 30]
+    var zippedSummary = ""
+    for (name, score) in streams.zip(names, scores) {
+        if !zippedSummary.isEmpty {
+            zippedSummary = zippedSummary + ","
+        }
+        zippedSummary = zippedSummary + "\(name):\(score)"
+    }
+    print("zip=\(zippedSummary)")
+
+    // 3. `streams.merge` (two feeds & collection merge).
+    var mergedSum = 0
+    var mergedCount = 0
+    for item in streams.merge([1, 2, 3], [10, 20]) {
+        mergedSum += item
+        mergedCount += 1
+    }
+    print("merge_two=\(mergedCount):\(mergedSum)")
+
+    let multiFeeds = [[2, 4], [6, 8], [10]]
+    var multiSum = 0
+    for item in streams.merge(multiFeeds) {
+        multiSum += item
+    }
+    print("merge_many=\(multiSum)")
+
+    // 4. Heterogeneous feeds unified into a shared `FeedEvent` enum + bounded pipeline.
+    let metrics = [5, 10].buffer(capacity: 4).map { n in FeedEvent.metric(n) }
+    let tags = ["alpha", "beta"].buffer(capacity: 4).map { s in FeedEvent.tag(s) }
+    var metricTotal = 0
+    var tagCount = 0
+    for event in streams.merge(metrics, tags) {
+        match event {
+            case let .metric(v) => { metricTotal += v }
+            case .tag(_) => { tagCount += 1 }
+        }
+    }
+    print("heterogeneous=\(metricTotal):\(tagCount)")
+
+    // 5. `Array.parMap(limit: 4)` bounded worker pool.
+    let batch = [1, 2, 3, 4, 5, 6]
+    let squared = batch.parMap(limit: 4) { n in n * n }
+    var parMapSum = 0
+    for v in squared {
+        parMapSum += v
+    }
+    print("par_map_sum=\(parMapSum)")
+
+    // 6. `.buffer(capacity: 4)` with early `break` cleanly draining producers.
+    let buffered = streams.merge([1, 2, 3], [4, 5, 6]).buffer(capacity: 4)
+    var taken = 0
+    for item in buffered {
+        let _ = item
+        taken += 1
+        if taken == 3 {
+            break
+        }
+    }
+    print("early_break_taken=\(taken)")
+
+    // 7. `.latest()` snapshot stream delivers at least the newest reading.
+    var latestValue = 0
+    for reading in [10, 20, 30, 42].latest() {
+        latestValue = reading
+    }
+    print("latest=\(latestValue)")
+}
