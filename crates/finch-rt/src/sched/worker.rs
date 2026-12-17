@@ -131,6 +131,56 @@ fn install_default_runtime(rt: &Arc<RuntimeInner>) {
     *slot = Some(Arc::downgrade(rt));
 }
 
+/// Reads `current_task` from a raw `WorkerTls` pointer (returning null if `tls_ptr` is null).
+///
+/// # Safety
+/// If `tls_ptr` is non-null, it must point to this worker OS thread's live `WorkerTls`.
+// KANI: proof_worker_tls_null_and_field_access_safety
+pub(crate) unsafe fn read_tls_current_task_ptr(tls_ptr: *mut WorkerTls) -> *const Task {
+    if tls_ptr.is_null() {
+        std::ptr::null()
+    } else {
+        // SAFETY: Caller guarantees non-null `tls_ptr` points to live `WorkerTls`.
+        // KANI: proof_worker_tls_null_and_field_access_safety
+        unsafe { (*tls_ptr).current_task }
+    }
+}
+
+/// Updates `holds_permit` on a raw `WorkerTls` pointer, returning `true` if updated.
+///
+/// # Safety
+/// If `tls_ptr` is non-null, it must point to this worker OS thread's exclusively owned `WorkerTls`.
+// KANI: proof_worker_tls_null_and_field_access_safety
+pub(crate) unsafe fn set_tls_holds_permit(tls_ptr: *mut WorkerTls, holds: bool) -> bool {
+    if tls_ptr.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees exclusive thread-local access to `tls_ptr`.
+    // KANI: proof_worker_tls_null_and_field_access_safety
+    unsafe {
+        (*tls_ptr).holds_permit = holds;
+    }
+    true
+}
+
+/// Maps cancellation-active status to the C ABI `CallStatus` byte for `rt_poll_check`/`rt_yield_now`.
+pub(crate) const fn poll_call_status(cancel_active: bool) -> u8 {
+    if cancel_active {
+        CallStatus::Cancel.as_u8()
+    } else {
+        CallStatus::Ok.as_u8()
+    }
+}
+
+/// Converts a signed C ABI millisecond sleep count into a non-negative `Duration`.
+pub(crate) fn millis_to_sleep_duration(millis: i64) -> Duration {
+    if millis <= 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(millis as u64)
+    }
+}
+
 /// Returns the active runtime from TLS (if on a green-thread worker) or the default runtime.
 pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
     let from_tls = ACTIVE_WORKER_TLS.with(|cell| {
@@ -140,6 +190,7 @@ pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
         } else {
             // SAFETY: `ptr` points to the live `WorkerTls` on the current worker OS thread's
             // scheduler stack for the entire lifetime of the worker loop.
+            // KANI: proof_worker_tls_null_and_field_access_safety
             Some(Arc::clone(unsafe { &(*ptr).runtime }))
         }
     });
@@ -158,14 +209,12 @@ pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
 pub fn current_task() -> Option<Arc<Task>> {
     ACTIVE_WORKER_TLS.with(|cell| {
         let ptr = cell.get();
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: `ptr` is valid on the active worker thread, and `current_task` is non-null
+        // SAFETY: `ptr` is null or valid on the active worker thread; `current_task` is non-null
         // only while a task is actively executing with a live `Arc<Task>` held on the worker's
         // scheduler stack.
+        // KANI: proof_worker_tls_null_and_field_access_safety
         unsafe {
-            let task_ptr = (*ptr).current_task;
+            let task_ptr = read_tls_current_task_ptr(ptr);
             if task_ptr.is_null() {
                 None
             } else {
@@ -180,12 +229,10 @@ pub fn current_task() -> Option<Arc<Task>> {
 pub fn current_task_id() -> Option<TaskId> {
     ACTIVE_WORKER_TLS.with(|cell| {
         let ptr = cell.get();
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: `ptr` is valid on the active worker thread.
+        // SAFETY: `ptr` is null or valid on the active worker thread.
+        // KANI: proof_worker_tls_null_and_field_access_safety
         unsafe {
-            let task_ptr = (*ptr).current_task;
+            let task_ptr = read_tls_current_task_ptr(ptr);
             if task_ptr.is_null() {
                 None
             } else {
@@ -203,6 +250,7 @@ pub fn current_worker_index() -> Option<usize> {
             None
         } else {
             // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
+            // KANI: proof_worker_tls_null_and_field_access_safety
             Some(unsafe { (&*ptr).worker.index })
         }
     })
@@ -344,6 +392,7 @@ impl RuntimeInner {
                 return None;
             }
             // SAFETY: `ptr` is valid on the active worker thread.
+            // KANI: proof_worker_tls_null_and_field_access_safety
             let worker = unsafe { &(*ptr).worker };
             worker
                 .local
@@ -837,13 +886,16 @@ impl Drop for Runtime {
 /// - `arg` must be the valid `*const Task` pointer installed by `Task::new`.
 /// - Must run inside a Finch worker thread with valid `ACTIVE_WORKER_TLS`.
 /// - Never returns or unwinds across the context switch.
+// KANI: proof_worker_context_switch_and_stack_reclaim_state
 unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     let task_ptr = arg.cast::<Task>();
     // SAFETY: `task_ptr` is kept alive by the worker's `Arc<Task>` on the scheduler stack
     // until after this trampoline switches back to the scheduler.
+    // KANI: proof_worker_context_switch_and_stack_reclaim_state
     let task: &Task = unsafe { &*task_ptr };
 
     // SAFETY: This is the task's first and only launch; take the entry closure once.
+    // KANI: proof_task_take_once_slot_and_context_ptr
     let entry_opt = unsafe { task.take_entry() };
 
     let terminal = match entry_opt {
@@ -885,6 +937,7 @@ fn switch_to_scheduler(action: TaskExitAction) {
             "switch_to_scheduler called outside a Finch worker thread"
         );
         // SAFETY: `tls_ptr` belongs exclusively to this worker OS thread.
+        // KANI: proof_worker_context_switch_and_stack_reclaim_state
         unsafe {
             let tls = &mut *tls_ptr;
             assert!(
@@ -901,6 +954,7 @@ fn switch_to_scheduler(action: TaskExitAction) {
 
     // SAFETY: `task_ctx` is owned exclusively by this worker (`executing_workers == 1`),
     // `sched_ctx` is the worker's live scheduler context, and no locks are held across switch.
+    // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
     unsafe { context_switch(task_ctx, sched_ctx) };
 }
 
@@ -909,7 +963,8 @@ pub fn yield_current_task() {
     let on_green = ACTIVE_WORKER_TLS.with(|c| {
         let p = c.get();
         // SAFETY: `p` is either null or points to this worker thread's live `WorkerTls`.
-        !p.is_null() && unsafe { !(*p).current_task.is_null() }
+        // KANI: proof_worker_tls_null_and_field_access_safety
+        unsafe { !read_tls_current_task_ptr(p).is_null() }
     });
     if on_green {
         switch_to_scheduler(TaskExitAction::Yield);
@@ -995,6 +1050,7 @@ pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
             return None;
         }
         // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
+        // KANI: proof_worker_tls_null_and_field_access_safety
         let worker = unsafe { Arc::clone(&(*ptr).worker) };
         let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
         let task_id = match ctrl.state {
@@ -1054,23 +1110,17 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
         // `sysmon` already released our previous permit when transitioning `InForeign -> HandedOff`.
         ACTIVE_WORKER_TLS.with(|cell| {
             let ptr = cell.get();
-            if !ptr.is_null() {
-                // SAFETY: `ptr` points to this worker thread's exclusively owned `WorkerTls`.
-                unsafe {
-                    (*ptr).holds_permit = false;
-                }
-            }
+            // SAFETY: `ptr` is null or points to this worker thread's exclusively owned `WorkerTls`.
+            // KANI: proof_worker_tls_null_and_field_access_safety
+            let _ = unsafe { set_tls_holds_permit(ptr, false) };
         });
 
         let acquired = rt.permits.acquire_fair(&rt.shutdown);
         ACTIVE_WORKER_TLS.with(|cell| {
             let ptr = cell.get();
-            if !ptr.is_null() {
-                // SAFETY: `ptr` points to this worker thread's exclusively owned `WorkerTls`.
-                unsafe {
-                    (*ptr).holds_permit = acquired;
-                }
-            }
+            // SAFETY: `ptr` is null or points to this worker thread's exclusively owned `WorkerTls`.
+            // KANI: proof_worker_tls_null_and_field_access_safety
+            let _ = unsafe { set_tls_holds_permit(ptr, acquired) };
         });
 
         let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
@@ -1091,6 +1141,7 @@ pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) 
         } else {
             // SAFETY: `ptr` points to this worker thread's live `WorkerTls` and `native_call_stack`
             // is exclusively owned by this OS worker thread.
+            // KANI: proof_worker_tls_null_and_field_access_safety
             let stack_ref = unsafe { &(*ptr).native_call_stack };
             f(Some(stack_ref))
         }
@@ -1188,6 +1239,7 @@ fn worker_thread_main(
             // SAFETY: `tls.sched_ctx` is exclusively owned by this worker OS thread,
             // `task` is exclusively claimed (`executing_workers == 1`), and zero locks
             // are held across `context_switch`.
+            // KANI: proof_worker_context_switch_and_stack_reclaim_state
             unsafe {
                 context_switch(&mut tls.sched_ctx, task.context_ptr());
             }
@@ -1234,6 +1286,7 @@ fn worker_thread_main(
                     crate::sched_bridge::unregister_green_task(task.id);
                     // SAFETY: Task is permanently `Completed` and we are executing on the
                     // worker's scheduler stack; reclaiming its guarded stack is sound.
+                    // KANI: proof_worker_context_switch_and_stack_reclaim_state
                     unsafe { task.reclaim_stack_on_scheduler() };
                     drop(task);
                     runtime.mark_task_finished();
@@ -1375,6 +1428,7 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
 /// - `argc` / `argv` must satisfy `parse_c_argv` preconditions.
 /// - `entry`, if `Some`, must be a valid `extern "C" fn() -> i32` function pointer that
 ///   does not unwind across the C ABI boundary.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_runtime_main(
     argc: i32,
@@ -1382,6 +1436,7 @@ pub unsafe extern "C" fn rt_runtime_main(
     entry: Option<unsafe extern "C" fn() -> i32>,
 ) -> i32 {
     // SAFETY: Caller guarantees valid C `argc`/`argv` for program startup.
+    // KANI: proof_cli_flags_parse_c_argv_null_and_bounds
     let flags = match unsafe { parse_c_argv(argc, argv) } {
         Ok(flags) => flags,
         Err(err) => {
@@ -1407,6 +1462,7 @@ pub unsafe extern "C" fn rt_runtime_main(
     let exit_code_clone = Arc::clone(&exit_code);
     let handle = match rt.spawn(move || {
         // SAFETY: Caller guarantees `entry_fn` is a valid C-ABI Finch entry point.
+        // KANI: proof_worker_c_abi_entry_and_poll_guards
         let code = unsafe { entry_fn() };
         exit_code_clone.store(code, Ordering::Release);
     }) {
@@ -1437,6 +1493,7 @@ pub unsafe extern "C" fn rt_runtime_main(
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer; the active task is resolved from worker TLS.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
     let Some(task) = current_task() else {
@@ -1447,11 +1504,8 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
     }
     if task.is_yield_requested() {
         yield_current_task();
-        if task.park.is_cancel_active() {
-            return CallStatus::Cancel.as_u8();
-        }
     }
-    CallStatus::Ok.as_u8()
+    poll_call_status(task.park.is_cancel_active())
 }
 
 /// Voluntarily yields the calling green thread to the scheduler.
@@ -1460,14 +1514,11 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
     yield_current_task();
-    if current_task().is_some_and(|t| t.park.is_cancel_active()) {
-        CallStatus::Cancel.as_u8()
-    } else {
-        CallStatus::Ok.as_u8()
-    }
+    poll_call_status(current_task().is_some_and(|t| t.park.is_cancel_active()))
 }
 
 /// Suspends the calling green thread for `millis` milliseconds using `kqueue` `EVFILT_TIMER`.
@@ -1476,18 +1527,11 @@ pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_sleep_ms(_task: *mut c_void, millis: i64) -> u8 {
-    let dur = if millis <= 0 {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(millis as u64)
-    };
-    if sleep_current_task(dur) {
-        CallStatus::Ok.as_u8()
-    } else {
-        CallStatus::Cancel.as_u8()
-    }
+    let dur = millis_to_sleep_duration(millis);
+    poll_call_status(!sleep_current_task(dur))
 }
 
 /// Sets (`masked != 0`) or clears (`masked == 0`) cancellation masking for `scoped` cleanup.
@@ -1496,6 +1540,7 @@ pub unsafe extern "C" fn rt_sleep_ms(_task: *mut c_void, millis: i64) -> u8 {
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u8 {
     let Some(task) = current_task() else {
@@ -1508,6 +1553,7 @@ pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
+// KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
     let Some(task) = current_task() else {

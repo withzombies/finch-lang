@@ -154,8 +154,49 @@ where
 // C ABI export matching `finch_abi::symbols::RT_SCOPE_WITH_TIMEOUT`
 // ---------------------------------------------------------------------------
 
+/// Maps a C ABI `CallStatus` byte and payload word into a [`BodyOutcome`].
+pub(crate) fn map_timeout_body_status(
+    status: u8,
+    payload: usize,
+    scope_id: crate::sync::bridge::ScopeId,
+) -> BodyOutcome<usize, usize> {
+    match CallStatus::from_u8(status) {
+        Some(CallStatus::Ok) => BodyOutcome::Result(Ok(payload)),
+        Some(CallStatus::Err) => BodyOutcome::Result(Err(payload)),
+        Some(CallStatus::Cancel) | None => {
+            BodyOutcome::Interrupted(Interruption::Targeted(scope_id))
+        }
+    }
+}
+
+/// Writes optional C ABI timeout outputs (`*out_payload`, `*out_expired`) with null guards.
+///
+/// # Safety
+/// Any non-null pointer must point to writable aligned storage.
+// KANI: proof_timeout_c_abi_outputs_and_status_mapping
+pub(crate) unsafe fn write_timeout_outputs(
+    out_payload: *mut usize,
+    out_expired: *mut u8,
+    payload: Option<usize>,
+    expired: u8,
+) {
+    if let Some(val) = payload
+        && !out_payload.is_null()
+    {
+        // SAFETY: Caller guarantees `out_payload` is writable when non-null.
+        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+        unsafe { *out_payload = val };
+    }
+    if !out_expired.is_null() {
+        // SAFETY: Caller guarantees `out_expired` is writable when non-null.
+        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+        unsafe { *out_expired = expired };
+    }
+}
+
 /// C ABI body signature for `rt_scope_with_timeout`:
 /// `(ctx, timeout_scope, out_payload) -> CallStatus (0=Ok, 1=Err, 2=Cancel)`.
+// KANI: proof_timeout_c_abi_outputs_and_status_mapping
 pub type RtTimeoutBodyFn =
     unsafe extern "C" fn(ctx: *mut u8, scope: *mut RtScope, out_payload: *mut usize) -> u8;
 
@@ -169,6 +210,7 @@ pub type RtTimeoutBodyFn =
 /// - `body` must be a valid function pointer following [`RtTimeoutBodyFn`].
 /// - `out_payload` and `out_expired`, if non-null, must point to valid writable
 ///   storage.
+// KANI: proof_timeout_c_abi_outputs_and_status_mapping
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_with_timeout(
     parent_scope: *mut RtScope,
@@ -182,6 +224,7 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
         None
     } else {
         // SAFETY: Caller guarantees `parent_scope` is a valid live `RtScope`.
+        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
         Some(Arc::clone(unsafe { &(*parent_scope).scope }))
     };
 
@@ -189,57 +232,47 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
         let raw_scope = Box::into_raw(Box::new(RtScope::from_arc(Arc::clone(boundary))));
         let mut payload: usize = 0;
         // SAFETY: Caller guarantees `body` and `ctx` follow the C ABI contract.
+        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
         let status = unsafe { body(ctx, raw_scope, &mut payload) };
         // SAFETY: `raw_scope` was allocated by `Box::into_raw` above.
+        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
         unsafe { drop(Box::from_raw(raw_scope)) };
 
-        match CallStatus::from_u8(status) {
-            Some(CallStatus::Ok) => BodyOutcome::Result(Ok(payload)),
-            Some(CallStatus::Err) => BodyOutcome::Result(Err(payload)),
-            Some(CallStatus::Cancel) | None => {
-                BodyOutcome::Interrupted(Interruption::Targeted(boundary.id()))
-            }
-        }
+        map_timeout_body_status(status, payload, boundary.id())
     });
 
     match outcome {
         WithTimeoutOutcome::Result(Ok(val)) => {
-            if !out_payload.is_null() {
-                // SAFETY: Caller guarantees `out_payload` is writable.
-                unsafe { *out_payload = val };
-            }
-            if !out_expired.is_null() {
-                // SAFETY: Caller guarantees `out_expired` is writable.
-                unsafe { *out_expired = 0 };
-            }
+            // SAFETY: Caller guarantees `out_payload`/`out_expired` are writable when non-null.
+            // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+            unsafe { write_timeout_outputs(out_payload, out_expired, Some(val), 0) };
             CallStatus::Ok.as_u8()
         }
         WithTimeoutOutcome::Result(Err(TimeoutError::Operation(err_word))) => {
-            if !out_payload.is_null() {
-                // SAFETY: Caller guarantees `out_payload` is writable.
-                unsafe { *out_payload = err_word };
-            }
-            if !out_expired.is_null() {
-                // SAFETY: Caller guarantees `out_expired` is writable.
-                unsafe { *out_expired = 0 };
-            }
+            // SAFETY: Caller guarantees `out_payload`/`out_expired` are writable when non-null.
+            // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+            unsafe { write_timeout_outputs(out_payload, out_expired, Some(err_word), 0) };
             CallStatus::Err.as_u8()
         }
         WithTimeoutOutcome::Result(Err(TimeoutError::Expired)) => {
-            if !out_expired.is_null() {
-                // SAFETY: Caller guarantees `out_expired` is writable.
-                unsafe { *out_expired = 1 };
-            }
+            // SAFETY: Caller guarantees `out_expired` is writable when non-null.
+            // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+            unsafe { write_timeout_outputs(out_payload, out_expired, None, 1) };
             CallStatus::Err.as_u8()
         }
         WithTimeoutOutcome::AncestorInterrupted(_) => {
-            if !out_expired.is_null() {
-                // SAFETY: Caller guarantees `out_expired` is writable.
-                unsafe { *out_expired = 2 };
-            }
+            // SAFETY: Caller guarantees `out_expired` is writable when non-null.
+            // KANI: proof_timeout_c_abi_outputs_and_status_mapping
+            unsafe { write_timeout_outputs(out_payload, out_expired, None, 2) };
             CallStatus::Cancel.as_u8()
         }
     }
+}
+
+/// Returns `true` iff `rt_timeout_call_three_exit` must release caller's transferred
+/// `env_ptr` strong reference because the closure trampoline never ran.
+pub(crate) const fn should_release_uninvoked_env(ran: bool, env_ptr: *mut u8) -> bool {
+    !ran && !env_ptr.is_null()
 }
 
 /// Executes a zero-arg `ThreeExit` Finch closure inside a real `rt_scope_with_timeout`
@@ -251,6 +284,7 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
 /// - `outcome_ptr` must point to writable 16-byte-aligned outcome storage.
 /// - `out_expired` must point to a writable `u8`.
 /// - Caller transfers one strong reference to `env_ptr` (or passes null).
+// KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_timeout_call_three_exit(
     duration_ms: u64,
@@ -266,6 +300,7 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         ran: bool,
     }
 
+    // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
     unsafe extern "C" fn trampoline(
         ctx: *mut u8,
         _scope: *mut RtScope,
@@ -273,9 +308,11 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
     ) -> u8 {
         // SAFETY: `ctx` points to the stack-allocated `TimeoutClosureCtx` below,
         // invoked synchronously on the calling thread inside `rt_scope_with_timeout`.
+        // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
         let c = unsafe { &mut *ctx.cast::<TimeoutClosureCtx>() };
         c.ran = true;
         // SAFETY: `fn_ptr` expects `(outcome_ptr, env_ptr)` and consumes `env_ptr`.
+        // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
         unsafe { (c.fn_ptr)(c.outcome_ptr, c.env_ptr) }
     }
 
@@ -288,6 +325,7 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
     let mut payload: usize = 0;
     // SAFETY: `ctx`, `payload`, and `out_expired` are valid writable pointers for the
     // synchronous duration of `rt_scope_with_timeout`.
+    // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
     let status = unsafe {
         rt_scope_with_timeout(
             std::ptr::null_mut(),
@@ -298,10 +336,11 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
             out_expired,
         )
     };
-    if !ctx.ran && !env_ptr.is_null() {
+    if should_release_uninvoked_env(ctx.ran, env_ptr) {
         // Ancestor cancellation prevented `trampoline` from running; release caller's
         // transferred `env_ptr` claim once.
         // SAFETY: Caller transferred one live ARC strong reference to `env_ptr`.
+        // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
         unsafe { crate::arc::header::rt_rc_dec(env_ptr.cast()) };
     }
     status

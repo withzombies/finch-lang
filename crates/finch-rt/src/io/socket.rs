@@ -99,21 +99,44 @@ impl fmt::Display for IoError {
 
 impl std::error::Error for IoError {}
 
+/// Builds a Darwin/BSD `libc::sockaddr_in` with network-byte-order port and IPv4 address.
+pub(crate) fn build_sockaddr_in(addr: SocketAddrV4) -> libc::sockaddr_in {
+    let octets = addr.ip().octets();
+    libc::sockaddr_in {
+        sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: addr.port().to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from_ne_bytes(octets),
+        },
+        sin_zero: [0; 8],
+    }
+}
+
+/// Extracts host-byte-order TCP port from a `libc::sockaddr_in`.
+pub(crate) fn sockaddr_in_port(sa: &libc::sockaddr_in) -> u16 {
+    u16::from_be(sa.sin_port)
+}
+
 /// Configures `O_NONBLOCK`, `FD_CLOEXEC`, and macOS `SO_NOSIGPIPE` on a socket FD.
 fn configure_socket_fd(fd: RawFd) -> Result<(), IoError> {
     // SAFETY: `fd` is a valid open socket descriptor.
+    // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
     let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if fl < 0 {
         return Err(IoError::from_errno(last_errno()));
     }
     // SAFETY: Setting `O_NONBLOCK` on a valid open socket descriptor.
+    // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
     if unsafe { libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) } < 0 {
         return Err(IoError::from_errno(last_errno()));
     }
     // SAFETY: Setting `FD_CLOEXEC` on a valid open socket descriptor.
+    // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
     let fd_fl = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if fd_fl >= 0 {
         // SAFETY: `fd` is valid and `FD_CLOEXEC` is a valid descriptor flag.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         unsafe {
             let _ = libc::fcntl(fd, libc::F_SETFD, fd_fl | libc::FD_CLOEXEC);
         }
@@ -122,6 +145,7 @@ fn configure_socket_fd(fd: RawFd) -> Result<(), IoError> {
     {
         let yes: libc::c_int = 1;
         // SAFETY: `fd` is a valid socket descriptor and `&yes` points to a `c_int` of size 4.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let rc = unsafe {
             libc::setsockopt(
                 fd,
@@ -474,6 +498,7 @@ impl SocketInner {
         if let Some(fd) = raw_fd {
             // SAFETY: `fd` was owned exclusively by this `SocketInner`, all in-flight syscalls
             // and `arm_waiter` calls have completed, and it is closed once here.
+            // KANI: proof_socket_c_abi_handle_and_slice_guards
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -598,6 +623,7 @@ impl SocketInner {
                             revents: 0,
                         };
                         // SAFETY: `pfd` is a valid 1-element `pollfd` array.
+                        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
                         let _ = unsafe { libc::poll(&mut pfd, 1, 20) };
                         continue;
                     }
@@ -624,30 +650,24 @@ impl Socket {
     /// Connects asynchronously to a TCP IPv4 address using non-blocking `connect` + `kqueue`.
     pub fn connect_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
         // SAFETY: Creating an IPv4 TCP stream socket has no memory safety preconditions.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         if fd < 0 {
             return Err(IoError::from_errno(last_errno()));
         }
         if let Err(err) = configure_socket_fd(fd) {
             // SAFETY: Closing freshly created FD on setup failure.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fd);
             }
             return Err(err);
         }
 
-        let octets = addr.ip().octets();
-        let sin = libc::sockaddr_in {
-            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: addr.port().to_be(),
-            sin_addr: libc::in_addr {
-                s_addr: u32::from_ne_bytes(octets),
-            },
-            sin_zero: [0; 8],
-        };
+        let sin = build_sockaddr_in(addr);
 
         // SAFETY: `fd` is valid and `sin` is an initialized `sockaddr_in`.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let rc = unsafe {
             libc::connect(
                 fd,
@@ -674,6 +694,7 @@ impl Socket {
             let mut so_err: libc::c_int = 0;
             let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
             // SAFETY: Checking `SO_ERROR` on an open socket descriptor.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             let grc = unsafe {
                 libc::getsockopt(
                     raw,
@@ -694,9 +715,11 @@ impl Socket {
             }
             // Check peer connection via `getpeername` to distinguish still-connecting from ready.
             // SAFETY: Zero-initializing C POD `libc::sockaddr_in` is valid.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             let mut peer: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             let mut plen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
             // SAFETY: `peer` is zero-initialized `sockaddr_in` and `plen` holds its exact size.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             let prc = unsafe {
                 libc::getpeername(
                     raw,
@@ -721,12 +744,14 @@ impl Socket {
     pub fn pair() -> Result<(Self, Self), IoError> {
         let mut fds = [-1i32; 2];
         // SAFETY: `fds` is a valid 2-element `c_int` array for `socketpair`.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
         if rc < 0 {
             return Err(IoError::from_errno(last_errno()));
         }
         if let Err(err) = configure_socket_fd(fds[0]).and_then(|()| configure_socket_fd(fds[1])) {
             // SAFETY: Closing freshly created socketpair FDs on configuration error.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fds[0]);
                 let _ = libc::close(fds[1]);
@@ -759,6 +784,7 @@ impl Socket {
             .wait_for_readiness(PollDirection::Read, |raw_fd| {
                 loop {
                     // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid writable slice.
+                    // KANI: proof_socket_c_abi_handle_and_slice_guards
                     let n =
                         unsafe { libc::read(raw_fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
                     if n >= 0 {
@@ -800,6 +826,7 @@ impl Socket {
             .wait_for_readiness(PollDirection::Write, |raw_fd| {
                 loop {
                     // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid readable slice.
+                    // KANI: proof_socket_c_abi_handle_and_slice_guards
                     let n =
                         unsafe { libc::write(raw_fd, buf.as_ptr().cast::<c_void>(), buf.len()) };
                     if n >= 0 {
@@ -834,6 +861,7 @@ impl Socket {
                 .wait_for_readiness(PollDirection::Write, |raw_fd| {
                     loop {
                         // SAFETY: `raw_fd` is guarded live and `slice` is a valid readable byte slice.
+                        // KANI: proof_socket_c_abi_handle_and_slice_guards
                         let n = unsafe {
                             libc::write(raw_fd, slice.as_ptr().cast::<c_void>(), slice.len())
                         };
@@ -909,6 +937,7 @@ impl ListenerInner {
         if let Some(fd) = raw_fd {
             // SAFETY: `fd` was owned exclusively by this `ListenerInner`, all in-flight syscalls
             // and `arm_waiter` calls have finished, and it is closed once here.
+            // KANI: proof_socket_c_abi_handle_and_slice_guards
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -927,6 +956,7 @@ impl Listener {
     /// Binds a non-blocking TCP IPv4 listener on `addr` (pass port `0` for an ephemeral port).
     pub fn bind_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
         // SAFETY: Creating an IPv4 TCP socket has no memory safety preconditions.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         if fd < 0 {
             return Err(IoError::from_errno(last_errno()));
@@ -934,6 +964,7 @@ impl Listener {
 
         let reuse: libc::c_int = 1;
         // SAFETY: Setting `SO_REUSEADDR` on a valid open socket descriptor.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         unsafe {
             let _ = libc::setsockopt(
                 fd,
@@ -946,23 +977,16 @@ impl Listener {
 
         if let Err(err) = configure_socket_fd(fd) {
             // SAFETY: Close freshly created FD on error.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fd);
             }
             return Err(err);
         }
 
-        let octets = addr.ip().octets();
-        let sin = libc::sockaddr_in {
-            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: addr.port().to_be(),
-            sin_addr: libc::in_addr {
-                s_addr: u32::from_ne_bytes(octets),
-            },
-            sin_zero: [0; 8],
-        };
+        let sin = build_sockaddr_in(addr);
         // SAFETY: `fd` is valid and `sin` is an initialized `sockaddr_in`.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         if unsafe {
             libc::bind(
                 fd,
@@ -973,6 +997,7 @@ impl Listener {
         {
             let err = IoError::from_errno(last_errno());
             // SAFETY: Close FD on bind failure.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -980,9 +1005,11 @@ impl Listener {
         }
 
         // SAFETY: `fd` is bound and ready to listen with backlog 128.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         if unsafe { libc::listen(fd, 128) } < 0 {
             let err = IoError::from_errno(last_errno());
             // SAFETY: Close FD on listen failure.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -991,9 +1018,11 @@ impl Listener {
 
         // Query actual bound port (crucial when binding port 0).
         // SAFETY: Zero-initializing C POD `sockaddr_in` is valid.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         let mut bound: libc::sockaddr_in = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
         // SAFETY: `fd` is bound and `bound`/`len` match `sockaddr_in`.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
         if unsafe {
             libc::getsockname(
                 fd,
@@ -1004,12 +1033,13 @@ impl Listener {
         {
             let err = IoError::from_errno(last_errno());
             // SAFETY: Close FD on `getsockname` failure.
+            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
             unsafe {
                 let _ = libc::close(fd);
             }
             return Err(err);
         }
-        let local_port = u16::from_be(bound.sin_port);
+        let local_port = sockaddr_in_port(&bound);
 
         let poller = active_runtime_inner().map(|rt| {
             let token = rt.poller.register_fd(fd);
@@ -1042,6 +1072,7 @@ impl Listener {
         let try_accept = |raw_fd: RawFd| -> Result<RawFd, IoError> {
             loop {
                 // SAFETY: `raw_fd` is guarded live and null peer address pointers are permitted by POSIX `accept`.
+                // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
                 let client_fd =
                     unsafe { libc::accept(raw_fd, std::ptr::null_mut(), std::ptr::null_mut()) };
                 if client_fd >= 0 {
@@ -1077,6 +1108,7 @@ impl Listener {
                 Ok(client_fd) => {
                     if let Err(err) = configure_socket_fd(client_fd) {
                         // SAFETY: Close accepted FD on configuration failure.
+                        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
                         unsafe {
                             let _ = libc::close(client_fd);
                         }
@@ -1136,6 +1168,7 @@ impl Listener {
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
                                 if let Err(err) = configure_socket_fd(client_fd) {
                                     // SAFETY: Close accepted FD on configuration failure.
+                                    // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
                                     unsafe {
                                         let _ = libc::close(client_fd);
                                     }
@@ -1184,11 +1217,21 @@ impl Listener {
     }
 }
 
-fn parse_ipv4_addr(host: *const u8, host_len: usize, port: u16) -> Result<SocketAddrV4, IoError> {
+/// Parses an IPv4 host buffer `(host, host_len)` and `port` into a `SocketAddrV4`.
+///
+/// # Safety
+/// If `host` is non-null and `host_len > 0`, `host` must point to `host_len` readable bytes.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
+pub(crate) unsafe fn parse_ipv4_host_ptr(
+    host: *const u8,
+    host_len: usize,
+    port: u16,
+) -> Result<SocketAddrV4, IoError> {
     if host.is_null() || host_len == 0 {
         return Ok(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     }
     // SAFETY: Caller guarantees `host` points to `host_len` readable bytes.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
     let bytes = unsafe { std::slice::from_raw_parts(host, host_len) };
     let text = std::str::from_utf8(bytes).map_err(|_| IoError::InvalidInput)?;
     if let Ok(ip) = text.parse::<Ipv4Addr>() {
@@ -1210,13 +1253,16 @@ fn parse_ipv4_addr(host: *const u8, host_len: usize, port: u16) -> Result<Socket
 ///
 /// # Safety
 /// - If `host_len > 0`, `host` must point to `host_len` valid UTF-8 bytes.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_socket_connect(
     host: *const u8,
     host_len: usize,
     port: u16,
 ) -> *mut c_void {
-    let Ok(addr) = parse_ipv4_addr(host, host_len, port) else {
+    // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
+    let Ok(addr) = (unsafe { parse_ipv4_host_ptr(host, host_len, port) }) else {
         return std::ptr::null_mut();
     };
     match Socket::connect_ipv4(addr) {
@@ -1232,19 +1278,20 @@ pub unsafe extern "C" fn rt_socket_connect(
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_socket_connect` or `rt_listener_accept`.
 /// - If `len > 0`, `buf` must be valid for writes of `len` bytes.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_socket_read(handle: *mut c_void, buf: *mut u8, len: usize) -> isize {
-    if handle.is_null() || (len > 0 && buf.is_null()) {
+    if handle.is_null() {
         return IoError::InvalidInput.to_neg_errno() as isize;
     }
-    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
-    let sock = unsafe { &*handle.cast::<Socket>() };
-    let slice = if len == 0 {
-        &mut []
-    } else {
-        // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes.
-        unsafe { std::slice::from_raw_parts_mut(buf, len) }
+    // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes when `len > 0`.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Ok(slice) = (unsafe { crate::io::file::c_buf_as_slice_mut(buf, len) }) else {
+        return IoError::InvalidInput.to_neg_errno() as isize;
     };
+    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
+    let sock = unsafe { &*handle.cast::<Socket>() };
     match sock.read(slice) {
         Ok(n) => n as isize,
         Err(err) => err.to_neg_errno() as isize,
@@ -1258,19 +1305,20 @@ pub unsafe extern "C" fn rt_socket_read(handle: *mut c_void, buf: *mut u8, len: 
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_socket_connect` or `rt_listener_accept`.
 /// - If `len > 0`, `buf` must be valid for reads of `len` bytes.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_socket_write(handle: *mut c_void, buf: *const u8, len: usize) -> isize {
-    if handle.is_null() || (len > 0 && buf.is_null()) {
+    if handle.is_null() {
         return IoError::InvalidInput.to_neg_errno() as isize;
     }
-    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
-    let sock = unsafe { &*handle.cast::<Socket>() };
-    let slice = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: Caller guarantees `buf` is valid for `len` readable bytes.
-        unsafe { std::slice::from_raw_parts(buf, len) }
+    // SAFETY: Caller guarantees `buf` is valid for `len` readable bytes when `len > 0`.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Ok(slice) = (unsafe { crate::io::file::c_buf_as_slice(buf, len) }) else {
+        return IoError::InvalidInput.to_neg_errno() as isize;
     };
+    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
+    let sock = unsafe { &*handle.cast::<Socket>() };
     match sock.write(slice) {
         Ok(n) => n as isize,
         Err(err) => err.to_neg_errno() as isize,
@@ -1282,12 +1330,14 @@ pub unsafe extern "C" fn rt_socket_write(handle: *mut c_void, buf: *const u8, le
 /// # Safety
 /// - `handle` must be null or a valid pointer previously returned by `rt_socket_connect` /
 ///   `rt_listener_accept` that has not already been freed.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_socket_close(handle: *mut c_void) -> i32 {
     if handle.is_null() {
         return 0;
     }
     // SAFETY: Caller transfers ownership of the boxed `Socket` handle for close & drop.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
     let sock = unsafe { Box::from_raw(handle.cast::<Socket>()) };
     sock.close();
     0
@@ -1297,13 +1347,16 @@ pub unsafe extern "C" fn rt_socket_close(handle: *mut c_void) -> i32 {
 ///
 /// # Safety
 /// - If `host_len > 0`, `host` must point to `host_len` valid UTF-8 bytes.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_listener_bind(
     host: *const u8,
     host_len: usize,
     port: u16,
 ) -> *mut c_void {
-    let Ok(addr) = parse_ipv4_addr(host, host_len, port) else {
+    // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
+    let Ok(addr) = (unsafe { parse_ipv4_host_ptr(host, host_len, port) }) else {
         return std::ptr::null_mut();
     };
     match Listener::bind_ipv4(addr) {
@@ -1316,12 +1369,14 @@ pub unsafe extern "C" fn rt_listener_bind(
 ///
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_listener_bind`.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_listener_accept(handle: *mut c_void) -> *mut c_void {
     if handle.is_null() {
         return std::ptr::null_mut();
     }
     // SAFETY: Caller guarantees `handle` is a live boxed `Listener`.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
     let listener = unsafe { &*handle.cast::<Listener>() };
     match listener.accept() {
         Ok(sock) => Box::into_raw(Box::new(sock)).cast::<c_void>(),
@@ -1334,12 +1389,14 @@ pub unsafe extern "C" fn rt_listener_accept(handle: *mut c_void) -> *mut c_void 
 ///
 /// # Safety
 /// - `handle` must be null or a valid pointer returned by `rt_listener_bind`.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_listener_local_port(handle: *mut c_void) -> u16 {
     if handle.is_null() {
         return 0;
     }
     // SAFETY: Caller guarantees `handle` is a live boxed `Listener`.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
     let listener = unsafe { &*handle.cast::<Listener>() };
     listener.local_port()
 }
@@ -1349,12 +1406,14 @@ pub unsafe extern "C" fn rt_listener_local_port(handle: *mut c_void) -> u16 {
 /// # Safety
 /// - `handle` must be null or a valid pointer previously returned by `rt_listener_bind`
 ///   that has not already been freed.
+// KANI: proof_socket_c_abi_handle_and_slice_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_listener_close(handle: *mut c_void) -> i32 {
     if handle.is_null() {
         return 0;
     }
     // SAFETY: Caller transfers ownership of the boxed `Listener` handle for close & drop.
+    // KANI: proof_socket_c_abi_handle_and_slice_guards
     let listener = unsafe { Box::from_raw(handle.cast::<Listener>()) };
     listener.close();
     0

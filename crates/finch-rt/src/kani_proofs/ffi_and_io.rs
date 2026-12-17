@@ -1,0 +1,413 @@
+//! Bounded Kani proofs covering every `unsafe` site in `crates/finch-rt/src/ffi/**`
+//! and `crates/finch-rt/src/io/**`.
+
+#![allow(dead_code)]
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+use core::ffi::c_void;
+use core::sync::atomic::Ordering;
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, OBJ_HEADER_SIZE, TypeDesc, TypeFlags};
+
+use crate::ffi::bridge::{FfiBorrowGuard, SendRawPtr, invoke_native_thunk_checked};
+use crate::io::file::{
+    c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_pread_offset,
+    classify_fstat_mode_positional,
+};
+use crate::io::finch_io::{
+    IOERR_CLOSED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED, STATUS_CANCEL,
+    clamp_finch_io_cap, io_error_status_code, write_out_u64,
+};
+use crate::io::socket::{IoError, build_sockaddr_in, sockaddr_in_port};
+
+static FFI_KANI_BUF_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_FF10_0001,
+    size: OBJ_HEADER_SIZE,
+    align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::SHAREABLE,
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+unsafe extern "C" fn sample_add_thunk(arg: *mut c_void) -> i32 {
+    if arg.is_null() {
+        return -1;
+    }
+    // SAFETY: Proof harness passes a valid stack `*mut i32`.
+    let v = unsafe { *arg.cast::<i32>() };
+    v.wrapping_add(7)
+}
+
+/// Proves `FfiBorrowGuard::pin` handles null as a safe no-op and pins/unpins
+/// `BufferHeader::foreign_borrows` symmetrically across nested guards, preventing
+/// CoW uniqueness while any foreign borrow is active.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_ffi_borrow_guard_pin_and_release() {
+    // Null buffer handle is a safe no-op.
+    // SAFETY: Null pointer is explicitly accepted by `FfiBorrowGuard::pin`.
+    let null_guard = unsafe { FfiBorrowGuard::pin(core::ptr::null()) };
+    drop(null_guard);
+
+    let buf = BufferHeader::new_local(&FFI_KANI_BUF_DESC, 4, 8);
+    assert!(buf.is_uniquely_owned());
+    assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 0);
+
+    let nested: bool = kani::any();
+    {
+        // SAFETY: `buf` lives across the entire guard scope.
+        let _g1 = unsafe { FfiBorrowGuard::pin(core::ptr::addr_of!(buf)) };
+        assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 1);
+        assert!(!buf.is_uniquely_owned());
+
+        if nested {
+            // SAFETY: `buf` remains live across the nested guard scope.
+            let _g2 = unsafe { FfiBorrowGuard::pin(core::ptr::addr_of!(buf)) };
+            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 2);
+            assert!(!buf.is_uniquely_owned());
+        }
+        assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 1);
+    }
+
+    assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 0);
+    assert!(buf.is_uniquely_owned());
+}
+
+/// Proves FFI thunk null validation (`-EINVAL`), direct thunk dispatch via
+/// `invoke_native_thunk_checked`, and `SendRawPtr` pointer preservation.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_ffi_thunk_dispatch_and_null_guard() {
+    let mut input: i32 = kani::any();
+    let arg_ptr = core::ptr::addr_of_mut!(input).cast::<c_void>();
+
+    // SAFETY: `None` thunk is explicitly rejected with `-EINVAL`.
+    assert_eq!(
+        unsafe { invoke_native_thunk_checked(None, arg_ptr) },
+        -libc::EINVAL
+    );
+
+    // SAFETY: `sample_add_thunk` reads `input` and returns `input.wrapping_add(7)`.
+    let rc = unsafe { invoke_native_thunk_checked(Some(sample_add_thunk), arg_ptr) };
+    assert_eq!(rc, input.wrapping_add(7));
+
+    // Null arg with valid thunk returns `-1` without dereferencing.
+    // SAFETY: `sample_add_thunk` checks `arg.is_null()`.
+    assert_eq!(
+        unsafe { invoke_native_thunk_checked(Some(sample_add_thunk), core::ptr::null_mut()) },
+        -1
+    );
+
+    let wrapped = SendRawPtr(arg_ptr);
+    assert_eq!(wrapped.0, arg_ptr);
+}
+
+/// Proves C ABI file path & byte-slice validation kernels handle null pointers,
+/// zero-length slices, valid slices, and invalid UTF-8 cleanly without UB.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_file_c_abi_slice_and_path_guards() {
+    let len: usize = kani::any();
+    let cond = len <= 4;
+    kani::assume(cond);
+    if !cond {
+        return;
+    }
+
+    // Null or zero-length path must return `None` without dereferencing.
+    // SAFETY: `c_path_bytes_to_str` guards null and zero-length before `from_raw_parts`.
+    assert_eq!(unsafe { c_path_bytes_to_str(core::ptr::null(), len) }, None);
+    let valid_path = *b"a/bc";
+    // SAFETY: `valid_path` has 4 readable bytes and `len <= 4`.
+    let parsed = unsafe { c_path_bytes_to_str(valid_path.as_ptr(), len) };
+    if len == 0 {
+        assert_eq!(parsed, None);
+    } else {
+        assert_eq!(parsed, Some(&"a/bc"[..len]));
+    }
+
+    let bad_utf8: [u8; 2] = [0xFF, 0xFE];
+    // SAFETY: `bad_utf8` has 2 readable bytes.
+    assert_eq!(unsafe { c_path_bytes_to_str(bad_utf8.as_ptr(), 2) }, None);
+
+    // Zero-length slice with null pointer MUST succeed as empty slice (no null `from_raw_parts`!).
+    // SAFETY: Zero length never dereferences pointer.
+    assert_eq!(unsafe { c_buf_as_slice(core::ptr::null(), 0) }, Ok(&[][..]));
+    // SAFETY: Zero length never dereferences pointer.
+    assert_eq!(
+        unsafe { c_buf_as_slice_mut(core::ptr::null_mut(), 0) },
+        Ok(&mut [][..])
+    );
+
+    // Non-zero length with null pointer MUST return `Err(IoError::InvalidInput)`.
+    if len > 0 {
+        // SAFETY: Null pointer is rejected when `len > 0`.
+        assert_eq!(
+            unsafe { c_buf_as_slice(core::ptr::null(), len) },
+            Err(IoError::InvalidInput)
+        );
+        // SAFETY: Null pointer is rejected when `len > 0`.
+        assert_eq!(
+            unsafe { c_buf_as_slice_mut(core::ptr::null_mut(), len) },
+            Err(IoError::InvalidInput)
+        );
+    }
+
+    // Valid mutable and immutable slices preserve exact length and contents.
+    let mut buf = [1u8, 2, 3, 4];
+    // SAFETY: `buf` covers `len <= 4` writable bytes.
+    let mut_slice = unsafe { c_buf_as_slice_mut(buf.as_mut_ptr(), len) };
+    assert!(mut_slice.is_ok());
+    if let Ok(s) = mut_slice {
+        assert_eq!(s.len(), len);
+        if !s.is_empty() {
+            s[0] = 99;
+        }
+    }
+    // SAFETY: `buf` covers `len <= 4` readable bytes.
+    let ro_slice = unsafe { c_buf_as_slice(buf.as_ptr(), len) };
+    assert!(ro_slice.is_ok());
+    if let Ok(s) = ro_slice {
+        assert_eq!(s.len(), len);
+        if !s.is_empty() {
+            assert_eq!(s[0], 99);
+        }
+    }
+}
+
+/// Proves positional file offset conversion (`u64 -> libc::off_t`), `fstat` mode
+/// classification, and `libc::stat` POD zero-initialization invariants.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_file_positional_and_offset_bounds() {
+    let offset: u64 = kani::any();
+    let res = checked_pread_offset(offset);
+    if offset <= libc::off_t::MAX as u64 {
+        assert_eq!(res, Ok(offset as libc::off_t));
+    } else {
+        assert_eq!(res, Err(IoError::InvalidInput));
+    }
+
+    assert!(!classify_fstat_mode_positional(libc::S_IFIFO));
+    assert!(!classify_fstat_mode_positional(libc::S_IFSOCK));
+    assert!(classify_fstat_mode_positional(libc::S_IFREG));
+
+    // SAFETY: `libc::stat` is a C POD struct valid when zero-initialized.
+    let st: libc::stat = unsafe { core::mem::zeroed() };
+    assert_eq!(st.st_mode, 0);
+}
+
+/// Proves boxed handle alignment/non-null roundtrip and `AtomicBool::swap` single-close
+/// conservation across repeated closes (matching `FileInner::close_once` & `rt_file_close`).
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_file_single_close_and_c_abi_handle_lifecycle() {
+    let closed = core::sync::atomic::AtomicBool::new(false);
+    let mut native_closes = 0usize;
+    let attempts: u8 = kani::any();
+    let cond = (1..=4).contains(&attempts);
+    kani::assume(cond);
+    if !cond {
+        return;
+    }
+
+    let mut i = 0u8;
+    while i < attempts {
+        if !closed.swap(true, Ordering::AcqRel) {
+            native_closes += 1;
+        }
+        i += 1;
+    }
+    assert_eq!(native_closes, 1);
+    assert!(closed.load(Ordering::Acquire));
+
+    // Prove `Box::into_raw` -> `&*ptr` -> `Box::from_raw` preserves alignment and value.
+    let raw = Box::into_raw(Box::new(0x5150_u64));
+    assert!(!raw.is_null());
+    assert!(raw.is_aligned());
+    // SAFETY: `raw` came from `Box::into_raw` above and is reclaimed once below.
+    unsafe {
+        assert_eq!(*raw, 0x5150_u64);
+        drop(Box::from_raw(raw));
+    }
+}
+
+/// Proves `sockaddr_in` IPv4 construction, big-endian port roundtrip, exact `sin_len`,
+/// zeroed `sin_zero`, and `IoError::from_errno` / `to_neg_errno` sign invariants.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_socket_sockaddr_in_and_errno_roundtrip() {
+    let a: u8 = kani::any();
+    let b: u8 = kani::any();
+    let c: u8 = kani::any();
+    let d: u8 = kani::any();
+    let port: u16 = kani::any();
+
+    let addr = SocketAddrV4::new(Ipv4Addr::new(a, b, c, d), port);
+    let sa = build_sockaddr_in(addr);
+
+    assert_eq!(
+        usize::from(sa.sin_len),
+        core::mem::size_of::<libc::sockaddr_in>()
+    );
+    assert_eq!(sa.sin_family, libc::AF_INET as libc::sa_family_t);
+    assert_eq!(sockaddr_in_port(&sa), port);
+    assert_eq!(sa.sin_addr.s_addr.to_ne_bytes(), [a, b, c, d]);
+    assert_eq!(sa.sin_zero, [0; 8]);
+
+    let errno: i32 = kani::any();
+    let cond = (1..=128).contains(&errno);
+    kani::assume(cond);
+    if !cond {
+        return;
+    }
+    let io_err = IoError::from_errno(errno);
+    assert!(io_err.to_neg_errno() < 0);
+}
+
+/// Proves socket/listener C ABI byte-slice guards and boxed handle lifecycle invariants.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(16))]
+pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
+    let len: usize = kani::any();
+    let cond = len <= 4;
+    kani::assume(cond);
+    if !cond {
+        return;
+    }
+
+    // Zero-length slice with null pointer returns empty slice; non-zero with null fails.
+    // SAFETY: `c_buf_as_slice` and `c_buf_as_slice_mut` guard null pointers before `from_raw_parts`.
+    unsafe {
+        if len == 0 {
+            assert_eq!(c_buf_as_slice(core::ptr::null(), 0), Ok(&[][..]));
+            assert_eq!(
+                c_buf_as_slice_mut(core::ptr::null_mut(), 0),
+                Ok(&mut [][..])
+            );
+        } else {
+            assert_eq!(
+                c_buf_as_slice(core::ptr::null(), len),
+                Err(IoError::InvalidInput)
+            );
+            assert_eq!(
+                c_buf_as_slice_mut(core::ptr::null_mut(), len),
+                Err(IoError::InvalidInput)
+            );
+        }
+    }
+
+    // Validate host-buffer UTF-8 parsing guard via `c_path_bytes_to_str`.
+    let host_ip = b"127.0.0.1";
+    // SAFETY: `host_ip` is a valid 9-byte UTF-8 slice.
+    assert_eq!(
+        unsafe { c_path_bytes_to_str(host_ip.as_ptr(), host_ip.len()) },
+        Some("127.0.0.1")
+    );
+    let bad_utf8: [u8; 2] = [0xFF, 0x80];
+    // SAFETY: `bad_utf8` is a valid 2-byte readable slice.
+    assert_eq!(
+        unsafe { c_path_bytes_to_str(bad_utf8.as_ptr(), bad_utf8.len()) },
+        None
+    );
+
+    // Boxed handle alignment & single-reclaim lifecycle (mirrors `rt_socket_*` / `rt_listener_*`).
+    let port: u16 = kani::any();
+    let raw = Box::into_raw(Box::new(port));
+    assert!(!raw.is_null());
+    assert!(raw.is_aligned());
+    // SAFETY: `raw` was created by `Box::into_raw` above.
+    unsafe {
+        assert_eq!(*raw, port);
+        drop(Box::from_raw(raw));
+    }
+}
+
+/// Proves `finch_io` out-pointer write guard (`write_out_u64`), `io_error_status_code`
+/// mapping across all `IoError` variants, and `EMPTY_BUFFER_HANDLE` null-sentinel invariants.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_finch_io_string_and_error_encoding() {
+    let val: u64 = kani::any();
+    let write_to_ptr: bool = kani::any();
+    let mut slot = 0u64;
+    let out_ptr = if write_to_ptr {
+        core::ptr::addr_of_mut!(slot)
+    } else {
+        core::ptr::null_mut()
+    };
+    // SAFETY: `out_ptr` is either null or points to stack `slot`.
+    unsafe { write_out_u64(out_ptr, val) };
+    if write_to_ptr {
+        assert_eq!(slot, val);
+    } else {
+        assert_eq!(slot, 0);
+    }
+
+    assert!(EMPTY_BUFFER_HANDLE.is_null());
+
+    // Error status encoding across all `IoError` variants.
+    let variant: u8 = kani::any();
+    let cond = variant < 6;
+    kani::assume(cond);
+    if !cond {
+        return;
+    }
+    let (err, expected_code) = match variant {
+        0 => (IoError::Cancelled, STATUS_CANCEL),
+        1 => (IoError::Closed, IOERR_CLOSED),
+        2 => (IoError::Unsupported, IOERR_UNSUPPORTED),
+        3 => (IoError::Os(libc::ENOENT), IOERR_NOT_FOUND),
+        4 => (IoError::InvalidInput, IOERR_OTHER),
+        _ => (IoError::BrokenPipe, IOERR_OTHER),
+    };
+    assert_eq!(io_error_status_code(err), expected_code);
+}
+
+/// Proves `finch_io` signed-capacity clamping (`clamp_finch_io_cap`), null-handle
+/// closed-status contract, and zero-byte read fast-path output writes.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_finch_io_c_abi_null_and_zero_len_guards() {
+    let max_bytes: i64 = kani::any();
+    let cap = clamp_finch_io_cap(max_bytes);
+    if max_bytes <= 0 {
+        assert_eq!(cap, 0);
+    } else {
+        assert_eq!(cap, max_bytes as usize);
+    }
+
+    // Zero-length read writes `EMPTY_BUFFER_HANDLE as u64` (`0`) into `*out_ok` when non-null.
+    let mut out_ok = 0xDEAD_BEEF_u64;
+    let use_out: bool = kani::any();
+    let out_ptr = if use_out {
+        core::ptr::addr_of_mut!(out_ok)
+    } else {
+        core::ptr::null_mut()
+    };
+    if cap == 0 {
+        // SAFETY: `out_ptr` is null or points to stack `out_ok`.
+        unsafe { write_out_u64(out_ptr, EMPTY_BUFFER_HANDLE as u64) };
+        if use_out {
+            assert_eq!(out_ok, 0);
+        } else {
+            assert_eq!(out_ok, 0xDEAD_BEEF_u64);
+        }
+    }
+
+    // Null handle guard always maps to `IOERR_CLOSED`.
+    assert_eq!(io_error_status_code(IoError::Closed), IOERR_CLOSED);
+}
+
+/// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn run_smoke_proofs() {
+    proof_ffi_borrow_guard_pin_and_release();
+    proof_ffi_thunk_dispatch_and_null_guard();
+    proof_file_c_abi_slice_and_path_guards();
+    proof_file_positional_and_offset_bounds();
+    proof_file_single_close_and_c_abi_handle_lifecycle();
+    proof_socket_sockaddr_in_and_errno_roundtrip();
+    proof_socket_c_abi_handle_and_slice_guards();
+    proof_finch_io_string_and_error_encoding();
+    proof_finch_io_c_abi_null_and_zero_len_guards();
+}

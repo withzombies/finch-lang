@@ -36,19 +36,84 @@ fn map_blocking_err(err: BlockingError) -> IoError {
     }
 }
 
+/// Pure classifier for whether a POSIX `st_mode` file type permits positional `pread`.
+pub(crate) fn classify_fstat_mode_positional(st_mode: libc::mode_t) -> bool {
+    let file_type = st_mode & libc::S_IFMT;
+    file_type != libc::S_IFIFO && file_type != libc::S_IFSOCK
+}
+
+/// Checked conversion of a Finch `u64` byte offset into POSIX `libc::off_t`.
+pub(crate) fn checked_pread_offset(offset: u64) -> Result<libc::off_t, IoError> {
+    libc::off_t::try_from(offset).map_err(|_| IoError::InvalidInput)
+}
+
+/// Validates a C ABI UTF-8 path buffer `(path, path_len)` without touching OS syscalls.
+///
+/// # Safety
+/// If `path` is non-null and `path_len > 0`, `path` must point to `path_len` readable bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
+pub(crate) unsafe fn c_path_bytes_to_str<'a>(path: *const u8, path_len: usize) -> Option<&'a str> {
+    if path.is_null() || path_len == 0 {
+        return None;
+    }
+    // SAFETY: Caller guarantees `path` points to `path_len` readable bytes.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let bytes = unsafe { std::slice::from_raw_parts(path, path_len) };
+    std::str::from_utf8(bytes).ok()
+}
+
+/// Safely constructs an immutable byte slice from C ABI `(buf, len)` with null/zero-len guard.
+///
+/// # Safety
+/// If `len > 0`, `buf` must point to `len` readable bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
+pub(crate) unsafe fn c_buf_as_slice<'a>(buf: *const u8, len: usize) -> Result<&'a [u8], IoError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if buf.is_null() {
+        return Err(IoError::InvalidInput);
+    }
+    // SAFETY: Caller guarantees `buf` is non-null and valid for `len` readable bytes.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    Ok(unsafe { std::slice::from_raw_parts(buf, len) })
+}
+
+/// Safely constructs a mutable byte slice from C ABI `(buf, len)` with null/zero-len guard.
+///
+/// # Safety
+/// If `len > 0`, `buf` must point to `len` writable bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
+pub(crate) unsafe fn c_buf_as_slice_mut<'a>(
+    buf: *mut u8,
+    len: usize,
+) -> Result<&'a mut [u8], IoError> {
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    if buf.is_null() {
+        return Err(IoError::InvalidInput);
+    }
+    // SAFETY: Caller guarantees `buf` is non-null and valid for `len` writable bytes.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    Ok(unsafe { std::slice::from_raw_parts_mut(buf, len) })
+}
+
 /// Checks via `fstat` and `lseek(fd, 0, SEEK_CUR)` whether `fd` supports positional `pread`.
 fn supports_positional_read(fd: RawFd) -> Result<bool, IoError> {
     // SAFETY: Zero-initializing C POD `libc::stat` is valid.
+    // KANI: proof_file_positional_and_offset_bounds
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `fd` is a valid open descriptor and `st` points to writable `libc::stat`.
+    // KANI: proof_file_positional_and_offset_bounds
     if unsafe { libc::fstat(fd, &mut st) } < 0 {
         return Err(IoError::from_errno(last_errno()));
     }
-    let file_type = st.st_mode & libc::S_IFMT;
-    if file_type == libc::S_IFIFO || file_type == libc::S_IFSOCK {
+    if !classify_fstat_mode_positional(st.st_mode) {
         return Ok(false);
     }
     // SAFETY: `lseek(fd, 0, SEEK_CUR)` queries current offset without moving it.
+    // KANI: proof_file_positional_and_offset_bounds
     let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
     if pos < 0 {
         let err = last_errno();
@@ -85,6 +150,7 @@ impl FileInner {
         let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(fd) = raw_fd {
             // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
+            // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
             unsafe {
                 let _ = libc::close(fd);
             }
@@ -120,6 +186,7 @@ impl File {
         let fd = call_blocking_owned(move || {
             // SAFETY: `cpath` is a valid NUL-terminated path string. On macOS, `mode_t` is
             // promoted to `c_uint` when passed through variadic `libc::open`.
+            // KANI: proof_file_c_abi_slice_and_path_guards
             let raw = unsafe { libc::open(cpath.as_ptr(), open_flags, mode as libc::c_uint) };
             if raw < 0 {
                 Err(IoError::from_errno(last_errno()))
@@ -138,6 +205,7 @@ impl File {
     ///
     /// # Safety
     /// `fd` must be a valid, uniquely owned open file descriptor.
+    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
     pub unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
             inner: FileInner::new(fd),
@@ -166,6 +234,7 @@ impl File {
             let mut tmp = vec![0u8; max_len];
             loop {
                 // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
+                // KANI: proof_file_c_abi_slice_and_path_guards
                 let n = unsafe { libc::read(raw_fd, tmp.as_mut_ptr().cast::<c_void>(), max_len) };
                 if n >= 0 {
                     tmp.truncate(n as usize);
@@ -216,7 +285,7 @@ impl File {
         if self.inner.is_closed() {
             return Err(IoError::Closed);
         }
-        let off = libc::off_t::try_from(offset).map_err(|_| IoError::InvalidInput)?;
+        let off = checked_pread_offset(offset)?;
         let inner = Arc::clone(&self.inner);
         let max_len = buf.len();
 
@@ -237,6 +306,7 @@ impl File {
             let mut tmp = vec![0u8; max_len];
             loop {
                 // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
+                // KANI: proof_file_positional_and_offset_bounds
                 let n =
                     unsafe { libc::pread(raw_fd, tmp.as_mut_ptr().cast::<c_void>(), max_len, off) };
                 if n >= 0 {
@@ -278,6 +348,7 @@ impl File {
             };
             loop {
                 // SAFETY: `raw_fd` is guarded live and `owned` is a valid readable slice.
+                // KANI: proof_file_c_abi_slice_and_path_guards
                 let n =
                     unsafe { libc::write(raw_fd, owned.as_ptr().cast::<c_void>(), owned.len()) };
                 if n >= 0 {
@@ -443,6 +514,7 @@ impl FileReader {
 ///
 /// # Safety
 /// - `path` must be non-null and point to `path_len` valid UTF-8 bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_open(
     path: *const u8,
@@ -450,12 +522,9 @@ pub unsafe extern "C" fn rt_file_open(
     flags: i32,
     mode: u32,
 ) -> *mut c_void {
-    if path.is_null() || path_len == 0 {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: Caller guarantees `path` points to `path_len` readable bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(path, path_len) };
-    let Ok(path_str) = std::str::from_utf8(bytes) else {
+    // SAFETY: Caller guarantees `path` points to `path_len` readable bytes when non-null.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Some(path_str) = (unsafe { c_path_bytes_to_str(path, path_len) }) else {
         return std::ptr::null_mut();
     };
     match File::open(path_str, flags, mode) {
@@ -469,19 +538,20 @@ pub unsafe extern "C" fn rt_file_open(
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_file_open`.
 /// - If `len > 0`, `buf` must be valid for `len` writable bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_read(handle: *mut c_void, buf: *mut u8, len: usize) -> isize {
-    if handle.is_null() || (len > 0 && buf.is_null()) {
+    if handle.is_null() {
         return IoError::InvalidInput.to_neg_errno() as isize;
     }
-    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
-    let file = unsafe { &*handle.cast::<File>() };
-    let slice = if len == 0 {
-        &mut []
-    } else {
-        // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes.
-        unsafe { std::slice::from_raw_parts_mut(buf, len) }
+    // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes when `len > 0`.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Ok(slice) = (unsafe { c_buf_as_slice_mut(buf, len) }) else {
+        return IoError::InvalidInput.to_neg_errno() as isize;
     };
+    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
+    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+    let file = unsafe { &*handle.cast::<File>() };
     match file.read(slice) {
         Ok(n) => n as isize,
         Err(err) => err.to_neg_errno() as isize,
@@ -493,6 +563,7 @@ pub unsafe extern "C" fn rt_file_read(handle: *mut c_void, buf: *mut u8, len: us
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_file_open`.
 /// - If `len > 0`, `buf` must be valid for `len` writable bytes.
+// KANI: proof_file_positional_and_offset_bounds
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_pread(
     handle: *mut c_void,
@@ -500,17 +571,17 @@ pub unsafe extern "C" fn rt_file_pread(
     buf: *mut u8,
     len: usize,
 ) -> isize {
-    if handle.is_null() || (len > 0 && buf.is_null()) {
+    if handle.is_null() {
         return IoError::InvalidInput.to_neg_errno() as isize;
     }
-    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
-    let file = unsafe { &*handle.cast::<File>() };
-    let slice = if len == 0 {
-        &mut []
-    } else {
-        // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes.
-        unsafe { std::slice::from_raw_parts_mut(buf, len) }
+    // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes when `len > 0`.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Ok(slice) = (unsafe { c_buf_as_slice_mut(buf, len) }) else {
+        return IoError::InvalidInput.to_neg_errno() as isize;
     };
+    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
+    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+    let file = unsafe { &*handle.cast::<File>() };
     match file.pread(offset, slice) {
         Ok(n) => n as isize,
         Err(err) => err.to_neg_errno() as isize,
@@ -522,19 +593,20 @@ pub unsafe extern "C" fn rt_file_pread(
 /// # Safety
 /// - `handle` must be a valid pointer returned by `rt_file_open`.
 /// - If `len > 0`, `buf` must be valid for `len` readable bytes.
+// KANI: proof_file_c_abi_slice_and_path_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_write(handle: *mut c_void, buf: *const u8, len: usize) -> isize {
-    if handle.is_null() || (len > 0 && buf.is_null()) {
+    if handle.is_null() {
         return IoError::InvalidInput.to_neg_errno() as isize;
     }
-    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
-    let file = unsafe { &*handle.cast::<File>() };
-    let slice = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: Caller guarantees `buf` is valid for `len` readable bytes.
-        unsafe { std::slice::from_raw_parts(buf, len) }
+    // SAFETY: Caller guarantees `buf` is valid for `len` readable bytes when `len > 0`.
+    // KANI: proof_file_c_abi_slice_and_path_guards
+    let Ok(slice) = (unsafe { c_buf_as_slice(buf, len) }) else {
+        return IoError::InvalidInput.to_neg_errno() as isize;
     };
+    // SAFETY: Caller guarantees `handle` is a live boxed `File`.
+    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+    let file = unsafe { &*handle.cast::<File>() };
     match file.write(slice) {
         Ok(n) => n as isize,
         Err(err) => err.to_neg_errno() as isize,
@@ -546,12 +618,14 @@ pub unsafe extern "C" fn rt_file_write(handle: *mut c_void, buf: *const u8, len:
 /// # Safety
 /// - `handle` must be null or a valid pointer previously returned by `rt_file_open`
 ///   that has not already been freed.
+// KANI: proof_file_single_close_and_c_abi_handle_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_close(handle: *mut c_void) -> i32 {
     if handle.is_null() {
         return 0;
     }
     // SAFETY: Caller transfers ownership of the boxed `File` handle for close & drop.
+    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
     let file = unsafe { Box::from_raw(handle.cast::<File>()) };
     file.close();
     0

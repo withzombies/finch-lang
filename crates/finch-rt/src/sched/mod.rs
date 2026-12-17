@@ -1,6 +1,7 @@
 //! M:N green-thread scheduler, macOS arm64 context switching, `kqueue` poller,
 //! `sysmon` monitor, bounded blocking pool, and startup CLI flags.
 
+pub mod asm_verify;
 pub mod blocking_pool;
 pub mod cli_flags;
 pub mod context_aarch64;

@@ -336,6 +336,7 @@ pub struct RtSemaphore {
 /// (`finch_abi::symbols::RT_SEMAPHORE_NEW`).
 ///
 /// Aborts if `capacity == 0`.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
     if capacity == 0 {
@@ -355,12 +356,14 @@ pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
 ///
 /// # Safety
 /// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
     if sem.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
     let sem_ref = unsafe { &(*sem).sem };
     match sem_ref.acquire() {
         Ok(guard) => {
@@ -378,12 +381,14 @@ pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
 ///
 /// # Safety
 /// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_try_acquire(sem: *mut RtSemaphore) -> u8 {
     if sem.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
     let sem_ref = unsafe { &(*sem).sem };
     match sem_ref.try_acquire() {
         PermitAttempt::Granted => 1,
@@ -396,12 +401,14 @@ pub unsafe extern "C" fn rt_semaphore_try_acquire(sem: *mut RtSemaphore) -> u8 {
 /// # Safety
 /// `sem` must be a valid live pointer returned by `rt_semaphore_new`, and the
 /// caller must own one held permit.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_release(sem: *mut RtSemaphore) {
     if sem.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
     let sem_ref = unsafe { &(*sem).sem };
     sem_ref.release();
 }
@@ -410,9 +417,11 @@ pub unsafe extern "C" fn rt_semaphore_release(sem: *mut RtSemaphore) {
 ///
 /// # Safety
 /// `sem` must be null or a valid pointer from `rt_semaphore_new` not yet freed.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 pub unsafe fn rt_semaphore_free(sem: *mut RtSemaphore) {
     if !sem.is_null() {
         // SAFETY: Caller transfers ownership from `rt_semaphore_new`.
+        // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
         unsafe { drop(Box::from_raw(sem)) };
     }
 }

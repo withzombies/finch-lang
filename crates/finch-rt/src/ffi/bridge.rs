@@ -68,9 +68,11 @@ impl FfiBorrowGuard {
     /// # Safety
     /// If `header` is non-null, it must point to a live `BufferHeader` that remains
     /// valid for the lifetime of this guard.
+    // KANI: proof_ffi_borrow_guard_pin_and_release
     pub unsafe fn pin(header: *const BufferHeader) -> Self {
         if !header.is_null() {
             // SAFETY: Caller guarantees non-null `header` points to a live `BufferHeader`.
+            // KANI: proof_ffi_borrow_guard_pin_and_release
             unsafe {
                 (*header).acquire_foreign_borrow();
             }
@@ -84,11 +86,31 @@ impl Drop for FfiBorrowGuard {
         if !self.header.is_null() {
             // SAFETY: `FfiBorrowGuard::pin` guaranteed `self.header` remains live until drop
             // and incremented `foreign_borrows` once.
+            // KANI: proof_ffi_borrow_guard_pin_and_release
             unsafe {
                 (*self.header).release_foreign_borrow();
             }
         }
     }
+}
+
+/// Pure OS-independent FFI thunk validation and direct invocation kernel.
+///
+/// Returns `-EINVAL` when `thunk` is `None`; otherwise invokes `thunk(arg)`.
+///
+/// # Safety
+/// When `thunk` is `Some`, caller guarantees `thunk` and `arg` uphold the `NativeThunkFn` ABI.
+// KANI: proof_ffi_thunk_dispatch_and_null_guard
+pub(crate) unsafe fn invoke_native_thunk_checked(
+    thunk: Option<NativeThunkFn>,
+    arg: *mut c_void,
+) -> i32 {
+    let Some(thunk_fn) = thunk else {
+        return -libc::EINVAL;
+    };
+    // SAFETY: Caller guarantees `thunk_fn` and `arg` uphold the `NativeThunkFn` contract.
+    // KANI: proof_ffi_thunk_dispatch_and_null_guard
+    unsafe { thunk_fn(arg) }
 }
 
 /// Reads the current OS thread's `errno` immediately after a native call.
@@ -104,6 +126,7 @@ fn read_os_errno() -> i32 {
 /// - `thunk` must uphold the `extern "C"` ABI for `arg`.
 /// - `arg` must remain valid for the duration of `thunk(arg)` (heap-owned record, never a
 ///   relocatable Finch local).
+// KANI: proof_ffi_thunk_dispatch_and_null_guard
 pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutcome {
     // Enter worker foreign boundary BEFORE switching onto the native call stack so `sysmon`
     // can hand off the worker's execution permit if the foreign call blocks unexpectedly.
@@ -115,12 +138,14 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
                 Some(native_stack) => {
                     // SAFETY: `native_stack` belongs exclusively to this worker thread, and
                     // `thunk`/`arg` satisfy caller's safety preconditions.
+                    // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
                     unsafe { call_on_native_stack(native_stack, thunk, arg) }
                 }
                 None => {
                     // External OS thread: already on a full OS stack.
                     // SAFETY: Caller guarantees `thunk` and `arg` are valid.
-                    unsafe { thunk(arg) }
+                    // KANI: proof_ffi_thunk_dispatch_and_null_guard
+                    unsafe { invoke_native_thunk_checked(Some(thunk), arg) }
                 }
             }
         };
@@ -204,10 +229,11 @@ where
 }
 
 /// Wrapper for passing a heap-owned raw argument pointer into the blocking pool.
-struct SendRawPtr(*mut c_void);
+pub(crate) struct SendRawPtr(pub(crate) *mut c_void);
 
 // SAFETY: `rt_ffi_call_blocking` requires the caller to pass a heap-owned argument record
 // whose ownership transfers to the blocking job until the native thunk completes.
+// KANI: proof_ffi_thunk_dispatch_and_null_guard
 unsafe impl Send for SendRawPtr {}
 
 /// Direct foreign-call C ABI entry point (`finch_abi::symbols::RT_FFI_CALL`).
@@ -217,12 +243,14 @@ unsafe impl Send for SendRawPtr {}
 ///
 /// # Safety
 /// - `thunk` (when `Some`) and `arg` must satisfy the preconditions of `call_direct`.
+// KANI: proof_ffi_thunk_dispatch_and_null_guard
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_void) -> i32 {
     let Some(thunk_fn) = thunk else {
         return -libc::EINVAL;
     };
     // SAFETY: Caller guarantees valid `thunk_fn` and heap-owned `arg`.
+    // KANI: proof_ffi_thunk_dispatch_and_null_guard
     let outcome = unsafe { call_direct(thunk_fn, arg) };
     outcome.status
 }
@@ -236,6 +264,7 @@ pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_v
 /// - `thunk` (when `Some`) must be safe to invoke on a blocking-pool OS thread.
 /// - `arg` must be a heap-owned record that remains valid until `thunk(arg)` returns
 ///   (even if the calling green thread cancels early).
+// KANI: proof_ffi_thunk_dispatch_and_null_guard
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_ffi_call_blocking(
     thunk: Option<NativeThunkFn>,
@@ -249,7 +278,8 @@ pub unsafe extern "C" fn rt_ffi_call_blocking(
         let ptr = send_arg;
         // SAFETY: Caller guarantees `thunk_fn` and heap-owned `ptr.0` remain valid
         // until the native call completes on the blocking pool worker.
-        unsafe { thunk_fn(ptr.0) }
+        // KANI: proof_ffi_thunk_dispatch_and_null_guard
+        unsafe { invoke_native_thunk_checked(Some(thunk_fn), ptr.0) }
     }) {
         Ok(rc) => rc,
         Err(BlockingError::Cancelled) => -libc::ECANCELED,

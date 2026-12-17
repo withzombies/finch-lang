@@ -127,11 +127,35 @@ where
     })
 }
 
+/// Reads entry `idx` from a C `argc`/`argv` vector with bounds and null-pointer guards.
+///
+/// # Safety
+/// If `argc > 0` and `argv` is non-null, `argv` must point to `argc` readable entries.
+// KANI: proof_cli_flags_parse_c_argv_null_and_bounds
+pub(crate) unsafe fn c_argv_entry(
+    argc: i32,
+    argv: *const *const libc::c_char,
+    idx: usize,
+) -> Option<*const libc::c_char> {
+    if argc <= 0 || argv.is_null() || idx >= argc as usize {
+        return None;
+    }
+    // SAFETY: Caller guarantees `argv` has `argc` valid entries and `idx < argc`.
+    // KANI: proof_cli_flags_parse_c_argv_null_and_bounds
+    let arg_ptr = unsafe { *argv.add(idx) };
+    if arg_ptr.is_null() {
+        None
+    } else {
+        Some(arg_ptr)
+    }
+}
+
 /// Parses raw C `argc`/`argv` (skipping `argv[0]` program name).
 ///
 /// # Safety
 /// - If `argc > 0`, `argv` must be non-null and point to `argc` valid NUL-terminated
 ///   C string pointers.
+// KANI: proof_cli_flags_parse_c_argv_null_and_bounds
 pub unsafe fn parse_c_argv(
     argc: i32,
     argv: *const *const libc::c_char,
@@ -144,11 +168,12 @@ pub unsafe fn parse_c_argv(
     let mut owned = Vec::with_capacity(count.saturating_sub(1));
     for idx in 1..count {
         // SAFETY: Caller guarantees `argv` has `argc` valid entries for `0..count`.
-        let arg_ptr = unsafe { *argv.add(idx) };
-        if arg_ptr.is_null() {
+        // KANI: proof_cli_flags_parse_c_argv_null_and_bounds
+        let Some(arg_ptr) = (unsafe { c_argv_entry(argc, argv, idx) }) else {
             continue;
-        }
+        };
         // SAFETY: Caller guarantees each non-null `argv[idx]` points to a valid NUL-terminated C string.
+        // KANI: proof_cli_flags_parse_c_argv_null_and_bounds
         let cstr = unsafe { std::ffi::CStr::from_ptr(arg_ptr) };
         let text = cstr.to_str().map_err(|_| FlagError::InvalidParMapDefault {
             raw: cstr.to_string_lossy().into_owned(),
