@@ -77,13 +77,26 @@ pub struct Task {
     completion_cv: Condvar,
 }
 
+/// Takes the value out of an exclusively accessed `UnsafeCell<Option<T>>` once.
+///
+/// # Safety
+/// Caller must hold exclusive access to `cell` (no concurrent reads or writes).
+// KANI: proof_task_take_once_slot_and_context_ptr
+pub(crate) unsafe fn take_once_slot<T>(cell: &UnsafeCell<Option<T>>) -> Option<T> {
+    // SAFETY: Caller guarantees exclusive access to `cell`.
+    // KANI: proof_task_take_once_slot_and_context_ptr
+    unsafe { (*cell.get()).take() }
+}
+
 // SAFETY: `Task` synchronizes all cross-thread state via atomics, `ParkStateMachine`,
 // and `completion` mutex. The `UnsafeCell` fields (`context`, `stack`, `entry`) are
 // exclusively accessed by the single worker that owns execution (enforced by
 // `ParkStateMachine::claim_runnable` and checked by `executing_workers`).
+// KANI: proof_task_exclusive_ownership_and_send_sync
 unsafe impl Send for Task {}
 // SAFETY: Same synchronization invariant as `Send`: `UnsafeCell` fields are never
 // concurrently accessed from two threads.
+// KANI: proof_task_exclusive_ownership_and_send_sync
 unsafe impl Sync for Task {}
 
 impl Task {
@@ -120,6 +133,7 @@ impl Task {
         let task_raw = Arc::as_ptr(&task) as *mut c_void;
         // SAFETY: `task` was just created and has not been published to any queue yet;
         // we hold exclusive access to `stack` and `context`.
+        // KANI: proof_task_take_once_slot_and_context_ptr
         unsafe {
             if let Some(stack_ref) = (*task.stack.get()).as_ref() {
                 *task.context.get() =
@@ -206,6 +220,7 @@ impl Task {
     ///
     /// # Safety
     /// Caller must be the single executing worker owning this task.
+    // KANI: proof_task_take_once_slot_and_context_ptr
     pub unsafe fn context_ptr(&self) -> *mut CpuContext {
         self.context.get()
     }
@@ -214,9 +229,11 @@ impl Task {
     ///
     /// # Safety
     /// Must be called exactly once by the executing task trampoline on first launch.
+    // KANI: proof_task_take_once_slot_and_context_ptr
     pub unsafe fn take_entry(&self) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         // SAFETY: Caller guarantees exclusive execution on the task's first start.
-        unsafe { (*self.entry.get()).take() }
+        // KANI: proof_task_take_once_slot_and_context_ptr
+        unsafe { take_once_slot(&self.entry) }
     }
 
     /// Reclaims and drops the task's `GuardedStack` (`munmap`).
@@ -224,10 +241,12 @@ impl Task {
     /// # Safety
     /// MUST ONLY be called from the worker's scheduler stack after the task has
     /// permanently switched out and will never resume again.
+    // KANI: proof_task_take_once_slot_and_context_ptr
     pub unsafe fn reclaim_stack_on_scheduler(&self) {
         // SAFETY: Task has completed and switched back onto the scheduler stack;
         // no thread will ever access this stack again.
-        let _stack = unsafe { (*self.stack.get()).take() };
+        // KANI: proof_task_take_once_slot_and_context_ptr
+        let _stack = unsafe { take_once_slot(&self.stack) };
     }
 
     /// Publishes the task's single terminal outcome and wakes any OS-thread joiners.

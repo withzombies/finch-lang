@@ -117,7 +117,7 @@ pub struct WaitOutcome {
 }
 
 #[derive(Debug)]
-struct ParkInner {
+pub(crate) struct ParkInner {
     state: ParkState,
     generation: u64,
     pending_wake: bool,
@@ -133,6 +133,70 @@ struct ParkInner {
 }
 
 impl ParkInner {
+    pub(crate) fn new_runnable() -> Self {
+        Self {
+            state: ParkState::Runnable,
+            generation: 0,
+            pending_wake: false,
+            pending_reasons: WakeReasons::EMPTY,
+            committed_grant: None,
+            unconditional_cancel: false,
+            targeted_scopes: Vec::new(),
+            cancel_requested: false,
+            targeted_cancel_scope: 0,
+            cancel_mask_depth: 0,
+            park_respect_cancel: true,
+            total_enqueues: 1,
+        }
+    }
+
+    pub(crate) fn new_running() -> Self {
+        Self {
+            state: ParkState::Running,
+            generation: 0,
+            pending_wake: false,
+            pending_reasons: WakeReasons::EMPTY,
+            committed_grant: None,
+            unconditional_cancel: false,
+            targeted_scopes: Vec::new(),
+            cancel_requested: false,
+            targeted_cancel_scope: 0,
+            cancel_mask_depth: 0,
+            park_respect_cancel: true,
+            total_enqueues: 0,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn state(&self) -> ParkState {
+        self.state
+    }
+
+    pub(crate) fn claim_runnable(&mut self) -> Result<(), ParkState> {
+        if self.state == ParkState::Runnable {
+            self.state = ParkState::Running;
+            Ok(())
+        } else {
+            Err(self.state)
+        }
+    }
+
+    pub(crate) fn commit_yield_after_switch(&mut self) {
+        assert_eq!(
+            self.state,
+            ParkState::Running,
+            "commit_yield_after_switch requires Running state, found {:?}",
+            self.state
+        );
+        self.state = ParkState::Runnable;
+        self.total_enqueues += 1;
+    }
+
+    pub(crate) fn mark_completed(&mut self) {
+        self.state = ParkState::Completed;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     fn record_cancel(&mut self, scope_id: u64) {
         if scope_id == 0 {
             self.unconditional_cancel = true;
@@ -158,40 +222,14 @@ impl ParkStateMachine {
     /// Creates a new state machine initialized in `Runnable` (for a freshly spawned task).
     pub fn new_runnable() -> Self {
         Self {
-            inner: Mutex::new(ParkInner {
-                state: ParkState::Runnable,
-                generation: 0,
-                pending_wake: false,
-                pending_reasons: WakeReasons::EMPTY,
-                committed_grant: None,
-                unconditional_cancel: false,
-                targeted_scopes: Vec::new(),
-                cancel_requested: false,
-                targeted_cancel_scope: 0,
-                cancel_mask_depth: 0,
-                park_respect_cancel: true,
-                total_enqueues: 1,
-            }),
+            inner: Mutex::new(ParkInner::new_runnable()),
         }
     }
 
     /// Creates a new state machine initialized in `Running` (useful for unit tests).
     pub fn new_running() -> Self {
         Self {
-            inner: Mutex::new(ParkInner {
-                state: ParkState::Running,
-                generation: 0,
-                pending_wake: false,
-                pending_reasons: WakeReasons::EMPTY,
-                committed_grant: None,
-                unconditional_cancel: false,
-                targeted_scopes: Vec::new(),
-                cancel_requested: false,
-                targeted_cancel_scope: 0,
-                cancel_mask_depth: 0,
-                park_respect_cancel: true,
-                total_enqueues: 0,
-            }),
+            inner: Mutex::new(ParkInner::new_running()),
         }
     }
 
@@ -455,26 +493,18 @@ impl ParkStateMachine {
 
     /// Transitions `Running -> Runnable` on cooperative yield from the scheduler stack.
     pub fn commit_yield_after_switch(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(
-            inner.state,
-            ParkState::Running,
-            "commit_yield_after_switch requires Running state, found {:?}",
-            inner.state
-        );
-        inner.state = ParkState::Runnable;
-        inner.total_enqueues += 1;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .commit_yield_after_switch();
     }
 
     /// Claims a `Runnable` task for exclusive execution on one OS worker (`Runnable -> Running`).
     pub fn claim_runnable(&self) -> Result<(), ParkState> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.state == ParkState::Runnable {
-            inner.state = ParkState::Running;
-            Ok(())
-        } else {
-            Err(inner.state)
-        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .claim_runnable()
     }
 
     /// Retires the completed wait generation after the task resumes execution.
@@ -505,9 +535,10 @@ impl ParkStateMachine {
 
     /// Marks the task `Completed` on the scheduler stack after its entry finishes.
     pub fn mark_completed(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.state = ParkState::Completed;
-        inner.generation = inner.generation.wrapping_add(1);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_completed();
     }
 }
 

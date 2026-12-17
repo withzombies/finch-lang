@@ -23,9 +23,10 @@ use finch_rt::scope::{
     BodyOutcome, Cancellation, CancellationError, JoinOutcome, Payload, Scope, ScopeExitOutcome,
     SecondaryErrorInfo, TimeoutError, WithCancellationOutcome, WithTimeoutOutcome, rt_scope_begin,
     rt_scope_cancel, rt_scope_drain, rt_scope_end, rt_scope_signal_err, rt_scope_spawn,
-    rt_scope_with_timeout, rt_task_join, with_cancellation, with_scope, with_timeout,
-    with_timeout_on_clock,
+    rt_task_join, with_cancellation, with_scope, with_timeout_on_clock,
 };
+#[cfg(not(miri))]
+use finch_rt::scope::{rt_scope_with_timeout, with_timeout};
 use finch_rt::sync::{
     AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelRecvError, ChannelSendError,
     Clock, DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError,
@@ -238,7 +239,8 @@ fn atomic_checked_overflow_never_stores_wrapped_value() {
 fn atomic_sequential_consistency_forbids_zero_zero() {
     // `book/parallel.md#what-other-tasks-can-observe` & `book/plan.md` line 481.
     run_in_fresh_task(|_| {
-        for _ in 0..400 {
+        let iters = if cfg!(miri) { 8 } else { 400 };
+        for _ in 0..iters {
             let x = AtomicInt::new(0);
             let y = AtomicInt::new(0);
             let gate = Arc::new(Barrier::new(2));
@@ -627,8 +629,8 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
         _child_id: u64,
         out_payload: *mut usize,
     ) -> u8 {
-        // SAFETY: `ctx` is an integer encoded as pointer; `out_payload` is valid.
-        unsafe { *out_payload = ctx as usize + 1 };
+        // SAFETY: `ctx` is an integer encoded as provenance-free pointer; `out_payload` is valid.
+        unsafe { *out_payload = ctx.addr() + 1 };
         CallStatus::Ok.as_u8()
     }
 
@@ -640,8 +642,8 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
     ) -> u8 {
         // SAFETY: `scope` and `out_payload` are valid pointers supplied by runtime.
         unsafe {
-            rt_scope_signal_err(scope, child_id, ctx as usize);
-            *out_payload = ctx as usize;
+            rt_scope_signal_err(scope, child_id, ctx.addr());
+            *out_payload = ctx.addr();
         }
         CallStatus::Err.as_u8()
     }
@@ -650,7 +652,13 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
         // SAFETY: Valid FFI calls matching `rt_scope_*` contracts.
         unsafe {
             let scope = rt_scope_begin(std::ptr::null_mut());
-            let c1 = rt_scope_spawn(scope, ok_child, 41 as *mut u8, None, 0);
+            let c1 = rt_scope_spawn(
+                scope,
+                ok_child,
+                std::ptr::without_provenance_mut(41),
+                None,
+                0,
+            );
             assert!(!c1.is_null());
             let mut val: usize = 0;
             assert_eq!(rt_task_join(scope, c1, &mut val), CallStatus::Ok.as_u8());
@@ -660,7 +668,13 @@ fn c_abi_scope_lifecycle_and_error_propagation() {
             rt_scope_end(scope);
 
             let scope2 = rt_scope_begin(std::ptr::null_mut());
-            let c2 = rt_scope_spawn(scope2, err_child, 99 as *mut u8, None, 1);
+            let c2 = rt_scope_spawn(
+                scope2,
+                err_child,
+                std::ptr::without_provenance_mut(99),
+                None,
+                1,
+            );
             assert!(!c2.is_null());
             let mut err_word: usize = 0;
             // Drain waits for `c2` and reports its propagated error.
@@ -1001,6 +1015,11 @@ fn outer_timeout_overrides_inner_timeout_no_inner_recovery() {
     });
 }
 
+// Real wall-clock `Condvar::wait_timeout` requires `CLOCK_REALTIME`, which Miri
+// isolation forbids; deterministic `FakeClock` timeout & C ABI coverage runs under Miri
+// in `timeout_preserves_task_identity_and_250_253_258_race` and
+// `rt_timeout_call_three_exit_releases_env_on_pre_cancelled_task`.
+#[cfg(not(miri))]
 #[test]
 fn real_wall_clock_timeout_and_c_abi_timeout() {
     unsafe extern "C" fn fast_body(
@@ -1009,7 +1028,7 @@ fn real_wall_clock_timeout_and_c_abi_timeout() {
         out_payload: *mut usize,
     ) -> u8 {
         // SAFETY: `out_payload` is valid writable storage.
-        unsafe { *out_payload = ctx as usize };
+        unsafe { *out_payload = ctx.addr() };
         CallStatus::Ok.as_u8()
     }
 
@@ -1030,7 +1049,7 @@ fn real_wall_clock_timeout_and_c_abi_timeout() {
                 std::ptr::null_mut(),
                 500,
                 fast_body,
-                123 as *mut u8,
+                std::ptr::without_provenance_mut(123),
                 &mut payload,
                 &mut expired,
             )
@@ -2400,7 +2419,7 @@ fn c_abi_service_serve_call_and_close() {
 
     unsafe extern "C" fn add_work(state_word: usize, ctx: *mut u8, out_reply: *mut usize) -> u8 {
         // SAFETY: `out_reply` is writable.
-        unsafe { *out_reply = state_word + (ctx as usize) };
+        unsafe { *out_reply = state_word + ctx.addr() };
         CallStatus::Ok.as_u8()
     }
 
@@ -2431,7 +2450,7 @@ fn c_abi_service_serve_call_and_close() {
                 rt_service_call(
                     svc,
                     add_work,
-                    23 as *mut u8,
+                    std::ptr::without_provenance_mut(23),
                     None,
                     &mut reply,
                     &mut err_kind,

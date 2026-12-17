@@ -99,10 +99,34 @@ const _: () = {
 ///
 /// The function MUST NOT return and MUST NOT unwind across the context switch;
 /// it must finish by context-switching back to the worker's scheduler context.
+// KANI: proof_asm_task_trampoline_entry_and_brk_trap
 pub type TaskEntryFn = unsafe extern "C" fn(*mut c_void) -> !;
 
 /// Signature of a direct foreign thunk invoked on a native call stack.
+// KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
 pub type NativeThunkFn = unsafe extern "C" fn(*mut c_void) -> i32;
+
+/// Initializes a `CpuContext` from raw aligned stack pointer and entry addresses.
+///
+/// Returns `Err(sp)` if `sp` is not 16-byte aligned (`STACK_ALIGNMENT_BYTES`).
+pub(crate) fn init_cpu_context_from_sp(
+    sp: usize,
+    entry: usize,
+    arg: usize,
+    trampoline: usize,
+) -> Result<CpuContext, usize> {
+    if !sp.is_multiple_of(STACK_ALIGNMENT_BYTES) {
+        return Err(sp);
+    }
+    Ok(CpuContext {
+        sp: sp as u64,
+        x19: entry as u64,
+        x20: arg as u64,
+        x29: 0,
+        x30: trampoline as u64,
+        ..CpuContext::default()
+    })
+}
 
 impl CpuContext {
     /// Initializes a fresh context ready to launch `entry(arg)` on `stack`.
@@ -112,23 +136,20 @@ impl CpuContext {
     /// `x19 == entry`, and `x20 == arg`.
     pub fn init_for_task(stack: &GuardedStack, entry: TaskEntryFn, arg: *mut c_void) -> Self {
         let sp = stack.initial_sp().addr();
-        assert_eq!(
-            sp % STACK_ALIGNMENT_BYTES,
-            0,
-            "initial task sp must be 16-byte aligned"
-        );
-        Self {
-            sp: sp as u64,
-            x19: entry as usize as u64,
-            x20: arg.addr() as u64,
-            x29: 0,
-            x30: finch_task_trampoline as *const () as usize as u64,
-            ..Self::default()
-        }
+        let Ok(ctx) = init_cpu_context_from_sp(
+            sp,
+            entry as usize,
+            arg.addr(),
+            finch_task_trampoline as *const () as usize,
+        ) else {
+            eprintln!("finch runtime fatal: initial task sp {sp:#x} is not 16-byte aligned");
+            std::process::abort();
+        };
+        ctx
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri), not(kani)))]
 core::arch::global_asm!(
     ".text",
     ".globl _finch_context_switch",
@@ -200,7 +221,8 @@ core::arch::global_asm!(
 // SAFETY: Assembly symbols `_finch_context_switch`, `_finch_task_trampoline`, and
 // `_finch_call_on_stack` are defined immediately above in `global_asm!` with matching
 // macOS AArch64 C ABI signatures.
-#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+// KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri), not(kani)))]
 unsafe extern "C" {
     /// Saves the current AArch64 callee-saved registers into `from` and restores `to`.
     ///
@@ -212,7 +234,7 @@ unsafe extern "C" {
     pub fn finch_context_switch(from: *mut CpuContext, to: *const CpuContext);
 
     /// Assembly trampoline target for newly initialized task contexts.
-    fn finch_task_trampoline();
+    pub(crate) fn finch_task_trampoline();
 
     /// Executes `thunk(arg)` on `native_stack_top` (aligned down to 16 bytes) and restores
     /// the calling Finch stack upon return.
@@ -228,32 +250,35 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// Miri stubs for AArch64 assembly primitives so `finch-rt` compiles and runs
-/// host-thread / non-asm tests cleanly under `cargo +nightly miri`.
-#[cfg(miri)]
-fn finch_task_trampoline() {}
+/// Miri/Kani stubs for AArch64 assembly primitives so `finch-rt` compiles and runs
+/// host-thread / symbolic verification cleanly under `cargo +nightly miri` and `cargo kani`.
+#[cfg(any(miri, kani))]
+pub(crate) fn finch_task_trampoline() {}
 
-/// Miri stub for `finch_context_switch` (inline/global assembly is not executable under Miri).
+/// Miri/Kani stub for `finch_context_switch` (inline/global assembly is verified via `asm_verify`).
 ///
 /// # Safety
-/// Must never be invoked under Miri; aborts immediately if called.
-#[cfg(miri)]
+/// Must never be invoked under Miri/Kani; aborts immediately if called.
+// KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
+#[cfg(any(miri, kani))]
 pub unsafe fn finch_context_switch(_from: *mut CpuContext, _to: *const CpuContext) {
     std::process::abort();
 }
 
-/// Miri stub for `finch_call_on_stack`: invokes `thunk(arg)` directly on the host stack
+/// Miri/Kani stub for `finch_call_on_stack`: invokes `thunk(arg)` directly on the host stack
 /// without switching stack pointers.
 ///
 /// # Safety
 /// Caller guarantees `thunk` and `arg` satisfy the `NativeThunkFn` C ABI contract.
-#[cfg(miri)]
+// KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
+#[cfg(any(miri, kani))]
 pub unsafe fn finch_call_on_stack(
     _native_stack_top: *mut u8,
     thunk: NativeThunkFn,
     arg: *mut c_void,
 ) -> i32 {
     // SAFETY: Caller upholds the `NativeThunkFn` contract.
+    // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
     unsafe { thunk(arg) }
 }
 
@@ -263,9 +288,11 @@ pub unsafe fn finch_call_on_stack(
 /// - `from` must be valid for writes and not aliased by another thread.
 /// - `to` must point to an initialized `CpuContext` owning an inactive live stack.
 /// - Caller must not hold any scheduler mutexes or active exclusive borrows across the switch.
+// KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
 #[inline]
 pub unsafe fn context_switch(from: *mut CpuContext, to: *const CpuContext) {
     // SAFETY: Caller upholds all `finch_context_switch` preconditions.
+    // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
     unsafe { finch_context_switch(from, to) };
 }
 
@@ -274,6 +301,7 @@ pub unsafe fn context_switch(from: *mut CpuContext, to: *const CpuContext) {
 /// # Safety
 /// - `native_stack` must not be concurrently used by any other thread or nested call.
 /// - `thunk` must uphold the `extern "C"` ABI and never unwind.
+// KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
 #[inline]
 pub unsafe fn call_on_native_stack(
     native_stack: &GuardedStack,
@@ -283,6 +311,7 @@ pub unsafe fn call_on_native_stack(
     let sp = native_stack.initial_sp();
     // SAFETY: `sp` is the 16-byte aligned top of an owned writable `GuardedStack`
     // and caller guarantees exclusive access and no unwinding from `thunk`.
+    // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
     unsafe { finch_call_on_stack(sp, thunk, arg) }
 }
 
@@ -397,5 +426,221 @@ mod tests {
             )
         };
         assert_eq!(out, 42);
+    }
+
+    struct ClobberFixture {
+        sched_ctx: UnsafeCell<CpuContext>,
+        task_ctx: UnsafeCell<CpuContext>,
+        child_ran: bool,
+    }
+
+    /// Child task that overwrites ALL 18 callee-saved data registers (`x19..=x28`,
+    /// `d8..=d15`) with inverted poison bit patterns before switching back to the
+    /// parent context!
+    unsafe extern "C" fn clobber_all_callee_saved_child(arg: *mut c_void) -> ! {
+        let fixture = arg.cast::<ClobberFixture>();
+        // SAFETY: `fixture` is live on the scheduler stack; clobbering callee-saved
+        // registers inside a diverging task entry before switching back tests that
+        // `_finch_context_switch` fully saves & restores every single register.
+        unsafe {
+            (*fixture).child_ran = true;
+            let from = (*fixture).task_ctx.get();
+            let to = (*fixture).sched_ctx.get();
+            // Load inverted poison patterns into x19..=x28 and d8..=d15, then call
+            // `_finch_context_switch(from, to)` without letting the compiler save them.
+            core::arch::asm!(
+                "movz x19, #0xDEAD",
+                "movk x19, #0xBEEF, lsl #16",
+                "movz x20, #0xCAFE",
+                "movk x20, #0xBABE, lsl #16",
+                "movz x21, #0x1111",
+                "movk x21, #0x2222, lsl #16",
+                "movz x22, #0x3333",
+                "movk x22, #0x4444, lsl #16",
+                "movz x23, #0x5555",
+                "movk x23, #0x6666, lsl #16",
+                "movz x24, #0x7777",
+                "movk x24, #0x8888, lsl #16",
+                "movz x25, #0x9999",
+                "movk x25, #0xAAAA, lsl #16",
+                "movz x26, #0xBBBB",
+                "movk x26, #0xCCCC, lsl #16",
+                "movz x27, #0xDDDD",
+                "movk x27, #0xEEEE, lsl #16",
+                "movz x28, #0xF0F0",
+                "movk x28, #0x0F0F, lsl #16",
+                "fmov d8, x19",
+                "fmov d9, x20",
+                "fmov d10, x21",
+                "fmov d11, x22",
+                "fmov d12, x23",
+                "fmov d13, x24",
+                "fmov d14, x25",
+                "fmov d15, x26",
+                "mov x0, {from}",
+                "mov x1, {to}",
+                "bl _finch_context_switch",
+                from = in(reg) from,
+                to = in(reg) to,
+                options(noreturn),
+            );
+        }
+    }
+
+    #[test]
+    fn context_switch_preserves_all_callee_saved_gp_and_simd_registers_under_clobber() {
+        let stack = GuardedStack::allocate_default().expect("allocate stack");
+        let mut fixture = ClobberFixture {
+            sched_ctx: UnsafeCell::new(CpuContext::default()),
+            task_ctx: UnsafeCell::new(CpuContext::default()),
+            child_ran: false,
+        };
+        let fixture_ptr = (&mut fixture as *mut ClobberFixture).cast::<c_void>();
+        *fixture.task_ctx.get_mut() =
+            CpuContext::init_for_task(&stack, clobber_all_callee_saved_child, fixture_ptr);
+
+        let canaries_gp: [u64; 10] = [
+            0x0123_4567_89AB_CDEF,
+            0x1122_3344_5566_7788,
+            0x2233_4455_6677_8899,
+            0x3344_5566_7788_99AA,
+            0x4455_6677_8899_AABB,
+            0x5566_7788_99AA_BBCC,
+            0x6677_8899_AABB_CCDD,
+            0x7788_99AA_BBCC_DDEE,
+            0x8899_AABB_CCDD_EEFF,
+            0x99AA_BBCC_DDEE_FF00,
+        ];
+        let canaries_fp: [u64; 8] = [
+            0x3FF0_0000_0000_0001,
+            0x4000_0000_0000_0002,
+            0x4008_0000_0000_0003,
+            0x4010_0000_0000_0004,
+            0x4014_0000_0000_0005,
+            0x4018_0000_0000_0006,
+            0x401C_0000_0000_0007,
+            0x4020_0000_0000_0008,
+        ];
+        let mut observed_gp = [0u64; 10];
+        let mut observed_fp = [0u64; 8];
+
+        let from = fixture.sched_ctx.get();
+        let to = fixture.task_ctx.get();
+        // SAFETY: We explicitly save and restore `x19..=x28` and `d8..=d15` on the stack
+        // around the inline assembly block so the surrounding Rust function's ABI is intact,
+        // while testing that `_finch_context_switch` preserves all 18 registers + fp/lr
+        // across the child's full poison clobber!
+        unsafe {
+            core::arch::asm!(
+                // Save Rust caller's callee-saved registers + pointers on stack.
+                "stp x19, x20, [sp, #-160]!",
+                "stp x21, x22, [sp, #16]",
+                "stp x23, x24, [sp, #32]",
+                "stp x25, x26, [sp, #48]",
+                "stp x27, x28, [sp, #64]",
+                "stp d8,  d9,  [sp, #80]",
+                "stp d10, d11, [sp, #96]",
+                "stp d12, d13, [sp, #112]",
+                "stp d14, d15, [sp, #128]",
+                "stp x4,  x5,  [sp, #144]",
+                // Load all 10 GP canaries (`x19..=x28`) and 8 SIMD canaries (`d8..=d15`).
+                "ldp x19, x20, [x2, #0]",
+                "ldp x21, x22, [x2, #16]",
+                "ldp x23, x24, [x2, #32]",
+                "ldp x25, x26, [x2, #48]",
+                "ldp x27, x28, [x2, #64]",
+                "ldp d8,  d9,  [x3, #0]",
+                "ldp d10, d11, [x3, #16]",
+                "ldp d12, d13, [x3, #32]",
+                "ldp d14, d15, [x3, #48]",
+                // Switch to child (which clobbers x19..=x28 and d8..=d15) and switch back.
+                "bl _finch_context_switch",
+                // Reload output buffer pointers and store observed x19..=x28 & d8..=d15.
+                "ldp x4,  x5,  [sp, #144]",
+                "stp x19, x20, [x4, #0]",
+                "stp x21, x22, [x4, #16]",
+                "stp x23, x24, [x4, #32]",
+                "stp x25, x26, [x4, #48]",
+                "stp x27, x28, [x4, #64]",
+                "stp d8,  d9,  [x5, #0]",
+                "stp d10, d11, [x5, #16]",
+                "stp d12, d13, [x5, #32]",
+                "stp d14, d15, [x5, #48]",
+                // Restore Rust caller's original callee-saved registers.
+                "ldp d14, d15, [sp, #128]",
+                "ldp d12, d13, [sp, #112]",
+                "ldp d10, d11, [sp, #96]",
+                "ldp d8,  d9,  [sp, #80]",
+                "ldp x27, x28, [sp, #64]",
+                "ldp x25, x26, [sp, #48]",
+                "ldp x23, x24, [sp, #32]",
+                "ldp x21, x22, [sp, #16]",
+                "ldp x19, x20, [sp], #160",
+                in("x0") from,
+                in("x1") to,
+                in("x2") canaries_gp.as_ptr(),
+                in("x3") canaries_fp.as_ptr(),
+                in("x4") observed_gp.as_mut_ptr(),
+                in("x5") observed_fp.as_mut_ptr(),
+                clobber_abi("C"),
+            );
+        }
+
+        assert!(fixture.child_ran);
+        assert_eq!(
+            observed_gp, canaries_gp,
+            "x19..=x28 must survive context switch bit-for-bit"
+        );
+        assert_eq!(
+            observed_fp, canaries_fp,
+            "d8..=d15 must survive context switch bit-for-bit"
+        );
+    }
+
+    unsafe extern "C" fn clobber_caller_saved_thunk(arg: *mut c_void) -> i32 {
+        let mut sp_val: usize;
+        // SAFETY: Read `sp` and clobber caller-saved scratch registers before returning.
+        unsafe {
+            core::arch::asm!(
+                "mov {sp_out}, sp",
+                "mov x9, #0x1234",
+                "mov x10, #0x5678",
+                "mov x11, #0x9ABC",
+                "mov x12, #0xDEF0",
+                sp_out = out(reg) sp_val,
+                out("x9") _,
+                out("x10") _,
+                out("x11") _,
+                out("x12") _,
+            );
+        }
+        assert_eq!(
+            sp_val % 16,
+            0,
+            "finch_call_on_stack must enforce 16-byte SP alignment"
+        );
+        // SAFETY: Caller passes valid `*mut i32`.
+        let v = unsafe { *arg.cast::<i32>() };
+        v.wrapping_mul(3).wrapping_add(5)
+    }
+
+    #[test]
+    fn call_on_stack_aligns_unaligned_top_and_survives_caller_saved_clobber() {
+        let native_stack = GuardedStack::allocate_native_call_stack().expect("native stack");
+        // Intentionally pass an unaligned top (`initial_sp - 7`) to test `and x0, x0, #-16`.
+        // SAFETY: `initial_sp - 7` lies well inside the writable 256 KiB native stack.
+        let unaligned_top = unsafe { native_stack.initial_sp().sub(7) };
+        assert_ne!(unaligned_top.addr() % 16, 0);
+
+        let mut input = 11i32;
+        // SAFETY: `unaligned_top` points inside an exclusively owned writable `GuardedStack`.
+        let res = unsafe {
+            finch_call_on_stack(
+                unaligned_top,
+                clobber_caller_saved_thunk,
+                (&mut input as *mut i32).cast::<c_void>(),
+            )
+        };
+        assert_eq!(res, 38);
     }
 }

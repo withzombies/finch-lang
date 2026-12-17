@@ -155,6 +155,7 @@ pub struct RtAtomic {
 
 /// Allocates a new `Atomic<Int>` initialized to `initial`
 /// (`finch_abi::symbols::RT_ATOMIC_NEW`).
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
     Box::into_raw(Box::new(RtAtomic {
@@ -167,12 +168,14 @@ pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
     if atomic.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     unsafe { (*atomic).inner.read() }
 }
 
@@ -181,12 +184,14 @@ pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
     if atomic.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     unsafe { (*atomic).inner.store(value) };
 }
 
@@ -196,12 +201,14 @@ pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     if atomic.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     match unsafe { (*atomic).inner.try_add(delta) } {
         Ok(next) => next,
         Err(_) => std::process::abort(),
@@ -214,12 +221,14 @@ pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     if atomic.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     match unsafe { (*atomic).inner.try_fetch_add(delta) } {
         Ok(prev) => prev,
         Err(_) => std::process::abort(),
@@ -230,9 +239,11 @@ pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) 
 ///
 /// # Safety
 /// `atomic` must be null or a valid pointer from `rt_atomic_new` not yet freed.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 pub unsafe fn rt_atomic_free(atomic: *mut RtAtomic) {
     if !atomic.is_null() {
         // SAFETY: Caller transfers ownership from `rt_atomic_new`.
+        // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
         unsafe { drop(Box::from_raw(atomic)) };
     }
 }

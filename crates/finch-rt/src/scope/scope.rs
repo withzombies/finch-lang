@@ -984,8 +984,44 @@ pub struct RtChild {
     handle: ChildHandle,
 }
 
+/// Invokes an optional C destructor `drop_fn(ptr)` once (used on rejected spawns).
+///
+/// # Safety
+/// When `drop_fn` is `Some`, caller guarantees `ptr` satisfies `drop_fn`'s contract.
+// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
+pub(crate) unsafe fn invoke_opt_drop_u8(
+    drop_fn: Option<unsafe extern "C" fn(*mut u8)>,
+    ptr: *mut u8,
+) {
+    if let Some(f) = drop_fn {
+        // SAFETY: Caller guarantees `f(ptr)` is valid to clean up `ptr` once.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
+        unsafe { f(ptr) };
+    }
+}
+
+/// Writes `val` into `out` when `out` is non-null.
+///
+/// # Safety
+/// If `out` is non-null, it must point to writable aligned `usize` storage.
+// KANI: proof_scope_c_abi_handle_and_null_guards
+pub(crate) unsafe fn write_opt_usize(out: *mut usize, val: usize) {
+    if !out.is_null() {
+        // SAFETY: Caller guarantees `out` is valid for writes when non-null.
+        // KANI: proof_scope_c_abi_handle_and_null_guards
+        unsafe { *out = val };
+    }
+}
+
+/// Computes the 16-byte-aligned `Layout` for `rt_alloc_raw` / `rt_free_raw`.
+pub(crate) fn raw_alloc_layout(size: usize) -> Option<std::alloc::Layout> {
+    let alloc_size = size.max(16);
+    std::alloc::Layout::from_size_align(alloc_size, 16).ok()
+}
+
 /// C ABI child entry trampoline signature:
 /// `(ctx, scope, child_id, out_payload) -> CallStatus (0=Ok, 1=Err, 2=Cancel)`.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 pub type RtChildEntryFn = unsafe extern "C" fn(
     ctx: *mut u8,
     scope: *mut RtScope,
@@ -998,12 +1034,14 @@ pub type RtChildEntryFn = unsafe extern "C" fn(
 /// # Safety
 /// `parent` must either be null or a valid live pointer returned by
 /// `rt_scope_begin` that has not yet been passed to `rt_scope_end`.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_begin(parent: *mut RtScope) -> *mut RtScope {
     let parent_arc = if parent.is_null() {
         None
     } else {
         // SAFETY: Caller guarantees `parent` is a live `RtScope` pointer.
+        // KANI: proof_scope_c_abi_handle_and_null_guards
         let parent_ref = unsafe { &*parent };
         Some(Arc::clone(&parent_ref.scope))
     };
@@ -1021,6 +1059,7 @@ pub unsafe extern "C" fn rt_scope_begin(parent: *mut RtScope) -> *mut RtScope {
 /// - `entry` must be a valid function pointer following [`RtChildEntryFn`].
 /// - `ctx` must remain valid for the child's execution (or until `drop_ctx` runs)
 ///   and be safe to transfer to another thread.
+// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_spawn(
     scope: *mut RtScope,
@@ -1030,13 +1069,13 @@ pub unsafe extern "C" fn rt_scope_spawn(
     propagates_err: u8,
 ) -> *mut RtChild {
     if scope.is_null() {
-        if let Some(drop_fn) = drop_ctx {
-            // SAFETY: Caller guarantees `drop_ctx` is valid to clean up `ctx`.
-            unsafe { drop_fn(ctx) };
-        }
+        // SAFETY: Caller guarantees `drop_ctx` is valid to clean up `ctx`.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
+        unsafe { invoke_opt_drop_u8(drop_ctx, ctx) };
         return std::ptr::null_mut();
     }
     // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let scope_arc = Arc::clone(unsafe { &(*scope).scope });
 
     struct SendCtx {
@@ -1045,11 +1084,13 @@ pub unsafe extern "C" fn rt_scope_spawn(
     }
     // SAFETY: Finch handoff rules guarantee `ctx` captures are `Send` or
     // exclusively transferred before `rt_scope_spawn`.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe impl Send for SendCtx {}
     impl Drop for SendCtx {
         fn drop(&mut self) {
             if let Some(f) = self.drop_fn.take() {
                 // SAFETY: Caller provided `drop_ctx` to release `ctx` once.
+                // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
                 unsafe { f(self.ptr) };
             }
         }
@@ -1070,8 +1111,10 @@ pub unsafe extern "C" fn rt_scope_spawn(
         // Take drop responsibility out before calling entry if entry consumes it;
         // if entry finishes, Drop on `send_ctx` releases `ctx` once.
         // SAFETY: Caller guarantees `entry` and `ptr` satisfy the C ABI contract.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
         let status_raw = unsafe { entry(ptr, raw_scope, child_ctx.child_id(), &mut out_payload) };
         // SAFETY: `raw_scope` was allocated by `Box::into_raw` above.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
         unsafe { drop(Box::from_raw(raw_scope)) };
         // Ensure `send_ctx` is dropped before returning outcome.
         drop(send_ctx);
@@ -1106,6 +1149,7 @@ pub unsafe extern "C" fn rt_scope_spawn(
 /// - `child` must be a valid live `RtChild` pointer belonging to `scope`; this
 ///   call consumes and frees `child` when the join returns `Ok` or `Err`.
 /// - `out_value`, if non-null, must point to writable aligned `usize` storage.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_task_join(
     scope: *mut RtScope,
@@ -1116,37 +1160,41 @@ pub unsafe extern "C" fn rt_task_join(
         return CallStatus::Cancel.as_u8();
     }
     // SAFETY: Caller guarantees `scope` and `child` are valid live pointers.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let scope_ref = unsafe { &(*scope).scope };
     // SAFETY: Caller guarantees `child` is a valid live pointer.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let handle = unsafe { (*child).handle };
 
     match scope_ref.join(handle) {
         JoinOutcome::Value(payload) => {
-            if !out_value.is_null() {
-                // SAFETY: Caller guarantees `out_value` is valid for writes.
-                unsafe { *out_value = payload.into_raw_word() };
-            }
+            // SAFETY: Caller guarantees `out_value` is valid for writes when non-null.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
+            unsafe { write_opt_usize(out_value, payload.into_raw_word()) };
             // SAFETY: Child join completed; reclaim `RtChild` box.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
             unsafe { drop(Box::from_raw(child)) };
             CallStatus::Ok.as_u8()
         }
         JoinOutcome::PropagatedErr(payload) => {
-            if !out_value.is_null() {
-                // SAFETY: Caller guarantees `out_value` is valid for writes.
-                unsafe { *out_value = payload.into_raw_word() };
-            }
+            // SAFETY: Caller guarantees `out_value` is valid for writes when non-null.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
+            unsafe { write_opt_usize(out_value, payload.into_raw_word()) };
             // SAFETY: Child join completed; reclaim `RtChild` box.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
             unsafe { drop(Box::from_raw(child)) };
             CallStatus::Err.as_u8()
         }
         JoinOutcome::Cancelled => {
             // SAFETY: Child finished cancelled; reclaim `RtChild` box.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
             unsafe { drop(Box::from_raw(child)) };
             CallStatus::Cancel.as_u8()
         }
         JoinOutcome::Interrupted(_) => {
             // SAFETY: Join interrupted; caller will proceed to scope drain and
             // will not reuse `child`.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
             unsafe { drop(Box::from_raw(child)) };
             CallStatus::Cancel.as_u8()
         }
@@ -1161,6 +1209,7 @@ pub unsafe extern "C" fn rt_task_join(
 ///
 /// # Safety
 /// `scope` must be a valid live pointer returned by `rt_scope_begin`.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_signal_err(
     scope: *mut RtScope,
@@ -1171,6 +1220,7 @@ pub unsafe extern "C" fn rt_scope_signal_err(
         return;
     }
     // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let scope_ref = unsafe { &(*scope).scope };
     if child_id == 0 {
         let _ = scope_ref.signal_parent_err(Payload::raw(err_payload, None));
@@ -1184,12 +1234,14 @@ pub unsafe extern "C" fn rt_scope_signal_err(
 ///
 /// # Safety
 /// `scope` must be a valid live pointer returned by `rt_scope_begin`.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_cancel(scope: *mut RtScope) {
     if scope.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let scope_ref = unsafe { &(*scope).scope };
     scope_ref.cancel();
 }
@@ -1204,20 +1256,21 @@ pub unsafe extern "C" fn rt_scope_cancel(scope: *mut RtScope) {
 /// # Safety
 /// - `scope` must be a valid live pointer returned by `rt_scope_begin`.
 /// - `out_err`, if non-null, must point to writable aligned `usize` storage.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize) -> u8 {
     if scope.is_null() {
         return CallStatus::Ok.as_u8();
     }
     // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let scope_ref = unsafe { &(*scope).scope };
     match scope_ref.drain() {
         ScopeExitOutcome::Normal => CallStatus::Ok.as_u8(),
         ScopeExitOutcome::Error(payload) => {
-            if !out_err.is_null() {
-                // SAFETY: Caller guarantees `out_err` is valid for writes.
-                unsafe { *out_err = payload.into_raw_word() };
-            }
+            // SAFETY: Caller guarantees `out_err` is valid for writes when non-null.
+            // KANI: proof_scope_c_abi_handle_and_null_guards
+            unsafe { write_opt_usize(out_err, payload.into_raw_word()) };
             CallStatus::Err.as_u8()
         }
         ScopeExitOutcome::Interrupted(_) => CallStatus::Cancel.as_u8(),
@@ -1229,25 +1282,28 @@ pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize
 /// # Safety
 /// `scope` must be null or a valid pointer returned by `rt_scope_begin` that
 /// has not already been passed to `rt_scope_end`.
+// KANI: proof_scope_c_abi_handle_and_null_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_end(scope: *mut RtScope) {
     if scope.is_null() {
         return;
     }
     // SAFETY: Caller transfers ownership of `RtScope` allocated by `rt_scope_begin`.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
     let boxed = unsafe { Box::from_raw(scope) };
     boxed.scope.end();
 }
 
 /// Allocates a zero-initialized 16-byte-aligned raw buffer of `size` bytes for
 /// compiler-generated task argument packs and heap outcome records.
+// KANI: proof_scope_raw_alloc_free_alignment_and_zeroing
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_alloc_raw(size: usize) -> *mut u8 {
-    let alloc_size = size.max(16);
-    let Ok(layout) = std::alloc::Layout::from_size_align(alloc_size, 16) else {
+    let Some(layout) = raw_alloc_layout(size) else {
         std::process::abort();
     };
     // SAFETY: `layout` has non-zero size and power-of-two alignment 16.
+    // KANI: proof_scope_raw_alloc_free_alignment_and_zeroing
     let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
     if ptr.is_null() {
         std::alloc::handle_alloc_error(layout);
@@ -1259,16 +1315,17 @@ pub extern "C" fn rt_alloc_raw(size: usize) -> *mut u8 {
 ///
 /// # Safety
 /// `ptr` must be null or a pointer returned by [`rt_alloc_raw`] with matching `size`.
+// KANI: proof_scope_raw_alloc_free_alignment_and_zeroing
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
     if ptr.is_null() {
         return;
     }
-    let alloc_size = size.max(16);
-    let Ok(layout) = std::alloc::Layout::from_size_align(alloc_size, 16) else {
+    let Some(layout) = raw_alloc_layout(size) else {
         std::process::abort();
     };
     // SAFETY: Caller guarantees `ptr` was allocated by `rt_alloc_raw(size)`.
+    // KANI: proof_scope_raw_alloc_free_alignment_and_zeroing
     unsafe { std::alloc::dealloc(ptr, layout) };
 }
 
@@ -1279,6 +1336,7 @@ pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
 /// - `scope` must be a valid live `RtScope` pointer.
 /// - `fn_ptr` must be a compiled `ThreeExit` closure entrypoint `(outcome, env) -> u8`.
 /// - Caller must transfer one strong reference to `env_ptr` (or pass null for captureless).
+// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     scope: *mut RtScope,
@@ -1291,6 +1349,7 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
         ran: bool,
     }
 
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe extern "C" fn entry(
         ctx: *mut u8,
         _scope: *mut RtScope,
@@ -1298,22 +1357,27 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
         _out_payload: *mut usize,
     ) -> u8 {
         // SAFETY: `ctx` was created by `Box::into_raw(Box::new(ClosureBox { ... }))`.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
         let cb = unsafe { &mut *ctx.cast::<ClosureBox>() };
         cb.ran = true;
         let mut outcome = [0u64; 4];
         // SAFETY: `fn_ptr` expects a 16-byte-aligned outcome buffer and consumes `env_ptr`.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
         unsafe { (cb.fn_ptr)(outcome.as_mut_ptr().cast::<u8>(), cb.env_ptr) }
     }
 
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe extern "C" fn drop_box(ctx: *mut u8) {
         if ctx.is_null() {
             return;
         }
         // SAFETY: `ctx` was allocated by `Box::into_raw` below and dropped once.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
         let cb = unsafe { Box::from_raw(ctx.cast::<ClosureBox>()) };
         if !cb.ran && !cb.env_ptr.is_null() {
             // Closure was rejected before running; release caller's transferred env claim.
             // SAFETY: `env_ptr` is a valid ARC header pointer transferred by caller.
+            // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
             unsafe { crate::arc::header::rt_rc_dec(cb.env_ptr.cast()) };
         }
     }
@@ -1326,6 +1390,7 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     .cast::<u8>();
 
     // SAFETY: `scope`, `entry`, `boxed`, and `drop_box` uphold `rt_scope_spawn`'s contract.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe { rt_scope_spawn(scope, entry, boxed, Some(drop_box), 0) }
 }
 
@@ -1340,6 +1405,7 @@ pub struct RtParTask {
 ///
 /// # Safety
 /// Same requirements as [`rt_scope_spawn`].
+// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_spawn_raw(
     scope: *mut RtScope,
@@ -1349,15 +1415,16 @@ pub unsafe extern "C" fn rt_par_spawn_raw(
     propagates_err: u8,
 ) -> *mut RtParTask {
     if scope.is_null() {
-        if let Some(f) = drop_ctx {
-            // SAFETY: Caller guarantees `drop_ctx` cleans up `ctx`.
-            unsafe { f(ctx) };
-        }
+        // SAFETY: Caller guarantees `drop_ctx` cleans up `ctx`.
+        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
+        unsafe { invoke_opt_drop_u8(drop_ctx, ctx) };
         return std::ptr::null_mut();
     }
     // SAFETY: Caller guarantees `scope` is a valid live `RtScope`.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let scope_arc = Arc::clone(unsafe { &(*scope).scope });
     // SAFETY: Caller guarantees all arguments satisfy `rt_scope_spawn`.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let child = unsafe { rt_scope_spawn(scope, entry, ctx, drop_ctx, propagates_err) };
     if child.is_null() {
         return std::ptr::null_mut();
@@ -1374,15 +1441,18 @@ pub unsafe extern "C" fn rt_par_spawn_raw(
 /// # Safety
 /// - `task` must be null or a valid pointer returned by [`rt_par_spawn_raw`] not yet joined.
 /// - `out_value`, if non-null, must point to writable `usize` storage.
+// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_par_join_raw(task: *mut RtParTask, out_value: *mut usize) -> u8 {
     if task.is_null() {
         return CallStatus::Cancel.as_u8();
     }
     // SAFETY: Caller transfers ownership of `RtParTask` from `rt_par_spawn_raw`.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let boxed = unsafe { Box::from_raw(task) };
     let mut raw_scope = RtScope { scope: boxed.scope };
     // SAFETY: `raw_scope` and `boxed.child` are valid live handles for this join.
+    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe { rt_task_join(&mut raw_scope, boxed.child, out_value) }
 }
 

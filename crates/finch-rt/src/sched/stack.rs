@@ -31,6 +31,7 @@ pub fn live_stack_count() -> usize {
 /// Returns the host hardware page size in bytes.
 pub fn host_page_size() -> usize {
     // SAFETY: `sysconf(_SC_PAGESIZE)` is thread-safe and has no preconditions.
+    // KANI: proof_guarded_stack_layout_and_alignment
     let raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if raw > 0 {
         raw as usize
@@ -41,10 +42,58 @@ pub fn host_page_size() -> usize {
     }
 }
 
-/// Rounds `size` up to a multiple of `page_size` (which must be a non-zero power of two).
-const fn align_up(size: usize, page_size: usize) -> usize {
+/// Checked round-up of `size` to a multiple of `page_size` (which must be a non-zero power of two).
+pub(crate) const fn checked_align_up(size: usize, page_size: usize) -> Option<usize> {
+    if page_size == 0 || !page_size.is_power_of_two() {
+        return None;
+    }
     let mask = page_size - 1;
-    (size + mask) & !mask
+    match size.checked_add(mask) {
+        Some(sum) => Some(sum & !mask),
+        None => None,
+    }
+}
+
+/// Computes overflow-checked `(guard_size, usable_size, total_size)` for a `GuardedStack`.
+pub(crate) fn compute_guarded_stack_layout(
+    requested_usable_bytes: usize,
+    page_size: usize,
+    min_guard: usize,
+) -> Option<(usize, usize, usize)> {
+    if page_size == 0 || !page_size.is_power_of_two() || min_guard == 0 {
+        return None;
+    }
+    let guard_size = checked_align_up(min_guard, page_size)?;
+    let usable_req = if requested_usable_bytes < page_size {
+        page_size
+    } else {
+        requested_usable_bytes
+    };
+    let usable_size = checked_align_up(usable_req, page_size)?;
+    let total_size = guard_size.checked_add(usable_size)?;
+    Some((guard_size, usable_size, total_size))
+}
+
+/// Computes `(stack_lo, stack_hi, initial_sp)` from a valid base pointer and checked sizes.
+///
+/// # Safety
+/// `base` must point to a valid allocation of at least `total_size` bytes where
+/// `guard_size < total_size` and `total_size - guard_size >= STACK_ALIGNMENT_BYTES`.
+// KANI: proof_guarded_stack_bounds_and_initial_sp
+pub(crate) unsafe fn stack_bounds_from_base(
+    base: NonNull<u8>,
+    guard_size: usize,
+    total_size: usize,
+) -> (*mut u8, *mut u8, *mut u8) {
+    // SAFETY: Caller guarantees `guard_size < total_size <= allocation_size`.
+    // KANI: proof_guarded_stack_bounds_and_initial_sp
+    let stack_lo = unsafe { base.as_ptr().add(guard_size) };
+    // SAFETY: Caller guarantees `total_size <= allocation_size`.
+    // KANI: proof_guarded_stack_bounds_and_initial_sp
+    let stack_hi = unsafe { base.as_ptr().add(total_size) };
+    let align_mask = !(STACK_ALIGNMENT_BYTES - 1);
+    let initial_sp = stack_hi.map_addr(|addr| addr & align_mask);
+    (stack_lo, stack_hi, initial_sp)
 }
 
 /// A fixed-size downward-growing stack with an inaccessible `PROT_NONE` guard page at base.
@@ -65,6 +114,7 @@ pub struct GuardedStack {
 // SAFETY: A `GuardedStack` is an owned anonymous `mmap` region not bound to any
 // OS thread; transferring ownership to a scheduler worker for execution or
 // reclamation is sound as long as only one thread executes on it at a time.
+// KANI: proof_guarded_stack_layout_and_alignment
 unsafe impl Send for GuardedStack {}
 
 impl GuardedStack {
@@ -93,14 +143,14 @@ impl GuardedStack {
         } else {
             GUARD_PAGE_BYTES_LINUX
         };
-        let guard_size = align_up(min_guard, page_size);
-        let usable_size = align_up(requested_usable_bytes.max(page_size), page_size);
-        let total_size = guard_size
-            .checked_add(usable_size)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "stack size overflow"))?;
+        let (guard_size, usable_size, total_size) =
+            compute_guarded_stack_layout(requested_usable_bytes, page_size, min_guard).ok_or_else(
+                || io::Error::new(io::ErrorKind::InvalidInput, "stack size overflow"),
+            )?;
 
         // SAFETY: Anonymous private mapping of `total_size > 0` bytes with `fd = -1` and
         // `offset = 0` is safe; we check for `MAP_FAILED` before using the pointer.
+        // KANI: proof_guarded_stack_layout_and_alignment
         let raw = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -117,10 +167,12 @@ impl GuardedStack {
 
         // SAFETY: `raw` points to a fresh page-aligned mapping of `total_size` bytes where
         // `guard_size` is page-aligned and `guard_size < total_size`.
+        // KANI: proof_guarded_stack_layout_and_alignment
         let protect_res = unsafe { libc::mprotect(raw, guard_size, libc::PROT_NONE) };
         if protect_res != 0 {
             let err = io::Error::last_os_error();
             // SAFETY: Roll back the mapping we just created on `mprotect` failure.
+            // KANI: proof_guarded_stack_layout_and_alignment
             unsafe {
                 let _ = libc::munmap(raw, total_size);
             }
@@ -153,13 +205,15 @@ impl GuardedStack {
     /// Lowest writable address of the usable stack region (`base + guard_size`).
     pub fn stack_lo(&self) -> *mut u8 {
         // SAFETY: `guard_size < total_size`, so `base + guard_size` stays within the allocation.
-        unsafe { self.base.as_ptr().add(self.guard_size) }
+        // KANI: proof_guarded_stack_bounds_and_initial_sp
+        unsafe { stack_bounds_from_base(self.base, self.guard_size, self.total_size).0 }
     }
 
     /// Highest address (exclusive) of the usable stack region (`base + total_size`).
     pub fn stack_hi(&self) -> *mut u8 {
         // SAFETY: `total_size` is the exact byte length of the `mmap` allocation.
-        unsafe { self.base.as_ptr().add(self.total_size) }
+        // KANI: proof_guarded_stack_bounds_and_initial_sp
+        unsafe { stack_bounds_from_base(self.base, self.guard_size, self.total_size).1 }
     }
 
     /// Usable writable stack size in bytes.
@@ -174,9 +228,9 @@ impl GuardedStack {
 
     /// Returns the strictly 16-byte aligned initial stack pointer at the top of the stack.
     pub fn initial_sp(&self) -> *mut u8 {
-        let hi = self.stack_hi();
-        let align_mask = !(STACK_ALIGNMENT_BYTES - 1);
-        hi.map_addr(|addr| addr & align_mask)
+        // SAFETY: `self.base` covers `self.total_size` bytes with `guard_size < total_size`.
+        // KANI: proof_guarded_stack_bounds_and_initial_sp
+        unsafe { stack_bounds_from_base(self.base, self.guard_size, self.total_size).2 }
     }
 
     /// Returns `true` if `addr` lies within the usable stack bounds `[stack_lo, stack_hi]`.
@@ -192,6 +246,7 @@ impl Drop for GuardedStack {
         // SAFETY: `self.base` and `self.total_size` came from a successful `libc::mmap`
         // call in `GuardedStack::allocate`. The scheduler guarantees a task's stack is
         // only dropped from the worker's scheduler stack after switching off it.
+        // KANI: proof_guarded_stack_layout_and_alignment
         let rc =
             unsafe { libc::munmap(self.base.as_ptr().cast::<libc::c_void>(), self.total_size) };
         debug_assert_eq!(rc, 0, "munmap of guarded stack failed");

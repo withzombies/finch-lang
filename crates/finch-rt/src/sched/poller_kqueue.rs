@@ -99,20 +99,20 @@ struct DescriptorSlot {
     fake_write_ready: bool,
 }
 
-struct SlotTable {
+pub(crate) struct SlotTable {
     slots: Vec<DescriptorSlot>,
     free_list: Vec<u32>,
 }
 
 impl SlotTable {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
 
-    fn allocate(&mut self, fd: RawFd) -> PollToken {
+    pub(crate) fn allocate(&mut self, fd: RawFd) -> PollToken {
         if let Some(idx) = self.free_list.pop() {
             let slot = &mut self.slots[idx as usize];
             let next_gen = slot.open_gen.wrapping_add(1).max(1);
@@ -148,6 +148,13 @@ impl SlotTable {
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn is_live(&self, token: PollToken) -> bool {
+        self.slots
+            .get(token.slot_index as usize)
+            .is_some_and(|slot| slot.open_gen == token.open_gen && !slot.closing)
+    }
+
     fn slot_mut(&mut self, token: PollToken) -> Option<&mut DescriptorSlot> {
         let slot = self.slots.get_mut(token.slot_index as usize)?;
         if slot.open_gen == token.open_gen && !slot.closing {
@@ -155,6 +162,11 @@ impl SlotTable {
         } else {
             None
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn close_slot_only(&mut self, token: PollToken) -> Option<RawFd> {
+        self.close(token).map(|(fd, _, _)| fd)
     }
 
     fn close(
@@ -188,6 +200,61 @@ impl SlotTable {
 
 const WAKE_USER_IDENT: usize = 0;
 
+/// Constructs a oneshot `EVFILT_READ`/`EVFILT_WRITE` `kevent` carrying `token` in `udata`.
+pub(crate) fn build_kevent_io_arm(
+    fd: RawFd,
+    direction: PollDirection,
+    token: PollToken,
+) -> libc::kevent {
+    let filter = match direction {
+        PollDirection::Read => libc::EVFILT_READ,
+        PollDirection::Write => libc::EVFILT_WRITE,
+    };
+    libc::kevent {
+        ident: fd as usize,
+        filter,
+        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+        fflags: 0,
+        data: 0,
+        udata: core::ptr::without_provenance_mut(token.to_u64() as usize),
+    }
+}
+
+/// Constructs a oneshot microsecond `EVFILT_TIMER` `kevent` clamped to `[1, isize::MAX]`.
+pub(crate) fn build_kevent_timer_arm(id: u64, duration: Duration) -> libc::kevent {
+    let micros = duration.as_micros().clamp(1, isize::MAX as u128) as isize;
+    libc::kevent {
+        ident: id as usize,
+        filter: libc::EVFILT_TIMER,
+        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+        fflags: libc::NOTE_USECONDS,
+        data: micros,
+        udata: core::ptr::without_provenance_mut(id as usize),
+    }
+}
+
+/// Constructs the two `EV_DELETE` `kevent` entries for retiring a descriptor's read/write filters.
+pub(crate) fn build_kevent_fd_deletes(fd: RawFd) -> [libc::kevent; 2] {
+    [
+        libc::kevent {
+            ident: fd as usize,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_DELETE,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        },
+        libc::kevent {
+            ident: fd as usize,
+            filter: libc::EVFILT_WRITE,
+            flags: libc::EV_DELETE,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        },
+    ]
+}
+
 enum TimerAction {
     Wake(RegisteredWaiter),
     Callback(Box<dyn FnOnce() + Send + 'static>),
@@ -209,6 +276,7 @@ impl KqueuePoller {
     /// Creates a new `kqueue` instance with `FD_CLOEXEC` and registers `EVFILT_USER`.
     pub fn new() -> io::Result<Self> {
         // SAFETY: `libc::kqueue()` takes no arguments and returns a new FD or `-1`.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         let kq = unsafe { libc::kqueue() };
         if kq < 0 {
             return Err(io::Error::last_os_error());
@@ -216,9 +284,11 @@ impl KqueuePoller {
 
         // Set FD_CLOEXEC so child subprocesses never inherit the kqueue descriptor.
         // SAFETY: `kq` is a valid open file descriptor returned by `libc::kqueue()`.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         let flags = unsafe { libc::fcntl(kq, libc::F_GETFD) };
         if flags >= 0 {
             // SAFETY: `kq` is valid and `flags | FD_CLOEXEC` is a valid descriptor flag mask.
+            // KANI: proof_poller_kqueue_token_and_kevent_invariants
             unsafe {
                 let _ = libc::fcntl(kq, libc::F_SETFD, flags | libc::FD_CLOEXEC);
             }
@@ -234,6 +304,7 @@ impl KqueuePoller {
             udata: std::ptr::null_mut(),
         };
         // SAFETY: `kq` is valid; `wake_change` is a valid initialized 1-element changelist.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         let rc = unsafe {
             libc::kevent(
                 kq,
@@ -247,6 +318,7 @@ impl KqueuePoller {
         if rc < 0 {
             let err = io::Error::last_os_error();
             // SAFETY: Clean up `kq` on initialization failure.
+            // KANI: proof_poller_kqueue_token_and_kevent_invariants
             unsafe {
                 let _ = libc::close(kq);
             }
@@ -296,20 +368,10 @@ impl KqueuePoller {
             slot.fd
         };
 
-        let filter = match direction {
-            PollDirection::Read => libc::EVFILT_READ,
-            PollDirection::Write => libc::EVFILT_WRITE,
-        };
-        let change = libc::kevent {
-            ident: fd as usize,
-            filter,
-            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
-            fflags: 0,
-            data: 0,
-            udata: core::ptr::without_provenance_mut(token.to_u64() as usize),
-        };
+        let change = build_kevent_io_arm(fd, direction, token);
 
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         let rc = unsafe {
             libc::kevent(
                 self.kq,
@@ -393,25 +455,9 @@ impl KqueuePoller {
             .close(token);
 
         if let Some((fd, read_w, write_w)) = closed_info {
-            let deletes = [
-                libc::kevent {
-                    ident: fd as usize,
-                    filter: libc::EVFILT_READ,
-                    flags: libc::EV_DELETE,
-                    fflags: 0,
-                    data: 0,
-                    udata: std::ptr::null_mut(),
-                },
-                libc::kevent {
-                    ident: fd as usize,
-                    filter: libc::EVFILT_WRITE,
-                    flags: libc::EV_DELETE,
-                    fflags: 0,
-                    data: 0,
-                    udata: std::ptr::null_mut(),
-                },
-            ];
+            let deletes = build_kevent_fd_deletes(fd);
             // SAFETY: Best-effort filter deletion before FD close; `ENOENT`/`EBADF` are harmless.
+            // KANI: proof_poller_kqueue_timer_and_slot_recycling
             unsafe {
                 let _ = libc::kevent(
                     self.kq,
@@ -467,17 +513,9 @@ impl KqueuePoller {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, action);
 
-        // Use microsecond precision (`NOTE_USECONDS`) clamped to >= 1us so short timers fire crisply.
-        let micros = duration.as_micros().clamp(1, isize::MAX as u128) as isize;
-        let change = libc::kevent {
-            ident: id as usize,
-            filter: libc::EVFILT_TIMER,
-            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
-            fflags: libc::NOTE_USECONDS,
-            data: micros,
-            udata: core::ptr::without_provenance_mut(id as usize),
-        };
+        let change = build_kevent_timer_arm(id, duration);
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
+        // KANI: proof_poller_kqueue_timer_and_slot_recycling
         let rc = unsafe {
             libc::kevent(
                 self.kq,
@@ -516,6 +554,7 @@ impl KqueuePoller {
                 udata: std::ptr::null_mut(),
             };
             // SAFETY: Best-effort deletion of a registered timer ident; `ENOENT` is harmless.
+            // KANI: proof_poller_kqueue_timer_and_slot_recycling
             unsafe {
                 let _ = libc::kevent(
                     self.kq,
@@ -543,6 +582,7 @@ impl KqueuePoller {
             udata: std::ptr::null_mut(),
         };
         // SAFETY: `self.kq` is valid while `self` is alive; `trigger` is a valid `kevent`.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         unsafe {
             let _ = libc::kevent(
                 self.kq,
@@ -575,6 +615,7 @@ impl KqueuePoller {
         let ts_ptr = ts.as_ref().map_or(std::ptr::null(), |t| t as *const _);
 
         // SAFETY: `self.kq` is a live kqueue FD and `events` is a valid writable buffer of 64 entries.
+        // KANI: proof_poller_kqueue_token_and_kevent_invariants
         let n = unsafe {
             libc::kevent(
                 self.kq,
@@ -664,6 +705,7 @@ impl Drop for KqueuePoller {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
         // SAFETY: `self.kq` was opened in `KqueuePoller::new` and is closed exactly once here.
+        // KANI: proof_poller_kqueue_timer_and_slot_recycling
         unsafe {
             let _ = libc::close(self.kq);
         }
