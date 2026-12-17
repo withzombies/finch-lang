@@ -1,5 +1,6 @@
 /// General-purpose synchronization primitives (`OnceFlag`, `TokenBucket`,
-/// `BoundedQueue<T: Send>`, `ActorCell<T: Send>`) and `@Test` suite covering
+/// `BoundedQueue<T: Send>`, `ActorCell<T: Send>`, `ConcurrentSet<T: Hashable & Send>`,
+/// `ConcurrentMap<K: Hashable & Send, V: Send>`) and `@Test` suite covering
 /// `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2..=10), `Semaphore`, and
 /// `Service<State>` (`guide/src/actors-locks-and-cleanup.md`, `guide/src/stdlib/sync.md`).
 
@@ -194,6 +195,310 @@ pub func actorCellReplace<T: Send>(_ cell: ActorCell<T>, with next: T) -> Result
     }
 }
 
+/// Maps any signed 64-bit hash (including minimum `Int`) to a shard index in `0..<32`
+/// without overflow or branching.
+func shardMask(_ raw: Int) -> Int {
+    raw & 31
+}
+
+/// Computes the 32-way shard index for `key`.
+///
+/// Currently routes to shard `0` via `shardMask(0)` until `Hasher()` / `combine` / `finish`
+/// lowering is enabled in `finch-mir`, at which point this computes `key.hash(into: hasher)`
+/// and masks `hasher.finish()`.
+func shardIndexFor<K: Hashable>(_ key: K) -> Int {
+    _ = key
+    return shardMask(0)
+}
+
+/// 32-shard hash-striped concurrent set backed by `[Mutex<Set<T>>]`.
+pub struct ConcurrentSet<T: Hashable & Send> {
+    let shards: [Mutex<Set<T>>]
+}
+
+/// Creates an empty 32-shard `ConcurrentSet<T>`.
+pub func makeConcurrentSet<T: Hashable & Send>() -> ConcurrentSet<T> {
+    var shards: [Mutex<Set<T>>] = []
+    var i = 0
+    while i < 32 {
+        let empty: Set<T> = Set()
+        shards = shards.appending(Mutex(empty))
+        i += 1
+    }
+    return ConcurrentSet(shards: shards)
+}
+
+/// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
+pub func concurrentSetFrom<T: Hashable & Send>(_ items: [T]) -> ConcurrentSet<T> {
+    let set: ConcurrentSet<T> = makeConcurrentSet()
+    _ = set.insertAll(items)
+    return set
+}
+
+impl<T: Hashable & Send> ConcurrentSet<T> {
+    /// Creates an empty 32-shard `ConcurrentSet<T>`.
+    pub static func new() -> ConcurrentSet<T> {
+        makeConcurrentSet()
+    }
+
+    /// Atomically inserts `value`, returning `true` iff it was not previously present.
+    pub func insert(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].withLock { current in
+            if current.contains(value) {
+                return (current, false)
+            }
+            return (current.inserting(value), true)
+        }
+    }
+
+    /// Inserts all elements of `items`, returning the count of newly inserted elements.
+    pub func insertAll(_ items: [T]) -> Int {
+        var added = 0
+        for item in items {
+            if self.insert(item) {
+                added += 1
+            }
+        }
+        return added
+    }
+
+    /// Atomically removes `value`, returning `true` iff it was present and removed.
+    pub func remove(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].withLock { current in
+            if !current.contains(value) {
+                return (current, false)
+            }
+            return (current.removing(value), true)
+        }
+    }
+
+    /// Returns `true` if `value` is currently present in its shard.
+    pub func contains(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].read().contains(value)
+    }
+
+    /// Returns the total element count summed across all shards.
+    pub func count() -> Int {
+        var total = 0
+        for shard in self.shards {
+            total += shard.read().count
+        }
+        return total
+    }
+
+    /// Returns `true` when every shard is currently empty.
+    pub func isEmpty() -> Bool {
+        for shard in self.shards {
+            if !shard.read().isEmpty {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Removes all elements from every shard.
+    pub func clear() {
+        let empty: Set<T> = Set()
+        let n = self.shards.count
+        var i = 0
+        while i < n {
+            _ = self.shards[i].update { _ in empty }
+            i += 1
+        }
+    }
+
+    /// Collects a snapshot of all elements across shards into an array (unordered).
+    pub func toArray() -> [T] {
+        var out: [T] = []
+        for shard in self.shards {
+            let chunk = shard.read().toArray()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all elements across shards into a `Set<T>`.
+    pub func toSet() -> Set<T> {
+        var out: Set<T> = Set()
+        for shard in self.shards {
+            out = out.union(shard.read())
+        }
+        return out
+    }
+}
+
+/// 32-shard hash-striped concurrent dictionary backed by `[Mutex<[K: V]>]`.
+pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
+    let shards: [Mutex<[K: V]>]
+}
+
+/// Creates an empty 32-shard `ConcurrentMap<K, V>`.
+pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
+    var shards: [Mutex<[K: V]>] = []
+    var i = 0
+    while i < 32 {
+        let empty: [K: V] = [:]
+        shards = shards.appending(Mutex(empty))
+        i += 1
+    }
+    return ConcurrentMap(shards: shards)
+}
+
+/// Creates a 32-shard `ConcurrentMap<K, V>` populated from `(key, value)` pairs.
+/// Later entries overwrite earlier values for duplicate keys.
+pub func concurrentMapFrom<K: Hashable & Send, V: Send>(_ entries: [(K, V)]) -> ConcurrentMap<K, V> {
+    let map: ConcurrentMap<K, V> = makeConcurrentMap()
+    for entry in entries {
+        _ = map.set(entry.0, entry.1)
+    }
+    return map
+}
+
+impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
+    /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
+    pub static func new() -> ConcurrentMap<K, V> {
+        makeConcurrentMap()
+    }
+
+    /// Returns the value associated with `key`, or `nil` if absent.
+    pub func get(_ key: K) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].read()[key]
+    }
+
+    /// Returns `true` if `key` is currently present in its shard.
+    pub func containsKey(_ key: K) -> Bool {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].read().containsKey(key)
+    }
+
+    /// Inserts or replaces the value for `key`, returning the previous value if any.
+    pub func set(_ key: K, _ value: V) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].withLock { current in
+            let prev = current[key]
+            return (current.inserting(value, forKey: key), prev)
+        }
+    }
+
+    /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
+    pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].withLock { current in
+            if current.containsKey(key) {
+                return (current, false)
+            }
+            return (current.inserting(value, forKey: key), true)
+        }
+    }
+
+    /// Returns the existing value for `key`, or inserts and returns `make()` when absent.
+    pub func getOrInsert(_ key: K, default make: () -> V) -> V {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].withLock { current in
+            if let existing = current[key] {
+                return (current, existing)
+            }
+            let created = make()
+            return (current.inserting(created, forKey: key), created)
+        }
+    }
+
+    /// Updates the existing value for `key` with `update`, or inserts `make()` when absent,
+    /// returning the newly stored value.
+    pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].withLock { current in
+            if let existing = current[key] {
+                let next = update(existing)
+                return (current.inserting(next, forKey: key), next)
+            }
+            let created = make()
+            return (current.inserting(created, forKey: key), created)
+        }
+    }
+
+    /// Removes `key` from its shard, returning its previous value if present.
+    pub func remove(_ key: K) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].withLock { current in
+            if !current.containsKey(key) {
+                return (current, nil)
+            }
+            let prev = current[key]
+            return (current.removing(key), prev)
+        }
+    }
+
+    /// Returns the total entry count summed across all shards.
+    pub func count() -> Int {
+        var total = 0
+        for shard in self.shards {
+            total += shard.read().count
+        }
+        return total
+    }
+
+    /// Returns `true` when every shard is currently empty.
+    pub func isEmpty() -> Bool {
+        for shard in self.shards {
+            if !shard.read().isEmpty {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Removes all entries from every shard.
+    pub func clear() {
+        let empty: [K: V] = [:]
+        let n = self.shards.count
+        var i = 0
+        while i < n {
+            _ = self.shards[i].update { _ in empty }
+            i += 1
+        }
+    }
+
+    /// Collects a snapshot of all keys across shards into an array (unordered).
+    pub func keys() -> [K] {
+        var out: [K] = []
+        for shard in self.shards {
+            let chunk = shard.read().keys()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all values across shards into an array (unordered).
+    pub func values() -> [V] {
+        var out: [V] = []
+        for shard in self.shards {
+            let chunk = shard.read().values()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all entries across shards into a dictionary.
+    pub func snapshot() -> [K: V] {
+        var out: [K: V] = [:]
+        for shard in self.shards {
+            out = out.merging(shard.read())
+        }
+        return out
+    }
+}
+
 // ---- Private test fixtures ----
 
 enum SyncServiceBootError: Equatable, Debug {
@@ -214,6 +519,58 @@ impl SyncCounterActor {
 
     func snapshot() -> (Int, Int) {
         (self.total, self.calls)
+    }
+}
+
+func transferOne(_ from: Mutex<Int>, _ to: Mutex<Int>) {
+    _ = sync.withLocks(from, to) { vf, vt in
+        ((vf - 1, vt + 1), true)
+    }
+}
+
+func enterSemaphorePeak(_ gate: Semaphore, _ active: Atomic<Int>, _ maxSeen: Mutex<Int>) {
+    gate.withPermit {
+        let cur = active.add(1)
+        _ = maxSeen.update { prev in if cur > prev { cur } else { prev } }
+        tasks.yieldNow()
+        _ = active.add(-1)
+    }
+}
+
+func incrementCounterActor(_ handle: Service<SyncCounterActor>, _ delta: Int) {
+    let _ = handle.call { actor in actor.increment(delta) }
+}
+
+func insertWorkerKeys(_ seen: ConcurrentSet<Int>, _ winners: Atomic<Int>, _ tid: Int) {
+    var shared = 0
+    while shared < 16 {
+        if seen.insert(shared) {
+            _ = winners.add(1)
+        }
+        shared += 1
+    }
+    var local = 0
+    while local < 4 {
+        let uniqueKey = 1000 + tid * 10 + local
+        if seen.insert(uniqueKey) {
+            _ = winners.add(1)
+        }
+        local += 1
+    }
+}
+
+func updateWorkerMap(_ map: ConcurrentMap<Int, Int>, _ claims: Atomic<Int>) {
+    var c = 0
+    while c < 4 {
+        _ = map.upsert(c, default: { 1 }, update: { (v: Int) in v + 1 })
+        c += 1
+    }
+    var k = 100
+    while k < 108 {
+        if map.insertIfAbsent(k, k) {
+            _ = claims.add(1)
+        }
+        k += 1
     }
 }
 
@@ -295,17 +652,9 @@ func syncWithLocks2And3AndOpposingOrderDeadlockFree() {
         while i < 12 {
             let step = i
             if step % 2 == 0 {
-                scope.spawn {
-                    _ = sync.withLocks(a, b) { va, vb in
-                        ((va - 1, vb + 1), true)
-                    }
-                }
+                scope.spawn { transferOne(a, b) }
             } else {
-                scope.spawn {
-                    _ = sync.withLocks(b, a) { vb, va in
-                        ((vb - 1, va + 1), true)
-                    }
-                }
+                scope.spawn { transferOne(b, a) }
             }
             i += 1
         }
@@ -369,14 +718,7 @@ func syncSemaphoreWithPermitAndTryWithPermit() {
     withScope { scope in
         var i = 0
         while i < 8 {
-            scope.spawn {
-                gate.withPermit {
-                    let cur = active.add(1)
-                    _ = maxSeen.update { prev in if cur > prev { cur } else { prev } }
-                    tasks.yieldNow()
-                    _ = active.add(-1)
-                }
-            }
+            scope.spawn { enterSemaphorePeak(gate, active, maxSeen) }
             i += 1
         }
     }
@@ -396,9 +738,7 @@ func syncServiceStartupOkConcurrentCallsAndPostScopeClosed() {
             var i = 0
             while i < 12 {
                 let delta = i + 1
-                workers.spawn {
-                    let _ = handle.call { actor in actor.increment(delta) }
-                }
+                workers.spawn { incrementCounterActor(handle, delta) }
                 i += 1
             }
         }
@@ -568,5 +908,148 @@ func syncActorCellLifecycleAndPostScopeClosed() {
             case .err(_) => false
         }
         #expect(isClosed)
+    }
+}
+
+@Test
+func syncShardMaskHandlesNegativeAndMinInt() {
+    let minInt = -9223372036854775807 - 1
+    let maxInt = 9223372036854775807
+    #expect(shardMask(0) == 0)
+    #expect(shardMask(1) == 1)
+    #expect(shardMask(31) == 31)
+    #expect(shardMask(32) == 0)
+    #expect(shardMask(35) == 3)
+    #expect(shardMask(-1) == 31)
+    #expect(shardMask(-32) == 0)
+    #expect(shardMask(-33) == 31)
+    #expect(shardMask(minInt) == 0)
+    #expect(shardMask(maxInt) == 31)
+    #expect(shardIndexFor("hello") >= 0 && shardIndexFor("hello") < 32)
+}
+
+@Test
+func syncConcurrentSetCrudAndSnapshots() {
+    let set: ConcurrentSet<String> = ConcurrentSet.new()
+    #expect(set.isEmpty() && set.count() == 0)
+    #expect(!set.contains("a"))
+    #expect(!set.remove("a"))
+
+    #expect(set.insert("a"))
+    #expect(!set.insert("a"))
+    let batch: [String] = ["a", "b", "c", "b"]
+    #expect(set.insertAll(batch) == 2)
+    #expect(set.count() == 3 && !set.isEmpty())
+    #expect(set.contains("b"))
+
+    let arr: [String] = set.toArray()
+    #expect(arr.count == 3)
+    let snap: Set<String> = set.toSet()
+    #expect(snap.count == 3 && snap.contains("a") && snap.contains("c"))
+
+    #expect(set.remove("b"))
+    #expect(!set.remove("b"))
+    #expect(set.count() == 2)
+
+    set.clear()
+    #expect(set.isEmpty() && set.count() == 0)
+
+    let seeded: ConcurrentSet<Int> = concurrentSetFrom([10, 20, 10, 30])
+    #expect(seeded.count() == 3 && seeded.contains(20))
+}
+
+@Test
+func syncConcurrentSet32GreenThreadsExactOnceInsert() {
+    let seen: ConcurrentSet<Int> = makeConcurrentSet()
+    let winners = Atomic(0)
+    withScope { scope in
+        var t = 0
+        while t < 32 {
+            let tid = t
+            scope.spawn { insertWorkerKeys(seen, winners, tid) }
+            t += 1
+        }
+    }
+    let expected = 16 + 32 * 4
+    #expect(winners.read() == expected)
+    #expect(seen.count() == expected)
+}
+
+@Test
+func syncConcurrentMapCrudAndAtomicOps() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+    #expect(map.isEmpty() && map.count() == 0)
+    #expect(!map.containsKey("a"))
+    let missing: Int? = map.get("a")
+    #expect(missing.isNone)
+
+    let prevNone: Int? = map.set("a", 10)
+    #expect(prevNone.isNone)
+    let prevTen: Int? = map.set("a", 20)
+    #expect(prevTen.unwrapOr(0) == 10)
+    #expect(map.containsKey("a"))
+
+    #expect(!map.insertIfAbsent("a", 99))
+    #expect(map.insertIfAbsent("b", 30))
+    let gotA: Int? = map.get("a")
+    #expect(gotA.unwrapOr(0) == 20)
+
+    let factoryCalls = Atomic(0)
+    let existingA: Int = map.getOrInsert("a", default: {
+        _ = factoryCalls.add(1)
+        return 77
+    })
+    #expect(existingA == 20)
+    #expect(factoryCalls.read() == 0)
+
+    let createdC: Int = map.getOrInsert("c", default: {
+        _ = factoryCalls.add(1)
+        return 40
+    })
+    #expect(createdC == 40)
+    #expect(factoryCalls.read() == 1)
+
+    let upA: Int = map.upsert("a", default: { 1 }, update: { (v: Int) in v + 5 })
+    let upD: Int = map.upsert("d", default: { 50 }, update: { (v: Int) in v + 5 })
+    #expect(upA == 25 && upD == 50)
+
+    let ks: [String] = map.keys()
+    let vs: [Int] = map.values()
+    let snap: [String: Int] = map.snapshot()
+    #expect(ks.count == 4 && vs.count == 4 && snap.count == 4)
+
+    let removedB: Int? = map.remove("b")
+    #expect(removedB.unwrapOr(0) == 30)
+    let removedAgain: Int? = map.remove("b")
+    #expect(removedAgain.isNone)
+    #expect(map.count() == 3)
+
+    map.clear()
+    #expect(map.isEmpty() && map.count() == 0)
+
+    let seeded: ConcurrentMap<String, Int> = concurrentMapFrom([("x", 1), ("y", 2), ("x", 9)])
+    #expect(seeded.count() == 2)
+    let seededX: Int? = seeded.get("x")
+    #expect(seededX.unwrapOr(0) == 9)
+}
+
+@Test
+func syncConcurrentMap32GreenThreadsUpsertAndInsertIfAbsent() {
+    let map: ConcurrentMap<Int, Int> = makeConcurrentMap()
+    let claims = Atomic(0)
+    withScope { scope in
+        var t = 0
+        while t < 32 {
+            scope.spawn { updateWorkerMap(map, claims) }
+            t += 1
+        }
+    }
+    #expect(claims.read() == 8)
+    #expect(map.count() == 12)
+    var c = 0
+    while c < 4 {
+        let total: Int? = map.get(c)
+        #expect(total.unwrapOr(0) == 32)
+        c += 1
     }
 }

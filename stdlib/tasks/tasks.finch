@@ -1,5 +1,5 @@
 /// General-purpose scoped concurrency utilities (`RetryPolicy`, `retry`,
-/// `parMapFallible`, `parFilter`) and `@Test` suite for `par let`, `withScope`,
+/// `parMapFallible`, `parFilter`, `Combinable<T: Send>`) and `@Test` suite for `par let`, `withScope`,
 /// `Cancellation`, `withTimeout`, `parRace`, `sleep`, and `yieldNow`
 /// (`guide/src/green-threads.md`, `guide/src/stdlib/tasks.md`).
 
@@ -77,6 +77,8 @@ pub func parMapFallible<T: Send, U: Send, E: Send>(
 }
 
 /// Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matching elements.
+///
+/// Pending `Array.parMapOrdered` MIR lowering, this delegates to `items.parMap(limit: limit, predicate)`.
 pub func parFilter<T: Send>(
     _ items: [T],
     limit: Int,
@@ -92,6 +94,87 @@ pub func parFilter<T: Send>(
         idx += 1
     }
     return kept
+}
+
+/// 32-slot lock-striped accumulator for low-contention parallel reduction across green threads.
+///
+/// Each slot is lazily initialized from `initial` on first write so untouched stripes are
+/// skipped during `combine` (falling back to `initial` when no stripe was touched).
+pub struct Combinable<T: Send> {
+    let slots: [Mutex<T?>]
+    let initial: T
+    let cursor: Atomic<Int>
+}
+
+/// Creates a 32-slot `Combinable<T>` whose stripes lazily start from `initial`.
+pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
+    var slots: [Mutex<T?>] = []
+    var i = 0
+    while i < 32 {
+        let empty: T? = nil
+        slots = slots.appending(Mutex(empty))
+        i += 1
+    }
+    return Combinable(slots: slots, initial: initial, cursor: Atomic(0))
+}
+
+impl<T: Send> Combinable<T> {
+    /// Selects a stripe via round-robin atomic cursor and updates it with `transform`,
+    /// lazily initializing the stripe from `initial`.
+    pub func record(_ transform: (T) -> T) {
+        let idx = self.cursor.fetchAdd(1) & 31
+        self.recordAt(idx, transform)
+    }
+
+    /// Updates stripe `stripe & 31` directly with `transform` (zero atomic traffic),
+    /// lazily initializing the stripe from `initial`.
+    pub func recordAt(_ stripe: Int, _ transform: (T) -> T) {
+        let idx = stripe & 31
+        let fallback = self.initial
+        _ = self.slots[idx].update { current in
+            if let existing = current {
+                return .some(transform(existing))
+            }
+            return .some(transform(fallback))
+        }
+    }
+
+    /// Returns a snapshot of all initialized stripe values.
+    pub func values() -> [T] {
+        var out: [T] = []
+        for slot in self.slots {
+            if let value = slot.read() {
+                out = out.appending(value)
+            }
+        }
+        return out
+    }
+
+    /// Folds all initialized stripe values using `merge`, returning `initial` if no stripe was touched.
+    pub func combine(_ merge: (T, T) -> T) -> T {
+        var acc: T? = nil
+        for slot in self.slots {
+            if let value = slot.read() {
+                if let prev = acc {
+                    acc = .some(merge(prev, value))
+                } else {
+                    acc = .some(value)
+                }
+            }
+        }
+        return acc.unwrapOr(self.initial)
+    }
+
+    /// Clears all stripes back to the uninitialized (`nil`) state.
+    pub func reset() {
+        let empty: T? = nil
+        let n = self.slots.count
+        var i = 0
+        while i < n {
+            _ = self.slots[i].update { _ in empty }
+            i += 1
+        }
+    }
 }
 
 // ---- Private test fixtures ----
@@ -331,4 +414,69 @@ func tasksParMapFallibleAndParFilter() {
     #expect(evens.count == 3)
     let evenSum = evens.reduce(0) { acc, v in acc + v }
     #expect(evenSum == 12)
+}
+
+@Test
+func tasksCombinableEmptyCombineRecordAtAndReset() {
+    let acc: Combinable<Int> = makeCombinable(10)
+    let emptyVals: [Int] = acc.values()
+    #expect(emptyVals.isEmpty)
+    let emptyTotal: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(emptyTotal == 10)
+
+    let minInt = -9223372036854775807 - 1
+    acc.recordAt(minInt, { (v: Int) in v + 2 })
+    acc.recordAt(0, { (v: Int) in v + 3 })
+    acc.recordAt(-1, { (v: Int) in v + 7 })
+
+    let active: [Int] = acc.values()
+    #expect(active.count == 2)
+    // Stripe 0: 10 + 2 + 3 = 15; stripe 31: 10 + 7 = 17
+    let combined: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(combined == 32)
+
+    acc.reset()
+    let cleared: [Int] = acc.values()
+    #expect(cleared.isEmpty)
+    let afterReset: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(afterReset == 10)
+}
+
+@Test
+func tasksCombinable64GreenThreadsParallelSumAndHistogram() {
+    let sums: Combinable<Int> = makeCombinable(0)
+    let hist: Combinable<[Int]> = makeCombinable([0, 0, 0, 0])
+
+    withScope { scope in
+        var i = 0
+        while i < 64 {
+            let value = i + 1
+            let bucket = i % 4
+            scope.spawn {
+                sums.record { (acc: Int) in acc + value }
+                hist.record { (bins: [Int]) in bins.replacing(at: bucket, with: bins[bucket] + 1) }
+            }
+            i += 1
+        }
+    }
+
+    let sumSlots: [Int] = sums.values()
+    #expect(sumSlots.count == 32)
+    let total: Int = sums.combine { (a: Int, b: Int) in a + b }
+    #expect(total == 2080)
+
+    let merged: [Int] = hist.combine { (lhs: [Int], rhs: [Int]) in
+        [lhs[0] + rhs[0], lhs[1] + rhs[1], lhs[2] + rhs[2], lhs[3] + rhs[3]]
+    }
+    #expect(merged.count == 4)
+    #expect(merged[0] == 16 && merged[1] == 16 && merged[2] == 16 && merged[3] == 16)
+}
+
+@Test
+func tasksParFilterEdgeCases() {
+    let empty: [Int] = []
+    #expect(parFilter(empty, limit: 2, predicate: { n in n > 0 }).isEmpty)
+    #expect(parFilter([1, 3, 5], limit: 2, predicate: { n in n % 2 == 0 }).isEmpty)
+    let all = parFilter([2, 4, 6], limit: 2, predicate: { n in n % 2 == 0 })
+    #expect(all.count == 3)
 }
