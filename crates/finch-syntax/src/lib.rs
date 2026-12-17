@@ -2,6 +2,8 @@
 
 pub mod ast;
 pub mod cond_compile;
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
 pub mod lexer;
 pub mod parser;
 

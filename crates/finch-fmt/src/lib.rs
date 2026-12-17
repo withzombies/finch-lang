@@ -1,6 +1,8 @@
 //! Lossless, comment- and `#if`-preserving, token-verified Finch source code formatter.
 
 pub mod diff;
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
 pub mod rules;
 pub mod scanner;
 
