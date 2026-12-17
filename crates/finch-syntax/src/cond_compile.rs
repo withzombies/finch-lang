@@ -129,10 +129,8 @@ pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBa
                     }
                 }
                 Directive::Else => {
-                    if !cond_slice.is_empty() {
-                        let extra_span = cond_slice[0]
-                            .span
-                            .merge_or_self(cond_slice.last().expect("non-empty").span);
+                    if let (Some(first), Some(last)) = (cond_slice.first(), cond_slice.last()) {
+                        let extra_span = first.span.merge_or_self(last.span);
                         bag.emit(
                             Diagnostic::error("unexpected tokens after `#else`")
                                 .with_code("E0011")
@@ -169,10 +167,8 @@ pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBa
                     }
                 }
                 Directive::EndIf => {
-                    if !cond_slice.is_empty() {
-                        let extra_span = cond_slice[0]
-                            .span
-                            .merge_or_self(cond_slice.last().expect("non-empty").span);
+                    if let (Some(first), Some(last)) = (cond_slice.first(), cond_slice.last()) {
+                        let extra_span = first.span.merge_or_self(last.span);
                         bag.emit(
                             Diagnostic::error("unexpected tokens after `#endif`")
                                 .with_code("E0011")
@@ -266,10 +262,8 @@ fn eval_condition_line(
     };
     let result = parser.parse_or(bag);
 
-    if parser.pos < parser.tokens.len() {
-        let extra = parser.tokens[parser.pos]
-            .span
-            .merge_or_self(parser.tokens.last().expect("non-empty").span);
+    if let (Some(first), Some(last)) = (parser.tokens.get(parser.pos), parser.tokens.last()) {
+        let extra = first.span.merge_or_self(last.span);
         bag.emit(
             Diagnostic::error("unexpected tokens in conditional compilation expression")
                 .with_code("E0011")
@@ -359,26 +353,34 @@ impl<'a> CondParser<'a> {
     }
 
     fn parse_predicate(&mut self, name: &str, name_span: Span, bag: &mut DiagnosticBag) -> bool {
-        if name != "os" && name != "arch" {
-            // Consume optional `(arg)` so we don't emit cascading trailing-token errors
-            let mut full_span = name_span;
-            if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
-                self.bump();
-                while let Some(t) = self.bump() {
-                    full_span = full_span.merge_or_self(t.span);
-                    if t.kind == TokenKind::RParen {
-                        break;
+        enum Predicate {
+            Os,
+            Arch,
+        }
+        let pred = match name {
+            "os" => Predicate::Os,
+            "arch" => Predicate::Arch,
+            _ => {
+                // Consume optional `(arg)` so we don't emit cascading trailing-token errors
+                let mut full_span = name_span;
+                if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                    self.bump();
+                    while let Some(t) = self.bump() {
+                        full_span = full_span.merge_or_self(t.span);
+                        if t.kind == TokenKind::RParen {
+                            break;
+                        }
                     }
                 }
+                bag.emit(
+                    Diagnostic::error(format!("unknown compilation condition `{name}`"))
+                        .with_code("E0013")
+                        .with_primary_label(full_span, "unknown `#if` predicate")
+                        .with_help("supported conditions are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`"),
+                );
+                return false;
             }
-            bag.emit(
-                Diagnostic::error(format!("unknown compilation condition `{name}`"))
-                    .with_code("E0013")
-                    .with_primary_label(full_span, "unknown `#if` predicate")
-                    .with_help("supported conditions are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`"),
-            );
-            return false;
-        }
+        };
 
         if !self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
             bag.emit(
@@ -432,8 +434,8 @@ impl<'a> CondParser<'a> {
 
         let full_span = name_span.merge_or_self(end_span);
 
-        match name {
-            "os" => match arg_name {
+        match pred {
+            Predicate::Os => match arg_name {
                 "macOS" | "Linux" => self.env.os == arg_name,
                 _ => {
                     bag.emit(
@@ -445,7 +447,7 @@ impl<'a> CondParser<'a> {
                     false
                 }
             },
-            "arch" => match arg_name {
+            Predicate::Arch => match arg_name {
                 "arm64" | "x86_64" => self.env.arch == arg_name,
                 _ => {
                     bag.emit(
@@ -459,7 +461,6 @@ impl<'a> CondParser<'a> {
                     false
                 }
             },
-            _ => unreachable!(),
         }
     }
 }

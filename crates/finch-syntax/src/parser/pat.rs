@@ -2,7 +2,7 @@
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
-use crate::ast::{Ident, PatLiteral, Path, Pattern, PatternKind};
+use crate::ast::{PatLiteral, Path, Pattern, PatternKind};
 use crate::lexer::token::{Keyword, TokenKind};
 
 use super::Parser;
@@ -218,10 +218,12 @@ impl<'src> Parser<'src> {
 
             // Identifier binding `x` OR qualified enum case `Lookup.found(value)`
             TokenKind::Ident(_) => {
-                let first_tok = self.bump();
-                let first_name = match first_tok.kind {
-                    TokenKind::Ident(s) => Ident::new(s, first_tok.span),
-                    _ => unreachable!(),
+                let Some(first_name) = self.eat_ident() else {
+                    return Pattern {
+                        id: self.next_id(),
+                        kind: PatternKind::Error,
+                        span: start,
+                    };
                 };
 
                 if self.at(&TokenKind::Dot) {
@@ -233,10 +235,25 @@ impl<'src> Parser<'src> {
                             break;
                         }
                     }
-                    let case_name = segments.pop().expect("at least 2 segments");
-                    let path_span = segments[0]
-                        .span
-                        .merge_or_self(segments.last().expect("non-empty").span);
+                    if segments.len() < 2 {
+                        let end = segments.last().map_or(start, |s| s.span);
+                        return Pattern {
+                            id: self.next_id(),
+                            kind: PatternKind::Error,
+                            span: start.merge_or_self(end),
+                        };
+                    }
+                    let Some(case_name) = segments.pop() else {
+                        return Pattern {
+                            id: self.next_id(),
+                            kind: PatternKind::Error,
+                            span: start,
+                        };
+                    };
+                    let path_span = match (segments.first(), segments.last()) {
+                        (Some(first), Some(last)) => first.span.merge_or_self(last.span),
+                        _ => start,
+                    };
                     let path = Path {
                         segments,
                         span: path_span,

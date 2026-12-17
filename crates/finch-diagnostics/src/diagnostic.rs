@@ -281,14 +281,16 @@ impl DiagnosticBag {
 
     /// Appends an error diagnostic and returns a mutable reference for chaining.
     pub fn emit_error(&mut self, message: impl Into<String>) -> &mut Diagnostic {
+        let idx = self.diagnostics.len();
         self.diagnostics.push(Diagnostic::error(message));
-        self.diagnostics.last_mut().expect("just pushed")
+        &mut self.diagnostics[idx]
     }
 
     /// Appends a warning diagnostic and returns a mutable reference for chaining.
     pub fn emit_warning(&mut self, message: impl Into<String>) -> &mut Diagnostic {
+        let idx = self.diagnostics.len();
         self.diagnostics.push(Diagnostic::warning(message));
-        self.diagnostics.last_mut().expect("just pushed")
+        &mut self.diagnostics[idx]
     }
 
     /// Returns `true` if at least one [`Severity::Error`] has been recorded.

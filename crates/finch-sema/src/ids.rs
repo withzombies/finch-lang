@@ -825,7 +825,20 @@ impl DefIdGen {
     /// Allocates and returns the next unique [`DefId`].
     pub fn next_id(&mut self) -> DefId {
         let id = DefId(self.next);
-        self.next = self.next.checked_add(1).expect("DefId overflow");
+        self.next = self.next.saturating_add(1);
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn def_id_gen_saturates_without_panicking() {
+        let mut id_gen = DefIdGen { next: u32::MAX - 1 };
+        assert_eq!(id_gen.next_id(), DefId(u32::MAX - 1));
+        assert_eq!(id_gen.next_id(), DefId(u32::MAX));
+        assert_eq!(id_gen.next_id(), DefId(u32::MAX));
     }
 }

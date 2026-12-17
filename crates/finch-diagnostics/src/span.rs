@@ -138,7 +138,7 @@ impl Span {
 
     /// Byte length of this span (`end - start`).
     pub const fn len(self) -> u32 {
-        self.end.0 - self.start.0
+        self.end.0.saturating_sub(self.start.0)
     }
 
     /// Returns the half-open `usize` byte range for slicing `&str`.

@@ -114,10 +114,13 @@ impl<'a> DiagnosticEmitter<'a> {
 
                 // Choose the primary label in this file for the `-->` header,
                 // falling back to the first label in the file.
-                let anchor = group
+                let Some(anchor) = group
                     .iter()
                     .find(|r| r.label.style == LabelStyle::Primary)
-                    .unwrap_or(&group[0]);
+                    .or_else(|| group.first())
+                else {
+                    continue;
+                };
 
                 self.write_location_arrow(
                     out,
@@ -180,7 +183,7 @@ impl<'a> DiagnosticEmitter<'a> {
             // the previous line.
             let raw_end = file.line_col(label.span.end);
             if raw_end.line > start.line && raw_end.col == 1 {
-                let prev_line_idx = raw_end.line - 2;
+                let prev_line_idx = raw_end.line.saturating_sub(2);
                 let prev_len = file
                     .line_text(prev_line_idx)
                     .map(|t| t.chars().count())
@@ -208,8 +211,8 @@ impl<'a> DiagnosticEmitter<'a> {
         item: &ResolvedLabel<'_>,
         severity: Severity,
     ) {
-        let start_line_idx = item.start.line - 1;
-        let end_line_idx = item.end.line - 1;
+        let start_line_idx = item.start.line.saturating_sub(1);
+        let end_line_idx = item.end.line.saturating_sub(1);
         let underline_ch = match item.label.style {
             LabelStyle::Primary => '^',
             LabelStyle::Secondary => '-',
@@ -467,7 +470,7 @@ pub fn simple_error(
 mod tests {
     use super::*;
     use crate::diagnostic::Suggestion;
-    use crate::span::BytePos;
+    use crate::span::{BytePos, FileId};
 
     #[test]
     fn golden_plain_text_reject_rendering() {
@@ -681,5 +684,49 @@ error[E0102]: argument two needs `Int`, found `Void`
         }
         // Only one ellipsis (inside the 100..104 multiline label), not between 102 and 105.
         assert_eq!(rendered.matches("\n...\n").count(), 1);
+    }
+
+    #[test]
+    fn emitter_handles_out_of_bounds_inverted_mid_utf8_and_unknown_file_spans() {
+        let mut sm = SourceMap::new();
+        let f = sm.add_file("edge.finch", "let 🦀 = 1\n");
+        let empty = sm.add_file("empty.finch", "");
+        let unknown = FileId::new(42);
+
+        let crab_offset = "let ".len() as u32;
+        let inverted = Span {
+            file: f,
+            start: BytePos(10),
+            end: BytePos(2),
+        };
+
+        let mut bag = DiagnosticBag::new();
+        bag.emit_error("out of bounds span")
+            .labels
+            .push(Label::primary(
+                Span::from_offsets(f, 500, u32::MAX),
+                "past EOF",
+            ));
+        bag.emit_warning("mid-utf8 and inverted spans")
+            .labels
+            .extend([
+                Label::primary(
+                    Span::from_offsets(f, crab_offset + 1, crab_offset + 3),
+                    "mid-char",
+                ),
+                Label::secondary(inverted, "inverted"),
+                Label::secondary(Span::from_offsets(empty, 0, 999), "empty file oob"),
+                Label::secondary(Span::from_offsets(unknown, 0, 10), "missing file"),
+                Label::secondary(Span::DUMMY, "dummy span"),
+            ]);
+
+        let plain = render_bag_plain(&sm, &bag);
+        assert!(plain.contains("error: out of bounds span"));
+        assert!(plain.contains("warning: mid-utf8 and inverted spans"));
+        assert!(plain.contains("past EOF"));
+        assert!(plain.contains("mid-char"));
+
+        let ansi = render_bag_ansi(&sm, &bag);
+        assert!(ansi.contains("out of bounds span"));
     }
 }

@@ -1,6 +1,13 @@
 //! TDD tests for directory-as-module loading, visibility, ordered-label callable
 //! identity, prelude resolution, external FFI summaries, and struct synthesis (`init`/`copy`).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use finch_sema::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalUnselectedHint,
     ModuleInput, PackageInput, SemaConfig, Ty, check_directory, check_package, check_source,

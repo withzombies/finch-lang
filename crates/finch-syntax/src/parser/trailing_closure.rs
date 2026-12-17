@@ -41,11 +41,10 @@ impl<'src> Parser<'src> {
         // Subsequent labeled trailing closures: `label: { ... }`
         loop {
             // Look ahead for `label: {` (even across a newline, since `label: {` cannot start a statement)
-            if Self::is_label_name(self.cur_kind())
-                && self.peek_nth(1).kind == TokenKind::Colon
+            if self.peek_nth(1).kind == TokenKind::Colon
                 && self.peek_nth(2).kind == TokenKind::LBrace
+                && let Some(label) = self.eat_label_ident()
             {
-                let label = self.eat_label_ident().expect("checked label");
                 self.bump(); // ':'
                 let closure = self.parse_closure_expr(bag);
                 let arg_span = label.span.merge_or_self(closure.span);
@@ -162,22 +161,13 @@ impl<'src> Parser<'src> {
             if !self.at(&TokenKind::RParen) {
                 loop {
                     let p_start = self.cur_span();
-                    let name = match self.cur_kind() {
-                        TokenKind::Ident(_) => {
-                            let tok = self.bump();
-                            match tok.kind {
-                                TokenKind::Ident(s) => Ident::new(s, tok.span),
-                                _ => unreachable!(),
-                            }
-                        }
-                        TokenKind::Kw(Keyword::Underscore) => {
-                            let tok = self.bump();
-                            Ident::new("_", tok.span)
-                        }
-                        _ => {
-                            self.restore(cp, bag);
-                            return None;
-                        }
+                    let name = if let Some(ident) = self.eat_ident() {
+                        ident
+                    } else if let Some(sp) = self.eat_kw(Keyword::Underscore) {
+                        Ident::new("_", sp)
+                    } else {
+                        self.restore(cp, bag);
+                        return None;
                     };
 
                     let ty = if self.eat(&TokenKind::Colon).is_some() {
@@ -217,22 +207,13 @@ impl<'src> Parser<'src> {
             TokenKind::Ident(_) | TokenKind::Kw(Keyword::Underscore)
         ) {
             loop {
-                let name = match self.cur_kind() {
-                    TokenKind::Ident(_) => {
-                        let tok = self.bump();
-                        match tok.kind {
-                            TokenKind::Ident(s) => Ident::new(s, tok.span),
-                            _ => unreachable!(),
-                        }
-                    }
-                    TokenKind::Kw(Keyword::Underscore) => {
-                        let tok = self.bump();
-                        Ident::new("_", tok.span)
-                    }
-                    _ => {
-                        self.restore(cp, bag);
-                        return None;
-                    }
+                let name = if let Some(ident) = self.eat_ident() {
+                    ident
+                } else if let Some(sp) = self.eat_kw(Keyword::Underscore) {
+                    Ident::new("_", sp)
+                } else {
+                    self.restore(cp, bag);
+                    return None;
                 };
                 let span = name.span;
                 params.push(ClosureParam {

@@ -37,7 +37,7 @@ impl<'a> Cursor<'a> {
 
     /// Returns the remaining unread source slice.
     pub fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
+        self.src.get(self.pos..).unwrap_or("")
     }
 
     /// Returns `true` if the cursor has reached the end of input.
@@ -69,7 +69,10 @@ impl<'a> Cursor<'a> {
 
     /// Peeks the byte at `pos + offset` without advancing.
     pub fn peek_byte_at(&self, offset: usize) -> Option<u8> {
-        self.src.as_bytes().get(self.pos + offset).copied()
+        self.pos
+            .checked_add(offset)
+            .and_then(|idx| self.src.as_bytes().get(idx))
+            .copied()
     }
 
     /// Returns `true` if the unread input starts with `prefix`.
@@ -117,12 +120,14 @@ impl<'a> Cursor<'a> {
 
     /// Returns the slice from `start` up to the current cursor position.
     pub fn slice_from(&self, start: usize) -> &'a str {
-        &self.src[start..self.pos]
+        self.src.get(start..self.pos).unwrap_or("")
     }
 
     /// Builds a [`Span`] from `start` to `end` in this file.
     pub fn span(&self, start: usize, end: usize) -> Span {
-        Span::new(self.file_id, BytePos(start as u32), BytePos(end as u32))
+        let s = start.min(end);
+        let e = start.max(end);
+        Span::new(self.file_id, BytePos(s as u32), BytePos(e as u32))
     }
 
     /// Builds a [`Span`] from `start` to the current position.
