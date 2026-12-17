@@ -1,0 +1,695 @@
+//! Copy-on-Write validated UTF-8 `String` (`book/everyday.md`, `book/memory.md`).
+//!
+//! Layout:
+//! - Empty string `""` is represented by `EMPTY_BUFFER_HANDLE` (`null`).
+//! - Non-empty strings use a single heap allocation containing:
+//!   - `BufferHeader` at offset 0 (40 bytes, 8-byte aligned; `len` = UTF-8 byte
+//!     count, `cap` = allocated byte capacity excluding trailing NUL).
+//!   - UTF-8 bytes at offset `BufferHeader::data_offset(1)` (`40`), followed by
+//!     one trailing NUL byte (`0u8`) at index `len`.
+//! - Equality and hashing operate on exact UTF-8 bytes (`"\u{E9}" != "e\u{301}"`).
+//! - Iteration, `count`, `prefix`, and `suffix` operate on extended grapheme
+//!   clusters via `unicode-segmentation`.
+//! - Normalization (`NFC`, `NFD`, `NFKC`, `NFKD`) is explicit via
+//!   `unicode-normalization`.
+
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::cmp::Ordering as CmpOrdering;
+use std::str::Utf8Error;
+
+use finch_abi::{
+    BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
+    buffer_data_ptr, buffer_len,
+};
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::arc::header::{
+    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_inc,
+};
+
+/// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
+pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
+
+/// Unicode normalization forms supported by [`rt_string_normalize`].
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NormalizationForm {
+    /// Canonical Decomposition, followed by Canonical Composition (NFC).
+    Nfc = 0,
+    /// Canonical Decomposition (NFD).
+    Nfd = 1,
+    /// Compatibility Decomposition, followed by Canonical Composition (NFKC).
+    Nfkc = 2,
+    /// Compatibility Decomposition (NFKD).
+    Nfkd = 3,
+}
+
+impl NormalizationForm {
+    /// Decodes a raw `u8` tag into a `NormalizationForm`.
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Nfc),
+            1 => Some(Self::Nfd),
+            2 => Some(Self::Nfkc),
+            3 => Some(Self::Nfkd),
+            _ => None,
+        }
+    }
+}
+
+/// Computes the exact allocation layout for a string buffer of byte capacity `cap`
+/// (including one trailing NUL byte).
+fn string_buffer_layout(cap: usize) -> Layout {
+    let data_offset = BufferHeader::data_offset(1);
+    let total = data_offset
+        .checked_add(cap)
+        .and_then(|n| n.checked_add(1))
+        .expect("string buffer allocation size overflow");
+    Layout::from_size_align(total, core::mem::align_of::<BufferHeader>())
+        .expect("invalid string buffer layout")
+}
+
+/// Destructor and storage deallocator for `String` CoW buffers (`VARIABLE_SIZE`).
+extern "C" fn string_destroy_and_dealloc(payload: *mut u8) {
+    if payload.is_null() {
+        return;
+    }
+    let buf = payload.cast::<BufferHeader>();
+    // SAFETY: `payload_offset == 0`, so `buf` is the valid `BufferHeader` base
+    // allocated via `string_buffer_layout(cap)`.
+    unsafe {
+        let cap = (*buf).cap;
+        let layout = string_buffer_layout(cap);
+        record_deallocation();
+        dealloc(payload, layout);
+    }
+}
+
+/// Storage-only deallocator registered for `STRING_TYPE_ID`.
+///
+/// # Safety
+/// `obj` must be a valid `String` `BufferHeader` ready to be deallocated.
+unsafe fn string_free_storage_only(obj: *mut ObjHeader) {
+    string_destroy_and_dealloc(obj.cast::<u8>());
+}
+
+/// Static runtime descriptor for Finch `String` CoW buffers.
+pub static STRING_TYPE_DESC: TypeDesc = TypeDesc {
+    type_id: STRING_TYPE_ID,
+    size: BUFFER_HEADER_SIZE,
+    align: core::mem::align_of::<BufferHeader>(),
+    payload_offset: 0,
+    flags: TypeFlags::SHAREABLE.union(TypeFlags::VARIABLE_SIZE),
+    drop_hook: None,
+    destroy_fields: Some(string_destroy_and_dealloc),
+    visit_strong: None,
+    promote_children: None,
+};
+
+fn ensure_string_free_hook_registered() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        register_variable_storage_free_hook(STRING_TYPE_ID, string_free_storage_only);
+    });
+}
+
+/// Allocates a new `Local(1)` Finch `String` buffer initialized from validated
+/// UTF-8 `bytes`. Returns `EMPTY_BUFFER_HANDLE` (`null`) when `bytes` is empty.
+pub fn string_from_str(s: &str) -> *mut BufferHeader {
+    if s.is_empty() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    ensure_string_free_hook_registered();
+
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let layout = string_buffer_layout(len);
+    // SAFETY: `layout.size() >= BUFFER_HEADER_SIZE + 2 > 0` with valid alignment.
+    let raw = unsafe { alloc(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let hdr = raw.cast::<BufferHeader>();
+    // SAFETY: `hdr` is aligned to `align_of::<BufferHeader>()` and sized for
+    // `BufferHeader` + `len + 1` bytes.
+    unsafe {
+        hdr.write(BufferHeader::new_local(&STRING_TYPE_DESC, len, len));
+        let data = buffer_data_ptr(hdr, 1);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), data, len);
+        *data.add(len) = 0;
+    }
+    record_allocation();
+    hdr
+}
+
+/// Validates `bytes` as UTF-8 and allocates a new Finch `String` buffer.
+pub fn string_from_utf8(bytes: &[u8]) -> Result<*mut BufferHeader, Utf8Error> {
+    let s = core::str::from_utf8(bytes)?;
+    Ok(string_from_str(s))
+}
+
+/// Borrows the exact UTF-8 byte slice of a Finch `String` handle.
+///
+/// Safely handles `EMPTY_BUFFER_HANDLE` (`null`) without ever constructing a
+/// Rust slice from a null pointer (`book/memory.md`).
+///
+/// # Safety
+/// If `handle` is non-null, it must point to a valid, live Finch `String`
+/// `BufferHeader` for the duration of `'a`.
+pub unsafe fn string_as_bytes<'a>(handle: *const BufferHeader) -> &'a [u8] {
+    if handle.is_null() {
+        return &[];
+    }
+    // SAFETY: Caller guarantees `handle` is a valid live `String` buffer.
+    unsafe {
+        let len = (*handle).len;
+        if len == 0 {
+            return &[];
+        }
+        let data = buffer_data_ptr(handle.cast_mut(), 1);
+        core::slice::from_raw_parts(data, len)
+    }
+}
+
+/// Borrows a Finch `String` handle as `&str`.
+///
+/// # Safety
+/// If `handle` is non-null, it must point to a valid, live Finch `String`
+/// `BufferHeader` containing validated UTF-8 bytes for the duration of `'a`.
+pub unsafe fn string_as_str<'a>(handle: *const BufferHeader) -> &'a str {
+    // SAFETY: All Finch `String` buffers are UTF-8 validated on creation.
+    let bytes = unsafe { string_as_bytes(handle) };
+    // SAFETY: `bytes` came from a validated Finch `String` (or empty slice).
+    unsafe { core::str::from_utf8_unchecked(bytes) }
+}
+
+/// Returns the number of Unicode scalar values (`char`s) in `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+pub unsafe fn string_scalar_count(handle: *const BufferHeader) -> usize {
+    // SAFETY: Forwarded from caller contract.
+    let s = unsafe { string_as_str(handle) };
+    s.chars().count()
+}
+
+/// Deterministic SipHash-1-3 over `bytes` keyed by `(k0, k1)`.
+///
+/// Guarantees equal UTF-8 byte sequences produce identical 64-bit hashes across
+/// runs and platforms for a given `(k0, k1)` seed (`book/everyday.md`).
+pub fn siphash_1_3(bytes: &[u8], k0: u64, k1: u64) -> u64 {
+    #[inline(always)]
+    fn sipround(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
+        *v0 = v0.wrapping_add(*v1);
+        *v1 = v1.rotate_left(13);
+        *v1 ^= *v0;
+        *v0 = v0.rotate_left(32);
+
+        *v2 = v2.wrapping_add(*v3);
+        *v3 = v3.rotate_left(16);
+        *v3 ^= *v2;
+
+        *v0 = v0.wrapping_add(*v3);
+        *v3 = v3.rotate_left(21);
+        *v3 ^= *v0;
+
+        *v2 = v2.wrapping_add(*v1);
+        *v1 = v1.rotate_left(17);
+        *v1 ^= *v2;
+        *v2 = v2.rotate_left(32);
+    }
+
+    let mut v0 = k0 ^ 0x736f_6d65_7073_6575;
+    let mut v1 = k1 ^ 0x646f_7261_6e64_6f6d;
+    let mut v2 = k0 ^ 0x6c79_6765_6e65_7261;
+    let mut v3 = k1 ^ 0x7465_6462_7974_6573;
+
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let m = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        v3 ^= m;
+        // c = 1 round per block (SipHash-1-3)
+        sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+        v0 ^= m;
+    }
+
+    let rem = chunks.remainder();
+    let mut b = ((bytes.len() as u64) & 0xff) << 56;
+    for (i, &byte) in rem.iter().enumerate() {
+        b |= (byte as u64) << (i * 8);
+    }
+    v3 ^= b;
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    v0 ^= b;
+
+    v2 ^= 0xff;
+    // d = 3 finalization rounds (SipHash-1-3)
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+
+    v0 ^ v1 ^ v2 ^ v3
+}
+
+/// Cursor stepping through extended grapheme clusters of a Finch `String`,
+/// yielding each cluster as an owned Finch `String` handle (`book/everyday.md`).
+pub struct StringGraphemeCursor {
+    handle: *mut BufferHeader,
+    byte_offset: usize,
+}
+
+impl StringGraphemeCursor {
+    /// Creates a cursor retaining `handle` (null = empty string).
+    ///
+    /// # Safety
+    /// If `handle` is non-null, it must be a live Finch `String` `BufferHeader`.
+    pub unsafe fn new(handle: *mut BufferHeader) -> Self {
+        if !handle.is_null() {
+            // SAFETY: Caller guarantees `handle` is live; retain it for cursor lifetime.
+            unsafe {
+                rt_rc_inc(handle.cast::<ObjHeader>());
+            }
+        }
+        Self {
+            handle,
+            byte_offset: 0,
+        }
+    }
+
+    /// Advances the cursor by one extended grapheme cluster, returning a newly
+    /// owned Finch `String` handle for that cluster, or `None` when exhausted.
+    pub fn next_cluster(&mut self) -> Option<*mut BufferHeader> {
+        let mut out = EMPTY_BUFFER_HANDLE;
+        // SAFETY: `self.handle` is retained and live while `self` exists.
+        let has_next = unsafe {
+            rt_string_next_cluster(
+                self.handle,
+                core::ptr::addr_of_mut!(self.byte_offset),
+                core::ptr::addr_of_mut!(out),
+            )
+        };
+        if has_next { Some(out) } else { None }
+    }
+}
+
+impl Drop for StringGraphemeCursor {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: Cursor owns one retained claim on `self.handle`.
+            unsafe {
+                crate::arc::header::rt_rc_dec_acyclic(self.handle.cast::<ObjHeader>());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C ABI Exports (`finch_abi::symbols::RT_STRING_*`)
+// ---------------------------------------------------------------------------
+
+/// Constructs a Finch `String` from raw UTF-8 bytes with validation.
+///
+/// Writes the resulting handle to `*out_handle` and returns `true` on valid
+/// UTF-8 (`""` writes `EMPTY_BUFFER_HANDLE` and returns `true`). Returns `false`
+/// and writes `EMPTY_BUFFER_HANDLE` if the bytes are not valid UTF-8.
+///
+/// # Safety
+/// - `out_handle` must be a valid, non-null writable pointer.
+/// - If `len > 0`, `ptr` must be non-null and readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_from_utf8(
+    ptr: *const u8,
+    len: usize,
+    out_handle: *mut *mut BufferHeader,
+) -> bool {
+    if out_handle.is_null() {
+        return false;
+    }
+    if len == 0 {
+        // SAFETY: Caller guarantees `out_handle` is valid and writable.
+        unsafe {
+            *out_handle = EMPTY_BUFFER_HANDLE;
+        }
+        return true;
+    }
+    if ptr.is_null() {
+        // SAFETY: Caller guarantees `out_handle` is valid and writable.
+        unsafe {
+            *out_handle = EMPTY_BUFFER_HANDLE;
+        }
+        return false;
+    }
+    // SAFETY: Caller guarantees `ptr` is valid for reads of `len` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match string_from_utf8(bytes) {
+        Ok(handle) => {
+            // SAFETY: Caller guarantees `out_handle` is valid and writable.
+            unsafe {
+                *out_handle = handle;
+            }
+            true
+        }
+        Err(_) => {
+            // SAFETY: Caller guarantees `out_handle` is valid and writable.
+            unsafe {
+                *out_handle = EMPTY_BUFFER_HANDLE;
+            }
+            false
+        }
+    }
+}
+
+/// Returns the stored UTF-8 byte length of `handle` in O(1) time (`0` for null).
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_byte_len(handle: *const BufferHeader) -> usize {
+    // SAFETY: `buffer_len` explicitly handles null and reads `(*handle).len`.
+    unsafe { buffer_len(handle) }
+}
+
+/// Returns a pointer to the UTF-8 bytes of `handle`.
+///
+/// For `EMPTY_BUFFER_HANDLE` (`null`), returns a non-null aligned dangling
+/// pointer safe for zero-length slices (`book/memory.md`).
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_bytes_ptr(handle: *const BufferHeader) -> *const u8 {
+    // SAFETY: `buffer_data_ptr` handles null safely and computes offset 40 for non-null.
+    unsafe { buffer_data_ptr(handle.cast_mut(), 1).cast_const() }
+}
+
+/// Concatenates two borrowed Finch `String` handles and returns a newly owned
+/// `String` handle containing their exact concatenated UTF-8 bytes.
+///
+/// # Safety
+/// `lhs` and `rhs` must each be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_concat(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let a = unsafe { string_as_bytes(lhs) };
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let b = unsafe { string_as_bytes(rhs) };
+
+    if a.is_empty() && b.is_empty() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    if a.is_empty() {
+        // CoW share `rhs` by returning one new owned claim.
+        // SAFETY: `b` is non-empty so `rhs` is non-null and live.
+        unsafe {
+            rt_rc_inc(rhs.cast_mut().cast::<ObjHeader>());
+        }
+        return rhs.cast_mut();
+    }
+    if b.is_empty() {
+        // CoW share `lhs` by returning one new owned claim.
+        // SAFETY: `a` is non-empty so `lhs` is non-null and live.
+        unsafe {
+            rt_rc_inc(lhs.cast_mut().cast::<ObjHeader>());
+        }
+        return lhs.cast_mut();
+    }
+
+    ensure_string_free_hook_registered();
+    let total_len = a
+        .len()
+        .checked_add(b.len())
+        .expect("string concatenation length overflow");
+    let layout = string_buffer_layout(total_len);
+    // SAFETY: `layout.size() > 0` with valid alignment.
+    let raw = unsafe { alloc(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let hdr = raw.cast::<BufferHeader>();
+    // SAFETY: `hdr` is aligned and has space for `BufferHeader` + `total_len + 1`.
+    unsafe {
+        hdr.write(BufferHeader::new_local(
+            &STRING_TYPE_DESC,
+            total_len,
+            total_len,
+        ));
+        let data = buffer_data_ptr(hdr, 1);
+        core::ptr::copy_nonoverlapping(a.as_ptr(), data, a.len());
+        core::ptr::copy_nonoverlapping(b.as_ptr(), data.add(a.len()), b.len());
+        *data.add(total_len) = 0;
+    }
+    record_allocation();
+    hdr
+}
+
+/// Compares two Finch `String` handles for exact UTF-8 byte equality
+/// (`"\u{E9}" != "e\u{301}"`, `book/everyday.md#which-strings-are-equal`).
+///
+/// # Safety
+/// `lhs` and `rhs` must each be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_eq(lhs: *const BufferHeader, rhs: *const BufferHeader) -> bool {
+    if core::ptr::eq(lhs, rhs) {
+        return true;
+    }
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let a = unsafe { string_as_bytes(lhs) };
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let b = unsafe { string_as_bytes(rhs) };
+    a == b
+}
+
+/// Compares two Finch `String` handles lexicographically by UTF-8 bytes,
+/// returning `-1` (`Less`), `0` (`Equal`), or `1` (`Greater`).
+///
+/// # Safety
+/// `lhs` and `rhs` must each be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_cmp(lhs: *const BufferHeader, rhs: *const BufferHeader) -> i32 {
+    if core::ptr::eq(lhs, rhs) {
+        return 0;
+    }
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let a = unsafe { string_as_bytes(lhs) };
+    // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    let b = unsafe { string_as_bytes(rhs) };
+    match a.cmp(b) {
+        CmpOrdering::Less => -1,
+        CmpOrdering::Equal => 0,
+        CmpOrdering::Greater => 1,
+    }
+}
+
+/// Computes a deterministic SipHash-1-3 digest of the exact UTF-8 bytes of
+/// `handle` using `(seed0, seed1)`.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_hash(
+    handle: *const BufferHeader,
+    seed0: u64,
+    seed1: u64,
+) -> u64 {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let bytes = unsafe { string_as_bytes(handle) };
+    siphash_1_3(bytes, seed0, seed1)
+}
+
+/// Counts extended grapheme clusters in `handle` (`book/everyday.md#what-is-one-character`).
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_cluster_count(handle: *const BufferHeader) -> usize {
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    s.graphemes(true).count()
+}
+
+/// Returns a newly owned Finch `String` containing the first `cluster_count`
+/// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_prefix(
+    handle: *const BufferHeader,
+    cluster_count: usize,
+) -> *mut BufferHeader {
+    if handle.is_null() || cluster_count == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller guarantees `handle` is a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let mut end = 0usize;
+    for g in s.graphemes(true).take(cluster_count) {
+        end += g.len();
+    }
+    string_from_str(&s[..end])
+}
+
+/// Returns a newly owned Finch `String` containing the last `cluster_count`
+/// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_suffix(
+    handle: *const BufferHeader,
+    cluster_count: usize,
+) -> *mut BufferHeader {
+    if handle.is_null() || cluster_count == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller guarantees `handle` is a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let mut byte_len = 0usize;
+    for g in s.graphemes(true).rev().take(cluster_count) {
+        byte_len += g.len();
+    }
+    let start = s.len().saturating_sub(byte_len);
+    string_from_str(&s[start..])
+}
+
+/// Steps one extended grapheme cluster starting at `*byte_offset`, advancing
+/// `*byte_offset` and writing a newly owned cluster `String` to `*out_cluster`.
+///
+/// Returns `true` if a cluster was produced, or `false` when `*byte_offset` is
+/// at or past the end of `handle`.
+///
+/// # Safety
+/// - `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+/// - `byte_offset` and `out_cluster` must be valid, non-null writable pointers.
+/// - `*byte_offset` must be a valid UTF-8 character boundary within `handle`
+///   (or `>= byte_len`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_next_cluster(
+    handle: *const BufferHeader,
+    byte_offset: *mut usize,
+    out_cluster: *mut *mut BufferHeader,
+) -> bool {
+    if byte_offset.is_null() || out_cluster.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    // SAFETY: Caller guarantees `byte_offset` is readable and writable.
+    let offset = unsafe { *byte_offset };
+    if offset >= s.len() || !s.is_char_boundary(offset) {
+        // SAFETY: Caller guarantees `out_cluster` is writable.
+        unsafe {
+            *out_cluster = EMPTY_BUFFER_HANDLE;
+        }
+        return false;
+    }
+    if let Some(cluster) = s[offset..].graphemes(true).next() {
+        let next_off = offset + cluster.len();
+        let owned = string_from_str(cluster);
+        // SAFETY: Caller guarantees `byte_offset` and `out_cluster` are writable.
+        unsafe {
+            *byte_offset = next_off;
+            *out_cluster = owned;
+        }
+        true
+    } else {
+        // SAFETY: Caller guarantees `out_cluster` is writable.
+        unsafe {
+            *out_cluster = EMPTY_BUFFER_HANDLE;
+        }
+        false
+    }
+}
+
+/// Performs a checked half-open UTF-8 byte slice `start..<end` requiring
+/// ordered, in-bounds endpoints on UTF-8 scalar boundaries
+/// (`book/everyday.md#slicing-at-a-byte-offset`).
+///
+/// Returns `true` and writes the owned slice handle to `*out_handle` when valid
+/// (empty valid ranges write `EMPTY_BUFFER_HANDLE` and return `true`). Returns
+/// `false` and writes `EMPTY_BUFFER_HANDLE` when invalid (`nil`).
+///
+/// # Safety
+/// - `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+/// - `out_handle` must be a valid, non-null writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_slice_utf8(
+    handle: *const BufferHeader,
+    start: usize,
+    end: usize,
+    out_handle: *mut *mut BufferHeader,
+) -> bool {
+    if out_handle.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    if start > end || end > s.len() || !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        // SAFETY: Caller guarantees `out_handle` is writable.
+        unsafe {
+            *out_handle = EMPTY_BUFFER_HANDLE;
+        }
+        return false;
+    }
+    let result = string_from_str(&s[start..end]);
+    // SAFETY: Caller guarantees `out_handle` is writable.
+    unsafe {
+        *out_handle = result;
+    }
+    true
+}
+
+/// Normalizes `handle` using the specified Unicode [`NormalizationForm`] tag
+/// (`0 = NFC`, `1 = NFD`, `2 = NFKC`, `3 = NFKD`) and returns a newly owned
+/// Finch `String` handle (`book/everyday.md#which-strings-are-equal`).
+///
+/// Traps (aborts) on an unknown `form` discriminant.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_normalize(
+    handle: *const BufferHeader,
+    form: u8,
+) -> *mut BufferHeader {
+    let Some(norm) = NormalizationForm::from_u8(form) else {
+        eprintln!("finch runtime trap: invalid NormalizationForm tag {form}");
+        std::process::abort();
+    };
+    if handle.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Caller guarantees `handle` is a live `String` buffer.
+    let s = unsafe { string_as_str(handle) };
+    let normalized: String = match norm {
+        NormalizationForm::Nfc => s.nfc().collect(),
+        NormalizationForm::Nfd => s.nfd().collect(),
+        NormalizationForm::Nfkc => s.nfkc().collect(),
+        NormalizationForm::Nfkd => s.nfkd().collect(),
+    };
+    string_from_str(&normalized)
+}
+
+/// Formats a signed 64-bit integer as a newly owned Finch `String`.
+///
+/// # Safety
+/// Safe to invoke with any `i64`; caller owns the returned handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_from_i64(val: i64) -> *mut BufferHeader {
+    string_from_str(&val.to_string())
+}
+
+/// Formats a boolean as a newly owned Finch `String` (`"true"` or `"false"`).
+///
+/// # Safety
+/// Safe to invoke with any `bool`; caller owns the returned handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_string_from_bool(val: bool) -> *mut BufferHeader {
+    string_from_str(if val { "true" } else { "false" })
+}
