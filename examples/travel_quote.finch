@@ -1,0 +1,95 @@
+/// From sequential to concurrent quotes with `par let`, `?`, and synthesized
+/// `struct` `copy` (`README.md`).
+
+import tasks
+
+struct Trip {
+    let city: String
+    let nights: Int
+}
+
+enum CostError: Equatable, Debug {
+    case noFlight(String)
+    case noHotel(String)
+}
+
+func flight(_ trip: Trip) -> Result<Int, CostError> {
+    if trip.city == "Rome" {
+        return .ok(300)
+    }
+    if trip.city == "Paris" {
+        return .ok(420)
+    }
+    if trip.city == "Atlantis" {
+        tasks.sleep(milliseconds: 5)
+        return .ok(999)
+    }
+    return .err(.noFlight(trip.city))
+}
+
+func hotel(_ trip: Trip) -> Result<Int, CostError> {
+    if trip.city == "Rome" {
+        return .ok(200)
+    }
+    if trip.city == "Paris" {
+        return .ok(trip.nights * 80)
+    }
+    if trip.city == "Narnia" {
+        tasks.sleep(milliseconds: 5)
+        return .ok(150)
+    }
+    return .err(.noHotel(trip.city))
+}
+
+func sequentialQuote(for trip: Trip) -> Result<Int, CostError> {
+    let air = flight(trip)?
+    let room = hotel(trip)?
+    return .ok(air + room)
+}
+
+func quote(for trip: Trip) -> Result<Int, CostError> {
+    par let air = flight(trip)?
+    par let room = hotel(trip)?
+    return .ok(air + room)
+}
+
+func formatQuote(_ city: String, _ outcome: Result<Int, CostError>) -> String {
+    return match outcome {
+        case let .ok(total) => "\(city): \(total)"
+        case let .err(.noFlight(missing)) => "\(city): no flight for \(missing)"
+        case let .err(.noHotel(missing)) => "\(city): no hotel for \(missing)"
+    }
+}
+
+func main() {
+    let rome = Trip(
+        city: "Rome",
+        nights: 3
+    )
+    let paris = rome.copy(
+        city: "Paris"
+    )
+    let atlantis = rome.copy(
+        city: "Atlantis"
+    )
+    let unknown = Trip(
+        city: "Narnia",
+        nights: 2
+    )
+
+    assert(rome.city == "Rome" && rome.nights == 3)
+    assert(paris.city == "Paris" && paris.nights == 3)
+
+    let seqRome = sequentialQuote(for: rome)
+    let parRome = quote(for: rome)
+    let parParis = quote(for: paris)
+    let failedHotel = quote(for: atlantis)
+    let failedFlight = quote(for: unknown)
+
+    print("copy: \(rome.city) (\(rome.nights)) -> \(paris.city) (\(paris.nights))")
+    print("sequential \(formatQuote(rome.city, seqRome))")
+    print("parallel \(formatQuote(rome.city, parRome))")
+    print("parallel \(formatQuote(paris.city, parParis))")
+    print("recovery \(formatQuote(atlantis.city, failedHotel))")
+    print("recovery \(formatQuote(unknown.city, failedFlight))")
+}

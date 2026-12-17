@@ -1,0 +1,136 @@
+/// One request, two tasks (`book/request.md`, `book/sync.md#checking-out-a-connection`).
+/// Overlaps a pooled database lookup with sample scoring, handling `.ready(42)`,
+/// `.missing`, and database error sibling cancellation.
+
+import tasks
+
+enum DbError: Equatable, Debug {
+    case unavailable
+}
+
+enum Report: Equatable, Debug {
+    case missing
+    case ready(Int)
+}
+
+class Connection {
+    let failOnId: Int
+    let releases: Atomic<Int>
+}
+
+impl Connection {
+    func previousScore(for id: Int) -> Result<Int?, DbError> {
+        if id == self.failOnId {
+            return .err(.unavailable)
+        }
+        if id == 7 {
+            return .ok(.some(30))
+        }
+        return .ok(nil)
+    }
+}
+
+impl Drop for Connection {
+    func drop() {
+        _ = self.releases.add(1)
+    }
+}
+
+struct Pool {
+    let failOnId: Int
+    let checkouts: Atomic<Int>
+    let releases: Atomic<Int>
+}
+
+impl Pool {
+    func checkout() -> Result<Connection, DbError> {
+        _ = self.checkouts.add(1)
+        return .ok(Connection(failOnId: self.failOnId, releases: self.releases))
+    }
+
+    func previousScore(for id: Int) -> Result<Int?, DbError> {
+        let connection = self.checkout()?
+        return connection.previousScore(for: id)
+    }
+}
+
+func sum(_ samples: [Int]) -> Int {
+    var total = 0
+    for sample in samples {
+        total += sample
+    }
+    return total
+}
+
+func report(for id: Int, samples: [Int], pool: Pool)
+    -> Result<Report, DbError> {
+    par let history = pool.previousScore(for: id)?
+    par let score = sum(samples)
+
+    guard let history else { return .ok(.missing) }
+    return .ok(.ready(history + score))
+}
+
+func slowScore(started: Atomic<Int>, cleanedUp: Atomic<Int>) -> Int {
+    return scoped {
+        _ = started.add(1)
+        tasks.sleep(milliseconds: 200)
+        return 100
+    } onExit: {
+        _ = cleanedUp.add(1)
+    }
+}
+
+func waitThenPreviousScore(
+    for id: Int,
+    pool: Pool,
+    started: Atomic<Int>
+) -> Result<Int?, DbError> {
+    while started.read() == 0 {
+        tasks.yieldNow()
+    }
+    return pool.previousScore(for: id)
+}
+
+func reportCancelsSibling(
+    for id: Int,
+    pool: Pool,
+    started: Atomic<Int>,
+    cleanedUp: Atomic<Int>
+) -> Result<Report, DbError> {
+    par let score = slowScore(started: started, cleanedUp: cleanedUp)
+    par let history = waitThenPreviousScore(for: id, pool: pool, started: started)?
+
+    guard let history else { return .ok(.missing) }
+    return .ok(.ready(history + score))
+}
+
+func describeReport(_ outcome: Result<Report, DbError>) -> String {
+    return match outcome {
+        case let .ok(.ready(total)) => "ready(\(total))"
+        case .ok(.missing) => "missing"
+        case .err(.unavailable) => "err(unavailable)"
+    }
+}
+
+func main() {
+    let db = Pool(failOnId: 99, checkouts: Atomic(0), releases: Atomic(0))
+    let siblingStarted = Atomic(0)
+    let siblingCleanup = Atomic(0)
+
+    let ready = report(for: 7, samples: [5, 7], pool: db)
+    let missing = report(for: 8, samples: [5, 7], pool: db)
+    let failed = report(for: 99, samples: [5, 7], pool: db)
+    let cancelled = reportCancelsSibling(
+        for: 99,
+        pool: db,
+        started: siblingStarted,
+        cleanedUp: siblingCleanup
+    )
+
+    print("report(7): \(describeReport(ready))")
+    print("report(8): \(describeReport(missing))")
+    print("report(99): \(describeReport(failed))")
+    print("sibling cancel: \(describeReport(cancelled)) cleanedUp=\(siblingCleanup.read())")
+    print("pool balance: checkouts=\(db.checkouts.read()) releases=\(db.releases.read())")
+}
