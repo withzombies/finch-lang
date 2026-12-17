@@ -277,6 +277,10 @@ pub fn embedded_stdlib_sources(
             "stdlib/io/path_and_addr.finch",
             include_str!("../../../stdlib/io/path_and_addr.finch"),
         ),
+        (
+            "stdlib/io/transport.finch",
+            include_str!("../../../stdlib/io/transport.finch"),
+        ),
     ];
     const TIME_FILES: &[(&str, &str)] = &[(
         "stdlib/time/duration.finch",
