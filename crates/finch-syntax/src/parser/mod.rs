@@ -131,14 +131,6 @@ impl<'src> Parser<'src> {
         self.tokens.get(self.pos).unwrap_or(&self.eof_token)
     }
 
-    pub(crate) fn prev(&self) -> Option<&Token> {
-        if self.pos > 0 {
-            self.tokens.get(self.pos - 1)
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn peek_nth(&self, offset: usize) -> &Token {
         self.tokens
             .get(self.pos + offset)
@@ -378,6 +370,42 @@ impl<'src> Parser<'src> {
         }
     }
 
+    /// Returns the most recent non-`DocComment` token before `self.pos`.
+    pub(crate) fn prev_non_doc(&self) -> Option<&Token> {
+        let mut idx = self.pos;
+        while idx > 0 {
+            idx -= 1;
+            let tok = self.tokens.get(idx)?;
+            if !matches!(tok.kind, TokenKind::DocComment(_)) {
+                return Some(tok);
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if a newline occurred at the current token or at any skipped
+    /// `DocComment` token since the previous non-doc token.
+    pub(crate) fn saw_newline_since_prev_non_doc(&self) -> bool {
+        if self.cur_has_leading_newline() {
+            return true;
+        }
+        let mut idx = self.pos;
+        while idx > 0 {
+            idx -= 1;
+            let Some(tok) = self.tokens.get(idx) else {
+                break;
+            };
+            if matches!(tok.kind, TokenKind::DocComment(_)) {
+                if tok.has_leading_newline {
+                    return true;
+                }
+            } else {
+                break;
+            }
+        }
+        false
+    }
+
     /// Returns `true` if the current position is at a statement boundary according
     /// to Finch's Swiftc-style newline rules.
     pub(crate) fn at_stmt_end(&self) -> bool {
@@ -389,8 +417,8 @@ impl<'src> Parser<'src> {
         {
             return true;
         }
-        if self.cur_has_leading_newline()
-            && let Some(prev) = self.prev()
+        if self.saw_newline_since_prev_non_doc()
+            && let Some(prev) = self.prev_non_doc()
         {
             return newlines::newline_terminates_stmt(
                 &prev.kind,
@@ -404,10 +432,10 @@ impl<'src> Parser<'src> {
     /// Returns `true` if a newline before the current token breaks an ongoing expression
     /// (stopping binary/postfix continuation at statement level).
     pub(crate) fn newline_breaks_expr(&self) -> bool {
-        if !self.cur_has_leading_newline() || self.grouping_depth > 0 {
+        if !self.saw_newline_since_prev_non_doc() || self.grouping_depth > 0 {
             return false;
         }
-        match self.prev() {
+        match self.prev_non_doc() {
             Some(prev) => {
                 newlines::newline_terminates_stmt(&prev.kind, self.cur_kind(), self.grouping_depth)
             }

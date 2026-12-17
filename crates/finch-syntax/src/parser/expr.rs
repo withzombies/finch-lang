@@ -474,11 +474,11 @@ impl<'src> Parser<'src> {
             }
 
             // Remaining postfix operators do NOT cross statement-terminating newlines
-            if self.cur_has_leading_newline() && self.grouping_depth == 0 {
+            if self.saw_newline_since_prev_non_doc() && self.grouping_depth == 0 {
                 break;
             }
 
-            // Speculative generic call arguments `foo<T, U>(...)` or `Result<Int, Never>.ok`
+            // Speculative generic call arguments `foo<T, U>(...)` or type specialization `Result<Int, Never>.ok`
             if self.at(&TokenKind::Lt)
                 && matches!(
                     expr.kind,
@@ -516,15 +516,13 @@ impl<'src> Parser<'src> {
                     expr = self.parse_trailing_closures(call, bag);
                     continue;
                 }
-                // Followed by `.` (e.g. `Result<Int, Never>.ok(42)`) — represent as Call with empty args?
-                // Even cleaner: store as Call { callee, type_args, args: [] } or attach directly if `.` follows.
+                // Followed by `.` (e.g. `Result<Int, Never>.ok(42)`): distinct from a zero-arg call.
                 let span = expr.span.merge_or_self(gt_span);
                 expr = Expr {
                     id: self.next_id(),
-                    kind: ExprKind::Call {
-                        callee: Box::new(expr),
+                    kind: ExprKind::TypeApply {
+                        target: Box::new(expr),
                         type_args,
-                        args: Vec::new(),
                     },
                     span,
                 };

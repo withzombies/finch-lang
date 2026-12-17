@@ -333,6 +333,12 @@ pub fn walk_expr<'ast, V: Visitor<'ast>>(v: &mut V, expr: &'ast Expr) {
         ExprKind::FieldAccess { receiver, .. }
         | ExprKind::TupleIndex { receiver, .. }
         | ExprKind::OptionalChain { receiver, .. } => v.visit_expr(receiver),
+        ExprKind::TypeApply { target, type_args } => {
+            v.visit_expr(target);
+            for ty in type_args {
+                v.visit_type(ty);
+            }
+        }
         ExprKind::Call {
             callee,
             type_args,

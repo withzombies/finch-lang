@@ -203,6 +203,12 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         member: OptionalMember,
     },
+    /// Explicit generic type specialization in expression position (not a call),
+    /// e.g. `Result<Int, Never>.ok(42)`.
+    TypeApply {
+        target: Box<Expr>,
+        type_args: Vec<TypeExpr>,
+    },
     /// Call expression `callee<T>(args) { ... } label: { ... }`.
     Call {
         callee: Box<Expr>,

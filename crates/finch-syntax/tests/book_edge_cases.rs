@@ -554,3 +554,121 @@ func pageSize() -> Int {
         assert!(b.has_errors(), "expected error for `{bad}`");
     }
 }
+
+#[test]
+fn type_apply_distinct_from_zero_arg_generic_call() {
+    let stmts = first_fn_stmts(
+        r#"
+func specVsCall() {
+    let a = Result<Int, Never>.ok(42)
+    let b = make<Int>().ok(42)
+}
+"#,
+    );
+    assert_eq!(stmts.len(), 2);
+
+    // `Result<Int, Never>.ok(42)` => Call(FieldAccess(TypeApply(Result, [Int, Never]), ok), [42])
+    let StmtKind::Let {
+        init: Some(a_init), ..
+    } = &stmts[0].kind
+    else {
+        panic!("expected let a");
+    };
+    let ExprKind::Call {
+        callee: a_callee, ..
+    } = &a_init.kind
+    else {
+        panic!("expected Call for a");
+    };
+    let ExprKind::FieldAccess {
+        receiver: a_recv,
+        field: a_field,
+    } = &a_callee.kind
+    else {
+        panic!("expected FieldAccess for a");
+    };
+    assert_eq!(a_field.name, "ok");
+    match &a_recv.kind {
+        ExprKind::TypeApply { target, type_args } => {
+            assert!(matches!(&target.kind, ExprKind::Ident(id) if id.name == "Result"));
+            assert_eq!(type_args.len(), 2);
+        }
+        other => panic!("expected TypeApply for Result<Int, Never>, got {other:?}"),
+    }
+
+    // `make<Int>().ok(42)` => Call(FieldAccess(Call(make, [Int], []), ok), [42])
+    let StmtKind::Let {
+        init: Some(b_init), ..
+    } = &stmts[1].kind
+    else {
+        panic!("expected let b");
+    };
+    let ExprKind::Call {
+        callee: b_callee, ..
+    } = &b_init.kind
+    else {
+        panic!("expected Call for b");
+    };
+    let ExprKind::FieldAccess {
+        receiver: b_recv,
+        field: b_field,
+    } = &b_callee.kind
+    else {
+        panic!("expected FieldAccess for b");
+    };
+    assert_eq!(b_field.name, "ok");
+    match &b_recv.kind {
+        ExprKind::Call {
+            callee,
+            type_args,
+            args,
+        } => {
+            assert!(matches!(&callee.kind, ExprKind::Ident(id) if id.name == "make"));
+            assert_eq!(type_args.len(), 1);
+            assert!(args.is_empty());
+        }
+        other => panic!("expected zero-arg generic Call for make<Int>(), got {other:?}"),
+    }
+}
+
+#[test]
+fn stray_doc_comments_preserve_statement_boundaries_and_continuations() {
+    let stmts = first_fn_stmts(
+        r#"
+func docBetweenStmts() {
+    let x = 1
+    /// stray doc note
+    -2
+    let y = foo()
+    /// stray doc note before tuple swap
+    (a, b) = (b, a)
+    let z = 10 +
+    /// stray doc note after trailing continuation op
+    20
+}
+"#,
+    );
+    assert_eq!(stmts.len(), 5, "got stmts: {stmts:#?}");
+    assert!(matches!(
+        &stmts[0].kind,
+        StmtKind::Let { init: Some(e), .. }
+            if matches!(e.kind, ExprKind::IntLit { value: 1, .. })
+    ));
+    assert!(matches!(
+        &stmts[1].kind,
+        StmtKind::Expr { expr, .. }
+            if matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Neg, .. })
+    ));
+    assert!(matches!(
+        &stmts[3].kind,
+        StmtKind::Assign {
+            target: AssignTarget::Tuple { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &stmts[4].kind,
+        StmtKind::Let { init: Some(e), .. }
+            if matches!(e.kind, ExprKind::Binary { op: BinaryOp::Add, .. })
+    ));
+}
