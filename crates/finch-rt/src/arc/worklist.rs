@@ -1,0 +1,170 @@
+//! Heap-backed iterative destruction worklist (`book/memory.md#cycles-and-latency`).
+//!
+//! Dropping deeply nested object graphs (such as a 100,000-node linked list on
+//! a 64 KiB green-thread stack) must never overflow the native call stack.
+//! When an object's final strong release occurs while this thread is already
+//! draining the worklist, the newly dead object is pushed onto the heap queue
+//! instead of recursing.
+//!
+//! For each dead object popped from the worklist, destruction follows the exact
+//! book order (`book/resources.md#when-the-hook-runs`):
+//! 1. Unlink from the task's cycle-collector suspect list if buffered.
+//! 2. Invalidate weak references (`invalidate_weak_for`) **before** `Drop.drop`.
+//! 3. Run `TypeDesc.drop_hook` once (if present).
+//! 4. Release strong child fields (via `destroy_fields`, or `visit_strong` when
+//!    `destroy_fields` is absent) — any child reaching count `0` is queued
+//!    iteratively rather than destroyed recursively.
+//! 5. Free the object's allocation (for fixed-size objects; `VARIABLE_SIZE`
+//!    buffers free their own variable-length storage inside `destroy_fields`).
+
+use std::cell::RefCell;
+
+use finch_abi::ObjHeader;
+
+use crate::arc::cycles::unlink_suspect_current;
+use crate::arc::header::{dealloc_fixed_object, record_drop_hook, rt_rc_dec};
+use crate::arc::weak::invalidate_weak_for;
+
+struct DestroyWorklist {
+    active: bool,
+    queue: Vec<*mut ObjHeader>,
+}
+
+impl DestroyWorklist {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            queue: Vec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static WORKLIST: RefCell<DestroyWorklist> = const { RefCell::new(DestroyWorklist::new()) };
+}
+
+/// RAII guard ensuring `WORKLIST.active` is reset even if a test hook panics.
+struct ActiveGuard;
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        WORKLIST.with(|cell| {
+            let mut wl = cell.borrow_mut();
+            wl.active = false;
+            wl.queue.clear();
+        });
+    }
+}
+
+/// Callback used when a `TypeDesc` provides `visit_strong` without a custom
+/// `destroy_fields` routine: releases each visited strong child through
+/// `rt_rc_dec`, which enqueues dead children onto the active worklist.
+extern "C" fn release_visited_child(child: *mut ObjHeader, _ctx: *mut u8) {
+    if child.is_null() {
+        return;
+    }
+    // SAFETY: `visit_strong` yields each owned strong child pointer once during
+    // teardown; decrementing it transfers/releases the parent's claim.
+    unsafe {
+        rt_rc_dec(child);
+    }
+}
+
+/// Schedules `obj` for destruction on the thread-local iterative worklist.
+///
+/// If a destruction loop is already active on this thread, `obj` is pushed onto
+/// the heap queue and this function returns immediately in O(1) stack space.
+/// Otherwise, this function drains the entire worklist iteratively before
+/// returning.
+///
+/// # Safety
+/// `obj` must be a valid, non-null `ObjHeader` whose strong count has just
+/// transitioned to `0` (with `Acquire` synchronization already established for
+/// shared objects), giving the caller exclusive ownership to destroy and free
+/// `obj`.
+pub(crate) unsafe fn destroy_object_iterative(obj: *mut ObjHeader) {
+    if obj.is_null() {
+        return;
+    }
+
+    let already_active = WORKLIST.with(|cell| {
+        let mut wl = cell.borrow_mut();
+        wl.queue.push(obj);
+        if wl.active {
+            true
+        } else {
+            wl.active = true;
+            false
+        }
+    });
+
+    if already_active {
+        return;
+    }
+
+    let _guard = ActiveGuard;
+    loop {
+        let next = WORKLIST.with(|cell| cell.borrow_mut().queue.pop());
+        let Some(cur) = next else {
+            break;
+        };
+        // SAFETY: Every pointer pushed onto `WORKLIST` has strong count `0` and
+        // exclusive ownership transferred here.
+        unsafe {
+            destroy_single_object(cur);
+        }
+    }
+}
+
+/// Destroys a single object whose strong count is `0`. Any child releases that
+/// hit count `0` are enqueued onto `WORKLIST` rather than recursing.
+///
+/// # Safety
+/// `obj` must be a valid, non-null `ObjHeader` with strong count `0` and
+/// exclusive ownership held by this destruction step.
+unsafe fn destroy_single_object(obj: *mut ObjHeader) {
+    // 1. Unlink from the task's suspect list if still buffered.
+    // SAFETY: `obj` is live header memory not yet deallocated.
+    let is_buffered = unsafe { (*obj).is_buffered() };
+    if is_buffered {
+        // SAFETY: `obj` is buffered in the current task's suspect list.
+        unsafe {
+            unlink_suspect_current(obj);
+        }
+    }
+
+    // 2. Invalidate all weak references to `obj` BEFORE running `Drop.drop`.
+    // SAFETY: `obj` has strong count `0` and is about to be destroyed.
+    unsafe {
+        invalidate_weak_for(obj);
+    }
+
+    // 3. Read static `TypeDesc` metadata before invoking hooks or freeing.
+    // SAFETY: `obj` carries a valid `'static` `TypeDesc` pointer.
+    let desc = unsafe { (*obj).desc() };
+    // SAFETY: `desc.payload_offset` is within the allocation of `obj`.
+    let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
+
+    // 4. Invoke user-defined `Drop.drop` once (if present).
+    if let Some(drop_hook) = desc.drop_hook {
+        record_drop_hook();
+        drop_hook(payload);
+    }
+
+    // 5. Release owned fields (enqueuing any newly dead children iteratively).
+    if let Some(destroy_fields) = desc.destroy_fields {
+        destroy_fields(payload);
+    } else if let Some(visit_strong) = desc.visit_strong {
+        visit_strong(payload, release_visited_child, core::ptr::null_mut());
+    }
+
+    // 6. Deallocate fixed-size object storage (`VARIABLE_SIZE` buffers free
+    // their own variable-length storage inside `destroy_fields`).
+    if !desc.flags.is_variable_size() {
+        // SAFETY: `obj` was allocated with `(desc.size, desc.align)` and is no
+        // longer referenced by any strong claim, weak control block, or suspect list.
+        unsafe {
+            dealloc_fixed_object(obj, desc);
+        }
+    }
+}

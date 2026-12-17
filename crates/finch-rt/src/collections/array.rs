@@ -1,0 +1,785 @@
+//! Generic Copy-on-Write `Array` (`book/memory.md`, `book/counts.md`).
+//!
+//! Layout:
+//! - Empty array is represented by `EMPTY_BUFFER_HANDLE` (`null`).
+//! - Non-empty / pre-allocated arrays use a single heap allocation containing:
+//!   - `BufferHeader` at offset 0 (40 bytes, 8-byte aligned).
+//!   - `ArrayMeta` at offset `BUFFER_HEADER_SIZE` (storing `ElemOps`, element
+//!     data offset, total allocation size, and allocation alignment).
+//!   - Contiguous element storage starting at `meta.data_offset`, aligned to
+//!     `max(8, ops.elem_align)`.
+//!
+//! CoW invariants:
+//! - Reads (`rt_array_len`, `rt_array_get`, `rt_array_slice`) never demote or mutate.
+//! - Out-of-bounds `rt_array_get`, `rt_array_set`, and `rt_array_slice` trap (abort).
+//! - Mutations (`rt_array_push`, `rt_array_set`, `rt_array_pop`) consume one
+//!   owned claim on the input buffer handle and return the resulting owned handle.
+//! - On proven exclusive access (`try_demote_unique_cow_buffer`), unique
+//!   unpinned buffers lazily demote `Shared(1) -> Local(1)` and reuse storage in
+//!   place when capacity permits (leaving elements in their existing RC modes).
+//! - Incoming elements are copied & retained *before* resizing or mutating, so
+//!   pushing an element that aliases an entry in the same array across a
+//!   reallocation preserves its claim cleanly (`book/memory.md`).
+
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+
+use finch_abi::{
+    BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
+    VisitCallbackFn, aligned_payload_offset, buffer_len,
+};
+
+use crate::arc::header::{
+    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
+    rt_rc_inc, try_demote_unique_cow_buffer,
+};
+
+/// Unique static `TypeDesc::type_id` for acyclic CoW `Array` buffers (`SHAREABLE`).
+pub const ARRAY_ACYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4152; // "FINCH_AR"
+
+/// Unique static `TypeDesc::type_id` for cyclic CoW `Array` buffers (`CAN_CYCLE`).
+pub const ARRAY_CYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4143; // "FINCH_AC"
+
+/// Element retain hook invoked when copying an element into a new slot or out to a caller.
+pub type ElemRetainFn = unsafe extern "C" fn(elem_ptr: *const u8);
+
+/// Element release hook invoked when an element slot is overwritten or destroyed.
+pub type ElemReleaseFn = unsafe extern "C" fn(elem_ptr: *mut u8);
+
+/// Strong-child visitor for an element slot (used during promotion and cycle collection).
+pub type ElemVisitFn = unsafe extern "C" fn(elem_ptr: *mut u8, cb: VisitCallbackFn, ctx: *mut u8);
+
+/// Runtime element operations table describing one concrete element type `T`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ElemOps {
+    /// `size_of::<T>()` in bytes (may be `0` for zero-sized types).
+    pub elem_size: usize,
+    /// `align_of::<T>()` in bytes (must be a non-zero power of two).
+    pub elem_align: usize,
+    /// Optional retain hook (`None` for trivially copyable scalar elements).
+    pub retain: Option<ElemRetainFn>,
+    /// Optional release hook (`None` for trivially copyable scalar elements).
+    pub release: Option<ElemReleaseFn>,
+    /// Optional strong-child visitor (`None` for leaf/scalar elements).
+    pub visit_strong: Option<ElemVisitFn>,
+}
+
+/// Convenience [`ElemOps`] for trivially copyable Rust types (e.g. `i64`, `u64`, `bool`).
+pub const fn array_elem_ops_copy<T: Copy>() -> ElemOps {
+    ElemOps {
+        elem_size: core::mem::size_of::<T>(),
+        elem_align: core::mem::align_of::<T>(),
+        retain: None,
+        release: None,
+        visit_strong: None,
+    }
+}
+
+/// # Safety
+/// `elem_ptr` must point to a readable `*mut ObjHeader` (null or live ARC handle).
+unsafe extern "C" fn rc_handle_retain(elem_ptr: *const u8) {
+    // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
+    let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
+    if !handle.is_null() {
+        // SAFETY: Stored ARC handle is live.
+        unsafe {
+            rt_rc_inc(handle);
+        }
+    }
+}
+
+/// # Safety
+/// `elem_ptr` must point to an owned `*mut ObjHeader` (null or live ARC handle).
+unsafe extern "C" fn rc_handle_release(elem_ptr: *mut u8) {
+    // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
+    let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
+    if !handle.is_null() {
+        // SAFETY: Owned ARC handle slot is being released once.
+        unsafe {
+            rt_rc_dec(handle);
+        }
+    }
+}
+
+/// # Safety
+/// `elem_ptr` must point to a readable `*mut ObjHeader` (null or live ARC handle).
+unsafe extern "C" fn rc_handle_visit(elem_ptr: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
+    // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
+    let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
+    if !handle.is_null() {
+        cb(handle, ctx);
+    }
+}
+
+/// Convenience [`ElemOps`] for ARC heap object / CoW buffer handles (`*mut ObjHeader`
+/// or `*mut BufferHeader`).
+pub const fn array_elem_ops_rc() -> ElemOps {
+    ElemOps {
+        elem_size: core::mem::size_of::<*mut ObjHeader>(),
+        elem_align: core::mem::align_of::<*mut ObjHeader>(),
+        retain: Some(rc_handle_retain),
+        release: Some(rc_handle_release),
+        visit_strong: Some(rc_handle_visit),
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct ArrayMeta {
+    ops: ElemOps,
+    data_offset: usize,
+    total_alloc_size: usize,
+    alloc_align: usize,
+}
+
+const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
+const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
+
+fn compute_array_layout(cap: usize, ops: ElemOps) -> (usize, Layout) {
+    assert!(
+        ops.elem_align != 0 && ops.elem_align.is_power_of_two(),
+        "array element alignment must be a non-zero power of two"
+    );
+    let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.elem_align);
+    let data_offset = aligned_payload_offset(ARRAY_PREFIX_SIZE, ops.elem_align);
+    let elem_bytes = cap
+        .checked_mul(ops.elem_size)
+        .expect("array capacity byte size overflow");
+    let total_size = data_offset
+        .checked_add(elem_bytes)
+        .expect("array allocation size overflow");
+    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid array layout");
+    (data_offset, layout)
+}
+
+/// # Safety
+/// `buf` must point to a valid non-null `Array` buffer allocation.
+#[inline]
+unsafe fn array_meta_ptr(buf: *mut BufferHeader) -> *mut ArrayMeta {
+    // SAFETY: `ArrayMeta` is placed immediately after `BufferHeader` at 8-byte alignment.
+    unsafe { buf.cast::<u8>().add(ARRAY_META_OFFSET).cast::<ArrayMeta>() }
+}
+
+/// # Safety
+/// `buf` must be a valid `Array` buffer with matching `meta` and `index <= (*buf).cap`.
+#[inline]
+unsafe fn array_elem_ptr(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) -> *mut u8 {
+    // SAFETY: `index <= cap`, and `data_offset + index * elem_size` is within allocation.
+    unsafe {
+        buf.cast::<u8>()
+            .add(meta.data_offset)
+            .add(index * meta.ops.elem_size)
+    }
+}
+
+/// Frees only the raw backing allocation of an array buffer without releasing
+/// its initialized elements (used after moving elements on resize and during
+/// cycle-collector white sweep).
+///
+/// # Safety
+/// `buf` must be a valid array buffer whose elements have already been moved or
+/// handled by the cycle collector.
+pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
+    if buf.is_null() {
+        return;
+    }
+    let bh = buf.cast::<BufferHeader>();
+    // SAFETY: `bh` points to a valid `Array` buffer with initialized `ArrayMeta`.
+    let meta = unsafe { *array_meta_ptr(bh) };
+    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
+        .expect("corrupted array layout metadata");
+    record_deallocation();
+    // SAFETY: `bh` was allocated with `layout` via the global allocator.
+    unsafe {
+        dealloc(buf.cast::<u8>(), layout);
+    }
+}
+
+extern "C" fn array_destroy_and_dealloc(payload: *mut u8) {
+    if payload.is_null() {
+        return;
+    }
+    let bh = payload.cast::<BufferHeader>();
+    // SAFETY: `payload_offset == 0`, so `bh` is the valid `BufferHeader` base.
+    let (len, meta) = unsafe { ((*bh).len, *array_meta_ptr(bh)) };
+    if let Some(release) = meta.ops.release {
+        for i in 0..len {
+            // SAFETY: `0..len` are initialized elements inside `bh`.
+            let elem = unsafe { array_elem_ptr(bh, &meta, i) };
+            // SAFETY: Element `i` is initialized and owned by `bh`.
+            unsafe {
+                release(elem);
+            }
+        }
+    }
+    // SAFETY: All initialized elements have been released; free raw storage.
+    unsafe {
+        array_free_storage_only(payload.cast::<ObjHeader>());
+    }
+}
+
+extern "C" fn array_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
+    if payload.is_null() {
+        return;
+    }
+    let bh = payload.cast::<BufferHeader>();
+    // SAFETY: `payload_offset == 0`, so `bh` is a valid live `Array` buffer.
+    let (len, meta) = unsafe { ((*bh).len, *array_meta_ptr(bh)) };
+    if let Some(visit) = meta.ops.visit_strong {
+        for i in 0..len {
+            // SAFETY: `0..len` are initialized elements inside `bh`.
+            let elem = unsafe { array_elem_ptr(bh, &meta, i) };
+            // SAFETY: Element `i` is initialized and live.
+            unsafe {
+                visit(elem, cb, ctx);
+            }
+        }
+    }
+}
+
+/// Static descriptor for acyclic CoW `Array` buffers (`SHAREABLE | VARIABLE_SIZE`).
+pub static ARRAY_ACYCLIC_DESC: TypeDesc = TypeDesc {
+    type_id: ARRAY_ACYCLIC_TYPE_ID,
+    size: ARRAY_PREFIX_SIZE,
+    align: core::mem::align_of::<BufferHeader>(),
+    payload_offset: 0,
+    flags: TypeFlags::SHAREABLE.union(TypeFlags::VARIABLE_SIZE),
+    drop_hook: None,
+    destroy_fields: Some(array_destroy_and_dealloc),
+    visit_strong: Some(array_visit_strong),
+    promote_children: None,
+};
+
+/// Static descriptor for cyclic CoW `Array` buffers (`CAN_CYCLE | REACHES_CYCLE | VARIABLE_SIZE`).
+pub static ARRAY_CYCLIC_DESC: TypeDesc = TypeDesc {
+    type_id: ARRAY_CYCLIC_TYPE_ID,
+    size: ARRAY_PREFIX_SIZE,
+    align: core::mem::align_of::<BufferHeader>(),
+    payload_offset: 0,
+    flags: TypeFlags::CAN_CYCLE
+        .union(TypeFlags::REACHES_CYCLE)
+        .union(TypeFlags::VARIABLE_SIZE),
+    drop_hook: None,
+    destroy_fields: Some(array_destroy_and_dealloc),
+    visit_strong: Some(array_visit_strong),
+    promote_children: None,
+};
+
+fn ensure_array_free_hooks_registered() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        register_variable_storage_free_hook(ARRAY_ACYCLIC_TYPE_ID, array_free_storage_only);
+        register_variable_storage_free_hook(ARRAY_CYCLIC_TYPE_ID, array_free_storage_only);
+    });
+}
+
+/// Runs `f` with a properly aligned temporary byte slot of `(size, align)`
+/// (stack-backed for small elements, heap-backed for large/over-aligned ones).
+///
+/// # Safety
+/// `align` must be a non-zero power of two, and `size` must not overflow `Layout`.
+pub(crate) unsafe fn with_aligned_temp<R>(
+    size: usize,
+    align: usize,
+    f: impl FnOnce(*mut u8) -> R,
+) -> R {
+    if size == 0 {
+        return f(core::ptr::without_provenance_mut(align.max(1)));
+    }
+    if size <= 128 && align <= 16 {
+        #[repr(C, align(16))]
+        struct StackBuf([core::mem::MaybeUninit<u8>; 128]);
+        let mut buf = StackBuf([core::mem::MaybeUninit::uninit(); 128]);
+        f(buf.0.as_mut_ptr().cast::<u8>())
+    } else {
+        let layout = Layout::from_size_align(size, align).expect("invalid temp slot layout");
+        // SAFETY: `size > 0` and `align` is a valid power of two.
+        let raw = unsafe { alloc(layout) };
+        if raw.is_null() {
+            handle_alloc_error(layout);
+        }
+        struct HeapTempGuard {
+            ptr: *mut u8,
+            layout: Layout,
+        }
+        impl Drop for HeapTempGuard {
+            fn drop(&mut self) {
+                // SAFETY: `ptr` was allocated with `self.layout`.
+                unsafe {
+                    dealloc(self.ptr, self.layout);
+                }
+            }
+        }
+        let _guard = HeapTempGuard { ptr: raw, layout };
+        f(raw)
+    }
+}
+
+/// Allocates a new `Local(1)` array buffer with capacity `cap` and `len = 0`.
+fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut BufferHeader {
+    if cap == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    ensure_array_free_hooks_registered();
+    let (data_offset, layout) = compute_array_layout(cap, ops);
+    // SAFETY: `layout.size() >= ARRAY_PREFIX_SIZE > 0`.
+    let raw = unsafe { alloc(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let bh = raw.cast::<BufferHeader>();
+    // SAFETY: `bh` is aligned to `layout.align() >= 8` and has room for header + meta.
+    unsafe {
+        bh.write(BufferHeader::new_local(desc, 0, cap));
+        array_meta_ptr(bh).write(ArrayMeta {
+            ops,
+            data_offset,
+            total_alloc_size: layout.size(),
+            alloc_align: layout.align(),
+        });
+    }
+    record_allocation();
+    bh
+}
+
+/// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with
+/// capacity `cap`.
+pub fn array_new_cyclic(cap: usize, ops: ElemOps) -> *mut BufferHeader {
+    alloc_array_buffer(cap, ops, &ARRAY_CYCLIC_DESC)
+}
+
+#[inline]
+fn next_growth_cap(current_cap: usize, required: usize) -> usize {
+    let doubled = current_cap.saturating_mul(2).max(4);
+    doubled.max(required)
+}
+
+/// # Safety
+/// If `buf` is non-null, it must carry a valid `'static` `TypeDesc` pointer.
+#[inline]
+unsafe fn desc_for_existing_or_default(buf: *const BufferHeader) -> &'static TypeDesc {
+    if buf.is_null() {
+        &ARRAY_ACYCLIC_DESC
+    } else {
+        // SAFETY: Non-null `buf` carries a valid `'static` `TypeDesc`.
+        unsafe { (*buf).header.desc() }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C ABI Exports (`finch_abi::symbols::RT_ARRAY_*`)
+// ---------------------------------------------------------------------------
+
+/// Allocates a new empty CoW `Array` buffer with initial capacity `cap`.
+///
+/// Returns `EMPTY_BUFFER_HANDLE` (`null`) when `cap == 0`.
+///
+/// # Safety
+/// `ops` must be a valid non-null pointer to an [`ElemOps`] table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_new(cap: usize, ops: *const ElemOps) -> *mut BufferHeader {
+    if cap == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    if ops.is_null() {
+        eprintln!("finch runtime trap: rt_array_new called with null ElemOps");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `ops` is non-null and valid.
+    let ops_val = unsafe { *ops };
+    alloc_array_buffer(cap, ops_val, &ARRAY_ACYCLIC_DESC)
+}
+
+/// Returns the number of elements in `buf` in O(1) time (`0` for null).
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_len(buf: *const BufferHeader) -> usize {
+    // SAFETY: `buffer_len` safely handles null and reads `(*buf).len`.
+    unsafe { buffer_len(buf) }
+}
+
+/// Reads the element at `index` into `out_elem`, retaining it if `ElemOps::retain`
+/// is set. Traps (aborts) if `index >= len`.
+///
+/// Never demotes or mutates `buf`.
+///
+/// # Safety
+/// - `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
+/// - `out_elem` must be a valid writable buffer of at least `elem_size` bytes
+///   aligned to `elem_align`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, out_elem: *mut u8) {
+    // SAFETY: `buffer_len` safely handles null.
+    let len = unsafe { buffer_len(buf) };
+    if index >= len {
+        eprintln!("finch runtime trap: array index {index} out of bounds for length {len}");
+        std::process::abort();
+    }
+    // SAFETY: `index < len` implies `buf` is non-null and live.
+    let meta = unsafe { *array_meta_ptr(buf.cast_mut()) };
+    // SAFETY: `index < len <= cap`.
+    let src = unsafe { array_elem_ptr(buf.cast_mut(), &meta, index) };
+    if meta.ops.elem_size > 0 {
+        // SAFETY: Caller guarantees `out_elem` is writable for `elem_size` bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, out_elem, meta.ops.elem_size);
+        }
+    }
+    if let Some(retain) = meta.ops.retain {
+        // SAFETY: `out_elem` now holds a copy of element `index`; acquire caller's claim.
+        unsafe {
+            retain(out_elem);
+        }
+    }
+}
+
+/// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
+///
+/// Consumes one owned claim on `buf` and returns the resulting owned handle.
+/// Traps (aborts) if `index >= len`. Follows strict replacement ordering
+/// (`book/memory.md#what-cleanup-sees-during-assignment`): retains the new value
+/// and installs it completely before releasing the displaced old element.
+///
+/// # Safety
+/// - `buf` must be a live owned `Array` handle (1 claim transferred to this call).
+/// - `elem_ptr` must point to a valid readable element of the array's element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_set(
+    buf: *mut BufferHeader,
+    index: usize,
+    elem_ptr: *const u8,
+) -> *mut BufferHeader {
+    // SAFETY: `buffer_len` safely handles null.
+    let len = unsafe { buffer_len(buf) };
+    if index >= len {
+        eprintln!("finch runtime trap: array index {index} out of bounds for length {len}");
+        std::process::abort();
+    }
+    // SAFETY: `index < len` implies `buf` is non-null and live.
+    let meta = unsafe { *array_meta_ptr(buf) };
+    let ops = meta.ops;
+
+    // Step 1: copy & retain incoming element into a temporary slot BEFORE mutating
+    // (protects against self-aliasing `arr[i] = arr[j]` and ensures strict replacement order).
+    // SAFETY: `ops.elem_size` and `ops.elem_align` are valid layout parameters.
+    unsafe {
+        with_aligned_temp(ops.elem_size, ops.elem_align, |new_tmp| {
+            if ops.elem_size > 0 {
+                core::ptr::copy_nonoverlapping(elem_ptr, new_tmp, ops.elem_size);
+            }
+            if let Some(retain) = ops.retain {
+                retain(new_tmp);
+            }
+
+            // Step 2: attempt exclusive in-place update (with lazy CoW demotion).
+            if try_demote_unique_cow_buffer(buf) {
+                let slot = array_elem_ptr(buf, &meta, index);
+                with_aligned_temp(ops.elem_size, ops.elem_align, |old_tmp| {
+                    if ops.elem_size > 0 {
+                        // Save displaced element, install new element completely first.
+                        core::ptr::copy_nonoverlapping(slot, old_tmp, ops.elem_size);
+                        core::ptr::copy_nonoverlapping(new_tmp, slot, ops.elem_size);
+                    }
+                    // Release displaced element ONLY AFTER replacement is visible.
+                    if let Some(release) = ops.release {
+                        release(old_tmp);
+                    }
+                });
+                buf
+            } else {
+                // Shared or pinned: copy-on-write snapshot allocation.
+                let desc = desc_for_existing_or_default(buf);
+                let new_buf = alloc_array_buffer(len, ops, desc);
+                let new_meta = *array_meta_ptr(new_buf);
+                for i in 0..len {
+                    let dst = array_elem_ptr(new_buf, &new_meta, i);
+                    if i == index {
+                        if ops.elem_size > 0 {
+                            core::ptr::copy_nonoverlapping(new_tmp, dst, ops.elem_size);
+                        }
+                    } else {
+                        let src = array_elem_ptr(buf, &meta, i);
+                        if ops.elem_size > 0 {
+                            core::ptr::copy_nonoverlapping(src, dst, ops.elem_size);
+                        }
+                        if let Some(retain) = ops.retain {
+                            retain(dst);
+                        }
+                    }
+                }
+                (*new_buf).len = len;
+                // Release caller's claim on old shared buffer AFTER new buffer is complete.
+                rt_rc_dec(buf.cast::<ObjHeader>());
+                new_buf
+            }
+        })
+    }
+}
+
+/// Appends `*elem_ptr` to `buf` using Copy-on-Write semantics, consuming one
+/// owned claim on `buf` and returning the resulting owned handle.
+///
+/// - When `buf` is unique and unpinned (lazily demoting `Shared(1) -> Local(1)`):
+///   - Reuses `buf` in place if `len < cap`.
+///   - Otherwise grows into a new buffer by moving elements without extra retains,
+///     while preserving any aliased incoming element (`book/memory.md`).
+/// - When `buf` is shared or pinned (`foreign_borrows > 0`):
+///   - Allocates a fresh `Local(1)` snapshot, retains copied elements, appends
+///     the new element, and releases the caller's claim on `buf`.
+///
+/// # Safety
+/// - `buf` must be null or a live owned `Array` handle (1 claim transferred).
+/// - `elem_ptr` must point to a valid readable element of the array's type.
+/// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_push(
+    buf: *mut BufferHeader,
+    elem_ptr: *const u8,
+    ops: *const ElemOps,
+) -> *mut BufferHeader {
+    if ops.is_null() {
+        eprintln!("finch runtime trap: rt_array_push called with null ElemOps");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `ops` is valid.
+    let ops_val = unsafe { *ops };
+
+    // Step 1: evaluate, copy, and own the incoming element BEFORE modifying or
+    // resizing `buf` so an incoming element aliasing `buf[i]` stays valid across realloc!
+    // SAFETY: `ops_val` specifies valid size & alignment.
+    unsafe {
+        with_aligned_temp(ops_val.elem_size, ops_val.elem_align, |new_tmp| {
+            if ops_val.elem_size > 0 {
+                core::ptr::copy_nonoverlapping(elem_ptr, new_tmp, ops_val.elem_size);
+            }
+            if let Some(retain) = ops_val.retain {
+                retain(new_tmp);
+            }
+
+            if buf.is_null() {
+                let new_buf = alloc_array_buffer(4, ops_val, &ARRAY_ACYCLIC_DESC);
+                let new_meta = *array_meta_ptr(new_buf);
+                let dst = array_elem_ptr(new_buf, &new_meta, 0);
+                if ops_val.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(new_tmp, dst, ops_val.elem_size);
+                }
+                (*new_buf).len = 1;
+                return new_buf;
+            }
+
+            let len = (*buf).len;
+            let cap = (*buf).cap;
+            let meta = *array_meta_ptr(buf);
+
+            if try_demote_unique_cow_buffer(buf) {
+                if len < cap {
+                    // Fast path: unique, unpinned, spare capacity -> append in place!
+                    let dst = array_elem_ptr(buf, &meta, len);
+                    if ops_val.elem_size > 0 {
+                        core::ptr::copy_nonoverlapping(new_tmp, dst, ops_val.elem_size);
+                    }
+                    (*buf).len = len + 1;
+                    buf
+                } else {
+                    // Unique, unpinned, full -> allocate larger buffer & MOVE prefix.
+                    let desc = desc_for_existing_or_default(buf);
+                    let new_cap = next_growth_cap(cap, len + 1);
+                    let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
+                    let new_meta = *array_meta_ptr(new_buf);
+                    if len > 0 && ops_val.elem_size > 0 {
+                        let src = array_elem_ptr(buf, &meta, 0);
+                        let dst = array_elem_ptr(new_buf, &new_meta, 0);
+                        core::ptr::copy_nonoverlapping(src, dst, len * ops_val.elem_size);
+                    }
+                    let tail_dst = array_elem_ptr(new_buf, &new_meta, len);
+                    if ops_val.elem_size > 0 {
+                        core::ptr::copy_nonoverlapping(new_tmp, tail_dst, ops_val.elem_size);
+                    }
+                    (*new_buf).len = len + 1;
+                    // Retire old unique buffer WITHOUT releasing moved elements again!
+                    array_free_storage_only(buf.cast::<ObjHeader>());
+                    new_buf
+                }
+            } else {
+                // Shared or pinned -> CoW copy with element retains.
+                let desc = desc_for_existing_or_default(buf);
+                let new_cap = next_growth_cap(cap, len + 1);
+                let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
+                let new_meta = *array_meta_ptr(new_buf);
+                for i in 0..len {
+                    let src = array_elem_ptr(buf, &meta, i);
+                    let dst = array_elem_ptr(new_buf, &new_meta, i);
+                    if ops_val.elem_size > 0 {
+                        core::ptr::copy_nonoverlapping(src, dst, ops_val.elem_size);
+                    }
+                    if let Some(retain) = ops_val.retain {
+                        retain(dst);
+                    }
+                }
+                let tail_dst = array_elem_ptr(new_buf, &new_meta, len);
+                if ops_val.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(new_tmp, tail_dst, ops_val.elem_size);
+                }
+                (*new_buf).len = len + 1;
+                // Release caller's claim on old shared buffer.
+                rt_rc_dec(buf.cast::<ObjHeader>());
+                new_buf
+            }
+        })
+    }
+}
+
+/// Pops the last element of `*buf_inout` using Copy-on-Write semantics,
+/// writing the owned popped element to `out_elem` and updating `*buf_inout`.
+///
+/// Returns `true` if an element was popped, or `false` if the array was empty.
+///
+/// # Safety
+/// - `buf_inout` must be a valid non-null pointer holding an owned `Array` handle.
+/// - If the array is non-empty, `out_elem` must be valid and writable for
+///   `elem_size` bytes aligned to `elem_align`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_pop(
+    buf_inout: *mut *mut BufferHeader,
+    out_elem: *mut u8,
+) -> bool {
+    if buf_inout.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `buf_inout` is valid and readable.
+    let buf = unsafe { *buf_inout };
+    // SAFETY: `buffer_len` safely handles null.
+    let len = unsafe { buffer_len(buf) };
+    if len == 0 {
+        return false;
+    }
+
+    // SAFETY: `len > 0` implies `buf` is non-null and live.
+    let meta = unsafe { *array_meta_ptr(buf) };
+    let ops = meta.ops;
+    let last_idx = len - 1;
+
+    // SAFETY: `buf` is owned exclusively by caller's claim in `*buf_inout`.
+    if unsafe { try_demote_unique_cow_buffer(buf) } {
+        // Move last element directly to caller without extra retain/release.
+        // SAFETY: `last_idx < len`.
+        let src = unsafe { array_elem_ptr(buf, &meta, last_idx) };
+        if ops.elem_size > 0 {
+            // SAFETY: Caller guarantees `out_elem` is writable.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src, out_elem, ops.elem_size);
+            }
+        }
+        // SAFETY: `buf` is uniquely owned.
+        unsafe {
+            (*buf).len = last_idx;
+        }
+        true
+    } else {
+        // Shared or pinned: copy & retain popped element, then CoW copy prefix.
+        // SAFETY: `last_idx < len`.
+        let src = unsafe { array_elem_ptr(buf, &meta, last_idx) };
+        if ops.elem_size > 0 {
+            // SAFETY: Caller guarantees `out_elem` is writable.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src, out_elem, ops.elem_size);
+            }
+        }
+        if let Some(retain) = ops.retain {
+            // SAFETY: Acquire caller's claim on popped element.
+            unsafe {
+                retain(out_elem);
+            }
+        }
+
+        let replacement = if last_idx == 0 {
+            EMPTY_BUFFER_HANDLE
+        } else {
+            // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
+            let desc = unsafe { desc_for_existing_or_default(buf) };
+            let new_buf = alloc_array_buffer(last_idx, ops, desc);
+            // SAFETY: `new_buf` is newly allocated with capacity `last_idx`.
+            let new_meta = unsafe { *array_meta_ptr(new_buf) };
+            for i in 0..last_idx {
+                // SAFETY: `i < last_idx < len`.
+                unsafe {
+                    let s = array_elem_ptr(buf, &meta, i);
+                    let d = array_elem_ptr(new_buf, &new_meta, i);
+                    if ops.elem_size > 0 {
+                        core::ptr::copy_nonoverlapping(s, d, ops.elem_size);
+                    }
+                    if let Some(retain) = ops.retain {
+                        retain(d);
+                    }
+                }
+            }
+            // SAFETY: All `last_idx` elements are initialized.
+            unsafe {
+                (*new_buf).len = last_idx;
+            }
+            new_buf
+        };
+
+        // SAFETY: Update caller's slot first, then release old shared claim.
+        unsafe {
+            *buf_inout = replacement;
+            rt_rc_dec(buf.cast::<ObjHeader>());
+        }
+        true
+    }
+}
+
+/// Returns a newly owned CoW `Array` containing the half-open slice `start..<end`
+/// of borrowed array `buf`. Traps (aborts) if `start > end || end > len`.
+///
+/// Never demotes or consumes `buf`.
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_array_slice(
+    buf: *const BufferHeader,
+    start: usize,
+    end: usize,
+) -> *mut BufferHeader {
+    // SAFETY: `buffer_len` safely handles null.
+    let len = unsafe { buffer_len(buf) };
+    if start > end || end > len {
+        eprintln!("finch runtime trap: array slice {start}..<{end} out of bounds for length {len}");
+        std::process::abort();
+    }
+    let slice_len = end - start;
+    if slice_len == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+
+    // SAFETY: `slice_len > 0` implies `buf` is non-null and live.
+    let meta = unsafe { *array_meta_ptr(buf.cast_mut()) };
+    let ops = meta.ops;
+    // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
+    let desc = unsafe { desc_for_existing_or_default(buf) };
+    let new_buf = alloc_array_buffer(slice_len, ops, desc);
+    // SAFETY: `new_buf` is newly allocated with capacity `slice_len`.
+    let new_meta = unsafe { *array_meta_ptr(new_buf) };
+
+    for i in 0..slice_len {
+        // SAFETY: `start + i < end <= len` and `i < slice_len`.
+        unsafe {
+            let src = array_elem_ptr(buf.cast_mut(), &meta, start + i);
+            let dst = array_elem_ptr(new_buf, &new_meta, i);
+            if ops.elem_size > 0 {
+                core::ptr::copy_nonoverlapping(src, dst, ops.elem_size);
+            }
+            if let Some(retain) = ops.retain {
+                retain(dst);
+            }
+        }
+    }
+    // SAFETY: All `slice_len` elements are initialized.
+    unsafe {
+        (*new_buf).len = slice_len;
+    }
+    new_buf
+}

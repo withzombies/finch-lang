@@ -1,0 +1,641 @@
+//! Open-addressed Copy-on-Write `Set<T>` (`book/everyday.md`, `book/memory.md`).
+//!
+//! Shares the same single-allocation linear-probing + backward-shift deletion
+//! architecture as `Dictionary<K, V>`, storing only `states: [u8; cap]` and
+//! `keys: [T; cap]` with zero tombstone overhead.
+
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+
+use finch_abi::{
+    BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
+    VisitCallbackFn, aligned_payload_offset, buffer_len,
+};
+
+use crate::arc::header::{
+    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
+    try_demote_unique_cow_buffer,
+};
+use crate::collections::array::{
+    ElemOps, array_elem_ops_copy, array_elem_ops_rc, with_aligned_temp,
+};
+use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, KeyEqFn, KeyHashFn};
+use crate::collections::string::{rt_string_eq, rt_string_hash, siphash_1_3};
+
+/// Unique static `TypeDesc::type_id` for CoW `Set` buffers.
+pub const SET_TYPE_ID: u64 = 0x4649_4E43_485F_5345; // "FINCH_SE"
+
+const SLOT_EMPTY: u8 = 0;
+const SLOT_OCCUPIED: u8 = 1;
+const MIN_SET_CAP: usize = 8;
+
+/// Runtime operations table for a concrete `Set<T>`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SetOps {
+    pub key: ElemOps,
+    pub hash: KeyHashFn,
+    pub eq: KeyEqFn,
+}
+
+/// # Safety
+/// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
+unsafe extern "C" fn set_string_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `*const BufferHeader`.
+    let handle = unsafe { core::ptr::read(key_ptr.cast::<*const BufferHeader>()) };
+    // SAFETY: `handle` is null or a valid Finch `String` buffer.
+    unsafe { rt_string_hash(handle, seed0, seed1) }
+}
+
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `*const BufferHeader` Finch `String` handle.
+unsafe extern "C" fn set_string_eq(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `*const BufferHeader`.
+    let a = unsafe { core::ptr::read(lhs.cast::<*const BufferHeader>()) };
+    // SAFETY: Caller guarantees `rhs` points to a readable `*const BufferHeader`.
+    let b = unsafe { core::ptr::read(rhs.cast::<*const BufferHeader>()) };
+    // SAFETY: Both handles are null or valid Finch `String` buffers.
+    unsafe { rt_string_eq(a, b) }
+}
+
+/// # Safety
+/// `key_ptr` must point to a readable `i64`.
+unsafe extern "C" fn set_i64_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
+    // SAFETY: Caller guarantees `key_ptr` points to a readable `i64`.
+    let v = unsafe { core::ptr::read(key_ptr.cast::<i64>()) };
+    siphash_1_3(&v.to_le_bytes(), seed0, seed1)
+}
+
+/// # Safety
+/// `lhs` and `rhs` must each point to a readable `i64`.
+unsafe extern "C" fn set_i64_eq(lhs: *const u8, rhs: *const u8) -> bool {
+    // SAFETY: Caller guarantees both pointers point to readable `i64`s.
+    let a = unsafe { core::ptr::read(lhs.cast::<i64>()) };
+    // SAFETY: Caller guarantees `rhs` points to a readable `i64`.
+    let b = unsafe { core::ptr::read(rhs.cast::<i64>()) };
+    a == b
+}
+
+/// Convenience [`SetOps`] for `Set<String>` (exact UTF-8 byte equality/hashing).
+pub const fn set_ops_string() -> SetOps {
+    SetOps {
+        key: array_elem_ops_rc(),
+        hash: set_string_hash,
+        eq: set_string_eq,
+    }
+}
+
+/// Convenience [`SetOps`] for `Set<Int>` (`i64`).
+pub const fn set_ops_i64() -> SetOps {
+    SetOps {
+        key: array_elem_ops_copy::<i64>(),
+        hash: set_i64_hash,
+        eq: set_i64_eq,
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct SetMeta {
+    ops: SetOps,
+    seed0: u64,
+    seed1: u64,
+    states_offset: usize,
+    keys_offset: usize,
+    total_alloc_size: usize,
+    alloc_align: usize,
+}
+
+const SET_META_OFFSET: usize = BUFFER_HEADER_SIZE;
+const SET_PREFIX_SIZE: usize = SET_META_OFFSET + core::mem::size_of::<SetMeta>();
+
+fn capacity_for_elements(count: usize) -> usize {
+    let min_buckets = count.saturating_mul(4).saturating_add(2) / 3;
+    min_buckets.max(MIN_SET_CAP).next_power_of_two()
+}
+
+fn compute_set_layout(cap: usize, ops: SetOps) -> (usize, usize, Layout) {
+    assert!(cap.is_power_of_two() && cap >= MIN_SET_CAP);
+    assert!(ops.key.elem_align != 0 && ops.key.elem_align.is_power_of_two());
+
+    let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.key.elem_align);
+    let states_offset = SET_PREFIX_SIZE;
+    let after_states = states_offset
+        .checked_add(cap)
+        .expect("set states layout overflow");
+    let keys_offset = aligned_payload_offset(after_states, ops.key.elem_align);
+    let keys_bytes = cap
+        .checked_mul(ops.key.elem_size)
+        .expect("set keys byte size overflow");
+    let total_size = keys_offset
+        .checked_add(keys_bytes)
+        .expect("set total allocation overflow");
+    let layout = Layout::from_size_align(total_size, alloc_align).expect("invalid set layout");
+    (states_offset, keys_offset, layout)
+}
+
+/// # Safety
+/// `buf` must point to a valid non-null `Set` buffer allocation.
+#[inline]
+unsafe fn set_meta_ptr(buf: *mut BufferHeader) -> *mut SetMeta {
+    // SAFETY: `SetMeta` is placed at `BUFFER_HEADER_SIZE` (40), 8-byte aligned.
+    unsafe { buf.cast::<u8>().add(SET_META_OFFSET).cast::<SetMeta>() }
+}
+
+/// # Safety
+/// `buf` must be a valid `Set` buffer with matching `meta` and `slot < (*buf).cap`.
+#[inline]
+unsafe fn set_state_ptr(buf: *mut BufferHeader, meta: &SetMeta, slot: usize) -> *mut u8 {
+    // SAFETY: `slot < cap` within `states` region.
+    unsafe { buf.cast::<u8>().add(meta.states_offset + slot) }
+}
+
+/// # Safety
+/// `buf` must be a valid `Set` buffer with matching `meta` and `slot < (*buf).cap`.
+#[inline]
+unsafe fn set_key_ptr(buf: *mut BufferHeader, meta: &SetMeta, slot: usize) -> *mut u8 {
+    // SAFETY: `slot < cap` within aligned `keys` region.
+    unsafe {
+        buf.cast::<u8>()
+            .add(meta.keys_offset + slot * meta.ops.key.elem_size)
+    }
+}
+
+/// # Safety
+/// `obj` must be a valid `Set` buffer whose elements have already been moved or released.
+unsafe fn set_free_storage_only(obj: *mut ObjHeader) {
+    if obj.is_null() {
+        return;
+    }
+    let bh = obj.cast::<BufferHeader>();
+    // SAFETY: `bh` points to a valid `Set` buffer with initialized `SetMeta`.
+    let meta = unsafe { *set_meta_ptr(bh) };
+    let layout = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align)
+        .expect("corrupted set layout metadata");
+    record_deallocation();
+    // SAFETY: `bh` was allocated with `layout` via the global allocator.
+    unsafe {
+        dealloc(obj.cast::<u8>(), layout);
+    }
+}
+
+extern "C" fn set_destroy_and_dealloc(payload: *mut u8) {
+    if payload.is_null() {
+        return;
+    }
+    let bh = payload.cast::<BufferHeader>();
+    // SAFETY: `payload_offset == 0`, so `bh` is the valid `BufferHeader` base.
+    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+    if let Some(release_k) = meta.ops.key.release {
+        for slot in 0..cap {
+            // SAFETY: `slot < cap`.
+            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+                // SAFETY: Occupied slot holds an initialized key.
+                let k = unsafe { set_key_ptr(bh, &meta, slot) };
+                // SAFETY: Release owned key once.
+                unsafe {
+                    release_k(k);
+                }
+            }
+        }
+    }
+    // SAFETY: All occupied elements released; free raw storage.
+    unsafe {
+        set_free_storage_only(payload.cast::<ObjHeader>());
+    }
+}
+
+extern "C" fn set_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
+    if payload.is_null() {
+        return;
+    }
+    let bh = payload.cast::<BufferHeader>();
+    // SAFETY: `payload_offset == 0`, so `bh` is a valid live `Set` buffer.
+    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
+    if let Some(visit_k) = meta.ops.key.visit_strong {
+        for slot in 0..cap {
+            // SAFETY: `slot < cap`.
+            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+                // SAFETY: Occupied slot holds an initialized key.
+                let k = unsafe { set_key_ptr(bh, &meta, slot) };
+                // SAFETY: Visit strong element.
+                unsafe {
+                    visit_k(k, cb, ctx);
+                }
+            }
+        }
+    }
+}
+
+/// Static runtime descriptor for CoW `Set` buffers.
+pub static SET_TYPE_DESC: TypeDesc = TypeDesc {
+    type_id: SET_TYPE_ID,
+    size: SET_PREFIX_SIZE,
+    align: core::mem::align_of::<BufferHeader>(),
+    payload_offset: 0,
+    flags: TypeFlags::SHAREABLE.union(TypeFlags::VARIABLE_SIZE),
+    drop_hook: None,
+    destroy_fields: Some(set_destroy_and_dealloc),
+    visit_strong: Some(set_visit_strong),
+    promote_children: None,
+};
+
+fn ensure_set_free_hook_registered() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        register_variable_storage_free_hook(SET_TYPE_ID, set_free_storage_only);
+    });
+}
+
+fn alloc_set_buffer(cap: usize, ops: SetOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
+    ensure_set_free_hook_registered();
+    let (states_offset, keys_offset, layout) = compute_set_layout(cap, ops);
+    // SAFETY: `layout.size() > 0` and alignment is a valid power of two.
+    let raw = unsafe { alloc(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let bh = raw.cast::<BufferHeader>();
+    // SAFETY: `bh` is aligned and large enough for header, meta, and `cap` state bytes.
+    unsafe {
+        bh.write(BufferHeader::new_local(&SET_TYPE_DESC, 0, cap));
+        set_meta_ptr(bh).write(SetMeta {
+            ops,
+            seed0,
+            seed1,
+            states_offset,
+            keys_offset,
+            total_alloc_size: layout.size(),
+            alloc_align: layout.align(),
+        });
+        core::ptr::write_bytes(raw.add(states_offset), SLOT_EMPTY, cap);
+    }
+    record_allocation();
+    bh
+}
+
+/// Probes `buf` for `key_ptr`, returning `Ok(existing_slot)` or `Err(empty_slot)`.
+///
+/// # Safety
+/// `buf` must be a non-null, live `Set` buffer with load < 100%, and `key_ptr`
+/// must point to a valid element of the set's key type.
+unsafe fn set_probe(
+    buf: *mut BufferHeader,
+    meta: &SetMeta,
+    key_ptr: *const u8,
+) -> Result<usize, usize> {
+    // SAFETY: `buf` is non-null and `cap` is a power of two >= 8.
+    let cap = unsafe { (*buf).cap };
+    let mask = cap - 1;
+    // SAFETY: Caller guarantees `key_ptr` is a valid key.
+    let hash = unsafe { (meta.ops.hash)(key_ptr, meta.seed0, meta.seed1) };
+    let mut slot = (hash as usize) & mask;
+    loop {
+        // SAFETY: `slot < cap`.
+        let state = unsafe { *set_state_ptr(buf, meta, slot) };
+        if state == SLOT_EMPTY {
+            return Err(slot);
+        }
+        // SAFETY: Slot is occupied so stored key is initialized.
+        let existing_key = unsafe { set_key_ptr(buf, meta, slot) };
+        // SAFETY: Both keys are valid.
+        if unsafe { (meta.ops.eq)(existing_key, key_ptr) } {
+            return Ok(slot);
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+/// Inserts an owned `key_bytes` directly into an exclusively owned `dst` buffer
+/// with spare load capacity.
+///
+/// # Safety
+/// `dst` must be exclusively owned with spare capacity; `key_bytes` must hold
+/// one owned claim ready to be moved into `dst`.
+unsafe fn set_insert_owned_in_place(dst: *mut BufferHeader, key_bytes: *mut u8) {
+    // SAFETY: `dst` is a live `Set` buffer.
+    let meta = unsafe { *set_meta_ptr(dst) };
+    let ops = meta.ops;
+    // SAFETY: `dst` has spare capacity and `key_bytes` is a valid key.
+    match unsafe { set_probe(dst, &meta, key_bytes) } {
+        Ok(_) => {
+            // Already present: release the redundant owned incoming key.
+            if let Some(release_k) = ops.key.release {
+                // SAFETY: `key_bytes` holds one redundant owned claim.
+                unsafe {
+                    release_k(key_bytes);
+                }
+            }
+        }
+        Err(slot) => {
+            // SAFETY: `slot` is empty and within `cap`.
+            unsafe {
+                if ops.key.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(
+                        key_bytes,
+                        set_key_ptr(dst, &meta, slot),
+                        ops.key.elem_size,
+                    );
+                }
+                *set_state_ptr(dst, &meta, slot) = SLOT_OCCUPIED;
+                (*dst).len += 1;
+            }
+        }
+    }
+}
+
+/// Collects pointers to all occupied elements in `buf` (unordered).
+///
+/// # Safety
+/// `buf` must be null or a valid, live `Set` buffer.
+pub unsafe fn set_elements(buf: *const BufferHeader) -> Vec<*const u8> {
+    if buf.is_null() {
+        return Vec::new();
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Set` buffer.
+    let (len, cap, meta) = unsafe { ((*bh).len, (*bh).cap, *set_meta_ptr(bh)) };
+    let mut out = Vec::with_capacity(len);
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`.
+        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
+            // SAFETY: Occupied slot holds an initialized key.
+            out.push(unsafe { set_key_ptr(bh, &meta, slot).cast_const() });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// C ABI Exports (`finch_abi::symbols::RT_SET_*`)
+// ---------------------------------------------------------------------------
+
+/// Allocates a new empty CoW `Set` buffer sized for at least `cap` elements.
+///
+/// Returns `EMPTY_BUFFER_HANDLE` (`null`) when `cap == 0`.
+///
+/// # Safety
+/// `ops` must be a valid non-null pointer to a [`SetOps`] table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_new(cap: usize, ops: *const SetOps) -> *mut BufferHeader {
+    if cap == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    if ops.is_null() {
+        eprintln!("finch runtime trap: rt_set_new called with null SetOps");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `ops` is valid.
+    let ops_val = unsafe { *ops };
+    let buckets = capacity_for_elements(cap);
+    alloc_set_buffer(buckets, ops_val, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1)
+}
+
+/// Returns the number of elements in `buf` in O(1) time (`0` for null).
+///
+/// # Safety
+/// `buf` must be null or a valid, live CoW `Set` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_len(buf: *const BufferHeader) -> usize {
+    // SAFETY: `buffer_len` safely handles null.
+    unsafe { buffer_len(buf) }
+}
+
+/// Returns `true` if `key_ptr` is a member of `buf`. Never demotes `buf`.
+///
+/// # Safety
+/// - `buf` must be null or a valid, live CoW `Set` `BufferHeader`.
+/// - `key_ptr` must point to a valid readable key of the set's element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_contains(buf: *const BufferHeader, key_ptr: *const u8) -> bool {
+    if buf.is_null() {
+        return false;
+    }
+    let bh = buf.cast_mut();
+    // SAFETY: Non-null `buf` is a live `Set` buffer.
+    if unsafe { (*bh).len } == 0 {
+        return false;
+    }
+    // SAFETY: `bh` has initialized `SetMeta`.
+    let meta = unsafe { *set_meta_ptr(bh) };
+    // SAFETY: `bh` is live and `key_ptr` is a valid key.
+    unsafe { set_probe(bh, &meta, key_ptr).is_ok() }
+}
+
+/// Inserts `key_ptr` into `buf` using Copy-on-Write semantics, consuming one
+/// owned claim on `buf` and returning the resulting owned handle.
+///
+/// If `key_ptr` is already present in `buf`, returns `buf` untouched with zero
+/// allocation or CoW copy!
+///
+/// # Safety
+/// - `buf` must be null or a live owned `Set` handle (1 claim transferred).
+/// - `key_ptr` must point to a valid readable element.
+/// - `ops` must be a valid non-null pointer to [`SetOps`] matching `buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_insert(
+    buf: *mut BufferHeader,
+    key_ptr: *const u8,
+    ops: *const SetOps,
+) -> *mut BufferHeader {
+    if ops.is_null() {
+        eprintln!("finch runtime trap: rt_set_insert called with null SetOps");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `ops` is valid.
+    let ops_val = unsafe { *ops };
+
+    // Fast path: if already present, return `buf` untouched (zero alloc/copy!).
+    if !buf.is_null() {
+        // SAFETY: `buf` is live and `key_ptr` is valid.
+        let meta = unsafe { *set_meta_ptr(buf) };
+        // SAFETY: `buf` is live and `key_ptr` is valid.
+        if unsafe { (*buf).len > 0 && set_probe(buf, &meta, key_ptr).is_ok() } {
+            return buf;
+        }
+    }
+
+    // Copy & retain incoming key BEFORE modifying/resizing `buf`.
+    // SAFETY: `ops_val.key` specifies valid layout parameters.
+    unsafe {
+        with_aligned_temp(ops_val.key.elem_size, ops_val.key.elem_align, |k_tmp| {
+            if ops_val.key.elem_size > 0 {
+                core::ptr::copy_nonoverlapping(key_ptr, k_tmp, ops_val.key.elem_size);
+            }
+            if let Some(retain_k) = ops_val.key.retain {
+                retain_k(k_tmp);
+            }
+
+            if buf.is_null() {
+                let new_buf =
+                    alloc_set_buffer(MIN_SET_CAP, ops_val, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+                set_insert_owned_in_place(new_buf, k_tmp);
+                return new_buf;
+            }
+
+            let len = (*buf).len;
+            let cap = (*buf).cap;
+            let meta = *set_meta_ptr(buf);
+
+            if try_demote_unique_cow_buffer(buf) {
+                if (len + 1) * 4 <= cap * 3 {
+                    set_insert_owned_in_place(buf, k_tmp);
+                    buf
+                } else {
+                    let new_cap = (cap * 2).max(MIN_SET_CAP);
+                    let new_buf = alloc_set_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                    for slot in 0..cap {
+                        if *set_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
+                            let k = set_key_ptr(buf, &meta, slot);
+                            set_insert_owned_in_place(new_buf, k);
+                        }
+                    }
+                    set_insert_owned_in_place(new_buf, k_tmp);
+                    set_free_storage_only(buf.cast::<ObjHeader>());
+                    new_buf
+                }
+            } else {
+                let needs_grow = (len + 1) * 4 > cap * 3;
+                let new_cap = if needs_grow {
+                    (cap * 2).max(MIN_SET_CAP)
+                } else {
+                    cap
+                };
+                let new_buf = alloc_set_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                for slot in 0..cap {
+                    if *set_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
+                        let src_k = set_key_ptr(buf, &meta, slot);
+                        with_aligned_temp(ops_val.key.elem_size, ops_val.key.elem_align, |ck| {
+                            if ops_val.key.elem_size > 0 {
+                                core::ptr::copy_nonoverlapping(src_k, ck, ops_val.key.elem_size);
+                            }
+                            if let Some(retain_k) = ops_val.key.retain {
+                                retain_k(ck);
+                            }
+                            set_insert_owned_in_place(new_buf, ck);
+                        });
+                    }
+                }
+                set_insert_owned_in_place(new_buf, k_tmp);
+                rt_rc_dec(buf.cast::<ObjHeader>());
+                new_buf
+            }
+        })
+    }
+}
+
+/// Removes `key_ptr` from `buf` using Copy-on-Write semantics, consuming one
+/// owned claim on `buf` and returning the replacement handle.
+///
+/// Removing a missing element leaves `buf` unchanged with zero allocation.
+///
+/// # Safety
+/// - `buf` must be null or a live owned `Set` handle (1 claim transferred).
+/// - `key_ptr` must point to a valid readable element.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_set_remove(
+    buf: *mut BufferHeader,
+    key_ptr: *const u8,
+) -> *mut BufferHeader {
+    if buf.is_null() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: Non-null `buf` is a live `Set` buffer.
+    let (len, cap, meta) = unsafe { ((*buf).len, (*buf).cap, *set_meta_ptr(buf)) };
+    if len == 0 {
+        return buf;
+    }
+
+    // SAFETY: `buf` is live and `key_ptr` is valid.
+    let Ok(found_slot) = (unsafe { set_probe(buf, &meta, key_ptr) }) else {
+        return buf;
+    };
+
+    let ops = meta.ops;
+
+    // SAFETY: Caller transferred exclusive claim on `buf`.
+    if unsafe { try_demote_unique_cow_buffer(buf) } {
+        // SAFETY: Valid layout and `found_slot` is occupied.
+        unsafe {
+            with_aligned_temp(ops.key.elem_size, ops.key.elem_align, |old_k| {
+                if ops.key.elem_size > 0 {
+                    core::ptr::copy_nonoverlapping(
+                        set_key_ptr(buf, &meta, found_slot),
+                        old_k,
+                        ops.key.elem_size,
+                    );
+                }
+
+                let mask = cap - 1;
+                let mut hole = found_slot;
+                let mut cur = (hole + 1) & mask;
+                while *set_state_ptr(buf, &meta, cur) == SLOT_OCCUPIED {
+                    let cur_key = set_key_ptr(buf, &meta, cur);
+                    let home = ((ops.hash)(cur_key, meta.seed0, meta.seed1) as usize) & mask;
+                    let dist_cur = cur.wrapping_sub(home) & mask;
+                    let dist_hole = hole.wrapping_sub(home) & mask;
+                    if dist_hole < dist_cur {
+                        if ops.key.elem_size > 0 {
+                            core::ptr::copy_nonoverlapping(
+                                cur_key,
+                                set_key_ptr(buf, &meta, hole),
+                                ops.key.elem_size,
+                            );
+                        }
+                        *set_state_ptr(buf, &meta, hole) = SLOT_OCCUPIED;
+                        hole = cur;
+                    }
+                    cur = (cur + 1) & mask;
+                }
+                *set_state_ptr(buf, &meta, hole) = SLOT_EMPTY;
+                (*buf).len = len - 1;
+
+                if let Some(release_k) = ops.key.release {
+                    release_k(old_k);
+                }
+            });
+
+            if (*buf).len == 0 {
+                set_free_storage_only(buf.cast::<ObjHeader>());
+                EMPTY_BUFFER_HANDLE
+            } else {
+                buf
+            }
+        }
+    } else {
+        if len == 1 {
+            // SAFETY: Release caller's claim on old shared buffer.
+            unsafe {
+                rt_rc_dec(buf.cast::<ObjHeader>());
+            }
+            return EMPTY_BUFFER_HANDLE;
+        }
+        let new_cap = capacity_for_elements(len - 1);
+        let new_buf = alloc_set_buffer(new_cap, ops, meta.seed0, meta.seed1);
+        for slot in 0..cap {
+            if slot == found_slot {
+                continue;
+            }
+            // SAFETY: `slot < cap`.
+            if unsafe { *set_state_ptr(buf, &meta, slot) } == SLOT_OCCUPIED {
+                // SAFETY: Occupied slot holds an initialized key.
+                unsafe {
+                    let src_k = set_key_ptr(buf, &meta, slot);
+                    with_aligned_temp(ops.key.elem_size, ops.key.elem_align, |ck| {
+                        if ops.key.elem_size > 0 {
+                            core::ptr::copy_nonoverlapping(src_k, ck, ops.key.elem_size);
+                        }
+                        if let Some(retain_k) = ops.key.retain {
+                            retain_k(ck);
+                        }
+                        set_insert_owned_in_place(new_buf, ck);
+                    });
+                }
+            }
+        }
+        // SAFETY: Release caller's claim on old shared buffer.
+        unsafe {
+            rt_rc_dec(buf.cast::<ObjHeader>());
+        }
+        new_buf
+    }
+}

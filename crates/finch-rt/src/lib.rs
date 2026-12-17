@@ -4,4 +4,8 @@
 //!
 //! Populated in Wave 1 by the runtime workers.
 
+pub mod arc;
+pub mod collections;
+pub mod core_io;
+
 pub use finch_abi::{ABI_VERSION, CallStatus, ObjHeader, SupportedTarget, TypeDesc};

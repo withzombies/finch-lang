@@ -1,0 +1,189 @@
+//! Core runtime output and trap helpers (`print`, `assert`, `precondition`).
+//!
+//! All `rt_print_*` routines emit a single value followed by `\n`. Unit tests
+//! can install a thread-local output sink via [`capture_output`] to verify
+//! printed lines deterministically without racing on global `stdout`.
+
+use std::cell::RefCell;
+use std::io::{self, Write};
+
+use finch_abi::BufferHeader;
+
+use crate::collections::string::string_as_str;
+
+thread_local! {
+    static TEST_OUTPUT_SINK: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// RAII guard restoring the previous thread-local output sink on drop.
+struct OutputSinkGuard {
+    previous: Option<String>,
+}
+
+impl Drop for OutputSinkGuard {
+    fn drop(&mut self) {
+        let prev = self.previous.take();
+        TEST_OUTPUT_SINK.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+/// Captures all `rt_print_*` output emitted on the current thread while `f`
+/// executes, returning `(result, captured_output)`.
+pub fn capture_output<R>(f: impl FnOnce() -> R) -> (R, String) {
+    let previous = TEST_OUTPUT_SINK.with(|cell| cell.borrow_mut().replace(String::new()));
+    let _guard = OutputSinkGuard { previous };
+    let result = f();
+    let captured = TEST_OUTPUT_SINK.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    });
+    (result, captured)
+}
+
+/// Writes `line` followed by `'\n'` to the thread-local test sink if active,
+/// otherwise flushes it to standard output.
+pub fn write_line(line: &str) {
+    let handled = TEST_OUTPUT_SINK.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        if let Some(buf) = borrow.as_mut() {
+            buf.push_str(line);
+            buf.push('\n');
+            true
+        } else {
+            false
+        }
+    });
+
+    if !handled {
+        let mut stdout = io::stdout().lock();
+        let _ = stdout.write_all(line.as_bytes());
+        let _ = stdout.write_all(b"\n");
+        let _ = stdout.flush();
+    }
+}
+
+/// Formats a fatal assertion or precondition trap message for diagnostics.
+pub fn format_trap_message(kind: &str, msg: &str, file: &str, line: u32) -> String {
+    match (file.is_empty(), msg.is_empty()) {
+        (true, true) => format!("finch runtime trap: {kind} failed"),
+        (true, false) => format!("finch runtime trap: {kind} failed: {msg}"),
+        (false, true) => format!("finch runtime trap: {kind} failed at {file}:{line}"),
+        (false, false) => format!("finch runtime trap: {kind} failed at {file}:{line}: {msg}"),
+    }
+}
+
+/// Decodes an optional `(ptr, len)` UTF-8 byte pair for trap diagnostics.
+///
+/// # Safety
+/// If `len > 0`, `ptr` must be non-null and valid for reads of `len` bytes for
+/// the duration of `'a`.
+unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str {
+    if ptr.is_null() || len == 0 {
+        return "";
+    }
+    // SAFETY: Caller guarantees `ptr` is non-null and readable for `len` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    core::str::from_utf8(bytes).unwrap_or("<non-utf8>")
+}
+
+/// Prints a signed 64-bit integer followed by `\n`.
+///
+/// # Safety
+/// Safe to invoke from generated code or C ABI callers with any `i64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_print_i64(val: i64) {
+    write_line(&val.to_string());
+}
+
+/// Prints an unsigned 64-bit integer followed by `\n`.
+///
+/// # Safety
+/// Safe to invoke from generated code or C ABI callers with any `u64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_print_u64(val: u64) {
+    write_line(&val.to_string());
+}
+
+/// Prints an IEEE-754 64-bit floating-point value followed by `\n`.
+///
+/// # Safety
+/// Safe to invoke from generated code or C ABI callers with any `f64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_print_f64(val: f64) {
+    write_line(&val.to_string());
+}
+
+/// Prints a Finch `String` handle followed by `\n`.
+///
+/// Null (`EMPTY_BUFFER_HANDLE`) prints an empty line (`"\n"`).
+///
+/// # Safety
+/// `handle` must be either null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
+    // SAFETY: Caller guarantees `handle` is either null or a valid Finch `String`
+    // `BufferHeader` containing validated UTF-8 bytes.
+    let text = unsafe { string_as_str(handle) };
+    write_line(text);
+}
+
+/// Prints a boolean (`"true"` or `"false"`) followed by `\n`.
+///
+/// # Safety
+/// Safe to invoke from generated code or C ABI callers with any `bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_print_bool(val: bool) {
+    write_line(if val { "true" } else { "false" });
+}
+
+/// Terminates the process after reporting a failed `assert(...)`.
+///
+/// Never unwinds across Finch frames (`panic = "abort"` at FFI boundaries).
+///
+/// # Safety
+/// If `msg_len > 0`, `msg_ptr` must be valid for `msg_len` readable bytes.
+/// If `file_len > 0`, `file_ptr` must be valid for `file_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_assert_fail(
+    msg_ptr: *const u8,
+    msg_len: usize,
+    file_ptr: *const u8,
+    file_len: usize,
+    line: u32,
+) -> ! {
+    // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
+    // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    let file = unsafe { decode_diag_str(file_ptr, file_len) };
+    let formatted = format_trap_message("assertion", msg, file, line);
+    let _ = writeln!(io::stderr(), "{formatted}");
+    std::process::abort()
+}
+
+/// Terminates the process after reporting a failed `precondition(...)`.
+///
+/// Never unwinds across Finch frames (`panic = "abort"` at FFI boundaries).
+///
+/// # Safety
+/// If `msg_len > 0`, `msg_ptr` must be valid for `msg_len` readable bytes.
+/// If `file_len > 0`, `file_ptr` must be valid for `file_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_precondition_fail(
+    msg_ptr: *const u8,
+    msg_len: usize,
+    file_ptr: *const u8,
+    file_len: usize,
+    line: u32,
+) -> ! {
+    // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
+    // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    let file = unsafe { decode_diag_str(file_ptr, file_len) };
+    let formatted = format_trap_message("precondition", msg, file, line);
+    let _ = writeln!(io::stderr(), "{formatted}");
+    std::process::abort()
+}

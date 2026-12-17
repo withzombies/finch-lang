@@ -1,0 +1,717 @@
+//! ARC allocation, bi-modal Local/Shared reference counting, publication
+//! promotion, lazy CoW demotion, and global allocation telemetry
+//! (`book/memory.md`, `book/counts.md`).
+
+use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::{Mutex, OnceLock};
+
+use finch_abi::{
+    BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
+    TypeDesc,
+};
+
+use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
+use crate::arc::weak::invalidate_weak_for;
+use crate::arc::worklist::destroy_object_iterative;
+
+// ---------------------------------------------------------------------------
+// Global Telemetry Counters (for 0-leak & destruction-balance verification)
+// ---------------------------------------------------------------------------
+
+static LIVE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TOTAL_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TOTAL_DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TOTAL_DROPS: AtomicUsize = AtomicUsize::new(0);
+static TOTAL_DEMOTIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the number of currently live ARC heap allocations (objects + CoW buffers).
+pub fn live_allocations() -> usize {
+    LIVE_ALLOCATIONS.load(Ordering::Acquire)
+}
+
+/// Returns the cumulative number of ARC heap allocations performed.
+pub fn total_allocations() -> usize {
+    TOTAL_ALLOCATIONS.load(Ordering::Acquire)
+}
+
+/// Returns the cumulative number of ARC heap deallocations performed.
+pub fn total_deallocations() -> usize {
+    TOTAL_DEALLOCATIONS.load(Ordering::Acquire)
+}
+
+/// Returns the cumulative number of `TypeDesc.drop_hook` executions.
+pub fn total_drops() -> usize {
+    TOTAL_DROPS.load(Ordering::Acquire)
+}
+
+/// Returns the cumulative number of lazy CoW `Shared(1) -> Local(1)` demotions.
+pub fn total_demotions() -> usize {
+    TOTAL_DEMOTIONS.load(Ordering::Acquire)
+}
+
+/// Snapshot of ARC telemetry counters for delta-based assertions in parallel tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetrySnapshot {
+    pub live: usize,
+    pub allocs: usize,
+    pub deallocs: usize,
+    pub drops: usize,
+    pub demotions: usize,
+}
+
+impl TelemetrySnapshot {
+    /// Captures the current telemetry counters.
+    pub fn capture() -> Self {
+        Self {
+            live: live_allocations(),
+            allocs: total_allocations(),
+            deallocs: total_deallocations(),
+            drops: total_drops(),
+            demotions: total_demotions(),
+        }
+    }
+
+    /// Net change in live allocations (`signed`) since this snapshot.
+    pub fn delta_live(&self) -> isize {
+        live_allocations() as isize - self.live as isize
+    }
+
+    /// Number of allocations performed since this snapshot.
+    pub fn delta_allocs(&self) -> usize {
+        total_allocations().saturating_sub(self.allocs)
+    }
+
+    /// Number of deallocations performed since this snapshot.
+    pub fn delta_deallocs(&self) -> usize {
+        total_deallocations().saturating_sub(self.deallocs)
+    }
+
+    /// Number of `Drop` hooks invoked since this snapshot.
+    pub fn delta_drops(&self) -> usize {
+        total_drops().saturating_sub(self.drops)
+    }
+
+    /// Number of lazy CoW demotions performed since this snapshot.
+    pub fn delta_demotions(&self) -> usize {
+        total_demotions().saturating_sub(self.demotions)
+    }
+}
+
+#[inline]
+pub(crate) fn record_allocation() {
+    LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    TOTAL_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_deallocation() {
+    let prev = LIVE_ALLOCATIONS.fetch_sub(1, Ordering::Release);
+    debug_assert!(prev > 0, "LIVE_ALLOCATIONS underflow");
+    TOTAL_DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_drop_hook() {
+    TOTAL_DROPS.fetch_add(1, Ordering::Relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Variable-size storage-only free hooks (used by cycle collector white sweep)
+// ---------------------------------------------------------------------------
+
+/// Hook type releasing only the backing allocation of a `VARIABLE_SIZE` buffer
+/// without releasing its elements (used during cycle-collector white sweep).
+pub type VariableStorageFreeFn = unsafe fn(*mut ObjHeader);
+
+static VAR_FREE_HOOKS: OnceLock<Mutex<HashMap<u64, VariableStorageFreeFn>>> = OnceLock::new();
+
+fn var_free_hooks() -> &'static Mutex<HashMap<u64, VariableStorageFreeFn>> {
+    VAR_FREE_HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers a storage-only deallocator for a `VARIABLE_SIZE` `TypeDesc::type_id`.
+pub fn register_variable_storage_free_hook(type_id: u64, hook: VariableStorageFreeFn) {
+    let mut guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(type_id, hook);
+}
+
+// ---------------------------------------------------------------------------
+// Allocation & Deallocation
+// ---------------------------------------------------------------------------
+
+fn fixed_object_layout(desc: &TypeDesc) -> Layout {
+    if desc.size < OBJ_HEADER_SIZE {
+        eprintln!(
+            "finch runtime trap: TypeDesc size ({}) smaller than ObjHeader ({})",
+            desc.size, OBJ_HEADER_SIZE
+        );
+        std::process::abort();
+    }
+    let align = desc.align.max(OBJ_HEADER_ALIGN);
+    match Layout::from_size_align(desc.size, align) {
+        Ok(layout) => layout,
+        Err(_) => {
+            eprintln!(
+                "finch runtime trap: invalid TypeDesc layout (size={}, align={})",
+                desc.size, desc.align
+            );
+            std::process::abort();
+        }
+    }
+}
+
+/// Allocates a new zero-initialized Finch heap object in `Local(1)` (`+1`) mode.
+///
+/// # Safety
+/// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static`
+/// [`TypeDesc`] describing a fixed-size object.
+pub unsafe fn alloc_obj_local(desc: *const TypeDesc) -> *mut ObjHeader {
+    if desc.is_null() {
+        eprintln!("finch runtime trap: rt_alloc_obj called with null TypeDesc");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `desc` is non-null and valid.
+    let desc_ref = unsafe { &*desc };
+    let layout = fixed_object_layout(desc_ref);
+    // SAFETY: `layout.size() >= OBJ_HEADER_SIZE > 0` and alignment is a valid power of two.
+    let raw = unsafe { alloc_zeroed(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let hdr = raw.cast::<ObjHeader>();
+    // SAFETY: `hdr` is aligned to at least `OBJ_HEADER_ALIGN` and has space for `ObjHeader`.
+    unsafe {
+        hdr.write(ObjHeader::new_local(desc));
+    }
+    record_allocation();
+    hdr
+}
+
+/// Allocates a new zero-initialized Finch heap object directly in `Shared(1)` (`-1`)
+/// all-atomic mode (useful for concurrent baseline tests and shared runtime objects).
+///
+/// # Safety
+/// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static`
+/// [`TypeDesc`] describing a fixed-size object.
+pub unsafe fn alloc_obj_shared(desc: *const TypeDesc) -> *mut ObjHeader {
+    if desc.is_null() {
+        eprintln!("finch runtime trap: alloc_obj_shared called with null TypeDesc");
+        std::process::abort();
+    }
+    // SAFETY: Caller guarantees `desc` is non-null and valid.
+    let desc_ref = unsafe { &*desc };
+    let layout = fixed_object_layout(desc_ref);
+    // SAFETY: `layout.size() >= OBJ_HEADER_SIZE > 0` and alignment is a valid power of two.
+    let raw = unsafe { alloc_zeroed(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let hdr = raw.cast::<ObjHeader>();
+    // SAFETY: `hdr` is aligned to at least `OBJ_HEADER_ALIGN` and has space for `ObjHeader`.
+    unsafe {
+        hdr.write(ObjHeader::new_shared(desc));
+    }
+    record_allocation();
+    hdr
+}
+
+/// Frees the backing allocation of a fixed-size object and updates telemetry.
+///
+/// # Safety
+/// `obj` must have been allocated with `fixed_object_layout(desc)` and must no
+/// longer be accessed after this call.
+pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) {
+    let layout = fixed_object_layout(desc);
+    record_deallocation();
+    // SAFETY: `obj` was allocated with `layout` via the global allocator.
+    unsafe {
+        dealloc(obj.cast::<u8>(), layout);
+    }
+}
+
+/// Frees raw storage for any object (fixed-size or registered `VARIABLE_SIZE`)
+/// without running `drop_hook` or `destroy_fields`. Used by the cycle
+/// collector's white sweep after outgoing edges have been queued.
+///
+/// # Safety
+/// `obj` must be a valid, dead allocation whose outgoing references and weak
+/// links have already been handled.
+pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
+    if obj.is_null() {
+        return;
+    }
+    // SAFETY: `obj` still holds its valid `'static` `TypeDesc` pointer.
+    let desc = unsafe { (*obj).desc() };
+    if desc.flags.is_variable_size() {
+        let hook = {
+            let guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&desc.type_id).copied()
+        };
+        if let Some(free_fn) = hook {
+            // SAFETY: Registered hook matches `desc.type_id` and frees only raw storage.
+            unsafe {
+                free_fn(obj);
+            }
+        } else {
+            eprintln!(
+                "finch runtime trap: missing variable storage free hook for type_id={}",
+                desc.type_id
+            );
+            std::process::abort();
+        }
+    } else {
+        // SAFETY: Fixed-size object allocated via `fixed_object_layout(desc)`.
+        unsafe {
+            dealloc_fixed_object(obj, desc);
+        }
+    }
+}
+
+/// Allocates a zero-initialized Finch heap object in `Local(1)` mode.
+///
+/// # Safety
+/// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static` [`TypeDesc`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
+    // SAFETY: Forwarded from caller contract.
+    unsafe { alloc_obj_local(desc) }
+}
+
+/// Deallocates raw object storage **without** invoking `Drop.drop` or
+/// `destroy_fields` (used on failed/partial construction rollback where the
+/// compiler already released initialized fields, `book/resources.md`).
+///
+/// Passing null is a safe no-op.
+///
+/// # Safety
+/// If `obj` is non-null, it must be an exclusively owned allocation from
+/// `rt_alloc_obj` whose fields have already been cleaned up and that will never
+/// be accessed again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
+    if obj.is_null() {
+        return;
+    }
+    // SAFETY: `obj` is live header memory owned exclusively by the caller.
+    if unsafe { (*obj).is_buffered() } {
+        // SAFETY: `obj` is buffered in the current task's suspect list.
+        unsafe {
+            unlink_suspect_current(obj);
+        }
+    }
+    // SAFETY: Invalidating weak links before freeing prevents dangling weak reads.
+    unsafe {
+        invalidate_weak_for(obj);
+    }
+    // SAFETY: Caller guarantees fields were already cleaned up.
+    unsafe {
+        dealloc_raw_storage_only(obj);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Checked Bi-Modal Retain & Release
+// ---------------------------------------------------------------------------
+
+/// Atomically increments a non-zero strong count word (`Local` or `Shared`),
+/// returning `Some(new_word)` on success or `None` if the count is already `0`.
+/// Aborts on `MAX_STRONG_COUNT` overflow.
+///
+/// # Safety
+/// `obj` must point to a readable `ObjHeader` that cannot be freed during this call.
+pub(crate) unsafe fn try_inc_nonzero(obj: *mut ObjHeader) -> Option<isize> {
+    // SAFETY: Caller guarantees `obj` is readable and not deallocated concurrently.
+    let hdr = unsafe { &*obj };
+    let res = hdr
+        .count
+        .fetch_update(Ordering::Acquire, Ordering::Relaxed, |cur| {
+            if cur == 0 {
+                return None;
+            }
+            let mag = cur.unsigned_abs();
+            if mag >= MAX_STRONG_COUNT {
+                eprintln!("finch runtime trap: ARC strong reference count overflow");
+                std::process::abort();
+            }
+            if cur > 0 {
+                Some(cur + 1)
+            } else {
+                Some(cur - 1)
+            }
+        });
+    match res {
+        Ok(prev) => Some(if prev > 0 { prev + 1 } else { prev - 1 }),
+        Err(_) => None,
+    }
+}
+
+/// Increments the strong reference count of `obj` (supporting both `Local`
+/// positive and `Shared` negative counts).
+///
+/// Null is a safe no-op. Traps (aborts) if attempting to retain a dead (`0`)
+/// object or if the count would exceed `MAX_STRONG_COUNT`.
+///
+/// # Safety
+/// If `obj` is non-null, the caller must hold a live strong reference to `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
+    if obj.is_null() {
+        return;
+    }
+    // SAFETY: Caller holds a live strong claim on `obj`.
+    let hdr = unsafe { &*obj };
+    let word = hdr.count.load(Ordering::Relaxed);
+    if word > 0 {
+        // Local mode: owning task has exclusive access to `count`.
+        if (word as usize) >= MAX_STRONG_COUNT {
+            eprintln!("finch runtime trap: ARC local strong reference count overflow");
+            std::process::abort();
+        }
+        hdr.count.store(word + 1, Ordering::Relaxed);
+        // Clear Purple color on retain so surviving candidates skip unnecessary scans.
+        if hdr.cycle_color() == CycleColor::Purple {
+            hdr.set_cycle_color(CycleColor::Black);
+        }
+    } else if word < 0 {
+        // Shared mode: checked atomic increment (more negative = higher count).
+        let updated = hdr
+            .count
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                if cur == 0 {
+                    eprintln!("finch runtime trap: attempted to resurrect dead ARC object");
+                    std::process::abort();
+                }
+                let mag = cur.unsigned_abs();
+                if mag >= MAX_STRONG_COUNT {
+                    eprintln!("finch runtime trap: ARC shared strong reference count overflow");
+                    std::process::abort();
+                }
+                if cur < 0 {
+                    Some(cur - 1)
+                } else {
+                    Some(cur + 1)
+                }
+            });
+        debug_assert!(updated.is_ok());
+    } else {
+        eprintln!("finch runtime trap: attempted to retain dead (count == 0) ARC object");
+        std::process::abort();
+    }
+}
+
+/// Internal release implementation shared by `rt_rc_dec`, `rt_rc_dec_acyclic`,
+/// and `rt_rc_dec_cyclic`.
+///
+/// # Safety
+/// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
+#[inline]
+unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
+    if obj.is_null() {
+        return;
+    }
+    // SAFETY: Caller transfers one live strong claim on `obj`.
+    let hdr = unsafe { &*obj };
+    let word = hdr.count.load(Ordering::Relaxed);
+    if word > 0 {
+        // Local mode: exclusive access on owning task.
+        let next = word - 1;
+        hdr.count.store(next, Ordering::Relaxed);
+        if next == 0 {
+            // SAFETY: Local count reached 0; this task owns the sole final release.
+            unsafe {
+                destroy_object_iterative(obj);
+            }
+        } else if check_cyclic {
+            // SAFETY: `obj` is still live (`next > 0`) and carries a valid `TypeDesc`.
+            let desc = unsafe { hdr.desc() };
+            if desc.flags.can_cycle() {
+                // SAFETY: `obj` is live, local, and potentially cyclic.
+                unsafe {
+                    record_suspect_current(obj);
+                }
+            }
+        }
+    } else if word < 0 {
+        // Shared mode: atomic decrement (`-n + 1 = -(n - 1)`), with Release
+        // ordering to publish prior reads/writes to the eventual destroyer.
+        let prev = hdr.count.fetch_add(1, Ordering::Release);
+        if prev == 0 {
+            eprintln!("finch runtime trap: double release on dead ARC object");
+            std::process::abort();
+        }
+        if prev == -1 {
+            // Final shared release won: synchronize with all prior releases.
+            fence(Ordering::Acquire);
+            // SAFETY: `prev == -1` with Acquire fence grants exclusive ownership
+            // to destroy `obj`.
+            unsafe {
+                destroy_object_iterative(obj);
+            }
+        }
+    } else {
+        eprintln!("finch runtime trap: double release on dead (count == 0) ARC object");
+        std::process::abort();
+    }
+}
+
+/// Releases one strong claim on `obj`, inspecting `TypeDesc::flags.can_cycle()`
+/// for local non-final releases. Null is a safe no-op.
+///
+/// # Safety
+/// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
+    // SAFETY: Forwarded from caller contract.
+    unsafe { rc_dec_impl(obj, true) };
+}
+
+/// Releases one strong claim on an object statically known to be acyclic
+/// (`!can_cycle`), bypassing suspect buffering. Null is a safe no-op.
+///
+/// # Safety
+/// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
+    // SAFETY: Forwarded from caller contract.
+    unsafe { rc_dec_impl(obj, false) };
+}
+
+/// Releases one strong claim on a potentially cyclic object (`can_cycle`),
+/// recording non-final local releases as purple suspects in the current task's
+/// suspect list (`book/cycles.md`). Null is a safe no-op.
+///
+/// # Safety
+/// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_rc_dec_cyclic(obj: *mut ObjHeader) {
+    // SAFETY: Forwarded from caller contract.
+    unsafe { rc_dec_impl(obj, true) };
+}
+
+/// Returns `true` if `obj` is non-null and its strong reference count is
+/// currently `1` (either `Local(1)` or `Shared(1)`), using `Acquire` ordering.
+///
+/// Never demotes `obj` (`book/counts.md#check-on-demand`).
+///
+/// # Safety
+/// If `obj` is non-null, the caller must hold a live strong reference to `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_rc_is_unique(obj: *const ObjHeader) -> bool {
+    if obj.is_null() {
+        return false;
+    }
+    // SAFETY: Caller holds a live strong reference to `obj`.
+    unsafe { (*obj).is_unique() }
+}
+
+// ---------------------------------------------------------------------------
+// Lazy CoW Buffer Demotion (`book/counts.md#check-on-demand`)
+// ---------------------------------------------------------------------------
+
+/// Checks whether private CoW buffer `buf` is exclusively owned with zero active
+/// foreign borrows and, if it is in `Shared(1)` (`-1`) mode, lazily demotes the
+/// outer buffer to `Local(1)` (`+1`) while leaving all child elements in their
+/// own modes (`book/counts.md#demotion-and-regained-uniqueness`).
+///
+/// Returns `true` iff `buf` is non-null, unpinned, unbuffered, and now in
+/// `Local(1)` mode ready for in-place mutation.
+///
+/// **Call ONLY at proven exclusive in-place CoW mutation sites.** Reads, drops,
+/// and retains must NEVER call this function.
+///
+/// # Safety
+/// If `buf` is non-null, the caller must hold exclusive control over the single
+/// handle being mutated (so no concurrent task can mutate or retain through this
+/// handle while this check executes), and `buf` must be a private CoW buffer
+/// (no weak handles or interior borrows).
+pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
+    if buf.is_null() {
+        return false;
+    }
+    // SAFETY: Caller holds an owned handle to `buf`.
+    let buf_ref = unsafe { &*buf };
+    if buf_ref.foreign_borrows.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    if buf_ref.header.is_buffered() {
+        return false;
+    }
+    let word = buf_ref.header.count.load(Ordering::Acquire);
+    if word == 1 {
+        return true;
+    }
+    if word == -1 {
+        // Acquire load of `-1` synchronizes with all prior remote `Release`
+        // decrements. Because this is a private CoW buffer with no weak links
+        // and zero foreign borrows, no other task can hold or acquire a claim.
+        buf_ref.header.count.store(1, Ordering::Release);
+        TOTAL_DEMOTIONS.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Publication Promotion (`book/counts.md#promotion-at-publication`)
+// ---------------------------------------------------------------------------
+
+extern "C" fn push_child_to_worklist(child: *mut ObjHeader, ctx: *mut u8) {
+    if child.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` is a valid `&mut Vec<*mut ObjHeader>` passed by the caller
+    // of `visit_strong`.
+    let work = unsafe { &mut *ctx.cast::<Vec<*mut ObjHeader>>() };
+    work.push(child);
+}
+
+/// Promotes `root` and all reachable local strong descendants to `Shared`
+/// (atomic negative count) mode using a two-phase iterative worklist DFS
+/// (`book/counts.md#promotion-at-publication`).
+///
+/// Already-shared subtrees are skipped, diamonds are visited and converted
+/// exactly once, and discovery completes before any count word is flipped so
+/// scratch allocation failure can never leave a partially promoted graph.
+///
+/// # Safety
+/// If `root` is non-null, the caller must hold a live strong reference to `root`
+/// and have exclusive task-local access to the local portion of the reachable
+/// graph prior to cross-task publication.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
+    if root.is_null() {
+        return;
+    }
+    // Fast skip: already shared or dead.
+    // SAFETY: Caller holds a live strong reference to `root`.
+    if unsafe { (*root).count.load(Ordering::Acquire) } <= 0 {
+        return;
+    }
+
+    // Phase 1: complete iterative DFS discovery before flipping any header.
+    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
+    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
+    let mut ordered: Vec<*mut ObjHeader> = Vec::with_capacity(16);
+    work.push(root);
+
+    while let Some(x) = work.pop() {
+        if x.is_null() {
+            continue;
+        }
+        let addr = x as usize;
+        if !visited.insert(addr) {
+            continue;
+        }
+        // SAFETY: `x` is reachable from live `root` via strong edges.
+        let word = unsafe { (*x).count.load(Ordering::Acquire) };
+        if word <= 0 {
+            // Already shared (or dead): skip its subtree per promotion invariant.
+            continue;
+        }
+        ordered.push(x);
+
+        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
+        let desc = unsafe { (*x).desc() };
+        // SAFETY: `desc.payload_offset` is within `x`.
+        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
+        if let Some(visit) = desc.visit_strong {
+            visit(
+                payload,
+                push_child_to_worklist,
+                core::ptr::addr_of_mut!(work).cast::<u8>(),
+            );
+        } else if let Some(promote_children) = desc.promote_children {
+            promote_children(payload);
+        }
+    }
+
+    // Phase 2: convert every discovered local node to `Shared`, keeping its magnitude.
+    for x in ordered {
+        // SAFETY: `x` was discovered live and local under exclusive task access.
+        let hdr = unsafe { &*x };
+        if hdr.is_buffered() {
+            // Shared objects must never remain in a task's local suspect list.
+            // SAFETY: `x` is buffered in the current task's suspect list.
+            unsafe {
+                unlink_suspect_current(x);
+            }
+        } else if hdr.cycle_color() != CycleColor::Black {
+            hdr.set_cycle_color(CycleColor::Black);
+        }
+        let cur = hdr.count.load(Ordering::Relaxed);
+        if cur > 0 {
+            hdr.count.store(-cur, Ordering::Release);
+        }
+    }
+}
+
+/// Promotes all reachable `SHAREABLE` (`Send`) local descendants of an
+/// exclusively transferred (`sending`) local graph while keeping non-shareable
+/// local nodes in `Local` mode (`book/counts.md#mixed-graphs-and-exclusive-sends`,
+/// `book/handoff.md`).
+///
+/// # Safety
+/// If `root` is non-null, the caller must hold a live strong reference to `root`
+/// and have exclusive task-local access to the local portion of the graph prior
+/// to transfer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
+    if root.is_null() {
+        return;
+    }
+
+    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
+    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
+    let mut to_promote: Vec<*mut ObjHeader> = Vec::with_capacity(8);
+    work.push(root);
+
+    while let Some(x) = work.pop() {
+        if x.is_null() {
+            continue;
+        }
+        let addr = x as usize;
+        if !visited.insert(addr) {
+            continue;
+        }
+        // SAFETY: `x` is reachable from live `root` via strong edges.
+        let word = unsafe { (*x).count.load(Ordering::Acquire) };
+        if word <= 0 {
+            // Already shared (or dead): skip its subtree.
+            continue;
+        }
+        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
+        let desc = unsafe { (*x).desc() };
+        if desc.flags.is_shareable() {
+            to_promote.push(x);
+        }
+        // Always traverse children to reach shareable leaves underneath local classes.
+        // SAFETY: `desc.payload_offset` is within `x`.
+        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
+        if let Some(visit) = desc.visit_strong {
+            visit(
+                payload,
+                push_child_to_worklist,
+                core::ptr::addr_of_mut!(work).cast::<u8>(),
+            );
+        }
+    }
+
+    for x in to_promote {
+        // SAFETY: `x` is a live local `SHAREABLE` node discovered in Phase 1.
+        let hdr = unsafe { &*x };
+        if hdr.is_buffered() {
+            // SAFETY: `x` is buffered in the current task's suspect list.
+            unsafe {
+                unlink_suspect_current(x);
+            }
+        } else if hdr.cycle_color() != CycleColor::Black {
+            hdr.set_cycle_color(CycleColor::Black);
+        }
+        let cur = hdr.count.load(Ordering::Relaxed);
+        if cur > 0 {
+            hdr.count.store(-cur, Ordering::Release);
+        }
+    }
+}
