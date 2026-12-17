@@ -240,10 +240,80 @@
             return;
         }
 
+        // Rust-book-style hidden doctest lines: optional leading spaces/tabs
+        // followed by `#` alone or `# ` / `#\t`. Never matches Finch
+        // directives (`#if`, `#elseif`, `#else`, `#endif`, `#expect(...)`) or
+        // raw string literals (`#"..."#`, `##"..."##`).
+        var HIDDEN_DOCTEST_LINE = /^[ \t]*#(?:[ \t].*)?$/;
+
+        function isFinchCodeBlock(block) {
+            if (!block || !block.classList) {
+                return false;
+            }
+            if (block.classList.contains("language-finch")) {
+                return true;
+            }
+            var classes = (block.className || "").split(/\s+/);
+            for (var i = 0; i < classes.length; i++) {
+                if (classes[i].indexOf("language-finch,") === 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function normalizeFinchClasses(block) {
+            var classes = (block.className || "").split(/\s+/);
+            var changed = false;
+            for (var i = 0; i < classes.length; i++) {
+                var token = classes[i];
+                if (token.indexOf("language-finch,") === 0) {
+                    block.classList.remove(token);
+                    block.classList.add("language-finch");
+                    var modifiers = token.slice("language-finch,".length).split(",");
+                    for (var j = 0; j < modifiers.length; j++) {
+                        var mod = modifiers[j].trim();
+                        if (mod) {
+                            block.classList.add(mod);
+                        }
+                    }
+                    changed = true;
+                }
+            }
+            if (changed) {
+                block.classList.add("language-finch");
+            }
+        }
+
+        function stripHiddenDoctestLines(block) {
+            var raw = block.textContent;
+            if (typeof raw !== "string" || raw.indexOf("#") === -1) {
+                return;
+            }
+            var lines = raw.split(/\r?\n/);
+            var kept = [];
+            var stripped = false;
+            for (var i = 0; i < lines.length; i++) {
+                if (HIDDEN_DOCTEST_LINE.test(lines[i])) {
+                    stripped = true;
+                } else {
+                    kept.push(lines[i]);
+                }
+            }
+            if (stripped) {
+                block.textContent = kept.join("\n");
+            }
+        }
+
         var highlightAll = function () {
-            var blocks = document.querySelectorAll("code.language-finch");
-            for (var i = 0; i < blocks.length; i++) {
-                var block = blocks[i];
+            var candidates = document.querySelectorAll(
+                'code[class*="language-finch"]'
+            );
+            for (var i = 0; i < candidates.length; i++) {
+                var block = candidates[i];
+                if (!isFinchCodeBlock(block)) {
+                    continue;
+                }
                 if (
                     block.parentElement &&
                     block.parentElement.classList &&
@@ -257,6 +327,9 @@
                 if (block.dataset && block.dataset.finchHighlighted === "true") {
                     continue;
                 }
+
+                normalizeFinchClasses(block);
+                stripHiddenDoctestLines(block);
 
                 if (typeof hljs.highlightElement === "function") {
                     if (block.dataset) {
