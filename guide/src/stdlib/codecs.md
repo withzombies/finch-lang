@@ -1,7 +1,10 @@
-# Codecs (`json` & `codec`)
+# Codecs & Data Formats (`json`, `toml`, `asn1`, `encoding` & `codec`)
 
 ```finch
 import json
+import toml
+import asn1
+import encoding
 import codec
 ```
 
@@ -247,3 +250,68 @@ pub enum CodecValue {
 | `isUnknownKeyError` | `pub func isUnknownKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.unknownKey(_)`. |
 | `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch record `Encoder`. |
 | `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch JSON `Encoder`. |
+
+---
+
+## TOML Configuration (`import toml`)
+
+`toml` parses and serializes strict TOML v1.0 documents (`TomlValue`, `TomlTable`, `TomlDateTime`), rejecting duplicate keys and invalid escapes:
+
+| API | Description |
+| :--- | :--- |
+| `toml.parse(_ text: String) -> Result<TomlTable, TomlError>` | Parses a TOML document into a `TomlTable` tree. |
+| `toml.format(_ table: TomlTable) -> String` | Formats a `TomlTable` as canonical TOML text. |
+| `toml.encode<T: Encode>(_ value: T)` / `toml.decode<T: Decode>(_ text: String)` | Bridges `Encode`/`Decode` structs directly to TOML. |
+
+```finch
+import toml
+
+func parsePort(_ raw: String) -> Result<Bool, toml.TomlError> {
+    let doc = toml.parse(raw)?
+    return .ok(doc.get("server") != nil)
+}
+```
+
+---
+
+## ASN.1 DER & PEM (`import asn1`)
+
+`asn1` implements pure-Finch **ASN.1 DER** (ITU-T X.690) encoding/decoding, `ObjectIdentifier` (`1.3.101.112`), strict canonical length validation, and RFC 7468 PEM block armor (`PemBlock`):
+
+| API | Description |
+| :--- | :--- |
+| `DerValue`, `DerTag`, `asn1.encodeDer(_:)`, `asn1.decodeDer(_:)` | Strict DER TLV serialization and parsing (rejecting non-minimal lengths and trailing bytes). |
+| `ObjectIdentifier.parse(_:)`, `.encodeDer()`, `.toString()` | OID parsing, base-128 sub-identifier encoding, and comparison. |
+| `PemBlock`, `asn1.encodePem(_:)`, `asn1.decodePem(_:)` | RFC 7468 PEM framing for certificates and cryptographic keys. |
+
+```finch
+import asn1
+
+func ed25519Oid() -> Result<String, asn1.Asn1Error> {
+    let oid = asn1.ObjectIdentifier.parse("1.3.101.112")?
+    return .ok(oid.toString())
+}
+```
+
+---
+
+## Text & Binary Encodings (`import encoding`)
+
+`encoding` provides pure-Finch RFC 4648 Hex, Base64 (standard, URL-safe, no-pad), Base32, RFC 3986 percent/URL query encoding, and RFC 4180 CSV reading/writing:
+
+| API | Description |
+| :--- | :--- |
+| `encodeHex` / `encodeHexUpper` / `decodeHex` | Strict lowercase/uppercase hexadecimal codecs. |
+| `encodeBase64` / `decodeBase64` / `encodeBase64Url` / `decodeBase64Url` | RFC 4648 Base64 codecs (standard and URL-safe). |
+| `encodeBase32` / `decodeBase32` | RFC 4648 Base32 codecs. |
+| `percentEncode` / `percentDecode` / `parseQuery` / `formatQuery` | URL path and query-string encoding. |
+| `parseCsv` / `formatCsv` | RFC 4180 CSV parser and formatter. |
+
+```finch
+import encoding
+
+func roundTripHex(_ raw: [UInt8]) -> Result<[UInt8], encoding.EncodingError> {
+    let hex = encoding.encodeHex(raw)
+    return encoding.decodeHex(hex)
+}
+```

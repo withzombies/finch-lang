@@ -1,10 +1,13 @@
-# Time & Duration
+# Time, Duration & Calendar (`time` & `datetime`)
 
 ```finch
 import time
+import datetime
 ```
 
 The `time` module provides `Duration`, an immutable, non-negative value type for representing elapsed time, timeouts, retry backoffs, and rate-limiter intervals without unit confusion.
+
+The `datetime` module provides a Jiff-inspired, **misuse-proof** calendar and time-zone API that separates physical UTC instants (`Instant`) from zoneless civil wall-clock values (`CivilDate`, `CivilTime`, `CivilDateTime`), calendar spans (`Span`), and IANA time-zone-aware instants (`Zoned`, backed by a pure-Finch RFC 8536 `TZif` v1/v2/v3 parser and RFC 9557 IXDTF formatting).
 
 > **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) for examples using timeouts and sleeps in concurrent code.
 
@@ -70,4 +73,36 @@ let decoded: Duration = json.decode(encoded)?
 assert(decoded == budget)
 # return .ok(())
 # }
+```
+
+---
+
+## Misuse-Proof Date, Time & Time Zones (`import datetime`)
+
+`datetime` prevents accidental mixing of physical timestamps and wall-clock dates by construction: `Instant` cannot be formatted or incremented by calendar months without first projecting into an explicit `TimeZone` via `.inZone(_:)`.
+
+| Type / Trait | Role | Key APIs |
+| :--- | :--- | :--- |
+| `Clock: Send` | Injectable time source | `SystemClock` (OS UTC + local IANA zone), `FixedClock` (deterministic testing), `nowZoned(using:)` |
+| `Instant` | Physical UTC timeline (`epochSeconds`, normalized `nanosecond: 0...999_999_999`) | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `toRfc3339()`, `inZone(_:)` |
+| `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
+| `CivilTime` / `CivilDateTime` | Zoneless wall-clock time / date+time | `CivilTime.of(hour:minute:second:nanosecond:)`, `CivilDateTime.parseIso`, `.inZone(_:disambiguation:)` |
+| `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`, `.negated()`) |
+| `UtcOffset` & `TimeZone` | Fixed offsets and full IANA zones via pure-Finch RFC 8536 `TZif` + POSIX footer parser | `TimeZone.utc()`, `TimeZone.fixed(_:)`, `TimeZone.system()`, `TimeZone.iana("America/New_York")`, `Disambiguation` (`.compatible`, `.earlier`, `.later`, `.reject`) |
+| `Zoned` | Time-zone-aware timestamp (`instant`, `zone`, `civil`, `offset`) | `Zoned.now()`, `Zoned.nowIn(_:)`, `withZoneSameInstant(_:)`, `addingSpan(_:)`, `toRfc3339()`, `toRfc9557()`, `Zoned.parseRfc9557(_:)` |
+
+```finch
+import datetime
+
+func formatMeeting() -> Result<String, datetime.DateTimeError> {
+    let date = datetime.CivilDate.of(year: 2026, month: 3, day: 8)?
+    let time = datetime.CivilTime.of(hour: 2, minute: 30, second: 0)?
+    let wall = date.atTime(time)
+    let ny = datetime.TimeZone.iana("America/New_York")?
+
+    // 2026-03-08T02:30:00 falls inside the US spring-forward DST gap:
+    // `.reject` reports `.skippedLocalTime`, while `.compatible` shifts forward to 03:30-04:00.
+    let shifted = wall.inZone(ny, disambiguation: .compatible)?
+    return .ok(shifted.toRfc9557())
+}
 ```

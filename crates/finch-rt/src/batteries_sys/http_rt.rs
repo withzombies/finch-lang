@@ -71,13 +71,108 @@ pub(crate) const fn curl_rc_to_u8(rc: i32) -> u8 {
     if masked == 0 { 1 } else { masked }
 }
 
+/// Maximum response body size accepted in one exchange (64 MiB).
+pub const MAX_RESP_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum number of response header pairs captured.
+pub const MAX_RESP_HEADERS: usize = 4096;
+
+/// Accumulates HTTP response body chunks delivered by libcurl's write callback.
+#[derive(Debug, Default)]
+pub struct BodyAccumulator {
+    /// Buffered response bytes.
+    pub bytes: Vec<u8>,
+    /// Set to `true` when an incoming chunk would exceed [`MAX_RESP_BODY_BYTES`].
+    pub overflowed: bool,
+}
+
+/// Accumulates HTTP response header pairs delivered by libcurl's header callback.
+#[derive(Debug, Default)]
+pub struct HeaderAccumulator {
+    /// Parsed `(name, value)` header pairs for the final response (reset on redirects).
+    pub headers: Vec<(String, String)>,
+}
+
+/// libcurl body write callback.
+///
+/// # Safety
+/// If `size * nmemb > 0`, `ptr` must be valid for reads of `size * nmemb` bytes
+/// (when non-null) and `userdata` must be null or point to a live, uniquely
+/// accessible [`BodyAccumulator`].
+// KANI: proof_batt_sys_http_wire_and_headers
+pub unsafe extern "C" fn body_write_cb(
+    ptr: *const u8,
+    size: usize,
+    nmemb: usize,
+    userdata: *mut core::ffi::c_void,
+) -> usize {
+    let Some(total) = size.checked_mul(nmemb) else {
+        return 0;
+    };
+    if total == 0 {
+        return 0;
+    }
+    if ptr.is_null() || userdata.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `userdata` is a valid `&mut BodyAccumulator`.
+    // KANI: proof_batt_sys_http_wire_and_headers
+    let acc = unsafe { &mut *userdata.cast::<BodyAccumulator>() };
+    if acc.bytes.len().saturating_add(total) > MAX_RESP_BODY_BYTES {
+        acc.overflowed = true;
+        return 0;
+    }
+    // SAFETY: Caller guarantees `ptr` is readable for `total` bytes.
+    // KANI: proof_batt_sys_http_wire_and_headers
+    let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
+    acc.bytes.extend_from_slice(chunk);
+    total
+}
+
+/// libcurl response header callback.
+///
+/// # Safety
+/// If `size * nmemb > 0`, `ptr` must be valid for reads of `size * nmemb` bytes
+/// (when non-null) and `userdata` must be null or point to a live, uniquely
+/// accessible [`HeaderAccumulator`].
+// KANI: proof_batt_sys_http_wire_and_headers
+pub unsafe extern "C" fn header_write_cb(
+    ptr: *const u8,
+    size: usize,
+    nmemb: usize,
+    userdata: *mut core::ffi::c_void,
+) -> usize {
+    let Some(total) = size.checked_mul(nmemb) else {
+        return 0;
+    };
+    if total == 0 {
+        return 0;
+    }
+    if ptr.is_null() || userdata.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `ptr` is readable for `total` bytes.
+    // KANI: proof_batt_sys_http_wire_and_headers
+    let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
+    // SAFETY: Caller guarantees `userdata` is a valid `&mut HeaderAccumulator`.
+    // KANI: proof_batt_sys_http_wire_and_headers
+    let acc = unsafe { &mut *userdata.cast::<HeaderAccumulator>() };
+    if chunk.starts_with(b"HTTP/") {
+        // New response status line (e.g. after following a redirect): reset headers.
+        acc.headers.clear();
+    } else if acc.headers.len() < MAX_RESP_HEADERS
+        && let Some((k, v)) = crate::batteries_sys::wire_sys::parse_http_header_line(chunk)
+    {
+        acc.headers.push((k, v));
+    }
+    total
+}
+
 #[cfg(all(target_os = "macos", not(any(miri, kani))))]
 mod os_impl {
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
 
     use super::*;
-    use crate::batteries_sys::wire_sys::parse_http_header_line;
 
     #[repr(C)]
     struct CurlEasy {
@@ -110,11 +205,6 @@ mod os_impl {
 
     const CURLINFO_RESPONSE_CODE: c_int = 0x20_0002;
     const CURLINFO_HTTP_VERSION: c_int = 0x20_002E;
-
-    /// Maximum response body size accepted in one exchange (64 MiB).
-    const MAX_RESP_BODY_BYTES: usize = 64 * 1024 * 1024;
-    /// Maximum number of response header pairs captured.
-    const MAX_RESP_HEADERS: usize = 4096;
 
     // KANI: proof_batt_sys_http_wire_and_headers
     type CurlWriteFn = unsafe extern "C" fn(
@@ -180,88 +270,6 @@ mod os_impl {
                 self.0 = core::ptr::null_mut();
             }
         }
-    }
-
-    struct BodyAccumulator {
-        bytes: Vec<u8>,
-        overflowed: bool,
-    }
-
-    struct HeaderAccumulator {
-        headers: Vec<(String, String)>,
-    }
-
-    /// libcurl body write callback.
-    ///
-    /// # Safety
-    /// Invoked by libcurl with `ptr` valid for `size * nmemb` bytes and `userdata`
-    /// pointing to a live `BodyAccumulator`.
-    // KANI: proof_batt_sys_http_wire_and_headers
-    unsafe extern "C" fn body_write_cb(
-        ptr: *const u8,
-        size: usize,
-        nmemb: usize,
-        userdata: *mut c_void,
-    ) -> usize {
-        let Some(total) = size.checked_mul(nmemb) else {
-            return 0;
-        };
-        if total == 0 {
-            return 0;
-        }
-        if ptr.is_null() || userdata.is_null() {
-            return 0;
-        }
-        // SAFETY: `userdata` is a valid `&mut BodyAccumulator` alive during `curl_easy_perform`.
-        // KANI: proof_batt_sys_http_wire_and_headers
-        let acc = unsafe { &mut *userdata.cast::<BodyAccumulator>() };
-        if acc.bytes.len().saturating_add(total) > MAX_RESP_BODY_BYTES {
-            acc.overflowed = true;
-            return 0;
-        }
-        // SAFETY: libcurl guarantees `ptr` is readable for `total` bytes.
-        // KANI: proof_batt_sys_http_wire_and_headers
-        let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
-        acc.bytes.extend_from_slice(chunk);
-        total
-    }
-
-    /// libcurl response header callback.
-    ///
-    /// # Safety
-    /// Invoked by libcurl with `ptr` valid for `size * nmemb` bytes and `userdata`
-    /// pointing to a live `HeaderAccumulator`.
-    // KANI: proof_batt_sys_http_wire_and_headers
-    unsafe extern "C" fn header_write_cb(
-        ptr: *const u8,
-        size: usize,
-        nmemb: usize,
-        userdata: *mut c_void,
-    ) -> usize {
-        let Some(total) = size.checked_mul(nmemb) else {
-            return 0;
-        };
-        if total == 0 {
-            return 0;
-        }
-        if ptr.is_null() || userdata.is_null() {
-            return 0;
-        }
-        // SAFETY: libcurl guarantees `ptr` is readable for `total` bytes.
-        // KANI: proof_batt_sys_http_wire_and_headers
-        let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
-        // SAFETY: `userdata` is a valid `&mut HeaderAccumulator` alive during `curl_easy_perform`.
-        // KANI: proof_batt_sys_http_wire_and_headers
-        let acc = unsafe { &mut *userdata.cast::<HeaderAccumulator>() };
-        if chunk.starts_with(b"HTTP/") {
-            // New response status line (e.g. after following a redirect): reset headers.
-            acc.headers.clear();
-        } else if acc.headers.len() < MAX_RESP_HEADERS
-            && let Some((k, v)) = parse_http_header_line(chunk)
-        {
-            acc.headers.push((k, v));
-        }
-        total
     }
 
     fn curl_error_message(rc: c_int) -> String {
@@ -437,21 +445,14 @@ mod os_impl {
     use super::*;
 
     pub(super) fn perform_http_exchange(
-        method: &str,
+        _method: &str,
         _url: &str,
-        spec: &HttpRequestSpec,
+        _spec: &HttpRequestSpec,
     ) -> Result<Vec<u8>, (u8, String)> {
-        let ver_opt = map_http_version_pref(spec.version_pref);
-        let negotiated = map_curl_negotiated_version(ver_opt);
-        let headers = vec![
-            ("x-mock-method".to_owned(), method.to_owned()),
-            (
-                "content-type".to_owned(),
-                "application/octet-stream".to_owned(),
-            ),
-        ];
-        encode_http_response_wire(clamp_http_status(200), negotiated, &headers, &spec.body)
-            .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+        Err((
+            FS_ERR_OTHER,
+            "http libcurl C FFI unavailable under Miri/Kani".to_owned(),
+        ))
     }
 }
 

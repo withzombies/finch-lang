@@ -558,7 +558,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     fn lower_module_let(&mut self, def_id: DefId, expr_ty: &Ty, span: Span) -> Operand {
         let mty = self.lower_ty(expr_ty);
         if let Some(ml) = self.ctx.module_lets.get(&def_id).copied() {
-            if let Some(cv) = &ml.const_val {
+            let op = if let Some(cv) = &ml.const_val {
                 match cv {
                     ConstValue::ModuleAtomic { init } => {
                         let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
@@ -580,11 +580,22 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         );
                         return Operand::move_local(tmp);
                     }
-                    _ => return self.ctx.lower_const_value(cv, &mty),
+                    _ => self.ctx.lower_const_value(cv, &mty),
                 }
+            } else {
+                let init_expr = ml.init.clone();
+                self.lower_expr(&init_expr)
+            };
+            // Promote ARC-managed module `let` values (e.g. `String`, `[T]`, structs)
+            // to atomic RC mode immediately so concurrent green threads reading or
+            // sharing them never race on non-atomic local refcounts.
+            if self.is_live() && mty.needs_arc(&self.ctx.module) {
+                let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
+                self.b.assign(tmp, Rvalue::Use(op), span);
+                self.b.make_shared(tmp, span);
+                return Operand::move_local(tmp);
             }
-            let init_expr = ml.init.clone();
-            return self.lower_expr(&init_expr);
+            return op;
         }
         self.ctx.default_const_operand(&mty)
     }

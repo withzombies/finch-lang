@@ -766,6 +766,10 @@ import sqlite
 import http
 import redis
 import postgres
+import sql
+import mysql
+import tls
+import process
 
 func main() {
     let _ = (
@@ -786,10 +790,14 @@ func main() {
         crypto.randomBytes(16),
         compress.gzip([1, 2, 3]),
         regex.Regex.compile("a+b"),
-        sqlite._placeholder(),
-        http._placeholder(),
-        redis._placeholder(),
-        postgres._placeholder(),
+        sqlite.SqliteDb.openInMemory(),
+        http.Url.parse("https://example.com/v1"),
+        redis.encodeCommand(["PING"]),
+        postgres.PostgresConfig.connect(host: "127.0.0.1", port: 5432, user: "app", password: "pw", database: "app"),
+        sql.rewritePlaceholders("SELECT $1", to: .sqlite),
+        mysql.MySqlConfig.connect(host: "127.0.0.1", port: 3306, user: "app", password: "pw", database: "app"),
+        tls.TlsClientConfig.defaultWebpki(),
+        process.platform(),
     )
 }
 "#;
@@ -1078,7 +1086,11 @@ import tls
 func probeFloat(_ x: Float64) -> Bool {
     let bits: UInt64 = x.toBits()
     let back: Float64 = Float64.fromBits(bits)
-    let _ = (sql._placeholder(), mysql._placeholder(), tls._placeholder())
+    let _ = (
+        sql.rewritePlaceholders("SELECT $1", to: .mysql),
+        mysql.MySqlConfig.connect(host: "127.0.0.1", port: 3306, user: "app", password: "pw", database: "app"),
+        tls.TlsClientConfig.defaultWebpki(),
+    )
     return back.isFinite && back.isFinite() && !back.isNaN && !back.isNaN() &&
         !back.isInfinite && !back.isInfinite() && !back.isSignNegative && !back.isSignNegative()
 }

@@ -383,15 +383,13 @@ mod os_impl {
         timeout_ms: i64,
     ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
         let _ = clamp_timeout_ms_to_timespec(timeout_ms);
-        let mut events = Vec::new();
-        if let Some(first) = paths.first() {
-            events.push(WatchEventRecord {
-                kind: classify_vnode_fflags(VNODE_NOTE_WRITE),
-                raw_fflags: VNODE_NOTE_WRITE,
-                path: first.clone(),
-            });
+        if paths.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(events)
+        Err((
+            FS_ERR_OTHER,
+            "watch kqueue syscall unavailable under Miri/Kani".to_owned(),
+        ))
     }
 }
 

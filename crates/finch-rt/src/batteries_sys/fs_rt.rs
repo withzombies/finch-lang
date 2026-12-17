@@ -452,69 +452,28 @@ mod os_impl {
         path_a: &str,
         path_b: &str,
         data: &[u8],
-        flags: i64,
+        _flags: i64,
     ) -> Result<Vec<u8>, (u8, String)> {
         match op {
-            FS_OP_READ_BYTES => {
+            FS_OP_READ_BYTES
+            | FS_OP_WRITE_BYTES
+            | FS_OP_METADATA
+            | FS_OP_MKDIR
+            | FS_OP_REMOVE
+            | FS_OP_SET_PERMISSIONS
+            | FS_OP_READ_LINK
+            | FS_OP_CANONICALIZE
+            | FS_OP_LIST_DIR => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                Ok(vec![1u8, b'm', b'o', b'c', b'k'])
             }
-            FS_OP_WRITE_BYTES => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                let _ = (data, flags);
-                Ok(vec![1u8])
-            }
-            FS_OP_METADATA => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                if path_a.ends_with("missing") {
-                    Ok(encode_fs_metadata_absent().to_vec())
-                } else {
-                    Ok(
-                        encode_fs_metadata_present(FS_KIND_FILE, 4, 0o100644, 1_700_000_000, 0)
-                            .to_vec(),
-                    )
-                }
-            }
-            FS_OP_MKDIR | FS_OP_REMOVE | FS_OP_SET_PERMISSIONS => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                Ok(vec![1u8])
-            }
-            FS_OP_RENAME | FS_OP_SYMLINK => {
+            FS_OP_RENAME | FS_OP_SYMLINK | FS_OP_COPY_FILE => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
                 validate_non_empty_path(path_b)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                Ok(vec![1u8])
             }
-            FS_OP_COPY_FILE => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                validate_non_empty_path(path_b)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                let mut out = Vec::with_capacity(9);
-                out.push(1u8);
-                out.extend_from_slice(&4u64.to_be_bytes());
-                Ok(out)
-            }
-            FS_OP_READ_LINK | FS_OP_CANONICALIZE => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                let mut out = Vec::with_capacity(path_a.len().saturating_add(1));
-                out.push(1u8);
-                out.extend_from_slice(path_a.as_bytes());
-                Ok(out)
-            }
-            FS_OP_LIST_DIR => {
-                validate_non_empty_path(path_a)
-                    .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                let entries = vec![(FS_KIND_FILE, "a.txt".to_owned())];
-                encode_fs_list_dir(&entries).map_err(|m| (FS_ERR_OTHER, m.to_owned()))
-            }
-            FS_OP_SYSTEM_TEMP_DIR => Ok(b"\x01/tmp".to_vec()),
+            FS_OP_SYSTEM_TEMP_DIR => {}
             FS_OP_CREATE_TEMP => {
                 validate_no_nul(path_a).map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
                 validate_temp_affix(path_b).map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
@@ -525,16 +484,13 @@ mod os_impl {
                     )
                 })?;
                 validate_temp_affix(suffix).map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
-                let token = format_hex_128([0xAB; 16]);
-                let base = if path_a.is_empty() { "/tmp" } else { path_a };
-                let path = format!("{base}/{path_b}{token}{suffix}");
-                let mut out = Vec::with_capacity(path.len().saturating_add(1));
-                out.push(1u8);
-                out.extend_from_slice(path.as_bytes());
-                Ok(out)
             }
-            _ => Err((FS_ERR_INVALID_INPUT, "unknown fs operation".to_owned())),
+            _ => return Err((FS_ERR_INVALID_INPUT, "unknown fs operation".to_owned())),
         }
+        Err((
+            FS_ERR_OTHER,
+            "fs OS syscall unavailable under Miri/Kani".to_owned(),
+        ))
     }
 }
 

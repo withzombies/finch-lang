@@ -14,14 +14,23 @@ use finch_abi::{EMPTY_OBJ_HANDLE, ObjHeader};
 use finch_rt::arc::header::rt_rc_dec;
 use finch_rt::collections::string::string_from_str;
 
+use batteries_sys::http_rt::{
+    BodyAccumulator, HeaderAccumulator, MAX_RESP_BODY_BYTES, body_write_cb, header_write_cb,
+};
+use batteries_sys::sqlite_rt::{
+    sqlite_blob_from_raw, sqlite_next_stmt_offset, sqlite_text_from_raw,
+};
+#[cfg(miri)]
+use batteries_sys::wire_sys::FS_ERR_OTHER;
 #[cfg(not(miri))]
 use batteries_sys::wire_sys::{
     FS_ERR_ALREADY_EXISTS, FS_ERR_IS_DIRECTORY, FS_ERR_NOT_FOUND, FS_KIND_DIR, FS_KIND_FILE,
-    FS_KIND_SYMLINK, HTTP_VER_AUTO, SQL_TAG_BLOB, SQL_TAG_FLOAT, SQL_TAG_NULL, SQL_TAG_TEXT,
+    FS_KIND_SYMLINK, HTTP_VER_AUTO, SQL_TAG_BLOB, SQL_TAG_FLOAT, SQL_TAG_INT, SQL_TAG_NULL,
+    SQL_TAG_TEXT, WireReader,
 };
 use batteries_sys::wire_sys::{
-    FS_ERR_INVALID_INPUT, HTTP_VER_1_1, SQL_TAG_INT, SqlValue, WIRE_ERR, WIRE_OK, WireReader,
-    WireWriter, alloc_u8_array_handle, encode_sql_params_wire, read_bytes_handle,
+    FS_ERR_INVALID_INPUT, HTTP_VER_1_1, SqlValue, WIRE_ERR, WIRE_OK, WireWriter,
+    alloc_u8_array_handle, encode_sql_params_wire, read_bytes_handle,
 };
 use batteries_sys::{
     rt_batt_datetime_now_utc, rt_batt_datetime_tz_info, rt_batt_fs_op, rt_batt_http_exchange,
@@ -123,13 +132,20 @@ fn miri_safe_fs_op_c_abi_and_validation() {
     });
     assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
-    // system_temp_dir (op = 13)
+    // system_temp_dir (op = 13): real OS path natively, honest unavailable error under Miri
     let tmp = OwnedHandle::take(unsafe {
         rt_batt_fs_op(13, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
     });
     let tmp_bytes = tmp.to_bytes();
-    assert_eq!(tmp_bytes[0], WIRE_OK);
-    assert!(tmp_bytes.len() > 1);
+    #[cfg(not(miri))]
+    {
+        assert_eq!(tmp_bytes[0], WIRE_OK);
+        assert!(tmp_bytes.len() > 1);
+    }
+    #[cfg(miri)]
+    {
+        assert_eq!(tmp_bytes[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+    }
 
     // Invalid create_temp prefix containing '/' -> err_code 5
     let bad_prefix = OwnedHandle::from_str("../escape");
@@ -152,7 +168,10 @@ fn miri_safe_datetime_and_tz_validation() {
     assert_eq!(bytes.len(), 12);
     let sec = i64::from_be_bytes(bytes[0..8].try_into().unwrap());
     let nsec = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+    #[cfg(not(miri))]
     assert!(sec >= 1_600_000_000, "unexpected UTC sec={sec}");
+    #[cfg(miri)]
+    assert_eq!(sec, 0);
     assert!(nsec < 1_000_000_000, "unexpected UTC nsec={nsec}");
 
     // op = 0: detect system timezone
@@ -177,13 +196,20 @@ fn miri_safe_datetime_and_tz_validation() {
         assert_eq!(rb[1], FS_ERR_INVALID_INPUT);
     }
 
-    // op = 1: valid UTC TZif
+    // op = 1: valid UTC TZif (real file natively; honest unavailable error under Miri)
     let utc = OwnedHandle::from_str("UTC");
     let tzif = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, utc.as_const()) });
     let tb = tzif.to_bytes();
-    assert_eq!(tb[0], WIRE_OK);
-    assert!(tb.len() >= 5);
-    assert_eq!(&tb[1..5], b"TZif");
+    #[cfg(not(miri))]
+    {
+        assert_eq!(tb[0], WIRE_OK);
+        assert!(tb.len() >= 5);
+        assert_eq!(&tb[1..5], b"TZif");
+    }
+    #[cfg(miri)]
+    {
+        assert_eq!(tb[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+    }
 
     // unknown op
     let bad_op = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(99, EMPTY_OBJ_HANDLE) });
@@ -209,33 +235,49 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         [WIRE_ERR, FS_ERR_INVALID_INPUT]
     );
 
-    // SQLite: open in-memory + query + close
+    // SQLite: open in-memory + query + close (real -lsqlite3 natively; honest unavailable error under Miri)
     let s_open = OwnedHandle::take(unsafe { rt_batt_sqlite_open(EMPTY_OBJ_HANDLE, 2) });
     let open_b = s_open.to_bytes();
-    assert_eq!(open_b[0], WIRE_OK);
-    assert_eq!(open_b.len(), 9);
-    let db_id = i64::from_be_bytes(open_b[1..9].try_into().unwrap());
-    assert!(db_id > 0);
+    #[cfg(not(miri))]
+    {
+        assert_eq!(open_b[0], WIRE_OK);
+        assert_eq!(open_b.len(), 9);
+        let db_id = i64::from_be_bytes(open_b[1..9].try_into().unwrap());
+        assert!(db_id > 0);
 
-    let sql = OwnedHandle::from_str("SELECT ?1 AS val");
-    let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
-    let params = OwnedHandle::from_bytes(&params_vec);
-    let q = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, sql.as_const(), params.as_const())
-    });
-    let qb = q.to_bytes();
-    assert_eq!(qb[0], WIRE_OK);
-    let mut r = WireReader::new(&qb[1..]);
-    let _changes = r.read_i64_be().unwrap();
-    let _rowid = r.read_i64_be().unwrap();
-    assert_eq!(r.read_u32_be().unwrap(), 1);
-    assert_eq!(r.read_len_prefixed_str().unwrap(), "val");
-    assert_eq!(r.read_u32_be().unwrap(), 1);
-    assert_eq!(r.read_u8().unwrap(), SQL_TAG_INT);
-    assert_eq!(r.read_i64_be().unwrap(), 77);
+        let sql = OwnedHandle::from_str("SELECT ?1 AS val");
+        let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
+        let params = OwnedHandle::from_bytes(&params_vec);
+        let q = OwnedHandle::take(unsafe {
+            rt_batt_sqlite_query(db_id, sql.as_const(), params.as_const())
+        });
+        let qb = q.to_bytes();
+        assert_eq!(qb[0], WIRE_OK);
+        let mut r = WireReader::new(&qb[1..]);
+        let _changes = r.read_i64_be().unwrap();
+        let _rowid = r.read_i64_be().unwrap();
+        assert_eq!(r.read_u32_be().unwrap(), 1);
+        assert_eq!(r.read_len_prefixed_str().unwrap(), "val");
+        assert_eq!(r.read_u32_be().unwrap(), 1);
+        assert_eq!(r.read_u8().unwrap(), SQL_TAG_INT);
+        assert_eq!(r.read_i64_be().unwrap(), 77);
 
-    let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) });
-    assert_eq!(s_close.to_bytes(), vec![WIRE_OK]);
+        let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) });
+        assert_eq!(s_close.to_bytes(), vec![WIRE_OK]);
+    }
+    #[cfg(miri)]
+    {
+        assert_eq!(open_b[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+        let sql = OwnedHandle::from_str("SELECT ?1 AS val");
+        let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
+        let params = OwnedHandle::from_bytes(&params_vec);
+        let q = OwnedHandle::take(unsafe {
+            rt_batt_sqlite_query(1, sql.as_const(), params.as_const())
+        });
+        assert_eq!(q.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+        let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(1) });
+        assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+    }
 
     // HTTP: reject header injection, invalid scheme, invalid method
     let get = OwnedHandle::from_str("GET");
@@ -261,18 +303,11 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
 
     #[cfg(miri)]
     {
-        // Under Miri, test watch_poll with a non-empty path wire through the deterministic stub.
+        // Under Miri, non-empty watch and libcurl HTTP FFI honestly report unavailability.
         let w_wire = OwnedHandle::from_bytes(&build_watch_paths_wire(&["/tmp/miri_file"]));
         let w_res = OwnedHandle::take(unsafe { rt_batt_watch_poll(w_wire.as_const(), 10) });
-        let wb = w_res.to_bytes();
-        assert_eq!(wb[0], WIRE_OK);
-        let mut wr = WireReader::new(&wb[1..]);
-        assert_eq!(wr.read_u32_be().unwrap(), 1);
-        let _kind = wr.read_u8().unwrap();
-        let _fflags = wr.read_u32_be().unwrap();
-        assert_eq!(wr.read_len_prefixed_str().unwrap(), "/tmp/miri_file");
+        assert_eq!(w_res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
 
-        // Under Miri, `rt_batt_http_exchange` runs deterministic stub and echoes body.
         let post = OwnedHandle::from_str("POST");
         let req_echo = OwnedHandle::from_bytes(&build_http_req_wire(
             HTTP_VER_1_1,
@@ -281,14 +316,176 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
             &[("Accept", "*/*")],
             b"miri-body",
         ));
-        let h_ok = OwnedHandle::take(unsafe {
+        let h_unavail = OwnedHandle::take(unsafe {
             rt_batt_http_exchange(post.as_const(), ok_url.as_const(), req_echo.as_const())
         });
-        let hb = h_ok.to_bytes();
-        assert_eq!(hb[0], WIRE_OK);
-        assert_eq!(u16::from_be_bytes([hb[1], hb[2]]), 200);
-        assert_eq!(hb[3], HTTP_VER_1_1);
+        assert_eq!(h_unavail.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
     }
+}
+
+#[test]
+fn miri_real_unsafe_http_and_sqlite_kernels() {
+    // Directly exercise the real production `unsafe` libcurl callbacks under Miri & native.
+    let mut body_acc = BodyAccumulator::default();
+    assert_eq!(
+        unsafe {
+            body_write_cb(
+                core::ptr::null(),
+                1,
+                8,
+                core::ptr::addr_of_mut!(body_acc).cast(),
+            )
+        },
+        0
+    );
+    assert_eq!(
+        unsafe { body_write_cb(b"abc".as_ptr(), 1, 3, core::ptr::null_mut()) },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            body_write_cb(
+                b"abc".as_ptr(),
+                usize::MAX,
+                2,
+                core::ptr::addr_of_mut!(body_acc).cast(),
+            )
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            body_write_cb(
+                b"hello ".as_ptr(),
+                1,
+                6,
+                core::ptr::addr_of_mut!(body_acc).cast(),
+            )
+        },
+        6
+    );
+    assert_eq!(
+        unsafe {
+            body_write_cb(
+                b"world".as_ptr(),
+                1,
+                5,
+                core::ptr::addr_of_mut!(body_acc).cast(),
+            )
+        },
+        5
+    );
+    assert_eq!(body_acc.bytes, b"hello world");
+    assert!(!body_acc.overflowed);
+    assert_eq!(
+        unsafe {
+            body_write_cb(
+                b"x".as_ptr(),
+                1,
+                MAX_RESP_BODY_BYTES,
+                core::ptr::addr_of_mut!(body_acc).cast(),
+            )
+        },
+        0
+    );
+    assert!(body_acc.overflowed);
+
+    let mut hdr_acc = HeaderAccumulator::default();
+    assert_eq!(
+        unsafe {
+            header_write_cb(
+                core::ptr::null(),
+                1,
+                8,
+                core::ptr::addr_of_mut!(hdr_acc).cast(),
+            )
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            header_write_cb(
+                b"x".as_ptr(),
+                usize::MAX,
+                2,
+                core::ptr::addr_of_mut!(hdr_acc).cast(),
+            )
+        },
+        0
+    );
+    let h1 = b"X-Pre-Redirect: drop-me\r\n";
+    assert_eq!(
+        unsafe {
+            header_write_cb(
+                h1.as_ptr(),
+                1,
+                h1.len(),
+                core::ptr::addr_of_mut!(hdr_acc).cast(),
+            )
+        },
+        h1.len()
+    );
+    assert_eq!(hdr_acc.headers.len(), 1);
+    let redir = b"HTTP/1.1 302 Found\r\n";
+    assert_eq!(
+        unsafe {
+            header_write_cb(
+                redir.as_ptr(),
+                1,
+                redir.len(),
+                core::ptr::addr_of_mut!(hdr_acc).cast(),
+            )
+        },
+        redir.len()
+    );
+    assert!(hdr_acc.headers.is_empty());
+    let h2 = b"Content-Type: application/json\r\n";
+    assert_eq!(
+        unsafe {
+            header_write_cb(
+                h2.as_ptr(),
+                1,
+                h2.len(),
+                core::ptr::addr_of_mut!(hdr_acc).cast(),
+            )
+        },
+        h2.len()
+    );
+    assert_eq!(
+        hdr_acc.headers,
+        vec![("Content-Type".to_owned(), "application/json".to_owned())]
+    );
+
+    // Directly exercise the real production `unsafe` SQLite column marshaling & statement splitter.
+    assert_eq!(
+        unsafe { sqlite_text_from_raw(core::ptr::null(), 5) },
+        SqlValue::Text(String::new())
+    );
+    assert_eq!(
+        unsafe { sqlite_text_from_raw(b"abc".as_ptr(), -5) },
+        SqlValue::Text(String::new())
+    );
+    assert_eq!(
+        unsafe { sqlite_text_from_raw(b"finch".as_ptr(), 5) },
+        SqlValue::Text("finch".to_owned())
+    );
+    assert_eq!(
+        unsafe { sqlite_blob_from_raw(core::ptr::null(), 3) },
+        SqlValue::Blob(Vec::new())
+    );
+    let raw_blob: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
+    assert_eq!(
+        unsafe { sqlite_blob_from_raw(raw_blob.as_ptr().cast(), 4) },
+        SqlValue::Blob(raw_blob.to_vec())
+    );
+
+    let batch = b"SELECT 1; SELECT 2;";
+    assert_eq!(
+        sqlite_next_stmt_offset(batch.len(), 0, batch, core::ptr::null()),
+        batch.len()
+    );
+    let tail = unsafe { batch.as_ptr().add(9).cast::<core::ffi::c_char>() };
+    assert_eq!(sqlite_next_stmt_offset(batch.len(), 0, batch, tail), 9);
 }
 
 // ---------------------------------------------------------------------------

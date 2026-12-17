@@ -88,8 +88,12 @@ mod os_impl {
 
 #[cfg(any(miri, kani))]
 mod os_impl {
+    use crate::batteries_sys::wire_sys::FS_ERR_OTHER;
+
     pub(super) fn now_utc_parts() -> (i64, u32) {
-        (1_700_000_000, 123_456_789)
+        // `rt_batt_datetime_now_utc` returns a fixed 12-byte timestamp with no
+        // error wire; return the zero Unix epoch when the host clock is unavailable.
+        (0, 0)
     }
 
     pub(super) fn detect_system_tz() -> String {
@@ -97,10 +101,10 @@ mod os_impl {
     }
 
     pub(super) fn read_tzif_file(_validated_tz_name: &str) -> Result<Vec<u8>, (u8, String)> {
-        // Minimal deterministic TZif2 magic header stub for Miri/Kani verification.
-        let mut stub = [0u8; 44];
-        stub[0..5].copy_from_slice(b"TZif2");
-        Ok(stub.to_vec())
+        Err((
+            FS_ERR_OTHER,
+            "datetime TZif OS file unavailable under Miri/Kani".to_owned(),
+        ))
     }
 }
 

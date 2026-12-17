@@ -57,6 +57,62 @@ pub(crate) fn resolve_sqlite_open_path(path: &str, flags: i64) -> Result<&str, &
     Ok(path)
 }
 
+/// Marshals a raw SQLite `SQLITE_TEXT` column pointer and byte count into [`SqlValue::Text`].
+///
+/// # Safety
+/// If `ptr` is non-null and `n_bytes > 0`, `ptr` must be valid for reads of
+/// `n_bytes as usize` bytes for the duration of this call.
+// KANI: proof_batt_sys_sqlite_tlv_and_flags
+pub unsafe fn sqlite_text_from_raw(ptr: *const u8, n_bytes: i32) -> SqlValue {
+    let len = usize::try_from(n_bytes).unwrap_or(0);
+    if ptr.is_null() || len == 0 {
+        SqlValue::Text(String::new())
+    } else {
+        // SAFETY: Caller guarantees `ptr` points to `len` readable bytes.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+        SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+/// Marshals a raw SQLite `SQLITE_BLOB` column pointer and byte count into [`SqlValue::Blob`].
+///
+/// # Safety
+/// If `ptr` is non-null and `n_bytes > 0`, `ptr` must be valid for reads of
+/// `n_bytes as usize` bytes for the duration of this call.
+// KANI: proof_batt_sys_sqlite_tlv_and_flags
+pub unsafe fn sqlite_blob_from_raw(ptr: *const core::ffi::c_void, n_bytes: i32) -> SqlValue {
+    let len = usize::try_from(n_bytes).unwrap_or(0);
+    if ptr.is_null() || len == 0 {
+        SqlValue::Blob(Vec::new())
+    } else {
+        // SAFETY: Caller guarantees `ptr` points to `len` readable bytes.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let bytes = unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        SqlValue::Blob(bytes.to_vec())
+    }
+}
+
+/// Computes the next byte offset into a SQL batch buffer from a `sqlite3_prepare_v2`
+/// `pzTail` pointer without assuming NUL termination or constructing out-of-bounds offsets.
+pub fn sqlite_next_stmt_offset(
+    sql_len: usize,
+    offset: usize,
+    rem: &[u8],
+    tail_ptr: *const core::ffi::c_char,
+) -> usize {
+    if tail_ptr.is_null() {
+        return sql_len;
+    }
+    let start_addr = rem.as_ptr().addr();
+    let tail_addr = tail_ptr.addr();
+    if tail_addr >= start_addr && tail_addr <= start_addr.saturating_add(rem.len()) {
+        offset.saturating_add(tail_addr.saturating_sub(start_addr))
+    } else {
+        sql_len
+    }
+}
+
 #[cfg(all(target_os = "macos", not(any(miri, kani))))]
 mod os_impl {
     use std::collections::BTreeMap;
@@ -405,17 +461,7 @@ mod os_impl {
             }
 
             // Compute next offset from `tail_ptr` safely within `rem`.
-            let next_offset = if tail_ptr.is_null() {
-                sql_bytes.len()
-            } else {
-                let start_addr = rem.as_ptr().addr();
-                let tail_addr = tail_ptr.addr();
-                if tail_addr >= start_addr && tail_addr <= start_addr.saturating_add(rem.len()) {
-                    offset.saturating_add(tail_addr.saturating_sub(start_addr))
-                } else {
-                    sql_bytes.len()
-                }
-            };
+            let next_offset = sqlite_next_stmt_offset(sql_bytes.len(), offset, rem, tail_ptr);
 
             if raw_stmt.is_null() {
                 if next_offset <= offset {
@@ -494,15 +540,9 @@ mod os_impl {
                                 // SAFETY: `stmt_guard.0` is on a valid row.
                                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                                 let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
-                                let len = usize::try_from(n).unwrap_or(0);
-                                if ptr.is_null() || len == 0 {
-                                    SqlValue::Text(String::new())
-                                } else {
-                                    // SAFETY: `ptr` points to `len` valid UTF-8 bytes owned by `stmt`.
-                                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-                                    SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
-                                }
+                                // SAFETY: `ptr` points to `n` valid bytes owned by `stmt` when non-null and `n > 0`.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                unsafe { sqlite_text_from_raw(ptr, n) }
                             }
                             SQLITE_BLOB => {
                                 // SAFETY: `stmt_guard.0` is on a valid row; call blob before bytes.
@@ -511,17 +551,9 @@ mod os_impl {
                                 // SAFETY: `stmt_guard.0` is on a valid row.
                                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                                 let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
-                                let len = usize::try_from(n).unwrap_or(0);
-                                if ptr.is_null() || len == 0 {
-                                    SqlValue::Blob(Vec::new())
-                                } else {
-                                    // SAFETY: `ptr` points to `len` bytes owned by `stmt`.
-                                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                    let bytes = unsafe {
-                                        core::slice::from_raw_parts(ptr.cast::<u8>(), len)
-                                    };
-                                    SqlValue::Blob(bytes.to_vec())
-                                }
+                                // SAFETY: `ptr` points to `n` valid bytes owned by `stmt` when non-null and `n > 0`.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                unsafe { sqlite_blob_from_raw(ptr, n) }
                             }
                             _ => SqlValue::Null,
                         };
@@ -570,29 +602,35 @@ mod os_impl {
     use super::*;
 
     pub(super) fn open_db(_path: &str, _open_flags: i32) -> Result<i64, (u8, String)> {
-        Ok(1)
+        Err((
+            FS_ERR_OTHER,
+            "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
+        ))
     }
 
     pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
         if db_id <= 0 {
             Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()))
         } else {
-            Ok(())
+            Err((
+                FS_ERR_OTHER,
+                "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
+            ))
         }
     }
 
     pub(super) fn query_db(
         db_id: i64,
         _sql: &str,
-        params: &[SqlValue],
+        _params: &[SqlValue],
     ) -> Result<Vec<u8>, (u8, String)> {
         if db_id <= 0 {
             return Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()));
         }
-        let cols = vec!["val".to_owned()];
-        let first = params.first().cloned().unwrap_or(SqlValue::Int(1));
-        let rows = vec![vec![first]];
-        encode_sql_result_wire(0, 0, &cols, &rows).map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+        Err((
+            FS_ERR_OTHER,
+            "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
+        ))
     }
 }
 

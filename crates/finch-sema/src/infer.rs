@@ -6364,8 +6364,27 @@ impl<'a> FnChecker<'a> {
         }
 
         // 4. Trait methods (concrete conformance, generic parameter bound, or existential `any Trait`)
-        let trait_hits =
+        let mut trait_hits =
             lookup_trait_method_on_ty(self.ctx, &rec_ty, &method.name, arg_labels, &self.where_env);
+        if trait_hits.len() > 1 {
+            let visible: Vec<_> = trait_hits
+                .iter()
+                .filter(|(_, td, _, _)| {
+                    self.ctx.def_module(*td).is_some_and(|tm| {
+                        tm == self.module_id
+                            || self
+                                .ctx
+                                .modules
+                                .get(&self.module_id)
+                                .is_some_and(|m| m.imports.contains(&tm))
+                    })
+                })
+                .cloned()
+                .collect();
+            if !visible.is_empty() {
+                trait_hits = visible;
+            }
+        }
         if trait_hits.len() == 1 {
             let Some((conf_id, trait_def, mdef, mapping)) = trait_hits.into_iter().next() else {
                 return HirExpr {

@@ -723,18 +723,48 @@ pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static 
 
 /// Parses a raw HTTP response header line (`"Name: Value\r\n"`) into `(name, value)`.
 /// Returns `None` for status lines (`"HTTP/1.1 200 OK\r\n"`), empty lines, or non-header lines.
+/// Trims leading and trailing ASCII OWS (`' '`, `'\t'`) from `bytes`.
+fn trim_ascii_ows(mut bytes: &[u8]) -> &[u8] {
+    while let Some(&first) = bytes.first() {
+        if first == b' ' || first == b'\t' {
+            bytes = &bytes[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = bytes.last() {
+        if last == b' ' || last == b'\t' {
+            bytes = &bytes[..bytes.len().saturating_sub(1)];
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+/// Parses a single `Name: Value\r\n` HTTP response header line received from libcurl.
+/// Returns `None` for status lines (`HTTP/...`), blank lines, or non-header lines.
 pub fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
-    let text = core::str::from_utf8(raw).ok()?;
-    let trimmed = text.trim_end_matches(['\r', '\n']);
-    if trimmed.is_empty() || trimmed.starts_with("HTTP/") {
+    let mut trimmed = raw;
+    while let Some(&last) = trimmed.last() {
+        if last == b'\r' || last == b'\n' {
+            trimmed = &trimmed[..trimmed.len().saturating_sub(1)];
+        } else {
+            break;
+        }
+    }
+    if trimmed.is_empty() || trimmed.starts_with(b"HTTP/") {
         return None;
     }
-    let (name, value) = trimmed.split_once(':')?;
-    let name_trimmed = name.trim();
-    if name_trimmed.is_empty() {
+    let colon = trimmed.iter().position(|&b| b == b':')?;
+    let name_bytes = trim_ascii_ows(&trimmed[..colon]);
+    if name_bytes.is_empty() {
         return None;
     }
-    Some((name_trimmed.to_owned(), value.trim().to_owned()))
+    let val_bytes = trim_ascii_ows(&trimmed[colon.saturating_add(1)..]);
+    let name = core::str::from_utf8(name_bytes).ok()?.to_owned();
+    let value = core::str::from_utf8(val_bytes).ok()?.to_owned();
+    Some((name, value))
 }
 
 /// Encodes a successful HTTP exchange response:
