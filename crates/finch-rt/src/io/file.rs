@@ -20,6 +20,26 @@ use std::sync::{Arc, Mutex, RwLock};
 use crate::ffi::bridge::call_blocking_owned;
 use crate::io::socket::IoError;
 use crate::sched::blocking_pool::BlockingError;
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+use crate::sched::uring_fs;
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+use crate::sched::worker::{active_runtime_inner, current_task};
+
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+#[inline]
+fn map_std_io_err(err: std::io::Error) -> IoError {
+    if let Some(code) = err.raw_os_error() {
+        return IoError::from_errno(code);
+    }
+    match err.kind() {
+        std::io::ErrorKind::WouldBlock => IoError::WouldBlock,
+        std::io::ErrorKind::TimedOut => IoError::TimedOut,
+        std::io::ErrorKind::Interrupted => IoError::Cancelled,
+        std::io::ErrorKind::BrokenPipe => IoError::BrokenPipe,
+        std::io::ErrorKind::Unsupported => IoError::Unsupported,
+        _ => IoError::InvalidInput,
+    }
+}
 
 const DEFAULT_READER_BUF_CAP: usize = 4096;
 
@@ -149,10 +169,25 @@ impl FileInner {
         }
         let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(fd) = raw_fd {
-            // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
-            // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
-            unsafe {
-                let _ = libc::close(fd);
+            #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+            {
+                if uring_fs::is_available() {
+                    let _ = uring_fs::close_fd(fd);
+                } else {
+                    // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
+                    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+                    unsafe {
+                        let _ = libc::close(fd);
+                    }
+                }
+            }
+            #[cfg(not(all(target_os = "linux", not(any(miri, kani)))))]
+            {
+                // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
+                // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+                unsafe {
+                    let _ = libc::close(fd);
+                }
             }
             self.native_closes.fetch_add(1, Ordering::AcqRel);
         }
@@ -182,6 +217,15 @@ impl File {
         let path_bytes = path.as_ref().as_os_str().as_encoded_bytes();
         let cpath = CString::new(path_bytes).map_err(|_| IoError::InvalidInput)?;
         let open_flags = flags | libc::O_CLOEXEC;
+
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        if uring_fs::is_available() {
+            let fd = uring_fs::open_at(&cpath, open_flags, mode as libc::mode_t)
+                .map_err(map_std_io_err)?;
+            return Ok(Self {
+                inner: FileInner::new(fd),
+            });
+        }
 
         let fd = call_blocking_owned(move || {
             // SAFETY: `cpath` is a valid NUL-terminated path string. On macOS, `mode_t` is
@@ -219,6 +263,39 @@ impl File {
         }
         if buf.is_empty() {
             return Ok(0);
+        }
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        {
+            let lock_opt = match self.inner.stream_lock.try_lock() {
+                Ok(g) => Some(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(_stream) = lock_opt {
+                if self.inner.is_closed() {
+                    return Err(IoError::Closed);
+                }
+                let raw_fd = {
+                    let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+                    let Some(fd) = *fd_guard else {
+                        return Err(IoError::Closed);
+                    };
+                    fd
+                };
+                if current_task().is_some()
+                    && let Some(rt) = active_runtime_inner()
+                    && rt.poller.is_io_uring_active()
+                {
+                    match rt.poller.uring_read_at(raw_fd, buf, u64::MAX) {
+                        Ok(n) => return Ok(n),
+                        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                        Err(e) => return Err(map_std_io_err(e)),
+                    }
+                }
+                if uring_fs::is_available() {
+                    return uring_fs::read_stream(raw_fd, buf).map_err(map_std_io_err);
+                }
+            }
         }
         let inner = Arc::clone(&self.inner);
         let max_len = buf.len();
@@ -286,6 +363,35 @@ impl File {
             return Err(IoError::Closed);
         }
         let off = checked_pread_offset(offset)?;
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        {
+            let raw_fd = {
+                let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+                let Some(fd) = *fd_guard else {
+                    return Err(IoError::Closed);
+                };
+                if !supports_positional_read(fd)? {
+                    return Err(IoError::Unsupported);
+                }
+                fd
+            };
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            if current_task().is_some()
+                && let Some(rt) = active_runtime_inner()
+                && rt.poller.is_io_uring_active()
+            {
+                match rt.poller.uring_read_at(raw_fd, buf, offset) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                    Err(e) => return Err(map_std_io_err(e)),
+                }
+            }
+            if uring_fs::is_available() {
+                return uring_fs::pread(raw_fd, buf, offset).map_err(map_std_io_err);
+            }
+        }
         let inner = Arc::clone(&self.inner);
         let max_len = buf.len();
 
@@ -335,6 +441,39 @@ impl File {
         if buf.is_empty() {
             return Ok(0);
         }
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        {
+            let lock_opt = match self.inner.stream_lock.try_lock() {
+                Ok(g) => Some(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(_stream) = lock_opt {
+                if self.inner.is_closed() {
+                    return Err(IoError::Closed);
+                }
+                let raw_fd = {
+                    let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+                    let Some(fd) = *fd_guard else {
+                        return Err(IoError::Closed);
+                    };
+                    fd
+                };
+                if current_task().is_some()
+                    && let Some(rt) = active_runtime_inner()
+                    && rt.poller.is_io_uring_active()
+                {
+                    match rt.poller.uring_write_at(raw_fd, buf, u64::MAX) {
+                        Ok(n) => return Ok(n),
+                        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                        Err(e) => return Err(map_std_io_err(e)),
+                    }
+                }
+                if uring_fs::is_available() {
+                    return uring_fs::write_stream(raw_fd, buf).map_err(map_std_io_err);
+                }
+            }
+        }
         let inner = Arc::clone(&self.inner);
         let owned = buf.to_vec();
         call_blocking_owned(move || {
@@ -374,6 +513,60 @@ impl File {
             buf = &buf[n..];
         }
         Ok(())
+    }
+
+    /// Flushes all modified data and metadata for this file to durable storage (`fsync`).
+    pub fn sync(&self) -> Result<(), IoError> {
+        if self.inner.is_closed() {
+            return Err(IoError::Closed);
+        }
+        #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+        {
+            let raw_fd = {
+                let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+                let Some(fd) = *fd_guard else {
+                    return Err(IoError::Closed);
+                };
+                fd
+            };
+            if current_task().is_some()
+                && let Some(rt) = active_runtime_inner()
+                && rt.poller.is_io_uring_active()
+            {
+                match rt.poller.uring_fsync(raw_fd) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                    Err(e) => return Err(map_std_io_err(e)),
+                }
+            }
+            if uring_fs::is_available() {
+                return uring_fs::fsync(raw_fd).map_err(map_std_io_err);
+            }
+        }
+        let inner = Arc::clone(&self.inner);
+        call_blocking_owned(move || {
+            if inner.is_closed() {
+                return Err(IoError::Closed);
+            }
+            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
+            let Some(raw_fd) = *fd_guard else {
+                return Err(IoError::Closed);
+            };
+            loop {
+                // SAFETY: `raw_fd` is guarded live by `fd.read()`.
+                // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+                let rc = unsafe { libc::fsync(raw_fd) };
+                if rc == 0 {
+                    return Ok(());
+                }
+                let err = last_errno();
+                if err == libc::EINTR {
+                    continue;
+                }
+                return Err(IoError::from_errno(err));
+            }
+        })
+        .map_err(map_blocking_err)?
     }
 
     /// Creates an independent positional `FileReader` starting at byte `0` (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).

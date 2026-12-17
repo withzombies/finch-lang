@@ -77,6 +77,17 @@ mod os_impl {
         {
             return extracted.to_owned();
         }
+        if let Ok(canon) = fs::canonicalize("/etc/localtime")
+            && let Some(canon_s) = canon.to_str()
+            && let Some(extracted) = extract_zoneinfo_tz(canon_s)
+        {
+            return extracted.to_owned();
+        }
+        if let Ok(tz_file) = fs::read_to_string("/etc/timezone")
+            && let Some(valid) = normalize_tz_env_value(&tz_file)
+        {
+            return valid.to_owned();
+        }
         "UTC".to_owned()
     }
 

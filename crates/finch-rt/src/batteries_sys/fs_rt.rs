@@ -111,6 +111,141 @@ mod os_impl {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::sched::uring_fs;
+
+    #[cfg(target_os = "linux")]
+    fn path_to_cstring(p: &str) -> Result<std::ffi::CString, io::Error> {
+        std::ffi::CString::new(p)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn classify_statx_mode(mode: u32) -> u8 {
+        match mode & libc::S_IFMT {
+            libc::S_IFLNK => FS_KIND_SYMLINK,
+            libc::S_IFREG => FS_KIND_FILE,
+            libc::S_IFDIR => FS_KIND_DIR,
+            _ => FS_KIND_OTHER,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn atomic_write_file_uring(target: &Path, data: &[u8]) -> Result<(), io::Error> {
+        let target_s = target.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
+        })?;
+        let c_target = path_to_cstring(target_s)?;
+        let parent = match target.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+
+        let mut last_err = io::Error::new(io::ErrorKind::AlreadyExists, "temp file collision");
+        for _ in 0..16 {
+            let token = format_hex_128(random_128_bytes());
+            let tmp_path = parent.join(format!(".finch-atomic-{token}.tmp"));
+            let tmp_s = tmp_path.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
+            })?;
+            let c_tmp = path_to_cstring(tmp_s)?;
+            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+            match uring_fs::open_at(&c_tmp, flags, 0o600) {
+                Ok(fd) => {
+                    let mut write_res: Result<(), io::Error> = Ok(());
+                    let mut off = 0usize;
+                    while off < data.len() {
+                        match uring_fs::pwrite(fd, &data[off..], off as u64) {
+                            Ok(0) => {
+                                write_res = Err(io::Error::new(
+                                    io::ErrorKind::WriteZero,
+                                    "short write to atomic temp file",
+                                ));
+                                break;
+                            }
+                            Ok(n) => off = off.saturating_add(n),
+                            Err(e) => {
+                                write_res = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                    if write_res.is_ok() {
+                        write_res = uring_fs::fsync(fd);
+                    }
+                    let _ = uring_fs::close_fd(fd);
+                    if let Err(e) = write_res {
+                        let _ = uring_fs::unlink_at(&c_tmp, 0);
+                        return Err(e);
+                    }
+                    if let Err(e) = uring_fs::rename_at(&c_tmp, &c_target) {
+                        let _ = uring_fs::unlink_at(&c_tmp, 0);
+                        return Err(e);
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    last_err = e;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mkdir_all_uring(path: &Path) -> Result<(), io::Error> {
+        let mut cur = PathBuf::new();
+        for comp in path.components() {
+            cur.push(comp);
+            let cur_s = cur.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
+            })?;
+            if cur_s == "/" {
+                continue;
+            }
+            let c_cur = path_to_cstring(cur_s)?;
+            match uring_fs::mkdir_at(&c_cur, 0o777) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    if let Ok(stx) = uring_fs::statx_path(&c_cur, true)
+                        && (u32::from(stx.stx_mode) & libc::S_IFMT) == libc::S_IFDIR
+                    {
+                        continue;
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remove_dir_all_uring(path: &Path) -> Result<(), io::Error> {
+        let path_s = path.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8")
+        })?;
+        let c_path = path_to_cstring(path_s)?;
+        let stx = uring_fs::statx_path(&c_path, false)?;
+        if (u32::from(stx.stx_mode) & libc::S_IFMT) != libc::S_IFDIR {
+            return uring_fs::unlink_at(&c_path, 0);
+        }
+        for item in fs::read_dir(path)? {
+            let entry = item?;
+            let child = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_dir() && !ft.is_symlink() {
+                remove_dir_all_uring(&child)?;
+            } else if let Some(cs) = child.to_str() {
+                let c_child = path_to_cstring(cs)?;
+                uring_fs::unlink_at(&c_child, 0)?;
+            } else {
+                fs::remove_file(&child)?;
+            }
+        }
+        uring_fs::unlink_at(&c_path, libc::AT_REMOVEDIR)
+    }
 
     static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -207,6 +342,13 @@ mod os_impl {
             FS_OP_READ_BYTES => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
+                #[cfg(target_os = "linux")]
+                let bytes = if uring_fs::is_available() {
+                    uring_fs::read_file_bytes(Path::new(path_a)).map_err(|e| map_io_err(&e))?
+                } else {
+                    fs::read(path_a).map_err(|e| map_io_err(&e))?
+                };
+                #[cfg(not(target_os = "linux"))]
                 let bytes = fs::read(path_a).map_err(|e| map_io_err(&e))?;
                 let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
                 out.push(1u8);
@@ -217,6 +359,38 @@ mod os_impl {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
                 let target = Path::new(path_a);
+                #[cfg(target_os = "linux")]
+                if uring_fs::is_available() {
+                    let res = match flags {
+                        0 => uring_fs::write_file_bytes(
+                            target,
+                            data,
+                            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                            0o666,
+                        ),
+                        1 => uring_fs::write_file_bytes(
+                            target,
+                            data,
+                            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                            0o666,
+                        ),
+                        2 => atomic_write_file_uring(target, data),
+                        3 => uring_fs::write_file_bytes(
+                            target,
+                            data,
+                            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                            0o666,
+                        ),
+                        _ => {
+                            return Err((
+                                FS_ERR_INVALID_INPUT,
+                                "invalid write_bytes flags".to_owned(),
+                            ));
+                        }
+                    };
+                    res.map_err(|e| map_io_err(&e))?;
+                    return Ok(vec![1u8]);
+                }
                 let res = match flags {
                     0 => fs::write(target, data),
                     1 => OpenOptions::new()
@@ -240,6 +414,38 @@ mod os_impl {
             FS_OP_METADATA => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
+                #[cfg(target_os = "linux")]
+                if uring_fs::is_available() {
+                    let follow = match flags {
+                        0 => true,
+                        1 => false,
+                        _ => {
+                            return Err((
+                                FS_ERR_INVALID_INPUT,
+                                "invalid metadata flags".to_owned(),
+                            ));
+                        }
+                    };
+                    let c_path = path_to_cstring(path_a).map_err(|e| map_io_err(&e))?;
+                    return match uring_fs::statx_path(&c_path, follow) {
+                        Ok(stx) => {
+                            let mode = u32::from(stx.stx_mode);
+                            let kind = classify_statx_mode(mode);
+                            Ok(encode_fs_metadata_present(
+                                kind,
+                                stx.stx_size,
+                                mode,
+                                stx.stx_mtime.tv_sec,
+                                stx.stx_mtime.tv_nsec,
+                            )
+                            .to_vec())
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            Ok(encode_fs_metadata_absent().to_vec())
+                        }
+                        Err(e) => Err(map_io_err(&e)),
+                    };
+                }
                 let meta_res = match flags {
                     0 => fs::metadata(path_a),
                     1 => fs::symlink_metadata(path_a),
@@ -266,6 +472,16 @@ mod os_impl {
             FS_OP_MKDIR => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
+                #[cfg(target_os = "linux")]
+                if uring_fs::is_available() {
+                    let res = match flags {
+                        0 => path_to_cstring(path_a).and_then(|c| uring_fs::mkdir_at(&c, 0o777)),
+                        1 => mkdir_all_uring(Path::new(path_a)),
+                        _ => return Err((FS_ERR_INVALID_INPUT, "invalid mkdir flags".to_owned())),
+                    };
+                    res.map_err(|e| map_io_err(&e))?;
+                    return Ok(vec![1u8]);
+                }
                 let res = match flags {
                     0 => fs::create_dir(path_a),
                     1 => fs::create_dir_all(path_a),
@@ -277,6 +493,18 @@ mod os_impl {
             FS_OP_REMOVE => {
                 validate_non_empty_path(path_a)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
+                #[cfg(target_os = "linux")]
+                if uring_fs::is_available() {
+                    let res = match flags {
+                        0 => path_to_cstring(path_a).and_then(|c| uring_fs::unlink_at(&c, 0)),
+                        1 => path_to_cstring(path_a)
+                            .and_then(|c| uring_fs::unlink_at(&c, libc::AT_REMOVEDIR)),
+                        2 => remove_dir_all_uring(Path::new(path_a)),
+                        _ => return Err((FS_ERR_INVALID_INPUT, "invalid remove flags".to_owned())),
+                    };
+                    res.map_err(|e| map_io_err(&e))?;
+                    return Ok(vec![1u8]);
+                }
                 let res = match flags {
                     0 => fs::remove_file(path_a),
                     1 => fs::remove_dir(path_a),
@@ -291,6 +519,13 @@ mod os_impl {
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
                 validate_non_empty_path(path_b)
                     .map_err(|m| (FS_ERR_INVALID_INPUT, m.to_owned()))?;
+                #[cfg(target_os = "linux")]
+                if uring_fs::is_available() {
+                    let c_old = path_to_cstring(path_a).map_err(|e| map_io_err(&e))?;
+                    let c_new = path_to_cstring(path_b).map_err(|e| map_io_err(&e))?;
+                    uring_fs::rename_at(&c_old, &c_new).map_err(|e| map_io_err(&e))?;
+                    return Ok(vec![1u8]);
+                }
                 fs::rename(path_a, path_b).map_err(|e| map_io_err(&e))?;
                 Ok(vec![1u8])
             }

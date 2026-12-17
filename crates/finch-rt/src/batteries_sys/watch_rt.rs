@@ -25,11 +25,11 @@ pub(crate) const VNODE_NOTE_DELETE: u32 = 0x0000_0001;
 pub(crate) const VNODE_NOTE_WRITE: u32 = 0x0000_0002;
 pub(crate) const VNODE_NOTE_EXTEND: u32 = 0x0000_0004;
 pub(crate) const VNODE_NOTE_ATTRIB: u32 = 0x0000_0008;
-#[cfg_attr(any(miri, kani), allow(dead_code))]
+#[cfg_attr(any(miri, kani, not(target_os = "macos")), allow(dead_code))]
 pub(crate) const VNODE_NOTE_LINK: u32 = 0x0000_0010;
 pub(crate) const VNODE_NOTE_RENAME: u32 = 0x0000_0020;
 
-#[cfg_attr(any(miri, kani), allow(dead_code))]
+#[cfg_attr(any(miri, kani, not(target_os = "macos")), allow(dead_code))]
 pub(crate) const VNODE_WATCH_FFLAGS: u32 = VNODE_NOTE_WRITE
     | VNODE_NOTE_EXTEND
     | VNODE_NOTE_DELETE
@@ -38,6 +38,7 @@ pub(crate) const VNODE_WATCH_FFLAGS: u32 = VNODE_NOTE_WRITE
     | VNODE_NOTE_LINK;
 
 /// Pure converter clamping `timeout_ms` to non-negative `(tv_sec, tv_nsec)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const fn clamp_timeout_ms_to_timespec(timeout_ms: i64) -> (i64, i64) {
     if timeout_ms <= 0 {
         return (0, 0);
@@ -48,6 +49,7 @@ pub(crate) const fn clamp_timeout_ms_to_timespec(timeout_ms: i64) -> (i64, i64) 
 }
 
 /// Pure classifier mapping `EVFILT_VNODE` `fflags` to a Finch watch event kind.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const fn classify_vnode_fflags(fflags: u32) -> u8 {
     if (fflags & VNODE_NOTE_DELETE) != 0 {
         WATCH_KIND_REMOVED
@@ -73,6 +75,7 @@ pub(crate) fn join_dir_child(dir_path: &str, child_name: &str) -> String {
 
 /// Pure directory snapshot differ emitting deterministic created & removed
 /// child events when a watched directory reports `EVFILT_VNODE` mutations.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn diff_dir_snapshots(
     dir_path: &str,
     before: &BTreeSet<String>,
@@ -355,7 +358,246 @@ mod os_impl {
     }
 }
 
-#[cfg(all(not(target_os = "macos"), not(any(miri, kani))))]
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+mod os_impl {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::CString;
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::batteries_sys::wire_sys::fs_error_code;
+    use crate::sched::uring_fs;
+
+    const INOTIFY_WATCH_MASK: u32 = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_DELETE_SELF
+        | libc::IN_MODIFY
+        | libc::IN_ATTRIB
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_MOVE_SELF;
+
+    const fn classify_inotify_mask(mask: u32) -> u8 {
+        if (mask & (libc::IN_DELETE | libc::IN_DELETE_SELF)) != 0 {
+            WATCH_KIND_REMOVED
+        } else if (mask & (libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_MOVE_SELF)) != 0 {
+            WATCH_KIND_RENAMED
+        } else if (mask & libc::IN_CREATE) != 0 {
+            WATCH_KIND_CREATED
+        } else if (mask & libc::IN_MODIFY) != 0 {
+            WATCH_KIND_MODIFIED
+        } else if (mask & libc::IN_ATTRIB) != 0 {
+            WATCH_KIND_ATTRIB
+        } else {
+            WATCH_KIND_MODIFIED
+        }
+    }
+
+    /// RAII file descriptor guard guaranteeing the `inotify` fd is closed once.
+    struct OwnedFd(libc::c_int);
+
+    impl OwnedFd {
+        fn new_inotify() -> Result<Self, io::Error> {
+            // SAFETY: `inotify_init1` takes valid flag bits and returns a new fd or `-1`.
+            // KANI: proof_batt_sys_watch_wire_and_diff
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if fd < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self(fd))
+            }
+        }
+
+        const fn raw(&self) -> libc::c_int {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedFd {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                if uring_fs::is_available() {
+                    let _ = uring_fs::close_fd(self.0);
+                } else {
+                    // SAFETY: `self.0` is a valid uniquely owned file descriptor.
+                    // KANI: proof_batt_sys_watch_wire_and_diff
+                    unsafe {
+                        let _ = libc::close(self.0);
+                    }
+                }
+                self.0 = -1;
+            }
+        }
+    }
+
+    fn parse_inotify_events(
+        bytes: &[u8],
+        watched_by_wd: &BTreeMap<libc::c_int, String>,
+    ) -> Vec<WatchEventRecord> {
+        const HDR_LEN: usize = core::mem::size_of::<libc::inotify_event>();
+        let mut results = Vec::new();
+        let mut seen: BTreeSet<(u8, String)> = BTreeSet::new();
+        let mut offset = 0usize;
+
+        while let Some(end_hdr) = offset.checked_add(HDR_LEN) {
+            let Some(hdr) = bytes.get(offset..end_hdr) else {
+                break;
+            };
+            let (Some(wd_b), Some(mask_b), Some(len_b)) = (
+                hdr.get(0..4).and_then(|s| <[u8; 4]>::try_from(s).ok()),
+                hdr.get(4..8).and_then(|s| <[u8; 4]>::try_from(s).ok()),
+                hdr.get(12..16).and_then(|s| <[u8; 4]>::try_from(s).ok()),
+            ) else {
+                break;
+            };
+            let wd = i32::from_ne_bytes(wd_b);
+            let mask = u32::from_ne_bytes(mask_b);
+            let name_len = u32::from_ne_bytes(len_b) as usize;
+
+            let Some(next_offset) = end_hdr.checked_add(name_len) else {
+                break;
+            };
+            let Some(name_raw) = bytes.get(end_hdr..next_offset) else {
+                break;
+            };
+            offset = next_offset;
+
+            if (mask & INOTIFY_WATCH_MASK) == 0 {
+                continue;
+            }
+            let Some(base_path) = watched_by_wd.get(&wd) else {
+                continue;
+            };
+            let trimmed_name = match name_raw.iter().position(|&b| b == 0) {
+                Some(nul) => name_raw.get(..nul).unwrap_or(&[]),
+                None => name_raw,
+            };
+            let full_path = if trimmed_name.is_empty() {
+                base_path.clone()
+            } else {
+                let child = String::from_utf8_lossy(trimmed_name);
+                join_dir_child(base_path, &child)
+            };
+            let kind = classify_inotify_mask(mask);
+            if seen.insert((kind, full_path.clone())) {
+                results.push(WatchEventRecord {
+                    kind,
+                    raw_fflags: mask,
+                    path: full_path,
+                });
+            }
+        }
+        results
+    }
+
+    pub(super) fn poll_watch_paths(
+        paths: &[String],
+        timeout_ms: i64,
+    ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let inotify = OwnedFd::new_inotify()
+            .map_err(|e| (FS_ERR_OTHER, format!("inotify_init1 failed: {e}")))?;
+
+        let mut watched_by_wd: BTreeMap<libc::c_int, String> = BTreeMap::new();
+        let mut added_paths: BTreeSet<String> = BTreeSet::new();
+
+        for path in paths {
+            if !added_paths.insert(path.clone()) {
+                continue;
+            }
+            let cpath = CString::new(path.as_str()).map_err(|_| {
+                (
+                    FS_ERR_INVALID_INPUT,
+                    format!("watch path `{path}` contains NUL"),
+                )
+            })?;
+            // SAFETY: `inotify` is a valid inotify fd and `cpath` is a NUL-terminated path.
+            // KANI: proof_batt_sys_watch_wire_and_diff
+            let wd = unsafe {
+                libc::inotify_add_watch(inotify.raw(), cpath.as_ptr(), INOTIFY_WATCH_MASK)
+            };
+            if wd < 0 {
+                let err = io::Error::last_os_error();
+                return Err((
+                    fs_error_code(err.kind(), err.raw_os_error()),
+                    format!("inotify_add_watch `{path}`: {err}"),
+                ));
+            }
+            watched_by_wd.insert(wd, path.clone());
+        }
+
+        let total_ms = u64::try_from(timeout_ms.max(0)).unwrap_or(0);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(total_ms))
+            .unwrap_or_else(Instant::now);
+
+        let mut buf = vec![0u8; 4096];
+        let mut first = true;
+        let bytes_read = loop {
+            let rem_ms = if first {
+                total_ms
+            } else {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                u64::try_from(rem.as_millis()).unwrap_or(u64::MAX)
+            };
+            if !first && rem_ms == 0 {
+                return Ok(Vec::new());
+            }
+            first = false;
+
+            match uring_fs::read_with_timeout(inotify.raw(), &mut buf, rem_ms) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(Vec::new()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // `IN_NONBLOCK` causes `IORING_OP_READ` to return `EAGAIN` immediately
+                    // when no events are queued; wait up to remaining deadline via `poll`.
+                    let wait_ms = if rem_ms == 0 {
+                        return Ok(Vec::new());
+                    } else {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        let ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
+                        if ms == 0 {
+                            return Ok(Vec::new());
+                        }
+                        libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
+                    };
+                    let mut pfd = libc::pollfd {
+                        fd: inotify.raw(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: `pfd` is a valid 1-element `pollfd` array for a live inotify fd.
+                    // KANI: proof_batt_sys_watch_wire_and_diff
+                    let prc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                    if prc == 0 {
+                        return Ok(Vec::new());
+                    }
+                    if prc < 0 {
+                        let perr = io::Error::last_os_error();
+                        if perr.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err((FS_ERR_OTHER, format!("inotify poll failed: {perr}")));
+                    }
+                }
+                Err(e) => return Err((FS_ERR_OTHER, format!("inotify read failed: {e}"))),
+            }
+        };
+
+        let slice = buf.get(..bytes_read).unwrap_or(&[]);
+        Ok(parse_inotify_events(slice, &watched_by_wd))
+    }
+}
+
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "linux")),
+    not(any(miri, kani))
+))]
 mod os_impl {
     use std::thread;
     use std::time::Duration;

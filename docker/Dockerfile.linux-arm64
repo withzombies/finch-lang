@@ -1,0 +1,33 @@
+# Fast, cached Linux arm64 (aarch64-unknown-linux-gnu) build & test image for Finch.
+# Built from locally cached debian:bookworm-slim on Colima/Docker.
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    clang \
+    pkg-config \
+    libsqlite3-dev \
+    libcurl4-openssl-dev \
+    zlib1g-dev \
+    ca-certificates \
+    curl \
+    sqlite3 \
+    binutils \
+    file \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin to match workspace `rust-version` and host macOS toolchain (override with --build-arg RUST_TOOLCHAIN=stable).
+ARG RUST_TOOLCHAIN=1.95.0
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" --component rustfmt,clippy \
+    && rustc --version \
+    && cargo --version \
+    && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+WORKDIR /work

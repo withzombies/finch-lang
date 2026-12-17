@@ -1,5 +1,5 @@
 //! Native SQLite3 runtime (`rt_batt_sqlite_open`, `rt_batt_sqlite_close`,
-//! `rt_batt_sqlite_query`) linked directly against macOS system `-lsqlite3`.
+//! `rt_batt_sqlite_query`) linked directly against system `-lsqlite3`.
 
 #![deny(
     clippy::unwrap_used,
@@ -113,7 +113,7 @@ pub fn sqlite_next_stmt_offset(
     }
 }
 
-#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
     use std::collections::BTreeMap;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -143,7 +143,7 @@ mod os_impl {
     const SQLITE_TRANSIENT: isize = -1;
 
     #[link(name = "sqlite3")]
-    // SAFETY: macOS system libsqlite3 C ABI declarations matching `<sqlite3.h>`.
+    // SAFETY: System libsqlite3 C ABI declarations matching `<sqlite3.h>` (macOS/Linux).
     // KANI: proof_batt_sys_sqlite_tlv_and_flags
     unsafe extern "C" {
         fn sqlite3_open_v2(
@@ -597,7 +597,7 @@ mod os_impl {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), miri, kani))]
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), miri, kani))]
 mod os_impl {
     use super::*;
 
