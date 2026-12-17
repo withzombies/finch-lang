@@ -675,34 +675,43 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 index,
                 is_dict,
             } => {
-                // CoW collection element update (`arr[i] = v` / `dict[k] = v`) returning updated handle.
-                let rec = self.lower_expr(receiver);
-                let idx = self.lower_expr(index);
-                let rec_mty = self.lower_ty(&receiver.ty);
-                let updated = self
-                    .b
-                    .new_temp(rec_mty.clone(), Some("cow_updated".into()), span);
                 if *is_dict {
+                    // CoW dict update (`dict[k] = v`) returning updated handle.
+                    let rec = self.lower_expr(receiver);
+                    let idx = self.lower_expr(index);
+                    let rec_mty = self.lower_ty(&receiver.ty);
+                    let updated = self.b.new_temp(rec_mty, Some("cow_updated".into()), span);
                     self.emit_runtime_call(
                         symbols::RT_DICT_INSERT,
                         vec![rec, idx, val, Operand::Const(MirConst::NullPtr)],
                         Some(Place::local(updated)),
                         span,
                     );
+                    if let HirExprKind::Local(lid) = receiver.kind {
+                        self.write_local(lid, Operand::move_local(updated), span);
+                    } else if let Some(p) = self.try_mutable_place(receiver, span) {
+                        self.b
+                            .assign(p, Rvalue::Use(Operand::move_local(updated)), span);
+                    }
                 } else {
-                    self.emit_runtime_call(
-                        symbols::RT_ARRAY_SET,
-                        vec![rec, idx, val],
-                        Some(Place::local(updated)),
-                        span,
-                    );
-                }
-                // Write the updated CoW buffer handle back to the mutable receiver place!
-                if let HirExprKind::Local(lid) = receiver.kind {
-                    self.write_local(lid, Operand::move_local(updated), span);
-                } else if let Some(p) = self.try_mutable_place(receiver, span) {
-                    self.b
-                        .assign(p, Rvalue::Use(Operand::move_local(updated)), span);
+                    // Array element write (`arr[i] = v` / `obj.items[i] = v`):
+                    // lower to `Place::index(idx_tmp)` assignment so `finch-codegen` passes
+                    // `&val_tmp` to `rt_array_set(buf, idx, elem_ptr)` and writes back the CoW handle!
+                    let idx_op = self.lower_expr(index);
+                    let idx_mty = self.lower_ty(&index.ty);
+                    let idx_tmp = self.b.new_temp(idx_mty, Some("arr_set_idx".into()), span);
+                    self.b.assign(idx_tmp, Rvalue::Use(idx_op), span);
+                    if let Some(base_place) = self.try_mutable_place(receiver, span) {
+                        self.b
+                            .assign(base_place.index(idx_tmp), Rvalue::Use(val), span);
+                    } else {
+                        let rec = self.lower_expr(receiver);
+                        let rec_mty = self.lower_ty(&receiver.ty);
+                        let rec_tmp = self.b.new_temp(rec_mty, None, span);
+                        self.b.assign(rec_tmp, Rvalue::Use(rec), span);
+                        self.b
+                            .assign(Place::local(rec_tmp).index(idx_tmp), Rvalue::Use(val), span);
+                    }
                 }
             }
         }
@@ -935,7 +944,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_temp(MirType::RawPtr, Some("loop_scope".into()), span);
         self.emit_runtime_call(
             symbols::RT_SCOPE_BEGIN,
-            Vec::new(),
+            vec![Operand::Const(MirConst::NullPtr)],
             Some(Place::local(loop_scope)),
             span,
         );
@@ -1065,7 +1074,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_temp(MirType::RawPtr, Some("loop_scope".into()), span);
         self.emit_runtime_call(
             symbols::RT_SCOPE_BEGIN,
-            Vec::new(),
+            vec![Operand::Const(MirConst::NullPtr)],
             Some(Place::local(loop_scope)),
             span,
         );

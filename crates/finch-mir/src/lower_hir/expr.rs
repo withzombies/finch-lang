@@ -1934,9 +1934,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let bb_ok = self.b.new_block();
                 let bb_cancel = if self.b.func().is_cancellable {
-                    Some(self.make_cancel_block(span))
+                    self.make_cancel_block(span)
                 } else {
-                    None
+                    // All lowered closures use ThreeExit ABI; inside non-cancellable
+                    // contexts (`Drop.drop`) cancellation is masked so the cancel edge traps.
+                    let saved = self.b.current_block();
+                    let bb_unreach = self.b.new_block();
+                    self.b.switch_to_block(bb_unreach);
+                    self.b.trap(TrapReason::Unreachable, span);
+                    self.b.switch_to_block(saved);
+                    bb_unreach
                 };
                 self.b.call(
                     MirCallee::Closure(Place::local(callee_local)),
@@ -1944,7 +1951,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     dest.map(Place::local),
                     bb_ok,
                     None,
-                    bb_cancel,
+                    Some(bb_cancel),
                     false,
                     span,
                 );

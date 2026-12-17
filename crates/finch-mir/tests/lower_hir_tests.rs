@@ -781,7 +781,8 @@ func main() {
         "back-edge PollCheck must be preserved:\n{opt_dump}"
     );
 
-    // Without optimization, RangeCursor AllocClass remains (baseline path).
+    // Without optimization, RangeCursor AllocClass remains (baseline path) and
+    // `rt_scope_begin` passes its 1-arg `const null` parent pointer matching `finch-rt`.
     let (_, unopt_dump) = lower_with_opts(
         src,
         LowerOptions {
@@ -792,6 +793,14 @@ func main() {
     assert!(
         unopt_dump.contains("AllocClass RangeCursor"),
         "unoptimized path should keep RangeCursor AllocClass:\n{unopt_dump}"
+    );
+    assert!(
+        unopt_dump.contains("rt_scope_begin(const null)"),
+        "unoptimized range loop must pass 1-arg parent pointer to rt_scope_begin:\n{unopt_dump}"
+    );
+    assert!(
+        !unopt_dump.contains("rt_scope_begin()"),
+        "rt_scope_begin must never be called with 0 args:\n{unopt_dump}"
     );
 }
 
@@ -823,6 +832,22 @@ func main() {
     assert!(
         dump.contains("RcDec("),
         "Array snapshot ARC release must be preserved:\n{dump}"
+    );
+
+    let (_, unopt_dump) = lower_with_opts(
+        src,
+        LowerOptions {
+            optimize: false,
+            ..LowerOptions::default()
+        },
+    );
+    assert!(
+        unopt_dump.contains("rt_scope_begin(const null)"),
+        "unoptimized array loop must pass 1-arg parent pointer to rt_scope_begin:\n{unopt_dump}"
+    );
+    assert!(
+        !unopt_dump.contains("rt_scope_begin()"),
+        "rt_scope_begin must never be called with 0 args:\n{unopt_dump}"
     );
 }
 
@@ -1003,7 +1028,7 @@ func main() {
     print(a + b)
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    let (m, dump) = lower_ok(src);
     assert!(
         dump.contains("ArmExitAction("),
         "expected ArmExitAction:\n{dump}"
@@ -1020,6 +1045,27 @@ func main() {
         dump.contains("$scoped_indirect_"),
         "indirect scoped FuncRef must keep scoped cleanup on its callable entry:\n{dump}"
     );
+    // Every `MirCallee::Closure` call (including masked `onExit:` and `$scoped_indirect_*`)
+    // MUST carry `err.is_some() || cancel.is_some()` so Cranelift emits `FuncAbiMode::ThreeExit`!
+    for func in &m.functions {
+        for blk in &func.blocks {
+            if let Some(term) = &blk.terminator
+                && let finch_mir::TerminatorKind::Call {
+                    callee: finch_mir::MirCallee::Closure(_),
+                    err,
+                    cancel,
+                    ..
+                } = &term.kind
+            {
+                assert!(
+                    err.is_some() || cancel.is_some(),
+                    "Closure call in `{}` at {} must use ThreeExit ABI (err or cancel edge required):\n{dump}",
+                    func.symbol,
+                    blk.id
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,10 +1275,27 @@ func main() {
     print(hasBig)
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    let (m, dump) = lower_ok(src);
+    // Array subscript writes lower to `Place::index` assignment so `finch-codegen` passes
+    // `&val_tmp` to `rt_array_set` and handles CoW write-back safely!
+    let has_index_assign = m.functions.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.statements.iter().any(|s| {
+                matches!(
+                    &s.kind,
+                    finch_mir::StatementKind::Assign { dest, .. }
+                        if dest.projections.iter().any(|p| matches!(p, finch_mir::Projection::Index(_)))
+                )
+            })
+        })
+    });
     assert!(
-        dump.contains("rt_array_set"),
-        "expected rt_array_set:\n{dump}"
+        has_index_assign,
+        "expected Place::index assignment for `nums[0] = 10`:\n{dump}"
+    );
+    assert!(
+        !dump.contains("runtime::rt_array_set("),
+        "must not emit raw scalar call to rt_array_set:\n{dump}"
     );
     assert!(
         dump.contains("rt_array_push"),
@@ -1619,4 +1682,40 @@ pub func cube(_ x: Int) -> Int {
     );
     assert!(dump.contains("square"), "expected square:\n{dump}");
     assert!(dump.contains("cube"), "expected cube:\n{dump}");
+}
+
+#[test]
+fn t40_projected_class_array_index_assign_and_closure_abi_invariant() {
+    let src = r#"
+class Bucket {
+    var items: [String]
+}
+
+func main() {
+    let b = Bucket(items: ["a", "b"])
+    b.items[0] = "updated"
+    print(b.items[0])
+}
+"#;
+    let (m, dump) = lower_ok(src);
+    let has_class_index_assign = m.functions.iter().any(|f| {
+        f.blocks.iter().any(|blk| {
+            blk.statements.iter().any(|s| {
+                matches!(
+                    &s.kind,
+                    finch_mir::StatementKind::Assign { dest, .. }
+                        if dest.projections.iter().any(|p| matches!(p, finch_mir::Projection::ClassField(_)))
+                            && dest.projections.iter().any(|p| matches!(p, finch_mir::Projection::Index(_)))
+                )
+            })
+        })
+    });
+    assert!(
+        has_class_index_assign,
+        "expected ClassField + Index place assignment for `b.items[0] = \"updated\"`:\n{dump}"
+    );
+    assert!(
+        !dump.contains("runtime::rt_array_set("),
+        "projected array index write must not call raw rt_array_set:\n{dump}"
+    );
 }

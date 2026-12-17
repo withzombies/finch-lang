@@ -387,16 +387,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         eargs.push(Operand::copy_local(rl));
                     }
                     let bb_after = b.new_block();
+                    let bb_unreach_cancel = b.new_block();
                     b.call(
                         crate::ir::MirCallee::Closure(Place::local(exit_param)),
                         eargs,
                         None,
                         bb_after,
                         None,
-                        None,
+                        Some(bb_unreach_cancel),
                         false,
                         span,
                     );
+                    b.switch_to_block(bb_unreach_cancel);
+                    b.trap(crate::ir::TrapReason::Unreachable, span);
                     b.switch_to_block(bb_after);
                 },
             );

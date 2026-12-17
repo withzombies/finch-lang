@@ -1276,16 +1276,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     exit_args.push(Operand::copy_local(rl));
                 }
                 let bb_after_exit = b.new_block();
+                let bb_unreach_cancel = b.new_block();
                 b.call(
                     MirCallee::Closure(Place::local(exit_cl_local)),
                     exit_args,
                     None,
                     bb_after_exit,
                     None,
-                    None,
+                    Some(bb_unreach_cancel),
                     false,
                     span,
                 );
+                b.switch_to_block(bb_unreach_cancel);
+                b.trap(TrapReason::Unreachable, span);
                 b.switch_to_block(bb_after_exit);
             },
         );
