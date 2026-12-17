@@ -1,0 +1,768 @@
+//! Zero-external-dependency CLI argument parser for `finchc`.
+//!
+//! Supports both `swiftc`-style single-file mode and `cargo`-style `finch.toml`
+//! package directory mode across `build`, `run`, `check`, `test`, `new`, `init`,
+//! and compiler inspection subcommands (`dump-ast`, `dump-hir`, `dump-mir`,
+//! `dump-clif`).
+
+use core::fmt;
+use std::path::PathBuf;
+
+/// Top-level parsed `finchc` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// `finchc build [<path>] [-o <out>] [--release] [--keep-obj] [--runtime-lib <path>] [--target <triple>]`
+    Build(BuildArgs),
+    /// `finchc run [<path>] [--release] [--runtime-lib <path>] [--target <triple>] [-- <app-args...>]`
+    Run(RunArgs),
+    /// `finchc check [<path>] [--target <triple>]`
+    Check(CheckArgs),
+    /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <triple>]`
+    Test(TestArgs),
+    /// `finchc new <dir> [--name <pkg>]`
+    New(NewArgs),
+    /// `finchc init [<dir>] [--name <pkg>]`
+    Init(InitArgs),
+    /// `finchc dump-ast <path> [--target <triple>]`
+    DumpAst(DumpArgs),
+    /// `finchc dump-hir <path> [--target <triple>]`
+    DumpHir(DumpArgs),
+    /// `finchc dump-mir <path> [--release] [--target <triple>]`
+    DumpMir(DumpMirArgs),
+    /// `finchc dump-clif <path> [--release] [--target <triple>]`
+    DumpClif(DumpMirArgs),
+    /// `finchc --version` / `-V`
+    Version,
+    /// `finchc --help` / `-h` (optionally for a specific subcommand)
+    Help(Option<String>),
+}
+
+/// Arguments for `finchc build`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BuildArgs {
+    pub path: Option<PathBuf>,
+    pub output: Option<PathBuf>,
+    pub release: bool,
+    pub keep_obj: bool,
+    pub runtime_lib: Option<PathBuf>,
+    pub target: Option<String>,
+    pub no_cache: bool,
+}
+
+/// Arguments for `finchc run`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunArgs {
+    pub path: Option<PathBuf>,
+    pub release: bool,
+    pub runtime_lib: Option<PathBuf>,
+    pub target: Option<String>,
+    pub no_cache: bool,
+    pub app_args: Vec<String>,
+}
+
+/// Arguments for `finchc check`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CheckArgs {
+    pub path: Option<PathBuf>,
+    pub target: Option<String>,
+    pub no_cache: bool,
+}
+
+/// Arguments for `finchc test`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TestArgs {
+    pub path: Option<PathBuf>,
+    pub release: bool,
+    pub runtime_lib: Option<PathBuf>,
+    pub target: Option<String>,
+    pub no_cache: bool,
+}
+
+/// Arguments for `finchc new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewArgs {
+    pub dir: PathBuf,
+    pub name: Option<String>,
+}
+
+/// Arguments for `finchc init`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InitArgs {
+    pub dir: Option<PathBuf>,
+    pub name: Option<String>,
+}
+
+/// Arguments for `finchc dump-ast` and `finchc dump-hir`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DumpArgs {
+    pub path: PathBuf,
+    pub target: Option<String>,
+}
+
+/// Arguments for `finchc dump-mir` and `finchc dump-clif`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DumpMirArgs {
+    pub path: PathBuf,
+    pub release: bool,
+    pub target: Option<String>,
+}
+
+/// Error produced while parsing `finchc` CLI arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliError {
+    pub message: String,
+    pub usage_hint: Option<String>,
+}
+
+impl CliError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            usage_hint: None,
+        }
+    }
+
+    fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.usage_hint = Some(hint.into());
+        self
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(hint) = &self.usage_hint {
+            write!(f, "\n{hint}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CliError {}
+
+/// Parses CLI arguments (excluding `argv[0]`).
+pub fn parse_args<I, S>(args: I) -> Result<Command, CliError>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let items: Vec<String> = args.into_iter().map(Into::into).collect();
+    let Some(first) = items.first().map(String::as_str) else {
+        return Ok(Command::Help(None));
+    };
+
+    match first {
+        "--version" | "-V" => {
+            if items.len() > 1 {
+                return Err(CliError::new(format!(
+                    "unexpected argument `{}` after `{first}`",
+                    items[1]
+                )));
+            }
+            Ok(Command::Version)
+        }
+        "--help" | "-h" | "help" => {
+            let topic = items.get(1).cloned();
+            Ok(Command::Help(topic))
+        }
+        "build" => parse_build(&items[1..]),
+        "run" => parse_run(&items[1..]),
+        "check" => parse_check(&items[1..]),
+        "test" => parse_test(&items[1..]),
+        "new" => parse_new(&items[1..]),
+        "init" => parse_init(&items[1..]),
+        "dump-ast" => parse_dump("dump-ast", &items[1..], Command::DumpAst),
+        "dump-hir" => parse_dump("dump-hir", &items[1..], Command::DumpHir),
+        "dump-mir" => parse_dump_mir("dump-mir", &items[1..], Command::DumpMir),
+        "dump-clif" => parse_dump_mir("dump-clif", &items[1..], Command::DumpClif),
+        other => Err(CliError::new(format!("unknown subcommand `{other}`"))
+            .with_hint("run `finchc --help` to see available subcommands")),
+    }
+}
+
+fn parse_build(args: &[String]) -> Result<Command, CliError> {
+    let mut out = BuildArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("build".to_string()))),
+            "--release" => out.release = true,
+            "--keep-obj" => out.keep_obj = true,
+            "--no-cache" => out.no_cache = true,
+            "-o" | "--output" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.output = Some(PathBuf::from(val));
+            }
+            "--runtime-lib" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.runtime_lib = Some(PathBuf::from(val));
+            }
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            _ if arg.starts_with("-o=") => {
+                out.output = Some(PathBuf::from(&arg[3..]));
+            }
+            _ if arg.starts_with("--output=") => {
+                out.output = Some(PathBuf::from(&arg[9..]));
+            }
+            _ if arg.starts_with("--runtime-lib=") => {
+                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(
+                    CliError::new(format!("unknown option `{arg}` for `finchc build`"))
+                        .with_hint("run `finchc build --help` for usage"),
+                );
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc build`"
+                    )));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Build(out))
+}
+
+fn parse_run(args: &[String]) -> Result<Command, CliError> {
+    let mut out = RunArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            out.app_args = args[i + 1..].to_vec();
+            break;
+        }
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("run".to_string()))),
+            "--release" => out.release = true,
+            "--no-cache" => out.no_cache = true,
+            "--runtime-lib" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.runtime_lib = Some(PathBuf::from(val));
+            }
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            _ if arg.starts_with("--runtime-lib=") => {
+                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(
+                    CliError::new(format!("unknown option `{arg}` for `finchc run`")).with_hint(
+                        "pass application flags after `--` (e.g. `finchc run -- --my-flag`)",
+                    ),
+                );
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc run`"
+                    ))
+                    .with_hint("pass application arguments after `--`"));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Run(out))
+}
+
+fn parse_check(args: &[String]) -> Result<Command, CliError> {
+    let mut out = CheckArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("check".to_string()))),
+            "--no-cache" => out.no_cache = true,
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc check`"
+                )));
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc check`"
+                    )));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Check(out))
+}
+
+fn parse_test(args: &[String]) -> Result<Command, CliError> {
+    let mut out = TestArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("test".to_string()))),
+            "--release" => out.release = true,
+            "--no-cache" => out.no_cache = true,
+            "--runtime-lib" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.runtime_lib = Some(PathBuf::from(val));
+            }
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            _ if arg.starts_with("--runtime-lib=") => {
+                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc test`"
+                )));
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc test`"
+                    )));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Test(out))
+}
+
+fn parse_new(args: &[String]) -> Result<Command, CliError> {
+    let mut dir: Option<PathBuf> = None;
+    let mut name: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("new".to_string()))),
+            "--name" => {
+                let val = take_value(args, &mut i, arg)?;
+                name = Some(val);
+            }
+            _ if arg.starts_with("--name=") => {
+                name = Some(arg[7..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc new`"
+                )));
+            }
+            _ => {
+                if dir.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra argument `{arg}` for `finchc new`"
+                    )));
+                }
+                dir = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    let dir = dir.ok_or_else(|| {
+        CliError::new("missing required `<dir>` argument for `finchc new`")
+            .with_hint("usage: finchc new <dir> [--name <pkg>]")
+    })?;
+    Ok(Command::New(NewArgs { dir, name }))
+}
+
+fn parse_init(args: &[String]) -> Result<Command, CliError> {
+    let mut out = InitArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("init".to_string()))),
+            "--name" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.name = Some(val);
+            }
+            _ if arg.starts_with("--name=") => {
+                out.name = Some(arg[7..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc init`"
+                )));
+            }
+            _ => {
+                if out.dir.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra argument `{arg}` for `finchc init`"
+                    )));
+                }
+                out.dir = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Init(out))
+}
+
+fn parse_dump(
+    cmd: &str,
+    args: &[String],
+    wrap: fn(DumpArgs) -> Command,
+) -> Result<Command, CliError> {
+    let mut path: Option<PathBuf> = None;
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some(cmd.to_string()))),
+            "--target" => {
+                target = Some(take_value(args, &mut i, arg)?);
+            }
+            _ if arg.starts_with("--target=") => {
+                target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc {cmd}`"
+                )));
+            }
+            _ => {
+                if path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc {cmd}`"
+                    )));
+                }
+                path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| {
+        CliError::new(format!("missing required `<path>` for `finchc {cmd}`"))
+            .with_hint(format!("usage: finchc {cmd} <path> [--target <triple>]"))
+    })?;
+    Ok(wrap(DumpArgs { path, target }))
+}
+
+fn parse_dump_mir(
+    cmd: &str,
+    args: &[String],
+    wrap: fn(DumpMirArgs) -> Command,
+) -> Result<Command, CliError> {
+    let mut path: Option<PathBuf> = None;
+    let mut release = false;
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some(cmd.to_string()))),
+            "--release" => release = true,
+            "--target" => {
+                target = Some(take_value(args, &mut i, arg)?);
+            }
+            _ if arg.starts_with("--target=") => {
+                target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc {cmd}`"
+                )));
+            }
+            _ => {
+                if path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc {cmd}`"
+                    )));
+                }
+                path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| {
+        CliError::new(format!("missing required `<path>` for `finchc {cmd}`")).with_hint(format!(
+            "usage: finchc {cmd} <path> [--release] [--target <triple>]"
+        ))
+    })?;
+    Ok(wrap(DumpMirArgs {
+        path,
+        release,
+        target,
+    }))
+}
+
+fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
+    *idx += 1;
+    args.get(*idx)
+        .cloned()
+        .ok_or_else(|| CliError::new(format!("option `{flag}` requires a value")))
+}
+
+/// Renders top-level or per-subcommand usage text.
+pub fn render_help(topic: Option<&str>) -> String {
+    match topic {
+        Some("build") => "\
+Usage: finchc build [<path>] [options]
+
+Compile a single `.finch` source file or `finch.toml` package to a standalone executable.
+
+Options:
+  -o, --output <path>       Write output executable to <path>
+  --release                 Enable optimizations and disable `assert` checks
+  --keep-obj                Keep the emitted `.o` object file alongside the binary
+  --runtime-lib <path>      Explicit path to `libfinch_rt.a`
+  --target <triple>         Target triple (aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu)
+  --no-cache                Disable `.finch-cache/` reuse
+  -h, --help                Show this help"
+            .to_string(),
+        Some("run") => "\
+Usage: finchc run [<path>] [options] [-- <app-args...>]
+
+Build and run a `.finch` file or `finch.toml` package.
+
+Options:
+  --release                 Build in release mode
+  --runtime-lib <path>      Explicit path to `libfinch_rt.a`
+  --target <triple>         Target triple
+  --no-cache                Disable `.finch-cache/` reuse
+  -h, --help                Show this help"
+            .to_string(),
+        Some("check") => "\
+Usage: finchc check [<path>] [options]
+
+Type-check and verify a `.finch` file or `finch.toml` package without emitting or linking.
+
+Options:
+  --target <triple>         Target triple
+  --no-cache                Disable `.finch-cache/` reuse
+  -h, --help                Show this help"
+            .to_string(),
+        Some("test") => "\
+Usage: finchc test [<path>] [options]
+
+Build and run `@Test` suites in a `.finch` file or `finch.toml` package.
+
+Options:
+  --release                 Build test binary in release mode
+  --runtime-lib <path>      Explicit path to `libfinch_rt.a`
+  --target <triple>         Target triple
+  --no-cache                Disable `.finch-cache/` reuse
+  -h, --help                Show this help"
+            .to_string(),
+        Some("new") => "\
+Usage: finchc new <dir> [--name <pkg>]
+
+Create a new Finch package directory containing `finch.toml`, `src/main.finch`, and `.gitignore`."
+            .to_string(),
+        Some("init") => "\
+Usage: finchc init [<dir>] [--name <pkg>]
+
+Initialize a Finch package inside an existing directory (defaults to `.`)."
+            .to_string(),
+        Some(cmd @ ("dump-ast" | "dump-hir")) => format!(
+            "Usage: finchc {cmd} <path> [--target <triple>]\n\nPrint compiler IR for `<path>`."
+        ),
+        Some(cmd @ ("dump-mir" | "dump-clif")) => format!(
+            "Usage: finchc {cmd} <path> [--release] [--target <triple>]\n\nPrint verified compiler IR for `<path>`."
+        ),
+        _ => format!(
+            "\
+{}
+Native application compiler and package driver for Finch.
+
+Usage:
+  finchc <command> [options]
+
+Commands:
+  build [<path>]       Compile a `.finch` file or `finch.toml` package to a native binary
+  run [<path>]         Compile and run a `.finch` file or package (`-- <args...>` forwarded)
+  check [<path>]       Run front-end semantic & safety checks without linking
+  test [<path>]        Discover and execute `@Test` functions
+  new <dir>            Create a new Finch package directory
+  init [<dir>]         Initialize a Finch package in an existing directory
+  dump-ast <path>      Print parsed AST for inspection
+  dump-hir <path>      Print typed HIR & semantic facts for inspection
+  dump-mir <path>      Print verified MIR for inspection
+  dump-clif <path>     Print verified Cranelift IR for inspection
+
+Global options:
+  -V, --version        Print version information
+  -h, --help           Print help information",
+            crate::version_string()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_build_single_file_and_flags() {
+        let cmd = parse_args([
+            "build",
+            "answer.finch",
+            "-o",
+            "/tmp/answer",
+            "--release",
+            "--keep-obj",
+            "--runtime-lib",
+            "/opt/libfinch_rt.a",
+            "--target=aarch64-apple-darwin",
+        ])
+        .expect("parse build");
+
+        assert_eq!(
+            cmd,
+            Command::Build(BuildArgs {
+                path: Some(PathBuf::from("answer.finch")),
+                output: Some(PathBuf::from("/tmp/answer")),
+                release: true,
+                keep_obj: true,
+                runtime_lib: Some(PathBuf::from("/opt/libfinch_rt.a")),
+                target: Some("aarch64-apple-darwin".to_string()),
+                no_cache: false,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_run_forwarding_args_after_double_dash() {
+        let cmd = parse_args([
+            "run",
+            "app/",
+            "--release",
+            "--",
+            "--finch-par-map-default=4",
+            "--port",
+            "8080",
+        ])
+        .expect("parse run");
+
+        assert_eq!(
+            cmd,
+            Command::Run(RunArgs {
+                path: Some(PathBuf::from("app/")),
+                release: true,
+                runtime_lib: None,
+                target: None,
+                no_cache: false,
+                app_args: vec![
+                    "--finch-par-map-default=4".to_string(),
+                    "--port".to_string(),
+                    "8080".to_string(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn parses_check_test_new_init_and_dumps() {
+        assert_eq!(
+            parse_args(["check", "pkg", "--target", "x86_64-unknown-linux-gnu"]).unwrap(),
+            Command::Check(CheckArgs {
+                path: Some(PathBuf::from("pkg")),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                no_cache: false,
+            })
+        );
+        assert_eq!(
+            parse_args(["test", "--release", "--runtime-lib=/tmp/rt.a"]).unwrap(),
+            Command::Test(TestArgs {
+                path: None,
+                release: true,
+                runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
+                target: None,
+                no_cache: false,
+            })
+        );
+        assert_eq!(
+            parse_args(["new", "my_app", "--name", "demo"]).unwrap(),
+            Command::New(NewArgs {
+                dir: PathBuf::from("my_app"),
+                name: Some("demo".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_args(["init"]).unwrap(),
+            Command::Init(InitArgs {
+                dir: None,
+                name: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["dump-ast", "hello.finch"]).unwrap(),
+            Command::DumpAst(DumpArgs {
+                path: PathBuf::from("hello.finch"),
+                target: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["dump-hir", "hello.finch"]).unwrap(),
+            Command::DumpHir(DumpArgs {
+                path: PathBuf::from("hello.finch"),
+                target: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["dump-mir", "hello.finch", "--release"]).unwrap(),
+            Command::DumpMir(DumpMirArgs {
+                path: PathBuf::from("hello.finch"),
+                release: true,
+                target: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["dump-clif", "hello.finch"]).unwrap(),
+            Command::DumpClif(DumpMirArgs {
+                path: PathBuf::from("hello.finch"),
+                release: false,
+                target: None,
+            })
+        );
+        assert_eq!(parse_args(["--version"]).unwrap(), Command::Version);
+        assert_eq!(parse_args(["--help"]).unwrap(), Command::Help(None));
+        assert_eq!(
+            parse_args(["build", "--help"]).unwrap(),
+            Command::Help(Some("build".to_string()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_flags_and_missing_values() {
+        assert!(parse_args(["bogus"]).is_err());
+        assert!(parse_args(["build", "-o"]).is_err());
+        assert!(parse_args(["build", "--unknown"]).is_err());
+        assert!(parse_args(["new"]).is_err());
+        assert!(parse_args(["dump-ast"]).is_err());
+        assert!(parse_args(["build", "a.finch", "b.finch"]).is_err());
+    }
+}

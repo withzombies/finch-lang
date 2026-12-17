@@ -1,0 +1,350 @@
+//! Locator for the native Finch runtime static library (`libfinch_rt.a`).
+//!
+//! Search precedence:
+//! 1. Explicit `--runtime-lib <path>` (fails immediately with a clean diagnostic
+//!    if missing; never panics or silently falls back — `book/plan.md` line 39).
+//! 2. `FINCH_RT_LIB` environment variable (fails cleanly if set but missing).
+//! 3. Sibling `libfinch_rt.a` next to the `finchc` executable (or `../lib/` /
+//!    `../<profile>/`).
+//! 4. Inside a Finch compiler Cargo workspace (`crates/finch-rt/Cargo.toml`):
+//!    reuses `target/<profile>/libfinch_rt.a` or builds it via `cargo build -p finch-rt`.
+
+use core::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Environment variable overriding the default `libfinch_rt.a` search path.
+pub const FINCH_RT_LIB_ENV: &str = "FINCH_RT_LIB";
+
+/// Canonical static archive filename for `finch-rt`.
+pub const RUNTIME_LIB_NAME: &str = "libfinch_rt.a";
+
+/// Configuration for locating `libfinch_rt.a`.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeSearchConfig {
+    /// Explicit path passed via `--runtime-lib <path>`.
+    pub explicit_path: Option<PathBuf>,
+    /// Override for `FINCH_RT_LIB` (when `None`, reads process env).
+    pub env_override: Option<Option<PathBuf>>,
+    /// Override for `current_exe()` (for deterministic unit testing).
+    pub exe_path_override: Option<PathBuf>,
+    /// Override for the Finch compiler workspace root search start directory.
+    pub workspace_search_start: Option<PathBuf>,
+    /// Prefer release profile (`target/release/libfinch_rt.a`).
+    pub release: bool,
+    /// Allow invoking `cargo build -p finch-rt` when inside the Finch workspace.
+    pub allow_cargo_build: bool,
+}
+
+/// Errors produced while locating or building `libfinch_rt.a`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeLocateError {
+    /// User passed `--runtime-lib <path>` pointing to a non-existent or non-file path.
+    ExplicitMissing { path: PathBuf },
+    /// `FINCH_RT_LIB` env var points to a non-existent or non-file path.
+    EnvMissing { path: PathBuf },
+    /// Auto-building `finch-rt` via `cargo build -p finch-rt` failed.
+    CargoBuildFailed {
+        workspace_root: PathBuf,
+        status_code: Option<i32>,
+        stderr: String,
+    },
+    /// Exhausted all search locations without finding `libfinch_rt.a`.
+    NotFound { searched: Vec<PathBuf> },
+}
+
+impl fmt::Display for RuntimeLocateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ExplicitMissing { path } => write!(
+                f,
+                "runtime library `{}` specified by `--runtime-lib` does not exist; build `finch-rt` (`cargo build -p finch-rt`) or pass a valid path to `libfinch_rt.a`",
+                path.display()
+            ),
+            Self::EnvMissing { path } => write!(
+                f,
+                "runtime library `{}` specified by `{FINCH_RT_LIB_ENV}` does not exist",
+                path.display()
+            ),
+            Self::CargoBuildFailed {
+                workspace_root,
+                status_code,
+                stderr,
+            } => write!(
+                f,
+                "failed to build `finch-rt` in workspace `{}` (status: {:?}): {}",
+                workspace_root.display(),
+                status_code,
+                stderr.trim()
+            ),
+            Self::NotFound { searched } => {
+                writeln!(
+                    f,
+                    "could not locate Finch runtime static library `{RUNTIME_LIB_NAME}`"
+                )?;
+                if !searched.is_empty() {
+                    writeln!(f, "searched:")?;
+                    for p in searched {
+                        writeln!(f, "  - {}", p.display())?;
+                    }
+                }
+                write!(
+                    f,
+                    "hint: pass `--runtime-lib <path>`, set `{FINCH_RT_LIB_ENV}`, or run `cargo build -p finch-rt`"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for RuntimeLocateError {}
+
+/// Locates `libfinch_rt.a` using the given [`RuntimeSearchConfig`].
+pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, RuntimeLocateError> {
+    // 1. Explicit `--runtime-lib <path>` takes absolute priority and NEVER silently falls back.
+    if let Some(explicit) = &config.explicit_path {
+        if explicit.is_file() {
+            return Ok(explicit.clone());
+        }
+        return Err(RuntimeLocateError::ExplicitMissing {
+            path: explicit.clone(),
+        });
+    }
+
+    // 2. `FINCH_RT_LIB` environment variable.
+    let env_val = match &config.env_override {
+        Some(overridden) => overridden.clone(),
+        None => std::env::var_os(FINCH_RT_LIB_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    };
+    if let Some(env_path) = env_val {
+        if env_path.is_file() {
+            return Ok(env_path);
+        }
+        return Err(RuntimeLocateError::EnvMissing { path: env_path });
+    }
+
+    let mut searched = Vec::new();
+    let profile = if config.release { "release" } else { "debug" };
+    let fallback_profile = if config.release { "debug" } else { "release" };
+
+    // 3. Sibling `libfinch_rt.a` next to `finchc` executable.
+    let exe_path = config
+        .exe_path_override
+        .clone()
+        .or_else(|| std::env::current_exe().ok());
+    if let Some(exe) = &exe_path
+        && let Some(exe_dir) = exe.parent()
+    {
+        let mut sibling_candidates = vec![exe_dir.join(RUNTIME_LIB_NAME)];
+        if let Some(parent) = exe_dir.parent() {
+            // Handles `target/debug/deps/finchc-*` -> `target/debug/libfinch_rt.a`,
+            // `prefix/bin/finchc` -> `prefix/lib/libfinch_rt.a`, and profile siblings.
+            sibling_candidates.push(parent.join(RUNTIME_LIB_NAME));
+            sibling_candidates.push(parent.join("lib").join(RUNTIME_LIB_NAME));
+            sibling_candidates.push(parent.join(profile).join(RUNTIME_LIB_NAME));
+            sibling_candidates.push(parent.join(fallback_profile).join(RUNTIME_LIB_NAME));
+        }
+        for candidate in sibling_candidates {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            searched.push(candidate);
+        }
+    }
+
+    // 4. Inside the Finch compiler Cargo workspace.
+    let ws_root = config
+        .workspace_search_start
+        .as_deref()
+        .and_then(find_finch_workspace_root)
+        .or_else(|| {
+            exe_path
+                .as_deref()
+                .and_then(Path::parent)
+                .and_then(find_finch_workspace_root)
+        })
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .as_deref()
+                .and_then(find_finch_workspace_root)
+        });
+
+    if let Some(root) = ws_root {
+        let primary = root.join("target").join(profile).join(RUNTIME_LIB_NAME);
+        if primary.is_file() {
+            return Ok(primary);
+        }
+        searched.push(primary.clone());
+
+        let secondary = root
+            .join("target")
+            .join(fallback_profile)
+            .join(RUNTIME_LIB_NAME);
+        if !config.release && secondary.is_file() {
+            return Ok(secondary);
+        }
+
+        if config.allow_cargo_build {
+            let mut cmd = Command::new("cargo");
+            cmd.arg("build")
+                .arg("-p")
+                .arg("finch-rt")
+                .current_dir(&root);
+            if config.release {
+                cmd.arg("--release");
+            }
+            let output = cmd
+                .output()
+                .map_err(|err| RuntimeLocateError::CargoBuildFailed {
+                    workspace_root: root.clone(),
+                    status_code: None,
+                    stderr: format!("failed to spawn `cargo`: {err}"),
+                })?;
+
+            if !output.status.success() {
+                return Err(RuntimeLocateError::CargoBuildFailed {
+                    workspace_root: root,
+                    status_code: output.status.code(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                });
+            }
+
+            if primary.is_file() {
+                return Ok(primary);
+            }
+        }
+    }
+
+    Err(RuntimeLocateError::NotFound { searched })
+}
+
+/// Walks ancestors from `start` looking for the Finch compiler Cargo workspace
+/// containing `crates/finch-rt/Cargo.toml`.
+pub fn find_finch_workspace_root(start: &Path) -> Option<PathBuf> {
+    let mut cur = if start.is_file() {
+        start.parent()?
+    } else {
+        start
+    };
+    loop {
+        if cur.join("Cargo.toml").is_file()
+            && cur
+                .join("crates")
+                .join("finch-rt")
+                .join("Cargo.toml")
+                .is_file()
+        {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn explicit_missing_runtime_lib_returns_clean_error_without_fallback() {
+        let tmp = TempDir::new().expect("tempdir");
+        let missing = tmp.path().join("does_not_exist/libfinch_rt.a");
+
+        // Even if a valid sibling exists, explicit `--runtime-lib` MUST fail if missing!
+        let sibling_dir = tmp.path().join("bin");
+        fs::create_dir_all(&sibling_dir).unwrap();
+        fs::write(sibling_dir.join(RUNTIME_LIB_NAME), b"fake archive").unwrap();
+
+        let err = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: Some(missing.clone()),
+            env_override: Some(None),
+            exe_path_override: Some(sibling_dir.join("finchc")),
+            workspace_search_start: None,
+            release: false,
+            allow_cargo_build: false,
+        })
+        .expect_err("missing explicit --runtime-lib must return clean error");
+
+        assert_eq!(err, RuntimeLocateError::ExplicitMissing { path: missing });
+        assert!(err.to_string().contains("--runtime-lib"));
+    }
+
+    #[test]
+    fn locates_explicit_env_and_sibling_runtime_lib() {
+        let tmp = TempDir::new().expect("tempdir");
+        let rt_file = tmp.path().join("custom").join(RUNTIME_LIB_NAME);
+        fs::create_dir_all(rt_file.parent().unwrap()).unwrap();
+        fs::write(&rt_file, b"archive").unwrap();
+
+        // 1. Explicit path
+        let found = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: Some(rt_file.clone()),
+            env_override: Some(None),
+            ..Default::default()
+        })
+        .expect("explicit runtime lib");
+        assert_eq!(found, rt_file);
+
+        // 2. Env var
+        let found_env = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: None,
+            env_override: Some(Some(rt_file.clone())),
+            ..Default::default()
+        })
+        .expect("env runtime lib");
+        assert_eq!(found_env, rt_file);
+
+        // 3. Env var missing -> clean error
+        let missing_env = tmp.path().join("missing_env.a");
+        let err = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: None,
+            env_override: Some(Some(missing_env.clone())),
+            ..Default::default()
+        })
+        .expect_err("missing FINCH_RT_LIB must error");
+        assert_eq!(err, RuntimeLocateError::EnvMissing { path: missing_env });
+
+        // 4. Sibling next to finchc executable
+        let bin_dir = tmp.path().join("install/bin");
+        let lib_dir = tmp.path().join("install/lib");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&lib_dir).unwrap();
+        let lib_rt = lib_dir.join(RUNTIME_LIB_NAME);
+        fs::write(&lib_rt, b"archive").unwrap();
+
+        let found_sibling = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: None,
+            env_override: Some(None),
+            exe_path_override: Some(bin_dir.join("finchc")),
+            workspace_search_start: Some(tmp.path().to_path_buf()),
+            release: false,
+            allow_cargo_build: false,
+        })
+        .expect("sibling ../lib/libfinch_rt.a");
+        assert_eq!(found_sibling, lib_rt);
+    }
+
+    #[test]
+    fn returns_not_found_with_searched_paths_when_unavailable() {
+        let tmp = TempDir::new().expect("tempdir");
+        let err = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: None,
+            env_override: Some(None),
+            exe_path_override: Some(tmp.path().join("bin/finchc")),
+            workspace_search_start: Some(tmp.path().to_path_buf()),
+            release: false,
+            allow_cargo_build: false,
+        })
+        .expect_err("must report NotFound when no archive exists");
+        match err {
+            RuntimeLocateError::NotFound { searched } => {
+                assert!(!searched.is_empty());
+            }
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+}

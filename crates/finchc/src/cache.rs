@@ -1,0 +1,1096 @@
+//! `.finch-cache/` incremental `.meta` summary cache and downstream invalidation
+//! tracker (`book/compiler.md#separate-compilation-and-incremental-builds`).
+//!
+//! Stores per-module [`finch_sema::ModuleSummary`] files alongside input source
+//! fingerprints, reuses valid up-to-date dependency summaries via
+//! [`ModuleSummary::to_external_module_summary`], and invalidates downstream
+//! modules whenever exported public signatures, enum cases, `Send`/cycle facts,
+//! associated-type bindings, callback/exit summaries, or generic/trait-default
+//! templates change.
+
+use core::fmt;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use finch_abi::SupportedTarget;
+use finch_sema::{
+    ExternalModuleSummary, ModuleInput, ModuleSummary, SemaConfig, TypedPackage, check_package,
+};
+use serde::{Deserialize, Serialize};
+
+/// Default directory name used for incremental build and Rust shim caches.
+pub const DEFAULT_CACHE_DIR_NAME: &str = ".finch-cache";
+
+/// Recorded source & dependency inputs associated with a cached `.meta` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedModuleInputs {
+    pub package_name: String,
+    pub module_name: String,
+    pub target: String,
+    pub source_fingerprint: u64,
+    pub dependency_fingerprints: BTreeMap<String, u64>,
+    pub summary_fingerprint: u64,
+}
+
+/// Specific exported interface facet that caused downstream invalidation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidationReason {
+    IdentityChanged,
+    PublicTypeChanged(String),
+    PublicFunctionChanged(String),
+    TraitChanged(String),
+    ConformanceChanged,
+    GenericTemplateChanged(String),
+}
+
+impl fmt::Display for InvalidationReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IdentityChanged => f.write_str("module identity or dependencies changed"),
+            Self::PublicTypeChanged(name) => {
+                write!(
+                    f,
+                    "exported type `{name}` (fields, enum cases, or Send/cycle facts) changed"
+                )
+            }
+            Self::PublicFunctionChanged(name) => write!(
+                f,
+                "exported function `{name}` (signature, callback summary, or exit summary) changed"
+            ),
+            Self::TraitChanged(name) => write!(f, "exported trait `{name}` changed"),
+            Self::ConformanceChanged => f.write_str(
+                "exported conformances, associated-type bindings, or witness methods changed",
+            ),
+            Self::GenericTemplateChanged(key) => {
+                write!(f, "generic or trait-default template `{key}` changed")
+            }
+        }
+    }
+}
+
+/// Outcome of comparing a newly emitted [`ModuleSummary`] against the previously
+/// cached `.meta` summary for a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidationStatus {
+    /// No prior valid `.meta` existed (clean build or corrupt/mismatched cache).
+    Clean,
+    /// Public interface fingerprint is identical (e.g. private function body edit
+    /// with unchanged effects); downstream modules do NOT need re-checking.
+    Unchanged,
+    /// Public interface fingerprint changed; downstream modules MUST be re-checked.
+    Invalidated { reasons: Vec<InvalidationReason> },
+}
+
+impl InvalidationStatus {
+    /// Returns `true` if downstream importers must be invalidated and re-checked.
+    pub fn invalidates_downstream(&self) -> bool {
+        matches!(self, Self::Clean | Self::Invalidated { .. })
+    }
+}
+
+/// Result of querying the `.meta` cache for a module before parsing/checking.
+#[derive(Debug, Clone)]
+pub enum CachedLookup {
+    /// Valid up-to-date `.meta` hit matching source & dependency fingerprints.
+    Hit {
+        summary: ModuleSummary,
+        external: ExternalModuleSummary,
+    },
+    /// Cache miss (stale, incompatible target/ABI, or absent); carries any prior
+    /// valid summary so downstream invalidation can be computed after re-checking.
+    Miss { previous: Option<ModuleSummary> },
+}
+
+/// Per-module cache update entry emitted after recording a checked package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleCacheEntryReport {
+    pub package_name: String,
+    pub module_name: String,
+    pub fingerprint: u64,
+    pub status: InvalidationStatus,
+}
+
+/// Aggregate report of `.meta` cache updates for a package check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CacheUpdateReport {
+    pub modules: Vec<ModuleCacheEntryReport>,
+}
+
+impl CacheUpdateReport {
+    /// Returns `true` if any module invalidated downstream importers.
+    pub fn any_invalidated(&self) -> bool {
+        self.modules
+            .iter()
+            .any(|m| m.status.invalidates_downstream())
+    }
+}
+
+/// Errors produced while reading or writing `.finch-cache/`.
+#[derive(Debug)]
+pub enum CacheError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Serialization {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl fmt::Display for CacheError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(f, "cache I/O error at `{}`: {source}", path.display())
+            }
+            Self::Serialization { path, message } => {
+                write!(
+                    f,
+                    "cache serialization error at `{}`: {message}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for CacheError {}
+
+/// Incremental `.meta` summary cache rooted at a `.finch-cache/` directory.
+#[derive(Debug, Clone)]
+pub struct MetaCache {
+    root_dir: PathBuf,
+}
+
+impl MetaCache {
+    /// Creates a [`MetaCache`] backed by `root_dir` (e.g. `<project>/.finch-cache`).
+    pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            root_dir: root_dir.into(),
+        }
+    }
+
+    /// Returns the cache root directory path.
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    /// Returns the directory containing per-module `.meta` files.
+    pub fn meta_dir(&self) -> PathBuf {
+        self.root_dir.join("meta")
+    }
+
+    /// Computes the deterministic path for a module's `.meta.json` summary file.
+    pub fn summary_path(&self, package_name: &str, module_name: &str) -> PathBuf {
+        let stem = cache_stem(package_name, module_name);
+        self.meta_dir().join(format!("{stem}.meta.json"))
+    }
+
+    /// Computes the deterministic path for a module's input-hash record.
+    pub fn inputs_path(&self, package_name: &str, module_name: &str) -> PathBuf {
+        let stem = cache_stem(package_name, module_name);
+        self.meta_dir().join(format!("{stem}.inputs.json"))
+    }
+
+    /// Loads a previously cached [`ModuleSummary`] if present and compatible with `target`.
+    pub fn load_summary(
+        &self,
+        package_name: &str,
+        module_name: &str,
+        target: SupportedTarget,
+    ) -> Option<ModuleSummary> {
+        let path = self.summary_path(package_name, module_name);
+        let json = fs::read_to_string(&path).ok()?;
+        let summary = ModuleSummary::from_json(&json).ok()?;
+        summary.verify_compatibility(target).ok()?;
+        Some(summary)
+    }
+
+    /// Checks whether a module's cached `.meta` summary is completely up to date
+    /// for the given `source_fingerprint` and upstream `dependency_fingerprints`.
+    pub fn lookup_module(
+        &self,
+        package_name: &str,
+        module_name: &str,
+        target: SupportedTarget,
+        source_fingerprint: u64,
+        dependency_fingerprints: &BTreeMap<String, u64>,
+    ) -> CachedLookup {
+        let previous = self.load_summary(package_name, module_name, target);
+        let Some(summary) = previous else {
+            return CachedLookup::Miss { previous: None };
+        };
+
+        let inputs_path = self.inputs_path(package_name, module_name);
+        let Ok(inputs_json) = fs::read_to_string(&inputs_path) else {
+            return CachedLookup::Miss {
+                previous: Some(summary),
+            };
+        };
+        let Ok(inputs) = serde_json::from_str::<CachedModuleInputs>(&inputs_json) else {
+            return CachedLookup::Miss {
+                previous: Some(summary),
+            };
+        };
+
+        if inputs.target == target.canonical_triple()
+            && inputs.source_fingerprint == source_fingerprint
+            && inputs.dependency_fingerprints == *dependency_fingerprints
+            && inputs.summary_fingerprint == summary.identity.fingerprint
+        {
+            let external = summary.to_external_module_summary();
+            CachedLookup::Hit { summary, external }
+        } else {
+            CachedLookup::Miss {
+                previous: Some(summary),
+            }
+        }
+    }
+
+    /// Persists a freshly emitted [`ModuleSummary`] and its input fingerprints,
+    /// returning the [`InvalidationStatus`] relative to any previous cached `.meta`.
+    pub fn store_summary(
+        &self,
+        summary: &ModuleSummary,
+        target: SupportedTarget,
+        source_fingerprint: u64,
+    ) -> Result<InvalidationStatus, CacheError> {
+        let meta_dir = self.meta_dir();
+        fs::create_dir_all(&meta_dir).map_err(|source| CacheError::Io {
+            path: meta_dir.clone(),
+            source,
+        })?;
+
+        let previous = self.load_summary(
+            &summary.identity.package_name,
+            &summary.identity.module_name,
+            target,
+        );
+        let status = match &previous {
+            Some(prev) => classify_invalidation(prev, summary),
+            None => InvalidationStatus::Clean,
+        };
+
+        let summary_path = self.summary_path(
+            &summary.identity.package_name,
+            &summary.identity.module_name,
+        );
+        let summary_json = summary.to_json().map_err(|err| CacheError::Serialization {
+            path: summary_path.clone(),
+            message: err.to_string(),
+        })?;
+        fs::write(&summary_path, summary_json).map_err(|source| CacheError::Io {
+            path: summary_path,
+            source,
+        })?;
+
+        let inputs_path = self.inputs_path(
+            &summary.identity.package_name,
+            &summary.identity.module_name,
+        );
+        let inputs = CachedModuleInputs {
+            package_name: summary.identity.package_name.clone(),
+            module_name: summary.identity.module_name.clone(),
+            target: target.canonical_triple().to_string(),
+            source_fingerprint,
+            dependency_fingerprints: summary.identity.dependency_fingerprints.clone(),
+            summary_fingerprint: summary.identity.fingerprint,
+        };
+        let inputs_json =
+            serde_json::to_string_pretty(&inputs).map_err(|err| CacheError::Serialization {
+                path: inputs_path.clone(),
+                message: err.to_string(),
+            })?;
+        fs::write(&inputs_path, inputs_json).map_err(|source| CacheError::Io {
+            path: inputs_path,
+            source,
+        })?;
+
+        Ok(status)
+    }
+
+    /// Records `.meta` summaries for every checked module in `typed_pkg`, computing
+    /// source fingerprints from `module_inputs` and tracking downstream invalidation.
+    pub fn record_typed_package(
+        &self,
+        typed_pkg: &TypedPackage,
+        module_inputs: &[ModuleInput],
+        dependency_fingerprints: &BTreeMap<String, u64>,
+        target: SupportedTarget,
+    ) -> Result<CacheUpdateReport, CacheError> {
+        let mut source_hashes: BTreeMap<String, u64> = BTreeMap::new();
+        for m in module_inputs {
+            source_hashes.insert(m.name.clone(), fingerprint_module_input(m));
+        }
+
+        let mut report = CacheUpdateReport::default();
+        for (&mid, hmod) in &typed_pkg.modules {
+            let Some(summary) = ModuleSummary::from_typed_package(
+                typed_pkg,
+                mid,
+                target,
+                dependency_fingerprints.clone(),
+            ) else {
+                continue;
+            };
+            let src_fp = source_hashes.get(&hmod.name).copied().unwrap_or(0);
+            let status = self.store_summary(&summary, target, src_fp)?;
+            report.modules.push(ModuleCacheEntryReport {
+                package_name: summary.identity.package_name.clone(),
+                module_name: summary.identity.module_name.clone(),
+                fingerprint: summary.identity.fingerprint,
+                status,
+            });
+        }
+        Ok(report)
+    }
+
+    /// Loads a cached [`ExternalModuleSummary`] for a single-module local Finch
+    /// dependency if its source and upstream fingerprints are unchanged; otherwise
+    /// type-checks the dependency, stores its new `.meta`, and returns
+    /// `(ExternalModuleSummary, summary_fingerprint, cache_hit, invalidation_status)`.
+    pub fn load_or_check_dependency_module(
+        &self,
+        package_name: &str,
+        module_input: &ModuleInput,
+        upstream_externals: Vec<ExternalModuleSummary>,
+        dependency_fingerprints: &BTreeMap<String, u64>,
+        target: SupportedTarget,
+    ) -> Result<(ExternalModuleSummary, u64, bool, InvalidationStatus), DependencyCheckError> {
+        let src_fp = fingerprint_module_input(module_input);
+        if let CachedLookup::Hit { summary, external } = self.lookup_module(
+            package_name,
+            &module_input.name,
+            target,
+            src_fp,
+            dependency_fingerprints,
+        ) {
+            return Ok((
+                external,
+                summary.identity.fingerprint,
+                true,
+                InvalidationStatus::Unchanged,
+            ));
+        }
+
+        let pkg_input = finch_sema::PackageInput {
+            package_name: package_name.to_string(),
+            root_module_name: module_input.name.clone(),
+            modules: vec![module_input.clone()],
+            external_modules: upstream_externals,
+        };
+        let sema_out = check_package(&pkg_input, SemaConfig { target });
+        if !sema_out.is_ok() {
+            return Err(DependencyCheckError::Diagnostics {
+                source_map: sema_out.source_map,
+                diagnostics: sema_out.diagnostics,
+            });
+        }
+
+        let summary = ModuleSummary::from_typed_package(
+            &sema_out.package,
+            sema_out.package.root_module,
+            target,
+            dependency_fingerprints.clone(),
+        )
+        .ok_or_else(|| DependencyCheckError::MissingSummary {
+            module_name: module_input.name.clone(),
+        })?;
+
+        let status = self
+            .store_summary(&summary, target, src_fp)
+            .map_err(DependencyCheckError::Cache)?;
+        let fp = summary.identity.fingerprint;
+        let external = summary.to_external_module_summary();
+        Ok((external, fp, false, status))
+    }
+}
+
+/// Error returned by [`MetaCache::load_or_check_dependency_module`].
+#[derive(Debug)]
+pub enum DependencyCheckError {
+    Diagnostics {
+        source_map: finch_diagnostics::SourceMap,
+        diagnostics: finch_diagnostics::DiagnosticBag,
+    },
+    MissingSummary {
+        module_name: String,
+    },
+    Cache(CacheError),
+}
+
+/// Compares `previous` and `current` `.meta` summaries and classifies whether
+/// and why downstream modules must be invalidated.
+pub fn classify_invalidation(
+    previous: &ModuleSummary,
+    current: &ModuleSummary,
+) -> InvalidationStatus {
+    if !current.invalidates_downstream(previous) {
+        return InvalidationStatus::Unchanged;
+    }
+
+    let mut reasons = Vec::new();
+
+    if previous.identity.format_version != current.identity.format_version
+        || previous.identity.compiler_version != current.identity.compiler_version
+        || previous.identity.abi_version != current.identity.abi_version
+        || previous.identity.target != current.identity.target
+        || previous.identity.dependency_fingerprints != current.identity.dependency_fingerprints
+        || previous.identity.consulted_prelude_names != current.identity.consulted_prelude_names
+    {
+        reasons.push(InvalidationReason::IdentityChanged);
+    }
+
+    // Diff exported types (fields, defaults, enum cases, synthesized init/copy, Send/cycle facts).
+    let prev_types: BTreeMap<&str, _> = previous
+        .types
+        .iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    let curr_types: BTreeMap<&str, _> =
+        current.types.iter().map(|t| (t.name.as_str(), t)).collect();
+    for (&name, curr) in &curr_types {
+        if prev_types.get(name) != Some(curr) {
+            reasons.push(InvalidationReason::PublicTypeChanged(name.to_string()));
+        }
+    }
+    for &name in prev_types.keys() {
+        if !curr_types.contains_key(name) {
+            reasons.push(InvalidationReason::PublicTypeChanged(name.to_string()));
+        }
+    }
+
+    // Diff exported traits.
+    let prev_traits: BTreeMap<&str, _> = previous
+        .traits
+        .iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    let curr_traits: BTreeMap<&str, _> = current
+        .traits
+        .iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    for (&name, curr) in &curr_traits {
+        if prev_traits.get(name) != Some(curr) {
+            reasons.push(InvalidationReason::TraitChanged(name.to_string()));
+        }
+    }
+    for &name in prev_traits.keys() {
+        if !curr_traits.contains_key(name) {
+            reasons.push(InvalidationReason::TraitChanged(name.to_string()));
+        }
+    }
+
+    // Diff exported functions & methods (signatures, labels, callback summaries, exit summaries).
+    let prev_funcs: BTreeMap<_, _> = previous
+        .functions
+        .iter()
+        .map(|f| ((&f.owner_type, &f.callable_key), f))
+        .collect();
+    let curr_funcs: BTreeMap<_, _> = current
+        .functions
+        .iter()
+        .map(|f| ((&f.owner_type, &f.callable_key), f))
+        .collect();
+    for (&key, curr) in &curr_funcs {
+        if prev_funcs.get(&key) != Some(curr) {
+            let display = match key.0 {
+                Some(owner) => format!("{owner}.{}", key.1),
+                None => format!("{}", key.1),
+            };
+            reasons.push(InvalidationReason::PublicFunctionChanged(display));
+        }
+    }
+    for &key in prev_funcs.keys() {
+        if !curr_funcs.contains_key(&key) {
+            let display = match key.0 {
+                Some(owner) => format!("{owner}.{}", key.1),
+                None => format!("{}", key.1),
+            };
+            reasons.push(InvalidationReason::PublicFunctionChanged(display));
+        }
+    }
+
+    // Diff conformances (associated-type bindings, witness methods, synthesized flags).
+    if previous.conformances != current.conformances {
+        reasons.push(InvalidationReason::ConformanceChanged);
+    }
+
+    // Diff generic and trait-default body templates.
+    let prev_tpls: BTreeMap<_, _> = previous
+        .templates
+        .iter()
+        .map(|t| ((&t.owner_type, &t.callable_key, t.is_trait_default), t))
+        .collect();
+    let curr_tpls: BTreeMap<_, _> = current
+        .templates
+        .iter()
+        .map(|t| ((&t.owner_type, &t.callable_key, t.is_trait_default), t))
+        .collect();
+    for (&key, curr) in &curr_tpls {
+        if prev_tpls.get(&key) != Some(curr) {
+            let display = match key.0 {
+                Some(owner) => format!("{owner}.{}", key.1),
+                None => format!("{}", key.1),
+            };
+            reasons.push(InvalidationReason::GenericTemplateChanged(display));
+        }
+    }
+    for &key in prev_tpls.keys() {
+        if !curr_tpls.contains_key(&key) {
+            let display = match key.0 {
+                Some(owner) => format!("{owner}.{}", key.1),
+                None => format!("{}", key.1),
+            };
+            reasons.push(InvalidationReason::GenericTemplateChanged(display));
+        }
+    }
+
+    InvalidationStatus::Invalidated { reasons }
+}
+
+/// Computes a deterministic 64-bit FNV-1a fingerprint over all files in `module_input`.
+pub fn fingerprint_module_input(module_input: &ModuleInput) -> u64 {
+    let mut files: Vec<(&str, &str)> = module_input
+        .files
+        .iter()
+        .map(|(name, src)| (name.as_str(), src.as_str()))
+        .collect();
+    files.sort_unstable_by_key(|(name, _)| *name);
+
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_update(&mut hash, module_input.name.as_bytes());
+    fnv1a_update(&mut hash, &[0xff]);
+    for (name, src) in files {
+        fnv1a_update(&mut hash, name.as_bytes());
+        fnv1a_update(&mut hash, &[0]);
+        fnv1a_update(&mut hash, src.as_bytes());
+        fnv1a_update(&mut hash, &[0xff]);
+    }
+    hash
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+fn cache_stem(package_name: &str, module_name: &str) -> String {
+    format!(
+        "{}__{}",
+        sanitize_file_segment(package_name),
+        sanitize_file_segment(module_name)
+    )
+}
+
+fn sanitize_file_segment(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use finch_sema::{PackageInput, check_source};
+    use tempfile::TempDir;
+
+    fn make_mod(name: &str, src: &str) -> ModuleInput {
+        ModuleInput {
+            name: name.to_string(),
+            package_name: Some(name.to_string()),
+            files: vec![(format!("{name}.finch"), src.to_string())],
+        }
+    }
+
+    #[test]
+    fn reuses_cache_on_unchanged_source_and_skips_invalidation_on_private_body_edit() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+
+        let v1_src = r#"
+pub struct Point {
+    pub let x: Int
+    pub let y: Int
+}
+
+func helper(_ a: Int) -> Int {
+    return a + 1
+}
+
+pub func compute(_ p: Point) -> Int {
+    return helper(p.x + p.y)
+}
+"#;
+        let m1 = make_mod("geom", v1_src);
+
+        // 1. Clean build -> cache miss, status Clean.
+        let (ext1, fp1, hit1, status1) = cache
+            .load_or_check_dependency_module("geom", &m1, vec![], &deps, target)
+            .expect("v1 check");
+        assert!(!hit1);
+        assert_eq!(status1, InvalidationStatus::Clean);
+        assert_eq!(ext1.module_name, "geom");
+
+        // 2. Warm build with no edits -> cache hit!
+        let (ext2, fp2, hit2, status2) = cache
+            .load_or_check_dependency_module("geom", &m1, vec![], &deps, target)
+            .expect("v1 warm hit");
+        assert!(hit2);
+        assert_eq!(fp1, fp2);
+        assert_eq!(ext1, ext2);
+        assert_eq!(status2, InvalidationStatus::Unchanged);
+
+        // 3. Edit private body without changing public interface or effects -> re-checked,
+        //    but downstream is NOT invalidated!
+        let v2_src = r#"
+pub struct Point {
+    pub let x: Int
+    pub let y: Int
+}
+
+func helper(_ a: Int) -> Int {
+    let doubled = a + a
+    return doubled
+}
+
+pub func compute(_ p: Point) -> Int {
+    return helper(p.x + p.y)
+}
+"#;
+        let m2 = make_mod("geom", v2_src);
+        let (_, fp3, hit3, status3) = cache
+            .load_or_check_dependency_module("geom", &m2, vec![], &deps, target)
+            .expect("v2 check");
+        assert!(!hit3, "source changed so module itself is re-checked");
+        assert_eq!(fp1, fp3, "summary fingerprint must stay identical");
+        assert_eq!(status3, InvalidationStatus::Unchanged);
+        assert!(!status3.invalidates_downstream());
+    }
+
+    #[test]
+    fn invalidates_downstream_on_signature_enum_exit_callback_assoc_and_template_changes() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+
+        // Base module
+        let base_src = r#"
+pub enum Status {
+    case ok
+    case pending
+}
+
+pub struct Boxed {
+    pub let value: Int
+}
+
+func privateStep(_ n: Int) -> Int {
+    return n + 1
+}
+
+pub func run(_ b: Boxed) -> Int {
+    return privateStep(b.value)
+}
+
+pub func apply(_ n: Int, _ f: (Int) -> Int) -> Int {
+    return f(n)
+}
+
+pub func identity<T>(_ value: T) -> T {
+    return value
+}
+"#;
+        let (_, _, _, s0) = cache
+            .load_or_check_dependency_module("m", &make_mod("m", base_src), vec![], &deps, target)
+            .expect("base check");
+        assert_eq!(s0, InvalidationStatus::Clean);
+
+        // A. Enum gains a case -> PublicTypeChanged("Status")
+        let enum_added = base_src.replace("case pending", "case pending\n    case failed");
+        let (_, _, _, s_enum) = cache
+            .load_or_check_dependency_module(
+                "m",
+                &make_mod("m", &enum_added),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("enum check");
+        assert!(s_enum.invalidates_downstream());
+        assert!(
+            matches!(&s_enum, InvalidationStatus::Invalidated { reasons } if reasons.contains(&InvalidationReason::PublicTypeChanged("Status".to_string()))),
+            "expected PublicTypeChanged(Status), got {s_enum:?}"
+        );
+
+        // Restore baseline
+        let _ = cache
+            .load_or_check_dependency_module("m", &make_mod("m", base_src), vec![], &deps, target)
+            .unwrap();
+
+        // B. Private helper starts parking (`print`) -> changes `run`'s ExitEffectSummary -> PublicFunctionChanged!
+        let exit_changed = base_src.replace(
+            "func privateStep(_ n: Int) -> Int {\n    return n + 1\n}",
+            "func privateStep(_ n: Int) -> Int {\n    print(n)\n    return n + 1\n}",
+        );
+        let (_, _, _, s_exit) = cache
+            .load_or_check_dependency_module(
+                "m",
+                &make_mod("m", &exit_changed),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("exit check");
+        assert!(s_exit.invalidates_downstream());
+        assert!(
+            matches!(&s_exit, InvalidationStatus::Invalidated { reasons } if reasons.iter().any(|r| matches!(r, InvalidationReason::PublicFunctionChanged(n) if n.contains("run")))),
+            "expected PublicFunctionChanged(run), got {s_exit:?}"
+        );
+
+        // Restore baseline
+        let _ = cache
+            .load_or_check_dependency_module("m", &make_mod("m", base_src), vec![], &deps, target)
+            .unwrap();
+
+        // C. Callback helper invokes `f` twice instead of once -> changes ParamSummary -> PublicFunctionChanged!
+        let cb_changed = base_src.replace("return f(n)", "let a = f(n)\n    return f(a)");
+        let (_, _, _, s_cb) = cache
+            .load_or_check_dependency_module(
+                "m",
+                &make_mod("m", &cb_changed),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("callback check");
+        assert!(s_cb.invalidates_downstream());
+        assert!(
+            matches!(&s_cb, InvalidationStatus::Invalidated { reasons } if reasons.iter().any(|r| matches!(r, InvalidationReason::PublicFunctionChanged(n) if n.contains("apply")))),
+            "expected PublicFunctionChanged(apply), got {s_cb:?}"
+        );
+
+        // Restore baseline
+        let _ = cache
+            .load_or_check_dependency_module("m", &make_mod("m", base_src), vec![], &deps, target)
+            .unwrap();
+
+        // D. Generic template body changes -> GenericTemplateChanged!
+        let tpl_changed = base_src.replace(
+            "pub func identity<T>(_ value: T) -> T {\n    return value\n}",
+            "pub func identity<T>(_ value: T) -> T {\n    let copy = value\n    return copy\n}",
+        );
+        let (_, _, _, s_tpl) = cache
+            .load_or_check_dependency_module(
+                "m",
+                &make_mod("m", &tpl_changed),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("template check");
+        assert!(s_tpl.invalidates_downstream());
+        assert!(
+            matches!(&s_tpl, InvalidationStatus::Invalidated { reasons } if reasons.iter().any(|r| matches!(r, InvalidationReason::GenericTemplateChanged(n) if n.contains("identity")))),
+            "expected GenericTemplateChanged(identity), got {s_tpl:?}"
+        );
+    }
+
+    #[test]
+    fn invalidates_on_send_cycle_facts_and_associated_type_binding_changes() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+
+        // Send/cycle facts change: acyclic struct gains a class field (becomes non-Send).
+        let send_v1 = r#"
+pub class Node {
+    pub var next: Node? = nil
+}
+
+pub struct Packet {
+    pub let id: Int
+}
+"#;
+        let send_v2 = r#"
+pub class Node {
+    pub var next: Node? = nil
+}
+
+pub struct Packet {
+    pub let id: Int
+    let owner: Node
+}
+"#;
+        let _ = cache
+            .load_or_check_dependency_module(
+                "net",
+                &make_mod("net", send_v1),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("send v1");
+        let (_, _, _, s_send) = cache
+            .load_or_check_dependency_module(
+                "net",
+                &make_mod("net", send_v2),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("send v2");
+        assert!(s_send.invalidates_downstream());
+        assert!(
+            matches!(&s_send, InvalidationStatus::Invalidated { reasons } if reasons.contains(&InvalidationReason::PublicTypeChanged("Packet".to_string()))),
+            "expected PublicTypeChanged(Packet), got {s_send:?}"
+        );
+
+        // Associated-type binding change (`ScoreCursor.Item`: Int -> String).
+        let assoc_v1 = r#"
+pub trait Feed {
+    associatedtype Item
+    func peek() -> Item?
+}
+
+pub struct NumFeed {}
+
+impl Feed for NumFeed {
+    func peek() -> Int? {
+        return .some(1)
+    }
+}
+"#;
+        let assoc_v2 = r#"
+pub trait Feed {
+    associatedtype Item
+    func peek() -> Item?
+}
+
+pub struct NumFeed {}
+
+impl Feed for NumFeed {
+    func peek() -> String? {
+        return .some("one")
+    }
+}
+"#;
+        let _ = cache
+            .load_or_check_dependency_module(
+                "feed",
+                &make_mod("feed", assoc_v1),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("assoc v1");
+        let (_, _, _, s_assoc) = cache
+            .load_or_check_dependency_module(
+                "feed",
+                &make_mod("feed", assoc_v2),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("assoc v2");
+        assert!(s_assoc.invalidates_downstream());
+        assert!(
+            matches!(&s_assoc, InvalidationStatus::Invalidated { reasons } if reasons.contains(&InvalidationReason::ConformanceChanged)),
+            "expected ConformanceChanged, got {s_assoc:?}"
+        );
+    }
+
+    #[test]
+    fn target_mismatch_and_corrupted_meta_force_clean_rebuild() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let deps = BTreeMap::new();
+        let m = make_mod("util", "pub func one() -> Int { 1 }\n");
+
+        let _ = cache
+            .load_or_check_dependency_module("util", &m, vec![], &deps, SupportedTarget::MacOsArm64)
+            .unwrap();
+
+        // Different target must miss cache!
+        assert!(matches!(
+            cache.lookup_module(
+                "util",
+                "util",
+                SupportedTarget::LinuxArm64,
+                fingerprint_module_input(&m),
+                &deps
+            ),
+            CachedLookup::Miss { previous: None }
+        ));
+
+        // Corrupt the stored `.meta.json` fingerprint -> must be rejected cleanly and rebuilt.
+        let path = cache.summary_path("util", "util");
+        let raw = fs::read_to_string(&path).unwrap();
+        let tampered = raw.replace("\"one\"", "\"two\"");
+        fs::write(&path, tampered).unwrap();
+
+        assert!(
+            cache
+                .load_summary("util", "util", SupportedTarget::MacOsArm64)
+                .is_none(),
+            "tampered .meta must fail integrity fingerprint verification"
+        );
+
+        let (_, _, hit, status) = cache
+            .load_or_check_dependency_module("util", &m, vec![], &deps, SupportedTarget::MacOsArm64)
+            .expect("corrupted cache should rebuild cleanly");
+        assert!(!hit);
+        assert_eq!(status, InvalidationStatus::Clean);
+    }
+
+    #[test]
+    fn separate_compilation_downstream_uses_cached_meta_external_summary() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+
+        let lib_src = "pub func double(_ x: Int) -> Int { return x + x }\n";
+        let (ext, _, _, _) = cache
+            .load_or_check_dependency_module(
+                "mathlib",
+                &make_mod("mathlib", lib_src),
+                vec![],
+                &deps,
+                target,
+            )
+            .expect("compile mathlib");
+
+        let client_pkg = PackageInput {
+            package_name: "client".to_string(),
+            root_module_name: "main".to_string(),
+            modules: vec![ModuleInput {
+                name: "main".to_string(),
+                package_name: None,
+                files: vec![(
+                    "main.finch".to_string(),
+                    "import mathlib\nfunc main() { print(mathlib.double(21)) }\n".to_string(),
+                )],
+            }],
+            external_modules: vec![ext],
+        };
+        let out = check_package(&client_pkg, SemaConfig { target });
+        assert!(
+            out.is_ok(),
+            "client importing cached `.meta` summary should pass: {:#?}",
+            out.diagnostics.diagnostics()
+        );
+
+        // Sanity check `record_typed_package`.
+        let simple = check_source("simple.finch", "func main() { print(42) }\n");
+        let report = cache
+            .record_typed_package(
+                &simple.package,
+                &[ModuleInput {
+                    name: "main".to_string(),
+                    package_name: None,
+                    files: vec![(
+                        "simple.finch".to_string(),
+                        "func main() { print(42) }\n".to_string(),
+                    )],
+                }],
+                &deps,
+                target,
+            )
+            .expect("record typed package");
+        assert_eq!(report.modules.len(), 1);
+        assert_eq!(report.modules[0].status, InvalidationStatus::Clean);
+    }
+
+    #[test]
+    fn downstream_cache_hit_survives_upstream_private_edit_and_misses_on_public_change() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let no_deps = BTreeMap::new();
+
+        let dep_v1 = make_mod(
+            "dep",
+            "func secret(_ n: Int) -> Int { return n + 1 }\npub func compute(_ n: Int) -> Int { return secret(n) }\n",
+        );
+        let app_mod = make_mod(
+            "app",
+            "import dep\npub func run() -> Int { return dep.compute(41) }\n",
+        );
+
+        // 1. Clean build of `dep` then `app`.
+        let (dep_ext1, dep_fp1, _, _) = cache
+            .load_or_check_dependency_module("dep", &dep_v1, vec![], &no_deps, target)
+            .expect("dep v1");
+        let mut app_deps1 = BTreeMap::new();
+        app_deps1.insert("dep".to_string(), dep_fp1);
+        let (_, _, app_hit1, _) = cache
+            .load_or_check_dependency_module("app", &app_mod, vec![dep_ext1], &app_deps1, target)
+            .expect("app v1");
+        assert!(!app_hit1);
+
+        // 2. Private edit in `dep`: `dep` re-checks, fingerprint stays equal -> `app` is a CACHE HIT!
+        let dep_v2 = make_mod(
+            "dep",
+            "func secret(_ n: Int) -> Int { let tmp = n + 1\n return tmp }\npub func compute(_ n: Int) -> Int { return secret(n) }\n",
+        );
+        let (dep_ext2, dep_fp2, dep_hit2, dep_status2) = cache
+            .load_or_check_dependency_module("dep", &dep_v2, vec![], &no_deps, target)
+            .expect("dep v2");
+        assert!(!dep_hit2);
+        assert_eq!(dep_status2, InvalidationStatus::Unchanged);
+        assert_eq!(dep_fp1, dep_fp2);
+
+        let mut app_deps2 = BTreeMap::new();
+        app_deps2.insert("dep".to_string(), dep_fp2);
+        let (_, _, app_hit2, _) = cache
+            .load_or_check_dependency_module("app", &app_mod, vec![dep_ext2], &app_deps2, target)
+            .expect("app v2 hit");
+        assert!(
+            app_hit2,
+            "downstream app should hit cache when upstream private body changed"
+        );
+
+        // 3. Public signature change in `dep`: `dep` fingerprint changes -> `app` MUST cache-miss!
+        let dep_v3 = make_mod(
+            "dep",
+            "pub func compute(value n: Int) -> Int { return n + 1 }\n",
+        );
+        let (_, dep_fp3, _, dep_status3) = cache
+            .load_or_check_dependency_module("dep", &dep_v3, vec![], &no_deps, target)
+            .expect("dep v3");
+        assert!(dep_status3.invalidates_downstream());
+        assert_ne!(dep_fp1, dep_fp3);
+
+        let mut app_deps3 = BTreeMap::new();
+        app_deps3.insert("dep".to_string(), dep_fp3);
+        assert!(
+            matches!(
+                cache.lookup_module(
+                    "app",
+                    "app",
+                    target,
+                    fingerprint_module_input(&app_mod),
+                    &app_deps3
+                ),
+                CachedLookup::Miss { previous: Some(_) }
+            ),
+            "downstream app must miss cache after upstream public label change"
+        );
+    }
+}

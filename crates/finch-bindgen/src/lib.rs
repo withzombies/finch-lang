@@ -6,6 +6,7 @@ pub mod error;
 pub mod inventory;
 pub mod manifest;
 pub mod naming;
+pub mod sema_bridge;
 pub mod shim_gen;
 pub mod summary;
 
@@ -27,6 +28,11 @@ pub use manifest::{
 pub use naming::{
     MappedFunction, MappedPackage, MappedParam, MappedType, MappedUnselectedItem, is_finch_keyword,
     map_package_names, snake_to_camel,
+};
+pub use sema_bridge::{
+    binding_summary_to_external_module, build_generated_wrapper_staticlib,
+    build_rust_wrapper_staticlib, build_rust_wrapper_staticlib_with_options, finch_type_to_sema_ty,
+    generate_rust_external_module,
 };
 pub use shim_gen::{GeneratedShimCrate, ShimGenOptions, generate_shim_crate};
 pub use summary::{
