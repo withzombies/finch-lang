@@ -414,6 +414,8 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
                         format_operand(module, operand)
                     );
                 }
+                UnaryOp::FloatToBits => "FloatToBits",
+                UnaryOp::BitsToFloat => "BitsToFloat",
             };
             format!("{op_s}({})", format_operand(module, operand))
         }

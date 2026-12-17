@@ -150,6 +150,12 @@ impl ModuleId {
     pub const STD_REDIS: Self = Self(31);
     /// Reserved module ID for standard library `postgres`.
     pub const STD_POSTGRES: Self = Self(32);
+    /// Reserved module ID for standard library `sql`.
+    pub const STD_SQL: Self = Self(33);
+    /// Reserved module ID for standard library `mysql`.
+    pub const STD_MYSQL: Self = Self(34);
+    /// Reserved module ID for standard library `tls`.
+    pub const STD_TLS: Self = Self(35);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }
@@ -428,6 +434,14 @@ pub enum WellKnown {
     ListenerConnectionsMethod = 324,
     ListenerCloseMethod = 325,
     ReaderReadBytesMethod = 326,
+    Float64ToBitsMethod = 327,
+    Float64FromBitsMethod = 328,
+    Float64IsNaNMethod = 329,
+    Float64IsInfiniteMethod = 330,
+    Float64IsFiniteMethod = 331,
+    Float64IsSignNegativeMethod = 332,
+    SocketWriteBytesMethod = 333,
+    FileWriteBytesMethod = 334,
 }
 
 impl WellKnown {
@@ -683,6 +697,14 @@ impl WellKnown {
             324 => Some(Self::ListenerConnectionsMethod),
             325 => Some(Self::ListenerCloseMethod),
             326 => Some(Self::ReaderReadBytesMethod),
+            327 => Some(Self::Float64ToBitsMethod),
+            328 => Some(Self::Float64FromBitsMethod),
+            329 => Some(Self::Float64IsNaNMethod),
+            330 => Some(Self::Float64IsInfiniteMethod),
+            331 => Some(Self::Float64IsFiniteMethod),
+            332 => Some(Self::Float64IsSignNegativeMethod),
+            333 => Some(Self::SocketWriteBytesMethod),
+            334 => Some(Self::FileWriteBytesMethod),
             _ => None,
         }
     }
@@ -726,6 +748,12 @@ impl WellKnown {
                 | Self::FileCloseMethod
                 | Self::ListenerLocalPortMethod
                 | Self::ListenerCloseMethod
+                | Self::Float64ToBitsMethod
+                | Self::Float64FromBitsMethod
+                | Self::Float64IsNaNMethod
+                | Self::Float64IsInfiniteMethod
+                | Self::Float64IsFiniteMethod
+                | Self::Float64IsSignNegativeMethod
         )
     }
 
@@ -761,10 +789,12 @@ impl WellKnown {
                 | Self::SocketReadByteMethod
                 | Self::SocketReadLineMethod
                 | Self::SocketWriteAllMethod
+                | Self::SocketWriteBytesMethod
                 | Self::FileOpenMethod
                 | Self::FileReadLineMethod
                 | Self::FileReadAllMethod
                 | Self::FileWriteAllMethod
+                | Self::FileWriteBytesMethod
                 | Self::ReaderReadLineMethod
                 | Self::ReaderReadBytesMethod
                 | Self::SocketConnectMethod

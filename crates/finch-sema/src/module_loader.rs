@@ -205,6 +205,9 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("http", ModuleId::STD_HTTP),
     ("redis", ModuleId::STD_REDIS),
     ("postgres", ModuleId::STD_POSTGRES),
+    ("sql", ModuleId::STD_SQL),
+    ("mysql", ModuleId::STD_MYSQL),
+    ("tls", ModuleId::STD_TLS),
 ];
 
 /// Maps well-known standard library module names to reserved [`ModuleId`]s.
@@ -241,6 +244,9 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "http" => Some(ModuleId::STD_HTTP),
         "redis" => Some(ModuleId::STD_REDIS),
         "postgres" => Some(ModuleId::STD_POSTGRES),
+        "sql" => Some(ModuleId::STD_SQL),
+        "mysql" => Some(ModuleId::STD_MYSQL),
+        "tls" => Some(ModuleId::STD_TLS),
         _ => None,
     }
 }
@@ -390,6 +396,18 @@ pub fn embedded_stdlib_sources(
         "stdlib/postgres/postgres.finch",
         include_str!("../../../stdlib/postgres/postgres.finch"),
     )];
+    const SQL_FILES: &[(&str, &str)] = &[(
+        "stdlib/sql/sql.finch",
+        include_str!("../../../stdlib/sql/sql.finch"),
+    )];
+    const MYSQL_FILES: &[(&str, &str)] = &[(
+        "stdlib/mysql/mysql.finch",
+        include_str!("../../../stdlib/mysql/mysql.finch"),
+    )];
+    const TLS_FILES: &[(&str, &str)] = &[(
+        "stdlib/tls/tls.finch",
+        include_str!("../../../stdlib/tls/tls.finch"),
+    )];
 
     match mid {
         ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
@@ -422,6 +440,9 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_HTTP => Some(("http", HTTP_FILES)),
         ModuleId::STD_REDIS => Some(("redis", REDIS_FILES)),
         ModuleId::STD_POSTGRES => Some(("postgres", POSTGRES_FILES)),
+        ModuleId::STD_SQL => Some(("sql", SQL_FILES)),
+        ModuleId::STD_MYSQL => Some(("mysql", MYSQL_FILES)),
+        ModuleId::STD_TLS => Some(("tls", TLS_FILES)),
         _ => None,
     }
 }

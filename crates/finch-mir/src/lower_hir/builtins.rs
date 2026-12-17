@@ -86,6 +86,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::SocketReadByteMethod
                 | WellKnown::SocketReadLineMethod
                 | WellKnown::SocketWriteAllMethod
+                | WellKnown::SocketWriteBytesMethod
                 | WellKnown::SocketCloseMethod
                 | WellKnown::ListenerBindMethod
                 | WellKnown::ListenerAcceptMethod
@@ -96,6 +97,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::FileReadLineMethod
                 | WellKnown::FileReadAllMethod
                 | WellKnown::FileWriteAllMethod
+                | WellKnown::FileWriteBytesMethod
                 | WellKnown::FileReaderMethod
                 | WellKnown::FileCloseMethod
                 | WellKnown::ReaderReadLineMethod
@@ -179,6 +181,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::IntMinMethod
                 | WellKnown::IntMaxMethod
                 | WellKnown::IntClampedToMethod
+                | WellKnown::Float64ToBitsMethod
+                | WellKnown::Float64FromBitsMethod
+                | WellKnown::Float64IsNaNMethod
+                | WellKnown::Float64IsInfiniteMethod
+                | WellKnown::Float64IsFiniteMethod
+                | WellKnown::Float64IsSignNegativeMethod
                 | WellKnown::StreamMapMethod
                 | WellKnown::StreamFilterMethod
                 | WellKnown::StreamParMapMethod
@@ -687,6 +695,78 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::IntMinMethod => self.lower_int_min_max(eval_rec, args, true, span),
             WellKnown::IntMaxMethod => self.lower_int_min_max(eval_rec, args, false, span),
             WellKnown::IntClampedToMethod => self.lower_int_clamped(eval_rec, args, span),
+            WellKnown::Float64ToBitsMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Float64.toBits receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let out = self.b.new_temp(MirType::u64(), None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::UnaryOp {
+                        op: UnaryOp::FloatToBits,
+                        operand: rec,
+                    },
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::Float64FromBitsMethod => {
+                let bits = self.lower_expr(&args[0]);
+                let out = self.b.new_temp(MirType::Float64, None, span);
+                self.b.assign(
+                    out,
+                    Rvalue::UnaryOp {
+                        op: UnaryOp::BitsToFloat,
+                        operand: bits,
+                    },
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::Float64IsNaNMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Float64.isNaN receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                self.lower_float64_classify(rec, "isNaN", span)
+            }
+            WellKnown::Float64IsInfiniteMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Float64.isInfinite receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                self.lower_float64_classify(rec, "isInfinite", span)
+            }
+            WellKnown::Float64IsFiniteMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Float64.isFinite receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                self.lower_float64_classify(rec, "isFinite", span)
+            }
+            WellKnown::Float64IsSignNegativeMethod => {
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Float64.isSignNegative receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                self.lower_float64_classify(rec, "isSignNegative", span)
+            }
 
             // ---- Extended String & View Methods (`225..=240`) ----
             WellKnown::StringSuffixMethod => {
@@ -1358,6 +1438,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::FileReadLineMethod
             | WellKnown::FileReadAllMethod
             | WellKnown::FileWriteAllMethod
+            | WellKnown::FileWriteBytesMethod
             | WellKnown::FileReaderMethod
             | WellKnown::FileCloseMethod
             | WellKnown::ReaderReadLineMethod
@@ -1367,6 +1448,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::SocketReadByteMethod
             | WellKnown::SocketReadLineMethod
             | WellKnown::SocketWriteAllMethod
+            | WellKnown::SocketWriteBytesMethod
             | WellKnown::SocketCloseMethod
             | WellKnown::ListenerBindMethod
             | WellKnown::ListenerAcceptMethod
@@ -8061,11 +8143,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::SocketReadByteMethod => ("rt_finch_socket_read_byte", true),
             WellKnown::SocketReadLineMethod => ("rt_finch_socket_read_line", true),
             WellKnown::SocketWriteAllMethod => ("rt_finch_socket_write_all", true),
+            WellKnown::SocketWriteBytesMethod => ("rt_finch_socket_write_bytes", true),
             WellKnown::SocketCloseMethod => ("rt_finch_socket_close", false),
             WellKnown::FileOpenMethod => ("rt_finch_file_open", true),
             WellKnown::FileReadLineMethod => ("rt_finch_file_read_line", true),
             WellKnown::FileReadAllMethod => ("rt_finch_file_read_all", true),
             WellKnown::FileWriteAllMethod => ("rt_finch_file_write_all", true),
+            WellKnown::FileWriteBytesMethod => ("rt_finch_file_write_bytes", true),
             WellKnown::FileReaderMethod => ("rt_finch_file_reader", true),
             WellKnown::FileCloseMethod => ("rt_finch_file_close", false),
             WellKnown::ReaderReadLineMethod => ("rt_finch_reader_read_line", true),
@@ -8164,6 +8248,88 @@ fn battery_runtime_symbol(name: &str) -> Option<&'static str> {
         "__rt_sqlite_close" => Some("rt_batt_sqlite_close"),
         "__rt_sqlite_query" => Some("rt_batt_sqlite_query"),
         "__rt_http_exchange" => Some("rt_batt_http_exchange"),
+        "__rt_math_unary" => Some("rt_batt_math_unary"),
+        "__rt_math_binary" => Some("rt_batt_math_binary"),
+        "__rt_bignum_op" => Some("rt_batt_bignum_op"),
+        "__rt_bignum_str_op" => Some("rt_batt_bignum_str_op"),
+        "__rt_mem_ct_eq" => Some("rt_batt_mem_ct_eq"),
+        "__rt_mem_wipe_handle" => Some("rt_batt_mem_wipe_handle"),
+        "__rt_tls_client_new" => Some("rt_batt_tls_client_new"),
+        "__rt_tls_server_new" => Some("rt_batt_tls_server_new"),
+        "__rt_tls_io" => Some("rt_batt_tls_io"),
+        "__rt_tls_free" => Some("rt_batt_tls_free"),
+        "__rt_tls_self_signed_cert" => Some("rt_batt_tls_self_signed_cert"),
         _ => None,
+    }
+}
+
+impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
+    /// Lowers IEEE-754 `Float64` classification (`isNaN`, `isInfinite`,
+    /// `isFinite`, `isSignNegative`) via zero-cost bitcast and integer masks.
+    pub(super) fn lower_float64_classify(
+        &mut self,
+        val: Operand,
+        kind: &str,
+        span: Span,
+    ) -> Operand {
+        let bits = self
+            .b
+            .new_temp(MirType::u64(), Some("f64_bits".into()), span);
+        self.b.assign(
+            bits,
+            Rvalue::UnaryOp {
+                op: UnaryOp::FloatToBits,
+                operand: val,
+            },
+            span,
+        );
+        let out = self.b.new_temp(MirType::Bool, None, span);
+        if kind == "isSignNegative" {
+            let sign = self.b.new_temp(MirType::u64(), None, span);
+            self.b.assign(
+                sign,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Shr,
+                    lhs: Operand::move_local(bits),
+                    rhs: Operand::Const(MirConst::u64(63)),
+                },
+                span,
+            );
+            self.b.assign(
+                out,
+                Rvalue::BinaryOp {
+                    op: BinaryOp::Ne,
+                    lhs: Operand::move_local(sign),
+                    rhs: Operand::Const(MirConst::u64(0)),
+                },
+                span,
+            );
+            return Operand::move_local(out);
+        }
+        let abs_bits = self.b.new_temp(MirType::u64(), None, span);
+        self.b.assign(
+            abs_bits,
+            Rvalue::BinaryOp {
+                op: BinaryOp::BitAnd,
+                lhs: Operand::move_local(bits),
+                rhs: Operand::Const(MirConst::u64(0x7FFF_FFFF_FFFF_FFFF)),
+            },
+            span,
+        );
+        let cmp_op = match kind {
+            "isNaN" => BinaryOp::Gt,
+            "isInfinite" => BinaryOp::Eq,
+            _ => BinaryOp::Lt, // isFinite
+        };
+        self.b.assign(
+            out,
+            Rvalue::BinaryOp {
+                op: cmp_op,
+                lhs: Operand::move_local(abs_bits),
+                rhs: Operand::Const(MirConst::u64(0x7FF0_0000_0000_0000)),
+            },
+            span,
+        );
+        Operand::move_local(out)
     }
 }

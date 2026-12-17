@@ -11,14 +11,19 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
+use crate::batteries::mem_rt::{rt_batt_mem_ct_eq, rt_batt_mem_wipe_handle};
 use crate::batteries::wire::{
-    MAX_DECOMPRESS_LIMIT, MAX_HKDF_SHA256_LEN, MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN,
-    alloc_u8_array_raw_from_parts, encode_regex_captures_matched_payload,
-    encode_regex_find_all_payload, encode_regex_split_payload, encode_regex_validate_payload,
-    exceeds_max_out, is_all_zero_32, parse_regex_flags, read_bytes_obj, read_str_obj,
-    validate_aead_inputs, validate_argon2_params, validate_compress_alg, validate_compress_level,
-    validate_decompress_max_out, validate_hkdf_out_len, validate_non_negative_limit,
-    validate_random_bytes_count, wire_err_raw, wire_ok_raw,
+    MAX_BIGNUM_POW_EXP, MAX_BIGNUM_SHIFT, MAX_DECOMPRESS_LIMIT, MAX_HKDF_SHA256_LEN,
+    MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN, alloc_u8_array_raw_from_parts, ct_eq_slices,
+    encode_len_prefixed_pair, encode_regex_captures_matched_payload, encode_regex_find_all_payload,
+    encode_regex_split_payload, encode_regex_validate_payload, encode_signed_bignum_pair,
+    encode_signed_bignum_triple, encode_tls_io_step_payload, encode_tls_session_info_payload,
+    exceeds_max_out, is_all_zero_32, parse_regex_flags, parse_tls_alpn_wire,
+    parse_tls_client_config_wire, read_bytes_obj, read_str_obj, validate_aead_inputs,
+    validate_argon2_params, validate_bignum_pow_exp, validate_bignum_radix, validate_bignum_shift,
+    validate_compress_alg, validate_compress_level, validate_decompress_max_out,
+    validate_hkdf_out_len, validate_non_negative_limit, validate_random_bytes_count,
+    volatile_zero_bytes, wipe_u8_array_in_place_if_unique, wire_err_raw, wire_ok_raw,
 };
 use crate::collections::array::{
     ARRAY_ACYCLIC_DESC, alloc_array_buffer_raw, array_elem_ops_copy, array_free_storage_only,
@@ -332,6 +337,193 @@ pub(super) fn proof_batteries_regex_flags_and_wire_payloads() {
     }
 }
 
+/// Proves `ct_eq_slices`, `rt_batt_mem_ct_eq`, `volatile_zero_bytes`,
+/// `wipe_u8_array_in_place_if_unique`, and `rt_batt_mem_wipe_handle` preserve
+/// constant-time equality semantics, strict provenance, and CoW uniqueness safety
+/// (scrubbing in place iff `strong == 1`, never mutating shared buffers).
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_batteries_mem_ct_eq_and_volatile_wipe() {
+    let a0: u8 = kani::any();
+    let a1: u8 = kani::any();
+    let b0: u8 = kani::any();
+    let b1: u8 = kani::any();
+
+    assert_eq!(ct_eq_slices(&[a0, a1], &[b0, b1]), a0 == b0 && a1 == b1);
+    assert!(!ct_eq_slices(&[a0], &[a0, a1]));
+
+    let mut raw_buf = [a0, a1];
+    // SAFETY: `raw_buf` is a live 2-byte mutable stack array.
+    unsafe {
+        volatile_zero_bytes(raw_buf.as_mut_ptr(), raw_buf.len());
+    }
+    assert_eq!(raw_buf, [0u8, 0u8]);
+
+    // SAFETY: All Finch buffer handles are null or live RC=1 allocations freed once below.
+    unsafe {
+        let empty = EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
+        assert_eq!(rt_batt_mem_ct_eq(empty, empty), 1);
+        assert_eq!(rt_batt_mem_wipe_handle(empty), 1);
+
+        let h_a = alloc_u8_array_raw_from_parts(&[], &[a0, a1]);
+        let h_b = alloc_u8_array_raw_from_parts(&[], &[b0, b1]);
+        assert!(!h_a.is_null() && !h_b.is_null());
+
+        let expected = i64::from(a0 == b0 && a1 == b1);
+        assert_eq!(rt_batt_mem_ct_eq(h_a, h_b), expected);
+
+        // Shared buffer (`strong == 2`) must NOT be mutated in place.
+        let bh_b = h_b.cast::<BufferHeader>();
+        (*bh_b)
+            .header
+            .count
+            .store(-2, core::sync::atomic::Ordering::Release);
+        assert_eq!(wipe_u8_array_in_place_if_unique(h_b), 0);
+        assert_eq!(read_bytes_obj(h_b), &[b0, b1]);
+        (*bh_b)
+            .header
+            .count
+            .store(-1, core::sync::atomic::Ordering::Release);
+
+        // Unique buffer (`strong == 1`) MUST be volatile-scrubbed to all zeros.
+        assert_eq!(rt_batt_mem_wipe_handle(h_a), 1);
+        assert_eq!(read_bytes_obj(h_a), &[0u8, 0u8]);
+
+        array_free_storage_only(h_a);
+        array_free_storage_only(h_b);
+    }
+}
+
+/// Proves TLS wire parsing (`parse_tls_client_config_wire`, `parse_tls_alpn_wire`)
+/// and response encoders (`encode_tls_io_step_payload`, `encode_tls_session_info_payload`,
+/// `encode_len_prefixed_pair`) are panic-free, bounds-checked, and exact.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(12))]
+pub(super) fn proof_batteries_tls_wire_parsing_and_encoding() {
+    let flags: u8 = kani::any();
+    let state: u8 = kani::any();
+    let proto: u8 = kani::any();
+
+    // Valid client config wire: flags + 1 ALPN ("h2") + 0-byte CA + 0-byte cert + 0-byte key.
+    let mut wire = [0u8; 19];
+    wire[0] = flags;
+    wire[1] = 0;
+    wire[2] = 1; // alpn_count = 1
+    wire[3] = 0;
+    wire[4] = 2; // len = 2
+    wire[5] = b'h';
+    wire[6] = b'2';
+    // Remaining 12 bytes are 3 u32_be zeros for ca, cert, key.
+    let parsed = parse_tls_client_config_wire(&wire);
+    assert!(parsed.is_ok());
+    if let Ok(cfg) = parsed {
+        assert_eq!(cfg.use_webpki_roots, (flags & 1) != 0);
+        assert_eq!(cfg.danger_accept_invalid_certs, (flags & 2) != 0);
+        assert_eq!(cfg.alpn_protocols.len(), 1);
+        assert_eq!(cfg.alpn_protocols[0].as_slice(), b"h2");
+        assert!(cfg.ca_pem.is_empty());
+        assert!(cfg.client_cert_pem.is_empty());
+        assert!(cfg.client_key_pem.is_empty());
+    }
+
+    // Truncated client config wire must return Err, never panic.
+    assert!(parse_tls_client_config_wire(&[]).is_err());
+    assert!(parse_tls_client_config_wire(&wire[..10]).is_err());
+
+    // ALPN wire parsing (empty and single-entry).
+    assert!(parse_tls_alpn_wire(&[]).is_ok());
+    let alpn_wire = [0u8, 1, 0, 2, b'h', b'2'];
+    let parsed_alpn = parse_tls_alpn_wire(&alpn_wire);
+    assert!(parsed_alpn.is_ok());
+    assert!(parse_tls_alpn_wire(&alpn_wire[..5]).is_err());
+
+    // Step payload encoder `[state, c_len(4), ..c, p_len(4), ..p]`.
+    let step = encode_tls_io_step_payload(state, &[0xAA], &[0xBB, 0xCC]);
+    assert!(step.is_ok());
+    if let Ok(buf) = step {
+        assert_eq!(buf.len(), 1 + 4 + 1 + 4 + 2);
+        assert_eq!(buf[0], state);
+        assert_eq!(buf[5], 0xAA);
+        assert_eq!(buf[10], 0xBB);
+        assert_eq!(buf[11], 0xCC);
+    }
+
+    // Session info encoder `[state, proto, alpn_len(2), ..alpn]`.
+    let info = encode_tls_session_info_payload(state, proto, b"h2");
+    assert!(info.is_ok());
+    if let Ok(buf) = info {
+        assert_eq!(buf, &[state, proto, 0, 2, b'h', b'2']);
+    }
+
+    // Pair encoder `[a_len(4), ..a, b_len(4), ..b]`.
+    let pair = encode_len_prefixed_pair(b"ab", b"c");
+    assert!(pair.is_ok());
+    if let Ok(buf) = pair {
+        assert_eq!(buf, &[0, 0, 0, 2, b'a', b'b', 0, 0, 0, 1, b'c']);
+    }
+}
+
+/// Proves bignum parameter bounds guards (`validate_bignum_radix`,
+/// `validate_bignum_shift`, `validate_bignum_pow_exp`) and signed pair/triple
+/// wire encoders are total, overflow-free, and exact.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(20))]
+pub(super) fn proof_batteries_bignum_validation_and_encoding() {
+    let radix: i64 = kani::any();
+    match validate_bignum_radix(radix) {
+        Ok(r) => {
+            assert!((2..=36).contains(&radix));
+            assert_eq!(i64::from(r), radix);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(2..=36).contains(&radix));
+        }
+    }
+
+    let shift: i64 = kani::any();
+    match validate_bignum_shift(shift) {
+        Ok(s) => {
+            assert!((0..=MAX_BIGNUM_SHIFT).contains(&shift));
+            assert_eq!(s as i64, shift);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=MAX_BIGNUM_SHIFT).contains(&shift));
+        }
+    }
+
+    let exp: i64 = kani::any();
+    match validate_bignum_pow_exp(exp) {
+        Ok(e) => {
+            assert!((0..=MAX_BIGNUM_POW_EXP).contains(&exp));
+            assert_eq!(i64::from(e), exp);
+        }
+        Err((code, _)) => {
+            assert!(code != 0);
+            assert!(!(0..=MAX_BIGNUM_POW_EXP).contains(&exp));
+        }
+    }
+
+    let sp = encode_signed_bignum_pair(1, &[0x07], 2, &[0x03]);
+    assert!(sp.is_ok());
+    if let Ok(buf) = sp {
+        assert_eq!(buf, &[1, 0, 0, 0, 1, 0x07, 2, 0, 0, 0, 1, 0x03]);
+    }
+
+    let st = encode_signed_bignum_triple(1, &[0x02], 2, &[0x01], 1, &[0x05]);
+    assert!(st.is_ok());
+    if let Ok(buf) = st {
+        assert_eq!(buf.len(), 15 + 3);
+        assert_eq!(buf[0], 1);
+        assert_eq!(buf[5], 0x02);
+        assert_eq!(buf[6], 2);
+        assert_eq!(buf[11], 0x01);
+        assert_eq!(buf[12], 1);
+        assert_eq!(buf[17], 0x05);
+    }
+}
+
 /// Runs all battery Kani harnesses with default inputs for `--features kani-check`
 /// Clippy/Miri smoke coverage.
 #[cfg(all(feature = "kani-check", not(kani)))]
@@ -341,4 +533,7 @@ pub(super) fn run_smoke_proofs() {
     proof_batteries_crypto_param_and_bounds_guards();
     proof_batteries_compress_param_and_limit_guards();
     proof_batteries_regex_flags_and_wire_payloads();
+    proof_batteries_mem_ct_eq_and_volatile_wipe();
+    proof_batteries_tls_wire_parsing_and_encoding();
+    proof_batteries_bignum_validation_and_encoding();
 }

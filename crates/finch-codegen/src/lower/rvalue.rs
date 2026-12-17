@@ -464,6 +464,10 @@ fn lower_unary(
                 Ok(fb.ins().ireduce(int_clif_ty(to_bits), wide))
             }
         }
+
+        UnaryOp::FloatToBits => Ok(fb.ins().bitcast(types::I64, MemFlagsData::new(), v)),
+
+        UnaryOp::BitsToFloat => Ok(fb.ins().bitcast(types::F64, MemFlagsData::new(), v)),
     }
 }
 

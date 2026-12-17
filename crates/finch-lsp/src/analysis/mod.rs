@@ -61,7 +61,7 @@ pub const FINCH_KEYWORDS: [&str; 35] = [
 ];
 
 /// Standard library module names importable with `import <name>`.
-pub const STDLIB_MODULES: [&str; 31] = [
+pub const STDLIB_MODULES: [&str; 34] = [
     "io",
     "tasks",
     "sync",
@@ -93,6 +93,9 @@ pub const STDLIB_MODULES: [&str; 31] = [
     "http",
     "redis",
     "postgres",
+    "sql",
+    "mysql",
+    "tls",
 ];
 
 /// Converts a [`Span`] inside `snap` into an LSP [`Location`], if the span belongs
@@ -457,6 +460,28 @@ pub fn builtin_properties_for_ty(
                 "Returns `true` if this result is `.err`.",
             ),
         ],
+        Ty::Float64 => vec![
+            (
+                "isNaN".to_string(),
+                "Bool".to_string(),
+                "Returns `true` if this `Float64` is IEEE-754 NaN.",
+            ),
+            (
+                "isInfinite".to_string(),
+                "Bool".to_string(),
+                "Returns `true` if this `Float64` is positive or negative infinity.",
+            ),
+            (
+                "isFinite".to_string(),
+                "Bool".to_string(),
+                "Returns `true` if this `Float64` is neither infinite nor NaN.",
+            ),
+            (
+                "isSignNegative".to_string(),
+                "Bool".to_string(),
+                "Returns `true` if the IEEE-754 sign bit is set (including `-0.0`).",
+            ),
+        ],
         Ty::Opaque { def, .. }
             if *def == WellKnown::Utf8View.def_id() || *def == WellKnown::ScalarView.def_id() =>
         {
@@ -485,6 +510,7 @@ pub fn builtin_method_key(ty: &Ty) -> Option<&'static str> {
         Ty::Dict(_, _) => Some("Dict"),
         Ty::Set(_) => Some("Set"),
         Ty::Int(_) => Some("Int"),
+        Ty::Float64 => Some("Float64"),
         Ty::Result { .. } => Some("Result"),
         Ty::Optional(_) => Some("Optional"),
         _ => None,

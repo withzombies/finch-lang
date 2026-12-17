@@ -87,7 +87,9 @@ fn stdlib_all_finch_files_typecheck_cleanly() {
     for file in &files {
         let src = fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
-        let rel = file.strip_prefix(&stdlib_root).unwrap_or(file);
+        let rel = file
+            .strip_prefix(stdlib_root.parent().unwrap_or(&stdlib_root))
+            .unwrap_or(file);
         let out = check_source(rel.display().to_string(), src);
         if !out.is_ok() {
             let mut msg = format!(
@@ -993,6 +995,48 @@ pub func probe(_ url: String, _ wire: [UInt8]) -> [UInt8] {
 }
 "#,
         ),
+        (
+            "stdlib/core/math.finch",
+            r#"
+pub func probe(_ x: Float64, _ y: Float64) -> Float64 {
+    let a: Float64 = __rt_math_unary(0, x)
+    return __rt_math_binary(0, a, y)
+}
+"#,
+        ),
+        (
+            "stdlib/bignum/bignum.finch",
+            r#"
+pub func probe(_ a: [UInt8], _ s: String) -> [UInt8] {
+    let parsed: [UInt8] = __rt_bignum_str_op(1, s, [], 10)
+    return __rt_bignum_op(1, a, parsed, [], 0)
+}
+"#,
+        ),
+        (
+            "stdlib/mem/mem.finch",
+            r#"
+pub func probe(_ a: [UInt8], _ b: [UInt8]) -> Int {
+    let eq: Int = __rt_mem_ct_eq(a, b)
+    let w: Int = __rt_mem_wipe_handle(a)
+    return eq + w
+}
+"#,
+        ),
+        (
+            "stdlib/tls/tls.finch",
+            r#"
+pub func probe(_ sni: String, _ cfg: [UInt8], _ pem: String) -> [UInt8] {
+    let c: [UInt8] = __rt_tls_client_new(sni, cfg)
+    let s: [UInt8] = __rt_tls_server_new(pem, pem, cfg)
+    let ioRes: [UInt8] = __rt_tls_io(1, 4, [])
+    let freed: [UInt8] = __rt_tls_free(1)
+    let cert: [UInt8] = __rt_tls_self_signed_cert("localhost")
+    let _ = (c, s, ioRes, freed)
+    return cert
+}
+"#,
+        ),
     ];
 
     for &(file_name, src) in cases {
@@ -1008,4 +1052,44 @@ pub func probe(_ url: String, _ wire: [UInt8]) -> [UInt8] {
                 .join("\n")
         );
     }
+}
+
+#[test]
+fn wave2a_float64_methods_io_write_bytes_and_new_stdlib_slots() {
+    let src = r#"
+import io
+import sql
+import mysql
+import tls
+
+func probeFloat(_ x: Float64) -> Bool {
+    let bits: UInt64 = x.toBits()
+    let back: Float64 = Float64.fromBits(bits)
+    let _ = (sql._placeholder(), mysql._placeholder(), tls._placeholder())
+    return back.isFinite && back.isFinite() && !back.isNaN && !back.isNaN() &&
+        !back.isInfinite && !back.isInfinite() && !back.isSignNegative && !back.isSignNegative()
+}
+
+func probeWriteBytes(_ sock: io.Socket, _ file: io.File, _ raw: [UInt8]) -> Result<Void, IOError> {
+    sock.writeBytes(raw)?
+    file.writeBytes(raw)?
+    return .ok(())
+}
+"#;
+    let res = assert_ok(src);
+    assert!(
+        res.package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_SQL)
+    );
+    assert!(
+        res.package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_MYSQL)
+    );
+    assert!(
+        res.package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_TLS)
+    );
 }

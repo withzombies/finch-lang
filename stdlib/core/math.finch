@@ -261,6 +261,73 @@ pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool {
     absFloat(lhs - rhs) <= epsilon
 }
 
+// ---- Native IEEE-754 libm Transcendental & Rounding Operations ----
+
+/// Returns the square root of `x` (`NaN` for negative inputs).
+pub func sqrt(_ x: Float64) -> Float64 {
+    __rt_math_unary(0, x)
+}
+
+/// Returns the sine of `x` (in radians).
+pub func sin(_ x: Float64) -> Float64 {
+    __rt_math_unary(1, x)
+}
+
+/// Returns the cosine of `x` (in radians).
+pub func cos(_ x: Float64) -> Float64 {
+    __rt_math_unary(2, x)
+}
+
+/// Returns the tangent of `x` (in radians).
+pub func tan(_ x: Float64) -> Float64 {
+    __rt_math_unary(3, x)
+}
+
+/// Returns `e^x`.
+pub func exp(_ x: Float64) -> Float64 {
+    __rt_math_unary(4, x)
+}
+
+/// Returns the natural logarithm (`ln(x)`).
+pub func ln(_ x: Float64) -> Float64 {
+    __rt_math_unary(5, x)
+}
+
+/// Returns the base-2 logarithm (`log2(x)`).
+pub func log2(_ x: Float64) -> Float64 {
+    __rt_math_unary(6, x)
+}
+
+/// Returns the base-10 logarithm (`log10(x)`).
+pub func log10(_ x: Float64) -> Float64 {
+    __rt_math_unary(7, x)
+}
+
+/// Returns the largest integral `Float64` less than or equal to `x`.
+pub func floor(_ x: Float64) -> Float64 {
+    __rt_math_unary(8, x)
+}
+
+/// Returns the smallest integral `Float64` greater than or equal to `x`.
+pub func ceil(_ x: Float64) -> Float64 {
+    __rt_math_unary(9, x)
+}
+
+/// Returns the nearest integral `Float64` to `x`, rounding half-way cases away from `0.0`.
+pub func round(_ x: Float64) -> Float64 {
+    __rt_math_unary(10, x)
+}
+
+/// Raises `base` to the floating-point power `exp`.
+pub func pow(_ base: Float64, _ exp: Float64) -> Float64 {
+    __rt_math_binary(0, base, exp)
+}
+
+/// Computes the four-quadrant arctangent of `y` and `x` in radians (`-pi...pi`).
+pub func atan2(_ y: Float64, _ x: Float64) -> Float64 {
+    __rt_math_binary(1, y, x)
+}
+
 // ---- Tests ----
 
 @Test
@@ -454,4 +521,38 @@ func mathFixedWidthLiteralsAndConversions() {
     #expect(i64 == 1000000)
     #expect(u32 == 255)
     #expect(u64 == 165)
+}
+
+@Test
+func mathNativeLibmTranscendentalsAndRounding() {
+    #expect(approxEqual(sqrt(9.0), 3.0, epsilon: 1e-12))
+    #expect(approxEqual(sqrt(2.0), 1.4142135623730951, epsilon: 1e-12))
+    #expect(sqrt(-1.0).isNaN)
+
+    #expect(approxEqual(sin(0.0), 0.0, epsilon: 1e-12))
+    #expect(approxEqual(cos(0.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(tan(0.0), 0.0, epsilon: 1e-12))
+    let pi = 3.141592653589793
+    #expect(approxEqual(sin(pi / 2.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(cos(pi), -1.0, epsilon: 1e-12))
+    #expect(approxEqual(tan(pi / 4.0), 1.0, epsilon: 1e-12))
+
+    #expect(approxEqual(exp(0.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(exp(1.0), 2.718281828459045, epsilon: 1e-12))
+    #expect(approxEqual(ln(2.718281828459045), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(log2(1024.0), 10.0, epsilon: 1e-12))
+    #expect(approxEqual(log10(1000.0), 3.0, epsilon: 1e-12))
+
+    #expect(approxEqual(pow(2.0, 10.0), 1024.0, epsilon: 1e-12))
+    #expect(approxEqual(pow(9.0, 0.5), 3.0, epsilon: 1e-12))
+    #expect(approxEqual(atan2(1.0, 1.0), pi / 4.0, epsilon: 1e-12))
+    #expect(approxEqual(atan2(0.0, -1.0), pi, epsilon: 1e-12))
+
+    #expect(floor(2.9) == 2.0)
+    #expect(floor(-2.1) == -3.0)
+    #expect(ceil(2.1) == 3.0)
+    #expect(ceil(-2.9) == -2.0)
+    #expect(round(2.5) == 3.0)
+    #expect(round(-2.5) == -3.0)
+    #expect(round(2.4) == 2.0)
 }

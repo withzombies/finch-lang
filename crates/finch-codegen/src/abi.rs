@@ -461,7 +461,10 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[types::I32],
         ),
-        "rt_finch_socket_write_all" | "rt_finch_file_write_all" => make(
+        "rt_finch_socket_write_all"
+        | "rt_finch_socket_write_bytes"
+        | "rt_finch_file_write_all"
+        | "rt_finch_file_write_bytes" => make(
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[types::I32],
         ),
@@ -578,7 +581,7 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             ],
             &[PTR_CLIF_TYPE],
         ),
-        "rt_batt_fs_op" => make(
+        "rt_batt_fs_op" | "rt_batt_bignum_op" => make(
             &[
                 types::I64,
                 PTR_CLIF_TYPE,
@@ -588,6 +591,22 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             ],
             &[PTR_CLIF_TYPE],
         ),
+        "rt_batt_bignum_str_op" => make(
+            &[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_math_unary" => make(&[types::I64, types::F64], &[types::F64]),
+        "rt_batt_math_binary" => make(&[types::I64, types::F64, types::F64], &[types::F64]),
+        "rt_batt_mem_ct_eq" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I64]),
+        "rt_batt_mem_wipe_handle" => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        "rt_batt_tls_client_new" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_batt_tls_server_new" => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_batt_tls_io" => make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_batt_tls_free" => make(&[types::I64], &[PTR_CLIF_TYPE]),
+        "rt_batt_tls_self_signed_cert" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
 
         _ => return None,
     })
@@ -881,8 +900,19 @@ mod tests {
             ("rt_batt_sqlite_close", 1, 1),
             ("rt_batt_sqlite_query", 3, 1),
             ("rt_batt_http_exchange", 3, 1),
+            ("rt_batt_math_unary", 2, 1),
+            ("rt_batt_math_binary", 3, 1),
+            ("rt_batt_bignum_op", 5, 1),
+            ("rt_batt_bignum_str_op", 4, 1),
+            ("rt_batt_mem_ct_eq", 2, 1),
+            ("rt_batt_mem_wipe_handle", 1, 1),
+            ("rt_batt_tls_client_new", 2, 1),
+            ("rt_batt_tls_server_new", 3, 1),
+            ("rt_batt_tls_io", 3, 1),
+            ("rt_batt_tls_free", 1, 1),
+            ("rt_batt_tls_self_signed_cert", 1, 1),
         ];
-        assert_eq!(expected.len(), 29);
+        assert_eq!(expected.len(), 40);
         for &(sym, n_params, n_rets) in expected {
             let sig = known_runtime_signature(sym, CallConv::AppleAarch64)
                 .unwrap_or_else(|| panic!("missing known_runtime_signature for `{sym}`"));

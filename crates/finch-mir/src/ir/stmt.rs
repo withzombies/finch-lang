@@ -32,6 +32,10 @@ pub enum UnaryOp {
         /// Target signedness.
         to_signed: bool,
     },
+    /// Bitwise IEEE-754 binary64 reinterpretation: `Float64` -> `UInt64`.
+    FloatToBits,
+    /// Bitwise IEEE-754 binary64 reinterpretation: `UInt64` -> `Float64`.
+    BitsToFloat,
 }
 
 /// Binary value operations, explicitly distinguishing checked trapping
