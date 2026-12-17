@@ -1,5 +1,5 @@
 //! Scalar Replacement of Aggregates (SROA) for non-escaping direct `Range` and
-//! `Array` cursors (`book/mir.md#cursor-placement`, `book/cranelift.md#an-array-cursor-as-a-loop`).
+//! `Array` cursors (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`; historical design archive: `book/mir.md#cursor-placement`, `book/cranelift.md#an-array-cursor-as-a-loop`).
 //!
 //! When a concrete `ClassKind::RangeCursor` or `ClassKind::ArrayCursor`
 //! allocation does not escape the enclosing function (no external calls, no

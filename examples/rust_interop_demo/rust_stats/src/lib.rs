@@ -1,5 +1,5 @@
 //! Standalone zero-dependency Rust crate demonstrating selected Finch FFI exports
-//! (`book/interop.md`, `book/plan.md` Sections 1 & 6).
+//! (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 /// Computes a weighted sum `base + a * 2 + b * 3`.
 pub fn weighted_sum(base: i64, a: i64, b: i64) -> i64 {
@@ -39,13 +39,13 @@ impl Accumulator {
     }
 }
 
-/// Intentionally unselected public function (`book/plan.md` Section 1):
+/// Intentionally unselected public function (`guide/src/json-and-rust-interop.md#selected-exports-exports--`):
 /// calling `stats.internalDebugMagic()` from Finch must fail `finchc check` before linking.
 pub fn internal_debug_magic() -> i64 {
     9001
 }
 
-/// Intentionally unsupported generic public function (`book/plan.md` Section 6):
+/// Intentionally unsupported generic public function (`guide/src/json-and-rust-interop.md#whole-crate-exports-exports--`):
 /// selected exports ignore it, while switching to `exports = "*"` must reject and name it.
 pub fn generic_helper<T>(x: T) -> T {
     x

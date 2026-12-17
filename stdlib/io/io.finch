@@ -1,6 +1,6 @@
 /// Clean scoped I/O resource wrappers (`withFile`, `withListener`, `withConnection`,
 /// `sendAndReceiveLine`) and native loopback TCP + file/reader `@Test` suite
-/// (`book/resources.md`, `book/scoped.md`, `book/flows.md`).
+/// (`guide/src/files-and-networking.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, `guide/src/stdlib/io.md`).
 
 import io
 

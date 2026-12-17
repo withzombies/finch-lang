@@ -1,7 +1,7 @@
 /// General-purpose synchronization primitives (`OnceFlag`, `TokenBucket`,
 /// `BoundedQueue<T: Send>`, `ActorCell<T: Send>`) and `@Test` suite covering
 /// `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2..=10), `Semaphore`, and
-/// `Service<State>` (`book/state.md`, `book/sync.md`).
+/// `Service<State>` (`guide/src/actors-locks-and-cleanup.md`, `guide/src/stdlib/sync.md`).
 
 import sync
 import tasks

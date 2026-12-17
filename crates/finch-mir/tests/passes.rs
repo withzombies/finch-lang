@@ -686,7 +686,7 @@ fn arc_elaborate_self_assignment_retains_new_before_releasing_old() {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 3: Pre-send Handoff Barriers (`book/handoff.md`)
+// Pass 3: Pre-send Handoff Barriers (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -704,7 +704,7 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
     );
     let chan_oid = m.add_opaque("Channel<Node>", true, true, false, false, false);
 
-    // Mirrors `submit(out: Channel<sending Node>, name: String)` from `book/handoff.md`!
+    // Mirrors `submit(out: Channel<sending Node>, name: String)` from historical design archive `book/handoff.md`!
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "submit",

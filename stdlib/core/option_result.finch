@@ -1,6 +1,6 @@
 /// General-purpose sum and product value types (`Pair<A, B>`, `Either<L, R>`)
 /// and combinator utilities for `Optional<T>`, `Result<T, E>`, `Never`, and
-/// `Field<T>` (`book/errors.md`, `book/values.md`, `book/decoding.md`).
+/// `Field<T>` (`guide/src/error-handling.md`, `guide/src/stdlib/option-and-result.md`, `guide/src/stdlib/codecs.md#fieldt`).
 
 /// An ordered, immutable pair of two values of potentially distinct types.
 pub struct Pair<A, B> {

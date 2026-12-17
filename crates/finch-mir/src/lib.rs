@@ -2,8 +2,12 @@
 //! ownership elaboration, pre-send publication barriers, deterministic
 //! pretty-printer, and formal CFG dataflow verifier for Finch.
 //!
-//! See `book/mir.md`, `book/cranelift.md`, `book/memory.md`, `book/handoff.md`,
-//! `book/scoped.md`, and `book/parallel.md` for the design specifications.
+//! See `guide/src/green-threads.md`, `guide/src/isolation-and-sending.md`,
+//! `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
+//! and `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`
+//! for language semantics (and the historical design archive `book/mir.md`,
+//! `book/cranelift.md`, `book/memory.md`, `book/handoff.md` for internal
+//! MIR/Cranelift compiler notes).
 
 pub mod builder;
 pub mod ir;
@@ -11,6 +15,9 @@ pub mod lower_hir;
 pub mod passes;
 pub mod pretty;
 pub mod verify;
+
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
 
 pub use builder::{
     AcquireSpec, ForLoopResult, ForLoopSpec, ForLoopTargets, MirBuilder, ParLetPropagateErr,

@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Mid-level IR, control-flow lowering, ARC elaboration, handoff barriers, and verifier for Finch."
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-diagnostics.workspace = true

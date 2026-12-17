@@ -1,4 +1,4 @@
-//! Wave 4 End-to-End Compile-Fail **Reject** Diagnostic Suite (`book/plan.md` & `AGENTS.md`).
+//! Wave 4 End-to-End Compile-Fail **Reject** Diagnostic Suite (`guide/src/SUMMARY.md` & `AGENTS.md`).
 //!
 //! Exercises the real `finchc build -o <temp_out> --keep-obj` driver across 65+
 //! distinct **Reject** cases spanning:
@@ -15,7 +15,7 @@
 //! 2. Rendered plain-text stderr includes a located `file:line:col` span AND
 //!    the expected diagnostic reason / suggestion substring(s).
 //! 3. **No output binary or object file exists** at `<temp_out>` or `<temp_out>.o`
-//!    (`book/compiler.md` line 38: "No object should be linked after an error").
+//!    (historical design archive `book/compiler.md`: "No object should be linked after an error").
 
 #![allow(
     clippy::unwrap_used,

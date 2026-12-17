@@ -1,5 +1,8 @@
-//! Formal dataflow MIR verifier (`book/mir.md`, `book/memory.md`,
-//! `book/handoff.md`, `book/plan.md`).
+//! Formal dataflow MIR verifier (`guide/src/isolation-and-sending.md`,
+//! `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
+//! `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`;
+//! internal verifier invariants in historical design archive `book/mir.md`,
+//! `book/memory.md`, `book/handoff.md`, `book/plan.md`).
 //!
 //! Runs structural and forward abstract-interpretation checks over the CFG
 //! before Cranelift lowering, rejecting:
@@ -9,12 +12,12 @@
 //! - Unconsumed armed `ExitAction`s, double-arming, or double-consumption.
 //! - Undrained runtime child scopes (`rt_scope_begin` without `rt_scope_drain`).
 //! - `PollCheck`, parking calls, or exits placed between a `commits_grant: true`
-//!   acquisition call and `ArmExitAction` (`book/plan.md` line 821).
+//!   acquisition call and `ArmExitAction` (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/plan.md`).
 //! - Displaced `RcDec` executed before destination writes complete
-//!   (`book/memory.md#what-cleanup-sees-during-assignment`).
+//!   (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`; historical design archive: `book/memory.md#what-cleanup-sees-during-assignment`).
 //! - Missing `FlushSuspects` before cross-task publication of a `reaches_cycle`
 //!   or `relies_on_drain` payload, candidate-producing `RcDec` after
-//!   `FlushSuspects`, or live sender-side aliases at handoff (`book/handoff.md`).
+//!   `FlushSuspects`, or live sender-side aliases at handoff (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -77,7 +80,7 @@ pub enum VerifyErrorKind {
         grant_block: BlockId,
     },
     /// Displaced `RcDec` executed before destination write(s) completed
-    /// (`book/memory.md#what-cleanup-sees-during-assignment`).
+    /// (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`; historical design archive: `book/memory.md#what-cleanup-sees-during-assignment`).
     DisplacedRcDecBeforeWriteComplete {
         /// Destination place whose write had not finished when `RcDec` ran.
         place: Place,
@@ -1388,7 +1391,7 @@ fn transfer_terminator(
                 check_operand_read(func, bb, None, term.span, arg, state, errors, emit_errors);
             }
 
-            // Cross-task handoff barrier verification (`book/handoff.md`).
+            // Cross-task handoff barrier verification (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
             check_handoff_barriers(
                 module,
                 func,

@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Finch native compiler CLI and package driver."
 
+[features]
+kani-check = []
+
 [dependencies]
 finch-abi.workspace = true
 finch-diagnostics.workspace = true

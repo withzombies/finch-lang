@@ -259,7 +259,7 @@ func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
 }
 
 /// Full-duplex `par let` pipelined client sharing one `Socket` across concurrent
-/// reader and writer green threads (`book/resources.md#sharing-a-socket`).
+/// reader and writer green threads (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`).
 func readPipelinedResponses(_ reader: Socket, count: Int) -> Result<[String], IOError> {
     var replies: [String] = []
     var i = 0

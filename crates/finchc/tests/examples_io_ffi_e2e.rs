@@ -3,7 +3,7 @@
 //! - `examples/json_and_tiny.finch`
 //! - `examples/stream_pipeline.finch`
 //! - `examples/tcp_ping_pong.finch`
-//! - `examples/rust_interop_demo/` (+ negative `book/plan.md` §§1 & 6 checks)
+//! - `examples/rust_interop_demo/` (+ negative `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml` export-policy checks)
 //!
 //! Every compiled executable is copied into a fresh isolated `TempDir` and
 //! executed with `env_clear().env("PATH", "/usr/bin:/bin")` to prove zero
@@ -280,7 +280,7 @@ fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
         "unexpected stdout from rust_interop_demo:\n{stdout}"
     );
 
-    // 2. Negative test (`book/plan.md` §1): calling unselected `stats.internalDebugMagic()`
+    // 2. Negative test (`guide/src/json-and-rust-interop.md#selected-exports-exports--`): calling unselected `stats.internalDebugMagic()`
     //    MUST fail `finchc check` and `finchc build` BEFORE linking (no binary emitted).
     let neg_unselected_dir = TempDir::new().expect("unselected neg tempdir");
     let neg_unselected = neg_unselected_dir.path().join("rust_interop_demo");
@@ -335,7 +335,7 @@ fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
         "must fail semantic checking before invoking cargo for Rust wrapper staticlib"
     );
 
-    // 3. Negative test (`book/plan.md` §6): switching `exports = "*"` MUST fail
+    // 3. Negative test (`guide/src/json-and-rust-interop.md#whole-crate-exports-exports--`): switching `exports = "*"` MUST fail
     //    before linking naming the unsupported generic item `generic_helper`.
     let neg_whole_dir = TempDir::new().expect("whole-crate neg tempdir");
     let neg_whole = neg_whole_dir.path().join("rust_interop_demo");

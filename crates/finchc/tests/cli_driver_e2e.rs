@@ -4,8 +4,8 @@
 //! - `new` / `init` scaffolding + `check` on generated projects
 //! - single-file and `finch.toml` directory `check` (positive & **Reject** cases)
 //! - 2-function Rust crate in `TempDir` with selective export rejecting the
-//!   unselected function BEFORE linking (`book/plan.md` line 43)
-//! - missing explicit `--runtime-lib` clean diagnostic (`book/plan.md` line 39)
+//!   unselected function BEFORE linking (`guide/src/json-and-rust-interop.md#selected-exports-exports--`)
+//! - missing explicit `--runtime-lib` clean diagnostic (historical design archive: `book/plan.md`)
 //! - `.finch-cache/` `.meta` incremental invalidation across edits
 //! - `dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`, and `--version`/`--help`
 
@@ -118,7 +118,7 @@ fn scaffold_new_and_init_projects_pass_finchc_check() {
 fn check_and_build_reject_invalid_program_with_located_diagnostic_and_no_output() {
     let tmp = TempDir::new().expect("tempdir");
 
-    // Positive single-file case (`book/compiler.md` first program).
+    // Positive single-file case (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
     let good_file = tmp.path().join("answer.finch");
     fs::write(
         &good_file,
@@ -142,7 +142,7 @@ func main() {
         String::from_utf8_lossy(&good_check.stderr)
     );
 
-    // Reject case (`book/compiler.md` line 36): `let answer = add(19, print(23))`
+    // Reject case (`guide/src/functions-and-closures.md#defining-and-calling-functions`): `let answer = add(19, print(23))`
     let bad_file = tmp.path().join("bad_answer.finch");
     fs::write(
         &bad_file,
@@ -192,7 +192,7 @@ func main() {
 fn two_function_rust_crate_rejects_unselected_function_before_linking() {
     let tmp = TempDir::new().expect("tempdir");
 
-    // 2-function Rust crate (`book/plan.md` line 41-43).
+    // 2-function Rust crate (`guide/src/json-and-rust-interop.md#selected-exports-exports--`).
     let math_dir = tmp.path().join("math_rs");
     fs::create_dir_all(math_dir.join("src")).unwrap();
     fs::write(
@@ -252,7 +252,7 @@ func main() {
         String::from_utf8_lossy(&ok_check.stderr)
     );
 
-    // 2. Reject case (`book/plan.md` line 43): calling unselected `math.multiplyInts(6, 7)`
+    // 2. Reject case (`guide/src/json-and-rust-interop.md#selected-exports-exports--`): calling unselected `math.multiplyInts(6, 7)`
     //    MUST fail `finchc check` AND `finchc build` BEFORE linking (and before building any Rust .a)!
     fs::write(
         app_dir.join("src/main.finch"),
@@ -303,7 +303,7 @@ func main() {
     );
 
     // 3. Whole-crate `exports = "*"` rejects an added generic `pub fn parse<T>(...)` naming it,
-    //    while selected `exports = ["add_ints"]` continues to pass (`book/plan.md` line 1112).
+    //    while selected `exports = ["add_ints"]` continues to pass (`guide/src/json-and-rust-interop.md#whole-crate-exports-exports--`).
     fs::write(
         math_dir.join("src/lib.rs"),
         r#"

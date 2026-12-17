@@ -1,6 +1,6 @@
 /// Generic traits with default methods & `any Trait`, custom `Iterable`/`Cursor`,
 /// UTF-8 `String` equality/NFC/graphemes/checked byte slicing, `Array`,
-/// `Dictionary`/`Map`, and `Set` (`book/traits.md`, `book/everyday.md`).
+/// `Dictionary`/`Map`, and `Set` (`guide/src/traits-and-generics.md`, `guide/src/strings-and-collections.md`).
 
 trait Scored {
     func points() -> Int

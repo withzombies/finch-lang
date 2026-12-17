@@ -1,4 +1,4 @@
-//! Ownership & ARC elaboration pass (`book/mir.md`, `book/memory.md`).
+//! Ownership & ARC elaboration pass (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`; historical design archive: `book/mir.md`, `book/memory.md`).
 //!
 //! Transforms high-level unelaborated MIR into explicit ARC MIR by:
 //! 1. Computing backwards liveness and promoting last-use `Copy(local)` of ARC
@@ -7,7 +7,7 @@
 //! 3. Enforcing **strict replacement ordering** on overwrites of initialized
 //!    locals and projected places (`evaluate replacement -> stash displaced old
 //!    claims in temporaries -> write entire destination -> RcDec displaced
-//!    temporaries`, `book/memory.md#what-cleanup-sees-during-assignment`).
+//!    temporaries`, `guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`; historical design archive: `book/memory.md#what-cleanup-sees-during-assignment`).
 //! 4. Materializing boolean `DropFlag` locals when incoming CFG branches
 //!    disagree on whether an ARC local is initialized, emitting guarded
 //!    `SwitchInt` cleanups at exits and overwrites.
@@ -62,7 +62,7 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
 
     // Locals pinned live for `scoped` `onExit` actions or user-declared `Drop`
     // resource bindings cannot be last-use-moved out before `ConsumeExitAction`,
-    // explicit reassignment, or scope exit (`book/resources.md`).
+    // explicit reassignment, or scope exit (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`).
     let mut pinned_resources: BTreeSet<LocalId> = func
         .exit_actions
         .iter()

@@ -789,7 +789,7 @@ impl<'a> GraphLoader<'a> {
     }
 }
 
-fn compute_topo_order(
+pub(crate) fn compute_topo_order(
     packages: &BTreeMap<String, PackageInfo>,
     root_pkg: &str,
     include_root_dev_deps: bool,
@@ -821,17 +821,22 @@ fn compute_topo_order(
                 _ => {}
             }
 
+            let Some(pkg) = self.packages.get(name) else {
+                return Err(WorkspaceError::UnknownPackage {
+                    name: name.to_string(),
+                    available: self.packages.keys().cloned().collect(),
+                });
+            };
+
             self.state.insert(name.to_string(), 1);
             self.stack.push(name.to_string());
 
-            if let Some(pkg) = self.packages.get(name) {
-                for edge in pkg.dependencies.values() {
+            for edge in pkg.dependencies.values() {
+                self.visit(&edge.package_name)?;
+            }
+            if self.include_root_dev_deps && name == self.root_pkg {
+                for edge in pkg.dev_dependencies.values() {
                     self.visit(&edge.package_name)?;
-                }
-                if self.include_root_dev_deps && name == self.root_pkg {
-                    for edge in pkg.dev_dependencies.values() {
-                        self.visit(&edge.package_name)?;
-                    }
                 }
             }
 

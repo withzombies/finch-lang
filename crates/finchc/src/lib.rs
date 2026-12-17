@@ -7,10 +7,14 @@
 
 pub mod cache;
 pub mod cli;
+pub mod doctest;
 pub mod driver;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;
+
+#[cfg(any(kani, feature = "kani-check"))]
+mod kani_proofs;
 
 pub use cache::{
     CacheError, CacheUpdateReport, CachedLookup, CachedModuleInputs, DEFAULT_CACHE_DIR_NAME,
@@ -18,8 +22,13 @@ pub use cache::{
     ModuleCacheEntryReport, classify_invalidation, fingerprint_module_input,
 };
 pub use cli::{
-    BuildArgs, CheckArgs, CliError, Command, DumpArgs, DumpMirArgs, InitArgs, NewArgs, RunArgs,
-    TestArgs, parse_args, render_help,
+    BuildArgs, CheckArgs, CliError, Command, DoctestArgs, DumpArgs, DumpMirArgs, InitArgs, NewArgs,
+    RunArgs, TestArgs, parse_args, render_help,
+};
+pub use doctest::{
+    DoctestBlock, DoctestFailure, DoctestMode, DoctestOptions, DoctestReport, PreparedDoctest,
+    discover_markdown_files, extract_markdown_doctests, parse_fence_info, prepare_doctest_source,
+    run_doctests, unwrap_hidden_lines,
 };
 pub use driver::{
     BuildOutcome, CheckOutcome, DriverError, RunOutcome, build, check, dump_ast, dump_clif,

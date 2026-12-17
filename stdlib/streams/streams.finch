@@ -1,7 +1,7 @@
 /// General-purpose lazy stream reducers (`takeStream`, `dropStream`, `foldStream`,
 /// `countStream`, `anyStream`, `allStream`, `collectFallibleStream`) and `@Test`
 /// suite covering `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`,
-/// `.latest()`, `.parMap(limit:)`, and `.parEach(limit:)` (`book/flows.md`, `book/merge.md`).
+/// `.latest()`, `.parMap(limit:)`, and `.parEach(limit:)` (`guide/src/actors-locks-and-cleanup.md#pull-based-and-concurrent-streams`, `guide/src/stdlib/streams.md`).
 
 import streams
 

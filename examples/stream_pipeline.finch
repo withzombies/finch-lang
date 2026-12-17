@@ -1,4 +1,4 @@
-/// Concurrent & pull stream pipeline demonstration (`book/flows.md`, `book/merge.md`).
+/// Concurrent & pull stream pipeline demonstration (`guide/src/actors-locks-and-cleanup.md#pull-based-and-concurrent-streams`, `guide/src/stdlib/streams.md`).
 ///
 /// Exercises:
 /// - `streams.chain` sequential composition across unequal inputs

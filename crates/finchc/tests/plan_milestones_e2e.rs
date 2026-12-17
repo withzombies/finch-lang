@@ -1,4 +1,4 @@
-//! Wave 4 End-to-End Native Milestone Acceptance Suite (`book/plan.md`).
+//! Wave 4 End-to-End Native Milestone Acceptance Suite (`guide/src/SUMMARY.md`; historical milestone plan in `book/plan.md`).
 //!
 //! Compiles real single-file and multi-module Finch programs through `finchc build`,
 //! links them against `libfinch_rt.a`, and executes the resulting standalone native
@@ -1044,7 +1044,7 @@ func main() {
     precondition(!slot.active)
     precondition(slot.drops == 1)
 
-    // 2. Replacement order (`book/memory.md#what-cleanup-sees-during-assignment`):
+    // 2. Replacement order (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`; historical design archive: `book/memory.md#what-cleanup-sees-during-assignment`):
     //    `Drop` on displaced `Token` MUST see version 2, an empty `state.token`,
     //    and a nil weak reference (`screen.weakToken`) already invalidated before `Drop`!
     let screen = Screen(

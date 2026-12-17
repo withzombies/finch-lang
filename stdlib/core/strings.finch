@@ -1,6 +1,6 @@
 /// Pure-Finch UTF-8 text utilities, radix integer parsing & formatting,
 /// grapheme-cluster helpers, and comprehensive `String` `@Test` suite
-/// (`book/everyday.md#utf-8-only`).
+/// (`guide/src/strings-and-collections.md#utf-8-strings`, `guide/src/stdlib/strings.md`).
 
 /// Errors returned when parsing an integer from UTF-8 text.
 pub enum ParseIntError: Equatable, Debug {

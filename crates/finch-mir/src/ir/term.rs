@@ -120,7 +120,7 @@ pub enum TerminatorKind {
     /// - Consumed `Move` arguments transfer ownership on entry (across all edges).
     /// - When `commits_grant` is `true` (e.g. mutex/semaphore acquisition inside
     ///   `scoped(acquire:)`), the `ok` edge carries a committed grant that MUST
-    ///   be adopted by `ArmExitAction` before any `PollCheck` or exit (`book/plan.md` line 821).
+    ///   be adopted by `ArmExitAction` before any `PollCheck` or exit (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/plan.md`).
     Call {
         /// Call target.
         callee: MirCallee,

@@ -1271,7 +1271,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.switch_to_block(bb_after);
     }
 
-    /// Lowers `for ch in str` iterating extended grapheme clusters (`book/everyday.md#utf-8-only`).
+    /// Lowers `for ch in str` iterating extended grapheme clusters (`guide/src/strings-and-collections.md#grapheme-clusters-scalars-and-utf-8-bytes`).
     fn lower_for_string(
         &mut self,
         pattern: &HirPattern,

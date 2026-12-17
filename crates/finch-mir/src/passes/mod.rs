@@ -1,6 +1,6 @@
 //! MIR optimization, ownership elaboration, and publication barrier passes.
 //!
-//! Canonical pass order (`book/mir.md#pass-order-and-a-worked-example`):
+//! Canonical pass order (historical design archive: `book/mir.md#pass-order-and-a-worked-example`):
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
 //! 2. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,

@@ -1,7 +1,7 @@
 //! End-to-end Finch compiler pipeline orchestrator (`check`, `build`, `run`,
 //! `test`, `dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`).
 //!
-//! Pipeline stages (`book/compiler.md`, `book/interop.md`, `book/plan.md`):
+//! Pipeline stages (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/getting-started.md#running-single-file-scripts-with-finchc`; compiler architecture in historical design archive `book/compiler.md` and `book/plan.md`):
 //! 1. Target validation (`SupportedTarget`) upfront.
 //! 2. Project loading & `finch-bindgen` summary generation (`[rust.*]`).
 //! 3. `finch_sema::check_package` (halts immediately on error without emitting
@@ -196,7 +196,7 @@ pub fn build(args: &BuildArgs, test_mode: bool) -> Result<BuildOutcome, DriverEr
 
     // If the user explicitly passed `--runtime-lib <path>`, validate it immediately
     // after semantic checking so missing explicit runtime libraries surface a clean
-    // diagnostic without panicking or doing wasted backend work (`book/plan.md` line 39).
+    // diagnostic without panicking or doing wasted backend work (historical design archive: `book/plan.md`).
     if let Some(explicit_rt) = &args.runtime_lib
         && !explicit_rt.is_file()
     {

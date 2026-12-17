@@ -1,7 +1,7 @@
 /// General-purpose codec helpers (`RoundTripError`, `roundTripJson`, `roundTripTiny`,
 /// `applyField`, `isMissingKeyError`, `isUnknownKeyError`), reference pure-Finch
 /// `Encoder` / `Decoder` / `RecordDecoder` implementations, and comprehensive
-/// `@Test` suite (`book/encoding.md`, `book/decoding.md`, `book/reflection.md`).
+/// `@Test` suite (`guide/src/json-and-rust-interop.md`, `guide/src/stdlib/codecs.md`).
 
 import Json
 import Tiny

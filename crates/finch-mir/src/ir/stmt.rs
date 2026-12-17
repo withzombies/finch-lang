@@ -269,15 +269,15 @@ pub enum StatementKind {
         cyclic: bool,
     },
     /// Promote an ARC root and its reachable local children to shared/atomic mode
-    /// before copying across tasks (`book/handoff.md`).
+    /// before copying across tasks (`guide/src/isolation-and-sending.md#value-sharing-with-send`; historical design archive: `book/handoff.md`).
     MakeShared(Place),
     /// Promote aliased shareable leaf descendants of an exclusively transferred
-    /// (`sending`) graph before cross-task publication (`book/handoff.md`).
+    /// (`sending`) graph before cross-task publication (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
     MakeSharedLeaves(Place),
     /// Drain the current task's local cycle-collector suspect buffer and pending
-    /// destruction worklist while outgoing roots remain live (`book/handoff.md`).
+    /// destruction worklist while outgoing roots remain live (historical design archive: `book/handoff.md`).
     FlushSuspects,
-    /// Arm a `scoped` `onExit` cleanup obligation (`book/mir.md#scoped-operations`).
+    /// Arm a `scoped` `onExit` cleanup obligation (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/mir.md#scoped-operations`).
     /// Must occur immediately on grant handoff before any `PollCheck`.
     ArmExitAction(ExitActionId),
     /// Mark an armed `scoped` `onExit` obligation as consumed before invoking its body.
@@ -289,7 +289,7 @@ pub enum StatementKind {
     /// Assert the end of a local slot's storage lifetime.
     ///
     /// `StorageDead` is strictly a lifetime assertion and never releases an ARC
-    /// claim by itself (`book/mir.md#verifier-and-optimizer-boundaries`).
+    /// claim by itself (historical design archive: `book/mir.md#verifier-and-optimizer-boundaries`).
     StorageDead(LocalId),
     /// Cooperative scheduler yield & cancellation poll check (loop back edges,
     /// post-arming `scoped` handoff).

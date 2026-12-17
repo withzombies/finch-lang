@@ -2293,7 +2293,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return self.ctx.default_const_operand(&res_mty);
         };
 
-        // Prepare closure values BEFORE acquisition (`book/mir.md#scoped-operations`)!
+        // Prepare closure values BEFORE acquisition (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/mir.md#scoped-operations`)!
         let acq_spec = if let Some(acq_expr) = acq_expr_opt {
             let acq_cl_op = self.lower_expr(acq_expr);
             if !self.is_live() {

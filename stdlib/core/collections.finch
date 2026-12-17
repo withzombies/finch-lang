@@ -1,5 +1,5 @@
 /// Copy-on-write `Array<T>`, `Dictionary<K, V>` / `Map<K, V>`, and `Set<T>`
-/// functional algorithms and `@Test` verification suite (`book/everyday.md`).
+/// functional algorithms and `@Test` verification suite (`guide/src/strings-and-collections.md`, `guide/src/stdlib/collections.md`).
 
 /// Splits `items` into consecutive non-overlapping sub-arrays of at most `size` elements.
 /// Returns `[]` when `size <= 0` or `items` is empty.

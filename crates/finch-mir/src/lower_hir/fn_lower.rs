@@ -1039,7 +1039,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Initializes per-field local slots for an explicit `struct` or `class` `init`,
-    /// running any declaration defaults before the constructor body (`book/mir.md`).
+    /// running any declaration defaults before the constructor body (`guide/src/structs-and-classes.md#pattern-2-explicit-init`; historical design archive: `book/mir.md`).
     fn setup_init_self(&mut self, self_id: SemaLocalId, owner_ty: Option<&Ty>, span: Span) {
         let Some(ot) = owner_ty else {
             return;

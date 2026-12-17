@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use finchc::cli::{Command, parse_args, render_help};
+use finchc::doctest::{DoctestOptions, run_doctests};
 use finchc::driver::{
     DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, run_interactive,
     test_interactive,
@@ -25,7 +26,7 @@ fn main() -> ExitCode {
         }
     };
 
-    match dispatch(cmd) {
+    match dispatch(cmd, color) {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             eprint!("{}", err.render(color));
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn dispatch(cmd: Command) -> Result<u8, DriverError> {
+fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
     match cmd {
         Command::Version => {
             println!("{}", version_string());
@@ -69,6 +70,21 @@ fn dispatch(cmd: Command) -> Result<u8, DriverError> {
         Command::Test(args) => {
             let code = test_interactive(&args)?;
             Ok(u8::try_from(code).unwrap_or(1))
+        }
+        Command::Doctest(args) => {
+            let report = run_doctests(
+                &DoctestOptions {
+                    path: args.path,
+                    run: args.run,
+                    release: args.release,
+                    runtime_lib: args.runtime_lib,
+                    target: args.target,
+                    filter: args.filter,
+                },
+                color,
+            )?;
+            print!("{}", report.render());
+            if report.all_passed() { Ok(0) } else { Ok(1) }
         }
         Command::New(args) => {
             let outcome = create_new_package(&args.dir, args.name.as_deref())?;
