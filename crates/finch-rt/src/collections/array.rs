@@ -898,16 +898,24 @@ pub unsafe extern "C" fn rt_array_slice(
     // SAFETY: `new_buf` is newly allocated with capacity `slice_len`.
     let new_meta = unsafe { *array_meta_ptr(new_buf) };
 
-    for i in 0..slice_len {
-        // SAFETY: `start + i < end <= len` and `i < slice_len`.
+    if let Some(byte_len) = slice_len.checked_mul(ops.elem_size)
+        && byte_len > 0
+    {
+        // SAFETY: `start + slice_len <= len`, `new_buf` is freshly allocated with capacity
+        // `slice_len`, and source and destination allocations do not overlap.
+        // KANI: proof_array_layout_and_cow_operations
         unsafe {
-            let src = array_elem_ptr(buf.cast_mut(), &meta, start + i);
-            let dst = array_elem_ptr(new_buf, &new_meta, i);
-            if ops.elem_size > 0 {
-                core::ptr::copy_nonoverlapping(src, dst, ops.elem_size);
-            }
-            if let Some(retain) = ops.retain {
-                retain(dst);
+            let src = array_elem_ptr(buf.cast_mut(), &meta, start);
+            let dst = array_elem_ptr(new_buf, &new_meta, 0);
+            core::ptr::copy_nonoverlapping(src, dst, byte_len);
+        }
+    }
+    if let Some(retain) = ops.retain {
+        for i in 0..slice_len {
+            // SAFETY: `i < slice_len` and the element was just copied into `new_buf`.
+            // KANI: proof_array_layout_and_cow_operations
+            unsafe {
+                retain(array_elem_ptr(new_buf, &new_meta, i));
             }
         }
     }

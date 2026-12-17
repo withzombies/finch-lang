@@ -67,11 +67,17 @@ impl FrontierState {
         return true
     }
 
-    func enqueueAndResolvePaths(_ items: [FrontierItem]) -> [String: String] {
+    func enqueueAndResolvePaths(_ items: [FrontierItem], lookup: [String]) -> [String: String] {
         for item in items {
             let _ = self.enqueue(item)
         }
-        return self.acceptedLocalPaths
+        var resolved: [String: String] = [:]
+        for u in lookup {
+            if let lp = self.acceptedLocalPaths[u] {
+                resolved[u] = lp
+            }
+        }
+        return resolved
     }
 
     func drainWave() -> [FrontierItem] {
@@ -115,9 +121,9 @@ impl FrontierActor {
         return res.unwrapOr(false)
     }
 
-    func enqueueAndResolvePaths(_ items: [FrontierItem]) -> [String: String] {
+    func enqueueAndResolvePaths(_ items: [FrontierItem], lookup: [String]) -> [String: String] {
         let empty: [String: String] = [:]
-        let res = self.owner.call { state in state.enqueueAndResolvePaths(items) }
+        let res = self.owner.call { state in state.enqueueAndResolvePaths(items, lookup: lookup) }
         return res.unwrapOr(empty)
     }
 
@@ -270,9 +276,11 @@ func discoverReferences<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, 
     }
     let nextDepth = item.depth + 1
     var toQueue: [FrontierItem] = []
+    var lookupUrls: [String] = []
 
     if isHtml {
         for link in extractLinks(bodyText, base: baseUrl, rx: ctx.rx) {
+            lookupUrls = lookupUrls.appending(link.resolved)
             if link.isAsset {
                 toQueue = appendSameOrigin([link], seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
             } else if item.depth < ctx.maxDepth {
@@ -280,9 +288,15 @@ func discoverReferences<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, 
             }
         }
         let searchLinks = extractSearchIndexLinks(bodyText, base: baseUrl, rx: ctx.rx)
+        for link in searchLinks {
+            lookupUrls = lookupUrls.appending(link.resolved)
+        }
         toQueue = appendSameOrigin(searchLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
     } else if isCss {
         let cssLinks = extractCssUrls(bodyText, base: baseUrl, rx: ctx.rx)
+        for link in cssLinks {
+            lookupUrls = lookupUrls.appending(link.resolved)
+        }
         toQueue = appendSameOrigin(cssLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
     } else if isTocJs && item.depth < ctx.maxDepth {
         let tocLinks = extractTocJsLinks(bodyText, base: baseUrl, rx: ctx.rx)
@@ -290,10 +304,10 @@ func discoverReferences<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, 
     }
 
     if isHtml || isCss {
-        return ctx.frontier.enqueueAndResolvePaths(toQueue)
+        return ctx.frontier.enqueueAndResolvePaths(toQueue, lookup: lookupUrls)
     }
     if !toQueue.isEmpty {
-        let _ = ctx.frontier.enqueueAndResolvePaths(toQueue)
+        let _ = ctx.frontier.enqueueAndResolvePaths(toQueue, lookup: lookupUrls)
     }
     let empty: [String: String] = [:]
     return empty

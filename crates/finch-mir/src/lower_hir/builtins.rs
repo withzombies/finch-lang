@@ -4199,6 +4199,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.assign(cb_tmp, Rvalue::Use(cb_op), span);
 
         let res_mty = self.lower_ty(ret_ty);
+        let res_needs_arc = res_mty.needs_arc(&self.ctx.module);
         let outer_cancel = Some(self.make_cancel_block(span));
 
         let scoped = self.b.lower_scoped(
@@ -4235,6 +4236,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     span,
                 );
                 b.switch_to_block(bb_after);
+                if res_needs_arc {
+                    b.make_shared(new_val, span);
+                }
                 b.assign(
                     Place::local(mtmp).class_field(1),
                     Rvalue::Use(Operand::move_local(new_val)),
@@ -4294,6 +4298,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .unwrap_or(MirType::Void),
             _ => MirType::Void,
         };
+        let state_needs_arc = state_mty.needs_arc(&self.ctx.module);
         let res_mty = self.lower_ty(ret_ty);
         let pair_mty = MirType::Tuple(vec![state_mty.clone(), res_mty.clone()]);
         let outer_cancel = Some(self.make_cancel_block(span));
@@ -4332,6 +4337,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     span,
                 );
                 b.switch_to_block(bb_after);
+                if state_needs_arc {
+                    b.make_shared(Place::local(pair).field(0), span);
+                }
                 b.assign(
                     Place::local(mtmp).class_field(1),
                     Rvalue::Use(Operand::Copy(Place::local(pair).field(0))),
@@ -5694,122 +5702,138 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             Some(Place::local(len)),
             span,
         );
-        let idx = self.b.new_local(MirType::i64(), true, None, span);
+        let raw_start = self.b.new_temp(MirType::i64(), None, span);
         self.b.assign(
-            idx,
+            raw_start,
             Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(0))),
             span,
         );
-        let end = self.b.new_temp(MirType::i64(), None, span);
+        let raw_end = self.b.new_temp(MirType::i64(), None, span);
         self.b.assign(
-            end,
+            raw_end,
             Rvalue::Use(Operand::Copy(Place::local(range_tmp).field(1))),
             span,
         );
 
-        let out_mty = self.lower_ty(ret_ty);
-        let out_arr = self.b.new_local(out_mty.clone(), true, None, span);
+        // Clamp `start` to `0..=len` and `end` to `start..=len` before invoking bulk `rt_array_slice`.
+        let start = self.b.new_local(MirType::i64(), true, None, span);
+        self.b
+            .assign(start, Rvalue::Use(Operand::copy_local(raw_start)), span);
+        let s_lt_0 = self.b.new_temp(MirType::Bool, None, span);
         self.b.assign(
-            out_arr,
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(out_mty.clone()))),
-            span,
-        );
-        let elem_mty = self.seq_elem_mty(&arr_ty);
-
-        let bb_hdr = self.b.new_block();
-        let bb_body = self.b.new_block();
-        let bb_done = self.b.new_block();
-        self.b.goto(bb_hdr, span);
-
-        self.b.switch_to_block(bb_hdr);
-        let lt_end = self.b.new_temp(MirType::Bool, None, span);
-        let lt_len = self.b.new_temp(MirType::Bool, None, span);
-        let ge_zero = self.b.new_temp(MirType::Bool, None, span);
-        let c1 = self.b.new_temp(MirType::Bool, None, span);
-        let cond = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            lt_end,
+            s_lt_0,
             Rvalue::BinaryOp {
                 op: BinaryOp::Lt,
-                lhs: Operand::copy_local(idx),
-                rhs: Operand::copy_local(end),
-            },
-            span,
-        );
-        self.b.assign(
-            lt_len,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Lt,
-                lhs: Operand::copy_local(idx),
-                rhs: Operand::copy_local(len),
-            },
-            span,
-        );
-        self.b.assign(
-            ge_zero,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Ge,
-                lhs: Operand::copy_local(idx),
+                lhs: Operand::copy_local(start),
                 rhs: Operand::const_i64(0),
             },
             span,
         );
-        self.b.assign(
-            c1,
-            Rvalue::BinaryOp {
-                op: BinaryOp::BitAnd,
-                lhs: Operand::move_local(lt_end),
-                rhs: Operand::move_local(lt_len),
-            },
+        let bb_s_zero = self.b.new_block();
+        let bb_s_hi = self.b.new_block();
+        let bb_s_len = self.b.new_block();
+        let bb_e_hi = self.b.new_block();
+        let bb_e_len = self.b.new_block();
+        let bb_e_lo = self.b.new_block();
+        let bb_e_start = self.b.new_block();
+        let bb_call = self.b.new_block();
+        self.b.switch_int(
+            Operand::move_local(s_lt_0),
+            vec![(1, bb_s_zero)],
+            bb_s_hi,
             span,
         );
-        self.b.assign(
-            cond,
-            Rvalue::BinaryOp {
-                op: BinaryOp::BitAnd,
-                lhs: Operand::move_local(c1),
-                rhs: Operand::move_local(ge_zero),
-            },
-            span,
-        );
-        self.b
-            .switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
 
-        self.b.switch_to_block(bb_body);
-        let elem = self.b.new_temp(elem_mty, None, span);
+        self.b.switch_to_block(bb_s_zero);
+        self.b
+            .assign(start, Rvalue::Use(Operand::const_i64(0)), span);
+        self.b.goto(bb_e_hi, span);
+
+        self.b.switch_to_block(bb_s_hi);
+        let s_gt_len = self.b.new_temp(MirType::Bool, None, span);
         self.b.assign(
-            elem,
-            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            s_gt_len,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Gt,
+                lhs: Operand::copy_local(start),
+                rhs: Operand::copy_local(len),
+            },
             span,
         );
-        let next_arr = self.b.new_temp(out_mty, None, span);
+        self.b.switch_int(
+            Operand::move_local(s_gt_len),
+            vec![(1, bb_s_len)],
+            bb_e_hi,
+            span,
+        );
+
+        self.b.switch_to_block(bb_s_len);
+        self.b
+            .assign(start, Rvalue::Use(Operand::copy_local(len)), span);
+        self.b.goto(bb_e_hi, span);
+
+        self.b.switch_to_block(bb_e_hi);
+        let end = self.b.new_local(MirType::i64(), true, None, span);
+        self.b
+            .assign(end, Rvalue::Use(Operand::copy_local(raw_end)), span);
+        let e_gt_len = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            e_gt_len,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Gt,
+                lhs: Operand::copy_local(end),
+                rhs: Operand::copy_local(len),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(e_gt_len),
+            vec![(1, bb_e_len)],
+            bb_e_lo,
+            span,
+        );
+
+        self.b.switch_to_block(bb_e_len);
+        self.b
+            .assign(end, Rvalue::Use(Operand::copy_local(len)), span);
+        self.b.goto(bb_e_lo, span);
+
+        self.b.switch_to_block(bb_e_lo);
+        let e_lt_s = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            e_lt_s,
+            Rvalue::BinaryOp {
+                op: BinaryOp::Lt,
+                lhs: Operand::copy_local(end),
+                rhs: Operand::copy_local(start),
+            },
+            span,
+        );
+        self.b.switch_int(
+            Operand::move_local(e_lt_s),
+            vec![(1, bb_e_start)],
+            bb_call,
+            span,
+        );
+
+        self.b.switch_to_block(bb_e_start);
+        self.b
+            .assign(end, Rvalue::Use(Operand::copy_local(start)), span);
+        self.b.goto(bb_call, span);
+
+        self.b.switch_to_block(bb_call);
+        let out_mty = self.lower_ty(ret_ty);
+        let out_arr = self.b.new_temp(out_mty, Some("arr_slice".into()), span);
         self.emit_runtime_call(
-            symbols::RT_ARRAY_PUSH,
+            symbols::RT_ARRAY_SLICE,
             vec![
-                Operand::copy_local(out_arr),
-                Operand::move_local(elem),
-                Operand::Const(MirConst::NullPtr),
+                Operand::move_local(arr_tmp),
+                Operand::copy_local(start),
+                Operand::copy_local(end),
             ],
-            Some(Place::local(next_arr)),
+            Some(Place::local(out_arr)),
             span,
         );
-        self.b
-            .assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
-        let next_i = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(
-            next_i,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(idx),
-                rhs: Operand::const_i64(1),
-            },
-            span,
-        );
-        self.b
-            .assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
-        self.b.goto(bb_hdr, span);
-
-        self.b.switch_to_block(bb_done);
         Operand::move_local(out_arr)
     }
 

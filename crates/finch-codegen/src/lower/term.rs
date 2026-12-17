@@ -1260,8 +1260,8 @@ fn lower_specialized_runtime_call(
             );
             let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
             fb.ins().call(make_shared_ref, &[env_ptr]);
-            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
-            fb.ins().call(rc_inc_ref, &[env_ptr]);
+            // Ownership (`+1`) of `env_ptr` is transferred directly by ARC elaboration
+            // (`callee_consumes_arg(RT_SCOPE_SPAWN, 1) == true`).
             let fref = fl.runtime_func_ref(fb, "rt_scope_spawn_closure_void")?;
             let call_inst = fb.ins().call(fref, &[scope_ptr, fn_ptr, env_ptr]);
             let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
@@ -1802,10 +1802,19 @@ fn lower_specialized_runtime_call(
             );
             let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
             fb.ins().call(make_shared_ref, &[env_ptr]);
-            let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
-            fb.ins().call(rc_inc_ref, &[env_ptr]);
+            // Ownership (`+1`) of `env_ptr` is transferred directly by ARC elaboration
+            // (`callee_consumes_arg(RT_SERVICE_CALL, 1) == true`).
 
             let state_is_arc = cb_params.first().is_some_and(|t| t.needs_arc(fl.cg.mir));
+            let reply_is_arc_handle = matches!(
+                reply_ty.as_ref(),
+                MirType::String
+                    | MirType::Array(_)
+                    | MirType::Dict(_, _)
+                    | MirType::Set(_)
+                    | MirType::Class(_)
+                    | MirType::OpaqueHandle(_)
+            );
             let reply_layout = fl.type_layout(reply_ty);
             let (_, reply_buf) = FuncLowering::alloc_temp_slot(
                 fb,
@@ -1819,9 +1828,8 @@ fn lower_specialized_runtime_call(
             fb.ins()
                 .store(MemFlagsData::trusted(), zero64, err_kind_addr, 0);
 
-            let arc_v = fb
-                .ins()
-                .iconst(types::I8, i64::from(u8::from(state_is_arc)));
+            let flags = u8::from(state_is_arc) | (u8::from(reply_is_arc_handle) << 1);
+            let arc_v = fb.ins().iconst(types::I8, i64::from(flags));
             let reply_sz_v = fb.ins().iconst(types::I64, reply_layout.size as i64);
 
             let fref = fl.runtime_func_ref(fb, "rt_service_call_closure")?;

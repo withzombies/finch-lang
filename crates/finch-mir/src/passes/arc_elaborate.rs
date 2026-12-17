@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use finch_abi::symbols;
 use finch_diagnostics::Span;
 
 use crate::ir::{
@@ -124,8 +125,9 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
         func.blocks[BlockId::ENTRY.index()].statements = init_stmts;
     }
 
-    // Track `Call` destinations with drop flags that need `flag = true` on `ok` edge.
-    let mut ok_edge_flag_sets: Vec<(BlockId, BlockId, LocalId, Span)> = Vec::new();
+    // Track post-call landing-pad actions (`RcDec` of borrowed `Move` args, strict
+    // replacement of overwritten initialized `dest` locals, and `drop_flag = true` sets).
+    let mut call_edge_actions: Vec<CallEdgeAction> = Vec::new();
 
     // 4. Elaborate each original basic block.
     let orig_block_count = func.blocks.len();
@@ -580,6 +582,8 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                 args,
                 dest,
                 ok,
+                err,
+                cancel,
                 ..
             } => {
                 let mut use_counts = BTreeMap::new();
@@ -594,32 +598,110 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                 };
                 let mut pre = Vec::new();
                 let mut post = Vec::new();
-                for arg in args.iter_mut() {
-                    elaborate_operand(
-                        module,
-                        func,
-                        arg,
-                        block_live_out,
-                        &pinned_resources,
-                        callee_base,
-                        &mut use_counts,
-                        &mut cur_init,
-                        &drop_flags,
-                        t_span,
-                        &mut pre,
-                        &mut post,
-                        &mut stats,
-                    );
+                let mut borrowed_move_decs: Vec<(LocalId, InitState)> = Vec::new();
+                for (arg_idx, arg) in args.iter_mut().enumerate() {
+                    if callee_consumes_arg(callee, arg_idx) {
+                        elaborate_operand(
+                            module,
+                            func,
+                            arg,
+                            block_live_out,
+                            &pinned_resources,
+                            callee_base,
+                            &mut use_counts,
+                            &mut cur_init,
+                            &drop_flags,
+                            t_span,
+                            &mut pre,
+                            &mut post,
+                            &mut stats,
+                        );
+                    } else {
+                        // Borrowed (`+0`) argument:
+                        // - `Copy`: emit NO `RcInc`; caller retains ownership.
+                        // - `Move(local)`: mark `Uninit` (matching `compute_init_states`)
+                        //   and schedule `RcDec(local)` on every outgoing landing pad
+                        //   after the call returns (keeping `drop_flag` intact until then).
+                        match arg {
+                            Operand::Const(_) => {}
+                            Operand::Copy(place) => {
+                                if let Some(cnt) = use_counts.get_mut(&place.local) {
+                                    *cnt = cnt.saturating_sub(1);
+                                }
+                            }
+                            Operand::Move(place) => {
+                                let local = place.local;
+                                let is_local = place.is_local();
+                                if let Some(cnt) = use_counts.get_mut(&local) {
+                                    *cnt = cnt.saturating_sub(1);
+                                }
+                                if is_local && local_needs_arc(module, func, local) {
+                                    let prev = cur_init[local.index()];
+                                    cur_init[local.index()] = InitState::Uninit;
+                                    if prev != InitState::Uninit
+                                        && !borrowed_move_decs.iter().any(|(l, _)| *l == local)
+                                    {
+                                        borrowed_move_decs.push((local, prev));
+                                    }
+                                    // Rewrite to `Copy` so `verify.rs` and codegen see that the
+                                    // runtime call borrows `local` and the landing pad `RcDec`s it.
+                                    *arg = Operand::Copy(place.clone());
+                                }
+                            }
+                        }
+                    }
                 }
                 func.blocks[active_bb.index()].statements.extend(pre);
-                // Clear drop flags for moved arguments BEFORE the call (consumed on entry!).
+                // Clear drop flags for consumed moved arguments BEFORE the call.
                 func.blocks[active_bb.index()].statements.extend(post);
 
+                let mut dest_replace: Option<(LocalId, LocalId, InitState)> = None;
+                let mut dest_flag_set: Option<LocalId> = None;
                 if let Some(d) = dest
                     && d.is_local()
-                    && let Some(&flag) = drop_flags.get(&d.local)
                 {
-                    ok_edge_flag_sets.push((active_bb, *ok, flag, t_span));
+                    let d_local = d.local;
+                    if local_needs_arc(module, func, d_local) {
+                        let prev_state = cur_init[d_local.index()];
+                        let aliases_borrowed_move =
+                            borrowed_move_decs.iter().any(|(l, _)| *l == d_local);
+                        if matches!(prev_state, InitState::Init | InitState::MaybeInit)
+                            || aliases_borrowed_move
+                        {
+                            // Redirect return value into a fresh temporary so any borrowed
+                            // argument referencing `d_local` stays valid across the call,
+                            // and perform strict replacement on the `ok` landing pad.
+                            let d_ty = func.locals[d_local.index()].ty.clone();
+                            let scope = func.locals[d_local.index()].scope;
+                            let ret_tmp = func.add_local(
+                                d_ty,
+                                LocalKind::Temp,
+                                true,
+                                Some("call_ret_tmp".into()),
+                                t_span,
+                                scope,
+                            );
+                            *d = Place::local(ret_tmp);
+                            dest_replace = Some((d_local, ret_tmp, prev_state));
+                        }
+                    }
+                    dest_flag_set = drop_flags.get(&d_local).copied();
+                }
+
+                if !borrowed_move_decs.is_empty()
+                    || dest_replace.is_some()
+                    || dest_flag_set.is_some()
+                {
+                    call_edge_actions.push(CallEdgeAction {
+                        call_bb: active_bb,
+                        orig_ok: *ok,
+                        orig_err: *err,
+                        orig_cancel: *cancel,
+                        borrowed_move_decs,
+                        dest_replace,
+                        dest_flag_set,
+                        span: t_span,
+                    });
                 }
 
                 func.blocks[active_bb.index()].terminator = Some(term);
@@ -656,27 +738,301 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
         }
     }
 
-    // 6. Wire `flag = true` landing pads for `Call` destinations with drop flags.
-    for (call_bb, orig_ok, flag, span) in ok_edge_flag_sets {
-        let pad_bb = func.add_block();
-        func.blocks[pad_bb.index()]
-            .statements
-            .push(Statement::assign(
-                Place::local(flag),
-                Rvalue::Use(Operand::const_bool(true)),
-                span,
-            ));
-        func.blocks[pad_bb.index()].terminator =
-            Some(Terminator::new(TerminatorKind::Goto(orig_ok), span));
+    // 6. Wire post-call landing pads for borrowed `Move` releases, overwritten
+    //    `dest` strict replacements, and `drop_flag = true` sets.
+    for action in call_edge_actions {
+        let span = action.span;
 
-        if let Some(term) = &mut func.blocks[call_bb.index()].terminator
-            && let TerminatorKind::Call { ok, .. } = &mut term.kind
+        // `ok` edge: release borrowed `Move` args first (in case `dest` aliased one),
+        // then perform strict replacement of `dest`, then set `drop_flag = true`.
+        let ok_entry = func.add_block();
+        let mut cur_bb = ok_entry;
+        cur_bb = emit_borrowed_move_decs(
+            module,
+            func,
+            cur_bb,
+            &action.borrowed_move_decs,
+            &drop_flags,
+            span,
+            &mut stats,
+        );
+        if let Some((d_local, ret_tmp, prev_state)) = action.dest_replace {
+            let d_ty = func.locals[d_local.index()].ty.clone();
+            let cyclic = d_ty.reaches_cycle(module);
+            let scope = func.locals[d_local.index()].scope;
+            match prev_state {
+                InitState::Uninit => {
+                    let stmts = &mut func.blocks[cur_bb.index()].statements;
+                    stmts.push(Statement::assign(
+                        Place::local(d_local),
+                        Rvalue::Use(Operand::move_local(ret_tmp)),
+                        span,
+                    ));
+                    stmts.push(Statement::new(StatementKind::StorageDead(ret_tmp), span));
+                }
+                InitState::Init => {
+                    let old_tmp = func.add_local(
+                        d_ty,
+                        LocalKind::Temp,
+                        true,
+                        Some("call_replace_old".into()),
+                        span,
+                        scope,
+                    );
+                    let stmts = &mut func.blocks[cur_bb.index()].statements;
+                    stmts.push(Statement::assign(
+                        Place::local(old_tmp),
+                        Rvalue::Use(Operand::move_local(d_local)),
+                        span,
+                    ));
+                    stmts.push(Statement::assign(
+                        Place::local(d_local),
+                        Rvalue::Use(Operand::move_local(ret_tmp)),
+                        span,
+                    ));
+                    stmts.push(Statement::rc_dec(Place::local(old_tmp), cyclic, span));
+                    stmts.push(Statement::new(StatementKind::StorageDead(old_tmp), span));
+                    stmts.push(Statement::new(StatementKind::StorageDead(ret_tmp), span));
+                    stats.replacements_ordered += 1;
+                    stats.rc_decs_inserted += 1;
+                }
+                InitState::MaybeInit => {
+                    if let Some(&flag) = drop_flags.get(&d_local) {
+                        let old_tmp = func.add_local(
+                            d_ty,
+                            LocalKind::Temp,
+                            true,
+                            Some("call_replace_old".into()),
+                            span,
+                            scope,
+                        );
+                        let bb_was_init = func.add_block();
+                        let bb_was_uninit = func.add_block();
+                        let bb_cont = func.add_block();
+                        func.blocks[cur_bb.index()].terminator = Some(Terminator::new(
+                            TerminatorKind::SwitchInt {
+                                discr: Operand::copy_local(flag),
+                                targets: vec![(1, bb_was_init)],
+                                otherwise: bb_was_uninit,
+                            },
+                            span,
+                        ));
+                        {
+                            let stmts = &mut func.blocks[bb_was_init.index()].statements;
+                            stmts.push(Statement::assign(
+                                Place::local(old_tmp),
+                                Rvalue::Use(Operand::move_local(d_local)),
+                                span,
+                            ));
+                            stmts.push(Statement::assign(
+                                Place::local(d_local),
+                                Rvalue::Use(Operand::move_local(ret_tmp)),
+                                span,
+                            ));
+                            stmts.push(Statement::rc_dec(Place::local(old_tmp), cyclic, span));
+                            stmts.push(Statement::new(StatementKind::StorageDead(old_tmp), span));
+                            stmts.push(Statement::new(StatementKind::StorageDead(ret_tmp), span));
+                            func.blocks[bb_was_init.index()].terminator =
+                                Some(Terminator::new(TerminatorKind::Goto(bb_cont), span));
+                        }
+                        {
+                            let stmts = &mut func.blocks[bb_was_uninit.index()].statements;
+                            stmts.push(Statement::assign(
+                                Place::local(d_local),
+                                Rvalue::Use(Operand::move_local(ret_tmp)),
+                                span,
+                            ));
+                            stmts.push(Statement::new(StatementKind::StorageDead(ret_tmp), span));
+                            func.blocks[bb_was_uninit.index()].terminator =
+                                Some(Terminator::new(TerminatorKind::Goto(bb_cont), span));
+                        }
+                        cur_bb = bb_cont;
+                        stats.replacements_ordered += 1;
+                        stats.rc_decs_inserted += 1;
+                    } else {
+                        let stmts = &mut func.blocks[cur_bb.index()].statements;
+                        stmts.push(Statement::assign(
+                            Place::local(d_local),
+                            Rvalue::Use(Operand::move_local(ret_tmp)),
+                            span,
+                        ));
+                        stmts.push(Statement::new(StatementKind::StorageDead(ret_tmp), span));
+                    }
+                }
+            }
+        }
+        if let Some(flag) = action.dest_flag_set {
+            func.blocks[cur_bb.index()]
+                .statements
+                .push(Statement::assign(
+                    Place::local(flag),
+                    Rvalue::Use(Operand::const_bool(true)),
+                    span,
+                ));
+        }
+        func.blocks[cur_bb.index()].terminator =
+            Some(Terminator::new(TerminatorKind::Goto(action.orig_ok), span));
+
+        // `err` / `cancel` edges only need borrowed `Move` releases (dest was not written).
+        let new_err = if !action.borrowed_move_decs.is_empty() {
+            action.orig_err.map(|orig_err| {
+                let entry = func.add_block();
+                let end = emit_borrowed_move_decs(
+                    module,
+                    func,
+                    entry,
+                    &action.borrowed_move_decs,
+                    &drop_flags,
+                    span,
+                    &mut stats,
+                );
+                func.blocks[end.index()].terminator =
+                    Some(Terminator::new(TerminatorKind::Goto(orig_err), span));
+                entry
+            })
+        } else {
+            action.orig_err
+        };
+        let new_cancel = if !action.borrowed_move_decs.is_empty() {
+            action.orig_cancel.map(|orig_cancel| {
+                let entry = func.add_block();
+                let end = emit_borrowed_move_decs(
+                    module,
+                    func,
+                    entry,
+                    &action.borrowed_move_decs,
+                    &drop_flags,
+                    span,
+                    &mut stats,
+                );
+                func.blocks[end.index()].terminator =
+                    Some(Terminator::new(TerminatorKind::Goto(orig_cancel), span));
+                entry
+            })
+        } else {
+            action.orig_cancel
+        };
+
+        if let Some(term) = &mut func.blocks[action.call_bb.index()].terminator
+            && let TerminatorKind::Call {
+                ok, err, cancel, ..
+            } = &mut term.kind
         {
-            *ok = pad_bb;
+            *ok = ok_entry;
+            *err = new_err;
+            *cancel = new_cancel;
         }
     }
 
     stats
+}
+
+struct CallEdgeAction {
+    call_bb: BlockId,
+    orig_ok: BlockId,
+    orig_err: Option<BlockId>,
+    orig_cancel: Option<BlockId>,
+    borrowed_move_decs: Vec<(LocalId, InitState)>,
+    dest_replace: Option<(LocalId, LocalId, InitState)>,
+    dest_flag_set: Option<LocalId>,
+    span: Span,
+}
+
+/// Returns `true` if `callee` takes ownership (`+1`) of argument `arg_idx`,
+/// or `false` if it borrows (`+0`) the argument for the duration of the call.
+///
+/// User-defined Finch functions, witness methods, closures, and function pointers
+/// consume (`+1`) every argument. Almost all `finch-rt` C ABI calls borrow (`+0`)
+/// their arguments; only CoW collection receivers and explicit ownership-transfer
+/// primitives consume (`+1`).
+pub(crate) fn callee_consumes_arg(callee: &MirCallee, arg_idx: usize) -> bool {
+    match callee {
+        MirCallee::Direct(_)
+        | MirCallee::Witness { .. }
+        | MirCallee::Closure(_)
+        | MirCallee::FnPtr(_) => true,
+        MirCallee::Foreign(_) => false,
+        MirCallee::Runtime(sym) => match sym.as_str() {
+            // CoW collection mutators consume `arg[0]` (the buffer receiver) and borrow `arg[1..]`.
+            symbols::RT_ARRAY_PUSH
+            | symbols::RT_ARRAY_SET
+            | symbols::RT_ARRAY_POP
+            | symbols::RT_DICT_INSERT
+            | symbols::RT_DICT_REMOVE
+            | "rt_dict_merge"
+            | symbols::RT_SET_INSERT
+            | symbols::RT_SET_REMOVE => arg_idx == 0,
+            // `scope.spawn` transfers `arg[1]` (closure, `HandoffMode::Transfer`);
+            // `par let` spawn copies `args[2..]` into `ctx_ptr` without `RcInc` for the thunk
+            // (`arg[1]` is a non-ARC `Const(FnPtr)`).
+            symbols::RT_SCOPE_SPAWN => arg_idx >= 1,
+            // `service.call(handle, closure)` transfers `arg[1]` (`HandoffMode::Transfer`).
+            symbols::RT_SERVICE_CALL => arg_idx == 1,
+            // `rt_scope_signal_err(scope, err_val)` boxes `err_val` without `RcInc`.
+            symbols::RT_SCOPE_SIGNAL_ERR => arg_idx == 1,
+            // `rt_channel_send(ch, val)` transfers ownership of `val` (`HandoffMode::Transfer`).
+            symbols::RT_CHANNEL_SEND => arg_idx == 1,
+            // All other runtime symbols borrow (`+0`) their arguments (including
+            // `rt_scope_with_timeout` and `rt_service_serve`, whose closure envs are
+            // `RcInc`'d inside codegen).
+            _ => false,
+        },
+    }
+}
+
+fn emit_borrowed_move_decs(
+    module: &MirModule,
+    func: &mut MirFunction,
+    mut cur_bb: BlockId,
+    decs: &[(LocalId, InitState)],
+    drop_flags: &BTreeMap<LocalId, LocalId>,
+    span: Span,
+    stats: &mut ArcElaborateStats,
+) -> BlockId {
+    for &(local, prev_state) in decs {
+        let cyclic = func.locals[local.index()].ty.reaches_cycle(module);
+        match prev_state {
+            InitState::Uninit => {}
+            InitState::Init => {
+                let stmts = &mut func.blocks[cur_bb.index()].statements;
+                stmts.push(Statement::rc_dec(Place::local(local), cyclic, span));
+                if let Some(&flag) = drop_flags.get(&local) {
+                    stmts.push(Statement::assign(
+                        Place::local(flag),
+                        Rvalue::Use(Operand::const_bool(false)),
+                        span,
+                    ));
+                }
+                stats.rc_decs_inserted += 1;
+            }
+            InitState::MaybeInit => {
+                if let Some(&flag) = drop_flags.get(&local) {
+                    let bb_drop = func.add_block();
+                    let bb_next = func.add_block();
+                    func.blocks[cur_bb.index()].terminator = Some(Terminator::new(
+                        TerminatorKind::SwitchInt {
+                            discr: Operand::copy_local(flag),
+                            targets: vec![(1, bb_drop)],
+                            otherwise: bb_next,
+                        },
+                        span,
+                    ));
+                    let stmts = &mut func.blocks[bb_drop.index()].statements;
+                    stmts.push(Statement::rc_dec(Place::local(local), cyclic, span));
+                    stmts.push(Statement::assign(
+                        Place::local(flag),
+                        Rvalue::Use(Operand::const_bool(false)),
+                        span,
+                    ));
+                    func.blocks[bb_drop.index()].terminator =
+                        Some(Terminator::new(TerminatorKind::Goto(bb_next), span));
+                    cur_bb = bb_next;
+                    stats.rc_decs_inserted += 1;
+                }
+            }
+        }
+    }
+    cur_bb
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -900,17 +1256,37 @@ fn promote_last_use_copies(
         if let Some(term) = &mut block.terminator {
             match &mut term.kind {
                 TerminatorKind::Call { callee, args, .. } => {
-                    let mut use_counts = BTreeMap::new();
-                    for arg in args.iter() {
+                    let mut use_counts: BTreeMap<LocalId, usize> = BTreeMap::new();
+                    let mut borrowed_locals = BTreeSet::new();
+                    for (idx, arg) in args.iter().enumerate() {
                         if let Some(p) = arg.place() {
                             *use_counts.entry(p.local).or_insert(0) += 1;
+                            if !callee_consumes_arg(callee, idx) {
+                                borrowed_locals.insert(p.local);
+                            }
                         }
                     }
                     let callee_base = match callee {
                         MirCallee::Closure(p) | MirCallee::FnPtr(p) => Some(p.local),
                         _ => None,
                     };
-                    for arg in args.iter_mut() {
+                    for (idx, arg) in args.iter_mut().enumerate() {
+                        if !callee_consumes_arg(callee, idx) {
+                            if let Some(p) = arg.place()
+                                && let Some(cnt) = use_counts.get_mut(&p.local)
+                            {
+                                *cnt = cnt.saturating_sub(1);
+                            }
+                            continue;
+                        }
+                        if let Operand::Copy(p) = arg
+                            && borrowed_locals.contains(&p.local)
+                        {
+                            if let Some(cnt) = use_counts.get_mut(&p.local) {
+                                *cnt = cnt.saturating_sub(1);
+                            }
+                            continue;
+                        }
                         try_promote_operand(
                             module,
                             &func.locals,

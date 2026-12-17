@@ -404,9 +404,26 @@ fn cursor_sroa_skips_already_elaborated_multi_alias_array_cursor_without_leaking
 
 #[test]
 fn arc_elaborate_last_use_move_vs_retained_copy() {
-    let m = MirModule::new("arc_decorate");
+    let mut m = MirModule::new("arc_decorate");
+    let mut b_helper = MirBuilder::new_function(
+        FuncId::new(99),
+        "concat_owned",
+        vec![
+            (Some("a".into()), MirType::String, Span::DUMMY),
+            (Some("b".into()), MirType::String, Span::DUMMY),
+        ],
+        MirType::String,
+        Span::DUMMY,
+    );
+    b_helper.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(LocalId::new(1))),
+        Span::DUMMY,
+    );
+    b_helper.ret(Span::DUMMY);
+    m.functions.push(b_helper.finish());
 
-    // Case A: `name` has NO further uses -> Copy(_1) promoted to Move(_1), zero RcInc/RcDec!
+    // Case A: Consuming `Direct` call; `name` has NO further uses -> Copy(_1) promoted to Move(_1), zero RcInc/RcDec!
     let mut b_last = MirBuilder::new_function(
         FuncId::new(0),
         "decorate_last_use",
@@ -424,7 +441,7 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
     let bb_err = b_last.new_block();
     let bb_cancel = b_last.new_block();
     b_last.call(
-        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        MirCallee::Direct(FuncId::new(99)),
         vec![
             Operand::move_local(prefix),
             Operand::copy_local(LocalId::new(1)),
@@ -450,7 +467,7 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
     assert_eq!(stats_last.rc_incs_inserted, 0);
     assert_eq!(stats_last.rc_decs_inserted, 0);
 
-    // Case B: `name` IS read again on `ok` -> RcInc inserted, RcDec emitted on err/cancel!
+    // Case B: Consuming `Direct` call; `name` IS read again on `ok` -> RcInc inserted, RcDec emitted on err/cancel!
     let mut b_live = MirBuilder::new_function(
         FuncId::new(1),
         "decorate_and_log",
@@ -469,7 +486,7 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
     let bb_err2 = b_live.new_block();
     let bb_cancel2 = b_live.new_block();
     b_live.call(
-        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        MirCallee::Direct(FuncId::new(99)),
         vec![
             Operand::move_local(prefix2),
             Operand::copy_local(LocalId::new(1)),
@@ -507,6 +524,71 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
     let dump = format_function(&m, &fn_live);
     assert!(dump.contains("RcInc(_1);"));
     assert!(dump.contains("RcDec(_1, cyclic=false);"));
+}
+
+#[test]
+fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
+    let m = MirModule::new("arc_rt_borrow");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "borrow_and_overwrite",
+        vec![(Some("name".into()), MirType::String, Span::DUMMY)],
+        MirType::String,
+        Span::DUMMY,
+    );
+    let prefix = b.new_temp(MirType::String, Some("prefix".into()), Span::DUMMY);
+    b.assign(
+        prefix,
+        Rvalue::Use(Operand::const_str("Hello, ")),
+        Span::DUMMY,
+    );
+    let acc = b.new_local(MirType::String, true, Some("acc".into()), Span::DUMMY);
+    let bb1 = b.new_block();
+    let bb2 = b.new_block();
+    // First call: `RT_STRING_CONCAT` borrows both `prefix` (`Move`) and `name` (`Copy`).
+    b.call(
+        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        vec![
+            Operand::move_local(prefix),
+            Operand::copy_local(LocalId::new(1)),
+        ],
+        Some(Place::local(acc)),
+        bb1,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb1);
+    // Second call: overwrites already-initialized `acc` while borrowing `acc` and `name`.
+    b.call(
+        MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        vec![
+            Operand::copy_local(acc),
+            Operand::copy_local(LocalId::new(1)),
+        ],
+        Some(Place::local(acc)),
+        bb2,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb2);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(acc)),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut f = b.finish();
+    let stats = run_arc_elaboration(&m, &mut f);
+    verify_function(&m, &f).expect("borrowed runtime call + overwritten dest must verify");
+    assert_eq!(stats.copies_promoted_to_moves, 0);
+    assert_eq!(stats.rc_incs_inserted, 0);
+    assert_eq!(stats.replacements_ordered, 1);
+    assert!(stats.rc_decs_inserted >= 3); // prefix + displaced acc + name
 }
 
 #[test]

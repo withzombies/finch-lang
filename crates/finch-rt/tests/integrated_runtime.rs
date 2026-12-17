@@ -797,3 +797,57 @@ fn fallback_os_thread_hooks_still_work_after_runtime_auto_registration() {
         scope.end();
     });
 }
+
+#[test]
+fn zero_live_allocations_after_array_push_slice_and_utf8_loops() {
+    let _serial = serial_runtime_lock();
+    let baseline = live_allocations();
+    let u8_ops = array_elem_ops_copy::<u8>();
+
+    unsafe {
+        // 1. Bulk `rt_array_slice` on `[UInt8]` and `rt_string_from_utf8_array` / lossy loops.
+        let sample = b"hello caf\xC3\xA9 \xF0\x9F\xA6\x80 world";
+        let mut arr = finch_abi::EMPTY_BUFFER_HANDLE;
+        for &b in sample {
+            arr = rt_array_push(arr, &b as *const u8, &u8_ops);
+        }
+        for _ in 0..64 {
+            let sub = rt_array_slice(arr, 6, 16);
+            let mut strict = finch_abi::EMPTY_BUFFER_HANDLE;
+            assert!(rt_string_from_utf8_array(sub, &mut strict));
+            let lossy = rt_string_from_utf8_lossy_array(sub);
+            let joined = rt_string_concat(strict, lossy);
+            assert!(!joined.is_null());
+            rt_rc_dec(joined.cast());
+            rt_rc_dec(lossy.cast());
+            rt_rc_dec(strict.cast());
+            rt_rc_dec(sub.cast());
+        }
+        rt_rc_dec(arr.cast());
+
+        // 2. Bulk `rt_array_slice` on RC `[String]` elements.
+        let str_ops = finch_rt::collections::array_elem_ops_rc();
+        let mut sarr = finch_abi::EMPTY_BUFFER_HANDLE;
+        for word in ["alpha", "beta", "gamma", "delta"] {
+            let s = string_from_str(word);
+            sarr = rt_array_push(
+                sarr,
+                (&s as *const *mut BufferHeader).cast::<u8>(),
+                &str_ops,
+            );
+            rt_rc_dec(s.cast());
+        }
+        for _ in 0..32 {
+            let sub = rt_array_slice(sarr, 1, 3);
+            assert_eq!(rt_array_len(sub), 2);
+            rt_rc_dec(sub.cast());
+        }
+        rt_rc_dec(sarr.cast());
+    }
+
+    assert_eq!(
+        live_allocations(),
+        baseline,
+        "expected zero leaked ARC allocations after array push/slice and UTF-8 loops"
+    );
+}

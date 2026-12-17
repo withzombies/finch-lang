@@ -1424,7 +1424,7 @@ pub unsafe extern "C" fn rt_service_call_closure(
     let svc_ref = unsafe { &(*service).service };
 
     let res = svc_ref.call(move |state: &mut RawState| -> (u8, Vec<u8>) {
-        if state_is_arc != 0
+        if (state_is_arc & 1) != 0
             && let RawState::ArcObj(state_ptr) = *state
             && !state_ptr.is_null()
         {
@@ -1444,6 +1444,23 @@ pub unsafe extern "C" fn rt_service_call_closure(
         let status = unsafe { fn_ptr(outcome_ptr, env_raw, state_arg) };
         let mut reply_bytes = Vec::new();
         if status == CallStatus::Ok.as_u8() && reply_size > 0 {
+            if (state_is_arc & 2) != 0
+                && reply_size == core::mem::size_of::<*mut finch_abi::ObjHeader>()
+            {
+                // Promote the returned ARC handle (and its reachable subtree) to `Shared`
+                // atomic mode on the service actor thread BEFORE crossing the reply channel
+                // to the caller thread, preventing non-atomic `Local` refcount races.
+                // SAFETY: `outcome_ptr + 16` holds a live owned ARC handle returned by `fn_ptr`.
+                // KANI: proof_service_raw_state_and_owned_env_lifecycle
+                unsafe {
+                    let reply_ptr = core::ptr::read_unaligned(
+                        outcome_ptr.add(16).cast::<*mut finch_abi::ObjHeader>(),
+                    );
+                    if !reply_ptr.is_null() {
+                        crate::arc::header::rt_make_shared(reply_ptr);
+                    }
+                }
+            }
             reply_bytes.resize(reply_size, 0);
             // SAFETY: `outcome_ptr + 16` covers `reply_size` bytes inside `buf`.
             // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
