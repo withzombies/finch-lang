@@ -1,0 +1,1190 @@
+//! Structured concurrency `Scope` tree, `par let` child tracking, immediate
+//! `par let ...?` failure signalling, competing-failure arbitration, and
+//! masked `drain`.
+//!
+//! Implements the runtime semantics specified in `book/tasks.md`,
+//! `book/parallel.md`, and `book/plan.md`.
+
+use std::any::Any;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use finch_abi::CallStatus;
+
+use crate::sync::bridge::{
+    CancelMaskGuard, Interruption, ScopeId, TaskId, WaitResult, WaiterHandle, scheduler_hooks,
+};
+
+static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Owned raw C ABI payload with an optional destructor run on drop.
+pub struct RawPayload {
+    pub word: usize,
+    pub drop_fn: Option<extern "C" fn(usize)>,
+}
+
+impl Drop for RawPayload {
+    fn drop(&mut self) {
+        if let Some(f) = self.drop_fn.take() {
+            f(self.word);
+        }
+    }
+}
+
+/// Opaque payload carried across a child outcome or scope error slot.
+///
+/// Supports both typed Rust values (`Box<dyn Any + Send>`) and raw C ABI words
+/// (`usize` with optional C destructor).
+pub enum Payload {
+    Empty,
+    Typed(Box<dyn Any + Send>),
+    Raw(RawPayload),
+}
+
+impl std::fmt::Debug for Payload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "Payload::Empty"),
+            Self::Typed(_) => write!(f, "Payload::Typed(..)"),
+            Self::Raw(r) => write!(f, "Payload::Raw({:#x})", r.word),
+        }
+    }
+}
+
+impl Payload {
+    /// Wraps a typed Rust value.
+    pub fn typed<T: Send + 'static>(val: T) -> Self {
+        Self::Typed(Box::new(val))
+    }
+
+    /// Wraps a raw C ABI word with optional destructor.
+    pub fn raw(word: usize, drop_fn: Option<extern "C" fn(usize)>) -> Self {
+        Self::Raw(RawPayload { word, drop_fn })
+    }
+
+    /// Downcasts and extracts a typed Rust value.
+    pub fn into_typed<T: Send + 'static>(self) -> Result<T, Self> {
+        match self {
+            Self::Typed(boxed) => match boxed.downcast::<T>() {
+                Ok(v) => Ok(*v),
+                Err(b) => Err(Self::Typed(b)),
+            },
+            other => Err(other),
+        }
+    }
+
+    /// Extracts the raw C ABI word without running any destructor.
+    pub fn into_raw_word(self) -> usize {
+        match self {
+            Self::Raw(mut r) => {
+                r.drop_fn = None;
+                r.word
+            }
+            Self::Empty => 0,
+            Self::Typed(_) => 0,
+        }
+    }
+}
+
+/// Terminal or in-progress outcome of a registered child task (`book/tasks.md`).
+#[derive(Debug)]
+pub enum ChildOutcome {
+    Pending,
+    Value(Payload),
+    PropagatedErr(Payload),
+    Cancelled,
+}
+
+/// Result of joining a child task from the parent.
+#[derive(Debug)]
+pub enum JoinOutcome {
+    /// Child finished and produced a value payload.
+    Value(Payload),
+    /// Child finished with a propagated error payload.
+    PropagatedErr(Payload),
+    /// Child finished as cancelled.
+    Cancelled,
+    /// Join was interrupted before the child finished (e.g., ancestor cancel or
+    /// targeted scope interruption from a failing sibling).
+    Interrupted(Interruption),
+}
+
+/// Diagnostic record for secondary failures that arrived after `first_error`
+/// was already claimed (`book/parallel.md#scope-exit-and-failure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecondaryErrorInfo {
+    Parent,
+    Child(u64),
+}
+
+/// Final outcome resolved when a [`Scope`] completes its masked drain.
+#[derive(Debug)]
+pub enum ScopeExitOutcome {
+    /// All children drained cleanly with no winning error or outer cancel.
+    Normal,
+    /// The winning propagated error (from parent or first `par let ...?` child).
+    Error(Payload),
+    /// Ancestor cancellation or an enclosing scope's targeted interruption
+    /// overrode any local result or local error.
+    Interrupted(Interruption),
+}
+
+enum FirstErrorSlot {
+    Parent {
+        payload: Option<Payload>,
+    },
+    Child {
+        child_id: u64,
+        /// Populated only when the winning child finishes cleanup and publishes
+        /// its terminal outcome (`book/plan.md` line 494).
+        payload: Option<Payload>,
+    },
+}
+
+struct ChildSlot {
+    child_id: u64,
+    task_id: Option<TaskId>,
+    propagates_err: bool,
+    cancelled: bool,
+    signalled_err: bool,
+    finished: bool,
+    outcome_taken: bool,
+    outcome: ChildOutcome,
+    join_waiters: Vec<WaiterHandle>,
+}
+
+struct ScopeInner {
+    admission_open: bool,
+    cancelled: bool,
+    live_count: usize,
+    next_child_id: u64,
+    children: Vec<ChildSlot>,
+    first_error: Option<FirstErrorSlot>,
+    secondary_errors: Vec<SecondaryErrorInfo>,
+    drain_waiters: Vec<WaiterHandle>,
+    child_scopes: Vec<Weak<Scope>>,
+    cancel_hooks: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Handle referencing a child registered in a [`Scope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChildHandle {
+    pub scope_id: ScopeId,
+    pub child_id: u64,
+}
+
+/// Context passed into a spawned child task so it can inspect cancellation,
+/// spawn nested scopes, or signal a `par let ...?` failure prior to cleanup.
+pub struct ChildContext {
+    scope: Arc<Scope>,
+    child_id: u64,
+    task_id: TaskId,
+}
+
+impl ChildContext {
+    /// Returns the `TaskId` of this child task.
+    pub fn task_id(&self) -> TaskId {
+        self.task_id
+    }
+
+    /// Returns the child's identifier within its enclosing scope.
+    pub fn child_id(&self) -> u64 {
+        self.child_id
+    }
+
+    /// Returns a reference to the enclosing scope.
+    pub fn scope(&self) -> &Arc<Scope> {
+        &self.scope
+    }
+
+    /// Signals a `par let ...?` failure immediately, cancelling unfinished
+    /// siblings and interrupting the parent **before** this child runs its
+    /// cleanup (`book/tasks.md`, `book/parallel.md`, `book/plan.md` line 494).
+    ///
+    /// The actual error payload is NOT published to the parent until the child
+    /// finishes cleanup and returns from its entry closure.
+    pub fn signal_err(&self) {
+        self.scope.signal_child_err_only(self.child_id);
+    }
+
+    /// Checks whether this child task has been requested to cancel.
+    pub fn is_cancelled(&self) -> bool {
+        scheduler_hooks().check_interruption().is_some()
+            || self.scope.is_child_cancelled(self.child_id)
+    }
+}
+
+/// Structured concurrency scope governing child task admission, failure
+/// arbitration, cancellation propagation, and mandatory masked drain.
+pub struct Scope {
+    id: ScopeId,
+    owner_task_id: TaskId,
+    parent: Option<Arc<Scope>>,
+    inner: Mutex<ScopeInner>,
+}
+
+impl Scope {
+    /// Begins a new structured scope owned by the currently executing task.
+    ///
+    /// If `parent` is already cancelled, the new scope starts cancelled with
+    /// admission closed.
+    pub fn begin(parent: Option<Arc<Scope>>) -> Arc<Self> {
+        let id = ScopeId(NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed));
+        let owner_task_id = scheduler_hooks().current_task_id();
+
+        let parent_cancelled = parent.as_ref().is_some_and(|p| p.is_cancelled());
+
+        let scope = Arc::new(Self {
+            id,
+            owner_task_id,
+            parent: parent.clone(),
+            inner: Mutex::new(ScopeInner {
+                admission_open: !parent_cancelled,
+                cancelled: parent_cancelled,
+                live_count: 0,
+                next_child_id: 1,
+                children: Vec::new(),
+                first_error: None,
+                secondary_errors: Vec::new(),
+                drain_waiters: Vec::new(),
+                child_scopes: Vec::new(),
+                cancel_hooks: Vec::new(),
+            }),
+        });
+
+        if let Some(ref p) = parent {
+            let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if p_inner.cancelled {
+                drop(p_inner);
+                scope.cancel();
+            } else {
+                p_inner.child_scopes.retain(|w| w.strong_count() > 0);
+                p_inner.child_scopes.push(Arc::downgrade(&scope));
+            }
+        }
+
+        scope
+    }
+
+    /// Returns this scope's unique [`ScopeId`].
+    pub fn id(&self) -> ScopeId {
+        self.id
+    }
+
+    /// Returns the `TaskId` of the task that entered this scope.
+    pub fn owner_task_id(&self) -> TaskId {
+        self.owner_task_id
+    }
+
+    /// Returns the enclosing parent scope, if any.
+    pub fn parent(&self) -> Option<&Arc<Scope>> {
+        self.parent.as_ref()
+    }
+
+    /// Returns `true` if cancellation has been requested on this scope.
+    pub fn is_cancelled(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.cancelled
+    }
+
+    /// Returns `true` if admission is still open.
+    pub fn is_admission_open(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.admission_open
+    }
+
+    /// Returns the current number of live (unfinished) children in this scope.
+    pub fn live_count(&self) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.live_count
+    }
+
+    /// Returns a snapshot of secondary failures recorded after `first_error`.
+    pub fn secondary_errors(&self) -> Vec<SecondaryErrorInfo> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.secondary_errors.clone()
+    }
+
+    /// Registers a non-parking callback invoked (outside the scope lock) when
+    /// this scope begins cancelling or draining (used by `Service::serve` to
+    /// close admission immediately upon scope exit).
+    pub fn register_on_cancel(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let already_closed = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.cancelled || !inner.admission_open {
+                true
+            } else {
+                inner.cancel_hooks.push(Arc::clone(&hook));
+                false
+            }
+        };
+        if already_closed {
+            hook();
+        }
+    }
+
+    /// Checks whether the current task has an interruption belonging to an
+    /// ancestor (unconditional task cancellation or a targeted interruption for
+    /// any strict ancestor scope in `self.parent`).
+    pub fn has_outer_interruption(&self) -> Option<Interruption> {
+        let hooks = scheduler_hooks();
+        if hooks.has_ancestor_cancel() {
+            return Some(Interruption::Cancelled);
+        }
+        let mut cursor = self.parent.as_deref();
+        while let Some(ancestor) = cursor {
+            if hooks.has_targeted_interrupt(ancestor.id) {
+                return Some(Interruption::Targeted(ancestor.id));
+            }
+            cursor = ancestor.parent.as_deref();
+        }
+        None
+    }
+
+    fn is_child_cancelled(&self, child_id: u64) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.cancelled
+            || inner
+                .children
+                .iter()
+                .find(|c| c.child_id == child_id)
+                .is_some_and(|c| c.cancelled)
+    }
+
+    /// Spawns a dynamic child task (`withScope` / `scope.spawn`).
+    ///
+    /// Returns `None` if admission is already closed (dropping `work`
+    /// immediately on the caller without starting a child).
+    pub fn spawn<F>(self: &Arc<Self>, work: F) -> Option<ChildHandle>
+    where
+        F: FnOnce(&ChildContext) + Send + 'static,
+    {
+        self.spawn_internal(false, move |ctx| {
+            work(ctx);
+            ChildOutcome::Value(Payload::Empty)
+        })
+    }
+
+    /// Spawns a `par let` child whose return value (including any `Result::Err`)
+    /// is treated as ordinary `Value` data without immediate sibling cancellation.
+    pub fn spawn_par_let<T, F>(self: &Arc<Self>, work: F) -> Option<ChildHandle>
+    where
+        T: Send + 'static,
+        F: FnOnce(&ChildContext) -> T + Send + 'static,
+    {
+        self.spawn_internal(false, move |ctx| {
+            let value = work(ctx);
+            ChildOutcome::Value(Payload::typed(value))
+        })
+    }
+
+    /// Spawns a `par let ...?` child that signals immediate sibling cancellation
+    /// and targeted parent interruption on `Err(e)`.
+    ///
+    /// If `work` already called `ctx.signal_err()` before running cleanup, the
+    /// signal is idempotent and the error payload is published now upon return.
+    pub fn spawn_par_let_fallible<T, E, F>(self: &Arc<Self>, work: F) -> Option<ChildHandle>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce(&ChildContext) -> Result<T, E> + Send + 'static,
+    {
+        self.spawn_internal(true, move |ctx| match work(ctx) {
+            Ok(v) => ChildOutcome::Value(Payload::typed(v)),
+            Err(e) => {
+                ctx.signal_err();
+                ChildOutcome::PropagatedErr(Payload::typed(e))
+            }
+        })
+    }
+
+    /// Spawns a child task producing a raw [`ChildOutcome`].
+    pub fn spawn_internal<F>(self: &Arc<Self>, propagates_err: bool, work: F) -> Option<ChildHandle>
+    where
+        F: FnOnce(&ChildContext) -> ChildOutcome + Send + 'static,
+    {
+        let child_id = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !inner.admission_open || inner.cancelled {
+                drop(inner);
+                drop(work);
+                return None;
+            }
+            let child_id = inner.next_child_id;
+            inner.next_child_id += 1;
+            inner.live_count += 1;
+            inner.children.push(ChildSlot {
+                child_id,
+                task_id: None,
+                propagates_err,
+                cancelled: false,
+                signalled_err: false,
+                finished: false,
+                outcome_taken: false,
+                outcome: ChildOutcome::Pending,
+                join_waiters: Vec::new(),
+            });
+            child_id
+        };
+
+        let scope_for_child = Arc::clone(self);
+        let task_id = scheduler_hooks().spawn_child_task(Box::new(move |tid| {
+            // Check if cancelled before entering user code (0 invocations!).
+            let cancelled_before_entry = {
+                let mut inner = scope_for_child
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+                    if slot.task_id.is_none() {
+                        slot.task_id = Some(tid);
+                    }
+                    slot.cancelled || inner.cancelled
+                } else {
+                    true
+                }
+            };
+
+            if cancelled_before_entry {
+                drop(work);
+                scope_for_child.finish_child(child_id, ChildOutcome::Cancelled);
+                return;
+            }
+
+            let ctx = ChildContext {
+                scope: Arc::clone(&scope_for_child),
+                child_id,
+                task_id: tid,
+            };
+            let outcome = work(&ctx);
+            scope_for_child.finish_child(child_id, outcome);
+        }));
+
+        // Record task_id and catch any cancellation that raced with spawning.
+        let need_cancel_notify = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let scope_cancelled = inner.cancelled;
+            if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+                slot.task_id = Some(task_id);
+                (slot.cancelled || scope_cancelled) && !slot.finished
+            } else {
+                false
+            }
+        };
+        if need_cancel_notify {
+            scheduler_hooks().notify_task_interrupted(task_id, Interruption::Cancelled);
+        }
+
+        Some(ChildHandle {
+            scope_id: self.id,
+            child_id,
+        })
+    }
+
+    /// Signals a `par let ...?` child failure immediately under the scope lock,
+    /// closing admission, cancelling unfinished siblings, and delivering a
+    /// targeted interruption to the parent task.
+    ///
+    /// Does **not** mark the child finished or publish its error payload yet;
+    /// the child continues to run cleanup and calls [`Self::finish_child`] when
+    /// terminal.
+    pub fn signal_child_err_only(&self, child_id: u64) {
+        let (won_first, sibling_tasks, nested_scopes, join_waiters) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.admission_open = false;
+
+            let (eligible, already_signalled) = inner
+                .children
+                .iter_mut()
+                .find(|c| c.child_id == child_id)
+                .map(|c| {
+                    if !c.propagates_err {
+                        return (false, false);
+                    }
+                    let prev = c.signalled_err;
+                    c.signalled_err = true;
+                    (true, prev)
+                })
+                .unwrap_or((false, false));
+
+            if !eligible || already_signalled {
+                return;
+            }
+
+            let won_first = if inner.first_error.is_none() {
+                inner.first_error = Some(FirstErrorSlot::Child {
+                    child_id,
+                    payload: None,
+                });
+                true
+            } else {
+                inner
+                    .secondary_errors
+                    .push(SecondaryErrorInfo::Child(child_id));
+                false
+            };
+
+            let mut sibling_tasks = Vec::new();
+            let mut join_waiters = Vec::new();
+            for slot in &mut inner.children {
+                if slot.child_id != child_id && !slot.finished {
+                    slot.cancelled = true;
+                    if let Some(tid) = slot.task_id {
+                        sibling_tasks.push(tid);
+                    }
+                }
+                // Wake any parent join waiter (e.g. parent joining left child while right failed).
+                join_waiters.append(&mut slot.join_waiters);
+            }
+
+            let nested_scopes: Vec<Arc<Scope>> = inner
+                .child_scopes
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+
+            (won_first, sibling_tasks, nested_scopes, join_waiters)
+        };
+
+        let hooks = scheduler_hooks();
+        for nested in nested_scopes {
+            nested.cancel();
+        }
+        for tid in sibling_tasks {
+            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
+        }
+        if won_first {
+            hooks.notify_task_interrupted(self.owner_task_id, Interruption::Targeted(self.id));
+        }
+        for w in join_waiters {
+            hooks.wake_waiter(&w);
+        }
+    }
+
+    /// Signals a propagated error from the parent task, competing fairly under
+    /// the same scope lock as `par let ...?` children.
+    ///
+    /// Returns `true` if the parent error won `first_error`, `false` if a child
+    /// failure was already recorded first (in which case `payload` is dropped
+    /// and a secondary diagnostic entry is recorded).
+    pub fn signal_parent_err(&self, payload: Payload) -> bool {
+        let (won_first, child_tasks, nested_scopes) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.admission_open = false;
+
+            let won_first = if inner.first_error.is_none() {
+                inner.first_error = Some(FirstErrorSlot::Parent {
+                    payload: Some(payload),
+                });
+                true
+            } else {
+                inner.secondary_errors.push(SecondaryErrorInfo::Parent);
+                false
+            };
+
+            let mut child_tasks = Vec::new();
+            for slot in &mut inner.children {
+                if !slot.finished {
+                    slot.cancelled = true;
+                    if let Some(tid) = slot.task_id {
+                        child_tasks.push(tid);
+                    }
+                }
+            }
+            let nested_scopes: Vec<Arc<Scope>> = inner
+                .child_scopes
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+
+            (won_first, child_tasks, nested_scopes)
+        };
+
+        let hooks = scheduler_hooks();
+        for nested in nested_scopes {
+            nested.cancel();
+        }
+        for tid in child_tasks {
+            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
+        }
+        won_first
+    }
+
+    fn finish_child(&self, child_id: u64, mut outcome: ChildOutcome) {
+        let (join_waiters, drain_waiters) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+            // If this child won `first_error`, transfer its error payload into `first_error`.
+            if let Some(FirstErrorSlot::Child {
+                child_id: winner_id,
+                payload: slot_payload,
+            }) = &mut inner.first_error
+                && *winner_id == child_id
+                && let ChildOutcome::PropagatedErr(err_payload) =
+                    std::mem::replace(&mut outcome, ChildOutcome::Cancelled)
+            {
+                *slot_payload = Some(err_payload);
+                outcome = ChildOutcome::PropagatedErr(Payload::Empty);
+            }
+
+            let mut join_waiters = Vec::new();
+            let mut newly_finished = false;
+            if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+                if !slot.finished {
+                    slot.finished = true;
+                    slot.outcome = outcome;
+                    newly_finished = true;
+                }
+                join_waiters.append(&mut slot.join_waiters);
+            }
+            if newly_finished {
+                inner.live_count = inner.live_count.saturating_sub(1);
+            }
+
+            let drain_waiters = if inner.live_count == 0 {
+                std::mem::take(&mut inner.drain_waiters)
+            } else {
+                Vec::new()
+            };
+
+            (join_waiters, drain_waiters)
+        };
+
+        let hooks = scheduler_hooks();
+        for w in join_waiters {
+            hooks.wake_waiter(&w);
+        }
+        for w in drain_waiters {
+            hooks.wake_waiter(&w);
+        }
+    }
+
+    /// Joins a child handle, parking cancellably until the child finishes or
+    /// the calling task is interrupted (including by a failing sibling in this
+    /// scope).
+    pub fn join(&self, handle: ChildHandle) -> JoinOutcome {
+        assert_eq!(
+            handle.scope_id, self.id,
+            "cannot join child handle belonging to a different scope"
+        );
+        let hooks = scheduler_hooks();
+        let me = hooks.current_task_id();
+
+        loop {
+            if let Some(intr) = hooks.check_interruption() {
+                return JoinOutcome::Interrupted(intr);
+            }
+
+            let waiter = {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                // If another sibling already recorded first_error on this scope,
+                // wake parent immediately to drain rather than staying blocked on a slow sibling.
+                if inner.first_error.is_some() && me == self.owner_task_id {
+                    return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
+                }
+
+                let slot = inner
+                    .children
+                    .iter_mut()
+                    .find(|c| c.child_id == handle.child_id)
+                    .expect("unknown child handle in scope");
+
+                if slot.finished {
+                    slot.outcome_taken = true;
+                    let taken = std::mem::replace(&mut slot.outcome, ChildOutcome::Cancelled);
+                    return match taken {
+                        ChildOutcome::Value(p) => JoinOutcome::Value(p),
+                        ChildOutcome::PropagatedErr(p) => JoinOutcome::PropagatedErr(p),
+                        ChildOutcome::Cancelled | ChildOutcome::Pending => JoinOutcome::Cancelled,
+                    };
+                }
+
+                let w = hooks.create_waiter();
+                slot.join_waiters.push(w);
+                w
+            };
+
+            let res = hooks.park_waiter(&waiter, true);
+            hooks.retire_waiter(&waiter);
+
+            // Unlink retired waiter.
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = inner
+                    .children
+                    .iter_mut()
+                    .find(|c| c.child_id == handle.child_id)
+                {
+                    slot.join_waiters.retain(|w| w != &waiter);
+                }
+            }
+
+            if let WaitResult::Interrupted(intr) = res {
+                return JoinOutcome::Interrupted(intr);
+            }
+        }
+    }
+
+    /// Typed convenience wrapper over [`Self::join`].
+    pub fn join_typed<T: Send + 'static>(&self, handle: ChildHandle) -> Result<T, JoinOutcome> {
+        match self.join(handle) {
+            JoinOutcome::Value(payload) => match payload.into_typed::<T>() {
+                Ok(v) => Ok(v),
+                Err(p) => Err(JoinOutcome::Value(p)),
+            },
+            other => Err(other),
+        }
+    }
+
+    /// Closes admission and requests cancellation on all unfinished children
+    /// and nested child scopes without waiting for them to exit.
+    pub fn cancel(&self) {
+        let (child_tasks, nested_scopes, join_waiters, cancel_hooks) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.admission_open = false;
+            inner.cancelled = true;
+
+            let mut child_tasks = Vec::new();
+            let mut join_waiters = Vec::new();
+            for slot in &mut inner.children {
+                if !slot.finished {
+                    slot.cancelled = true;
+                    if let Some(tid) = slot.task_id {
+                        child_tasks.push(tid);
+                    }
+                }
+                join_waiters.append(&mut slot.join_waiters);
+            }
+
+            let nested_scopes: Vec<Arc<Scope>> = inner
+                .child_scopes
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            let cancel_hooks = std::mem::take(&mut inner.cancel_hooks);
+
+            (child_tasks, nested_scopes, join_waiters, cancel_hooks)
+        };
+
+        let hooks = scheduler_hooks();
+        for hook in cancel_hooks {
+            hook();
+        }
+        for nested in nested_scopes {
+            nested.cancel();
+        }
+        for tid in child_tasks {
+            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
+        }
+        for w in join_waiters {
+            hooks.wake_waiter(&w);
+        }
+    }
+
+    /// Closes admission, cancels unfinished children, masks cancellation while
+    /// waiting for `live_count == 0`, resolves the winning scope outcome, and
+    /// drops any unused child payloads (`book/tasks.md`, `book/parallel.md`).
+    pub fn drain(&self) -> ScopeExitOutcome {
+        // Mask cancellation while draining so every child finishes cleanup
+        // before this scope returns.
+        let _mask = CancelMaskGuard::enter();
+
+        // Close admission and cancel unfinished children outside lock.
+        let (child_tasks, nested_scopes, cancel_hooks) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.admission_open = false;
+            let mut child_tasks = Vec::new();
+            for slot in &mut inner.children {
+                if !slot.finished {
+                    slot.cancelled = true;
+                    if let Some(tid) = slot.task_id {
+                        child_tasks.push(tid);
+                    }
+                }
+            }
+            let nested_scopes: Vec<Arc<Scope>> = inner
+                .child_scopes
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            let cancel_hooks = std::mem::take(&mut inner.cancel_hooks);
+            (child_tasks, nested_scopes, cancel_hooks)
+        };
+
+        let hooks = scheduler_hooks();
+        for hook in cancel_hooks {
+            hook();
+        }
+        for nested in nested_scopes {
+            nested.cancel();
+        }
+        for tid in child_tasks {
+            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
+        }
+
+        // Masked wait until `live_count == 0`.
+        loop {
+            let waiter = {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.live_count == 0 {
+                    break;
+                }
+                let w = hooks.create_waiter();
+                inner.drain_waiters.push(w);
+                w
+            };
+            let _ = hooks.park_waiter(&waiter, /* respect_cancel = */ false);
+            hooks.retire_waiter(&waiter);
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.drain_waiters.retain(|w| w != &waiter);
+            }
+        }
+
+        // All children are now terminal (`live_count == 0`) and their cleanup
+        // has finished. Extract `first_error` and drop any unconsumed payloads
+        // outside the scope lock.
+        let (winning_error, unused_payloads) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let winning = match inner.first_error.take() {
+                Some(FirstErrorSlot::Parent { payload }) => payload,
+                Some(FirstErrorSlot::Child { payload, .. }) => payload,
+                None => None,
+            };
+            let mut unused = Vec::new();
+            for slot in &mut inner.children {
+                if !slot.outcome_taken {
+                    slot.outcome_taken = true;
+                    let taken = std::mem::replace(&mut slot.outcome, ChildOutcome::Cancelled);
+                    match taken {
+                        ChildOutcome::Value(p) | ChildOutcome::PropagatedErr(p) => {
+                            unused.push(p);
+                        }
+                        ChildOutcome::Cancelled | ChildOutcome::Pending => {}
+                    }
+                }
+            }
+            (winning, unused)
+        };
+
+        // Drop unused child payloads outside the lock.
+        drop(unused_payloads);
+
+        // Consume ONLY this scope's targeted interruption; leave ancestor
+        // cancellation and outer targeted interruptions intact!
+        hooks.consume_targeted_interrupt(self.id);
+
+        // Ancestor cancellation overrides both normal exit and local failures
+        // (`book/parallel.md#scope-exit-and-failure`).
+        if let Some(outer_intr) = self.has_outer_interruption() {
+            drop(winning_error);
+            return ScopeExitOutcome::Interrupted(outer_intr);
+        }
+
+        match winning_error {
+            Some(err_payload) => ScopeExitOutcome::Error(err_payload),
+            None => ScopeExitOutcome::Normal,
+        }
+    }
+
+    /// Unlinks this scope from its parent's child-scope table.
+    pub fn end(&self) {
+        if let Some(ref p) = self.parent {
+            let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
+            p_inner
+                .child_scopes
+                .retain(|w| w.upgrade().is_some_and(|s| s.id != self.id));
+        }
+    }
+}
+
+/// Executes `body` inside a structured `withScope` boundary, ensuring all
+/// spawned children are cancelled and drained before returning.
+pub fn with_scope<R, F>(parent: Option<Arc<Scope>>, body: F) -> Result<R, ScopeExitOutcome>
+where
+    F: FnOnce(&Arc<Scope>) -> R,
+{
+    let scope = Scope::begin(parent);
+    let result = body(&scope);
+    let exit = scope.drain();
+    scope.end();
+    match exit {
+        ScopeExitOutcome::Normal => Ok(result),
+        other => Err(other),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C ABI exports matching `finch_abi::symbols`
+// ---------------------------------------------------------------------------
+
+/// Opaque C ABI handle for a [`Scope`].
+pub struct RtScope {
+    pub(crate) scope: Arc<Scope>,
+}
+
+impl RtScope {
+    pub(crate) fn from_arc(scope: Arc<Scope>) -> Self {
+        Self { scope }
+    }
+}
+
+/// Opaque C ABI handle for a registered child task.
+pub struct RtChild {
+    handle: ChildHandle,
+}
+
+/// C ABI child entry trampoline signature:
+/// `(ctx, scope, child_id, out_payload) -> CallStatus (0=Ok, 1=Err, 2=Cancel)`.
+pub type RtChildEntryFn = unsafe extern "C" fn(
+    ctx: *mut u8,
+    scope: *mut RtScope,
+    child_id: u64,
+    out_payload: *mut usize,
+) -> u8;
+
+/// Begins a new structured scope (`finch_abi::symbols::RT_SCOPE_BEGIN`).
+///
+/// # Safety
+/// `parent` must either be null or a valid live pointer returned by
+/// `rt_scope_begin` that has not yet been passed to `rt_scope_end`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_begin(parent: *mut RtScope) -> *mut RtScope {
+    let parent_arc = if parent.is_null() {
+        None
+    } else {
+        // SAFETY: Caller guarantees `parent` is a live `RtScope` pointer.
+        let parent_ref = unsafe { &*parent };
+        Some(Arc::clone(&parent_ref.scope))
+    };
+    let scope = Scope::begin(parent_arc);
+    Box::into_raw(Box::new(RtScope { scope }))
+}
+
+/// Spawns a child task inside `scope` (`finch_abi::symbols::RT_SCOPE_SPAWN`).
+///
+/// Returns null if admission is already closed (invoking `drop_ctx` if
+/// provided).
+///
+/// # Safety
+/// - `scope` must be a valid live pointer returned by `rt_scope_begin`.
+/// - `entry` must be a valid function pointer following [`RtChildEntryFn`].
+/// - `ctx` must remain valid for the child's execution (or until `drop_ctx` runs)
+///   and be safe to transfer to another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_spawn(
+    scope: *mut RtScope,
+    entry: RtChildEntryFn,
+    ctx: *mut u8,
+    drop_ctx: Option<unsafe extern "C" fn(*mut u8)>,
+    propagates_err: u8,
+) -> *mut RtChild {
+    if scope.is_null() {
+        if let Some(drop_fn) = drop_ctx {
+            // SAFETY: Caller guarantees `drop_ctx` is valid to clean up `ctx`.
+            unsafe { drop_fn(ctx) };
+        }
+        return std::ptr::null_mut();
+    }
+    // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    let scope_arc = Arc::clone(unsafe { &(*scope).scope });
+
+    struct SendCtx {
+        ptr: *mut u8,
+        drop_fn: Option<unsafe extern "C" fn(*mut u8)>,
+    }
+    // SAFETY: Finch handoff rules guarantee `ctx` captures are `Send` or
+    // exclusively transferred before `rt_scope_spawn`.
+    unsafe impl Send for SendCtx {}
+    impl Drop for SendCtx {
+        fn drop(&mut self) {
+            if let Some(f) = self.drop_fn.take() {
+                // SAFETY: Caller provided `drop_ctx` to release `ctx` once.
+                unsafe { f(self.ptr) };
+            }
+        }
+    }
+
+    let send_ctx = SendCtx {
+        ptr: ctx,
+        drop_fn: drop_ctx,
+    };
+
+    let scope_for_raw = Arc::clone(&scope_arc);
+    let handle = scope_arc.spawn_internal(propagates_err != 0, move |child_ctx| {
+        let raw_scope = Box::into_raw(Box::new(RtScope {
+            scope: Arc::clone(&scope_for_raw),
+        }));
+        let mut out_payload: usize = 0;
+        let ptr = send_ctx.ptr;
+        // Take drop responsibility out before calling entry if entry consumes it;
+        // if entry finishes, Drop on `send_ctx` releases `ctx` once.
+        // SAFETY: Caller guarantees `entry` and `ptr` satisfy the C ABI contract.
+        let status_raw = unsafe { entry(ptr, raw_scope, child_ctx.child_id(), &mut out_payload) };
+        // SAFETY: `raw_scope` was allocated by `Box::into_raw` above.
+        unsafe { drop(Box::from_raw(raw_scope)) };
+        // Ensure `send_ctx` is dropped before returning outcome.
+        drop(send_ctx);
+
+        match CallStatus::from_u8(status_raw) {
+            Some(CallStatus::Ok) => ChildOutcome::Value(Payload::raw(out_payload, None)),
+            Some(CallStatus::Err) => {
+                if propagates_err != 0 {
+                    child_ctx.signal_err();
+                    ChildOutcome::PropagatedErr(Payload::raw(out_payload, None))
+                } else {
+                    ChildOutcome::Value(Payload::raw(out_payload, None))
+                }
+            }
+            Some(CallStatus::Cancel) | None => ChildOutcome::Cancelled,
+        }
+    });
+
+    match handle {
+        Some(h) => Box::into_raw(Box::new(RtChild { handle: h })),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Joins a spawned child handle (`finch_abi::symbols::RT_TASK_JOIN`).
+///
+/// Writes the child payload into `out_value` when non-null and returns a
+/// [`CallStatus`] discriminant (`0 = Ok`, `1 = Err`, `2 = Cancel`).
+///
+/// # Safety
+/// - `scope` must be a valid live `RtScope` pointer.
+/// - `child` must be a valid live `RtChild` pointer belonging to `scope`; this
+///   call consumes and frees `child` when the join returns `Ok` or `Err`.
+/// - `out_value`, if non-null, must point to writable aligned `usize` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_task_join(
+    scope: *mut RtScope,
+    child: *mut RtChild,
+    out_value: *mut usize,
+) -> u8 {
+    if scope.is_null() || child.is_null() {
+        return CallStatus::Cancel.as_u8();
+    }
+    // SAFETY: Caller guarantees `scope` and `child` are valid live pointers.
+    let scope_ref = unsafe { &(*scope).scope };
+    // SAFETY: Caller guarantees `child` is a valid live pointer.
+    let handle = unsafe { (*child).handle };
+
+    match scope_ref.join(handle) {
+        JoinOutcome::Value(payload) => {
+            if !out_value.is_null() {
+                // SAFETY: Caller guarantees `out_value` is valid for writes.
+                unsafe { *out_value = payload.into_raw_word() };
+            }
+            // SAFETY: Child join completed; reclaim `RtChild` box.
+            unsafe { drop(Box::from_raw(child)) };
+            CallStatus::Ok.as_u8()
+        }
+        JoinOutcome::PropagatedErr(payload) => {
+            if !out_value.is_null() {
+                // SAFETY: Caller guarantees `out_value` is valid for writes.
+                unsafe { *out_value = payload.into_raw_word() };
+            }
+            // SAFETY: Child join completed; reclaim `RtChild` box.
+            unsafe { drop(Box::from_raw(child)) };
+            CallStatus::Err.as_u8()
+        }
+        JoinOutcome::Cancelled => {
+            // SAFETY: Child finished cancelled; reclaim `RtChild` box.
+            unsafe { drop(Box::from_raw(child)) };
+            CallStatus::Cancel.as_u8()
+        }
+        JoinOutcome::Interrupted(_) => {
+            // SAFETY: Join interrupted; caller will proceed to scope drain and
+            // will not reuse `child`.
+            unsafe { drop(Box::from_raw(child)) };
+            CallStatus::Cancel.as_u8()
+        }
+    }
+}
+
+/// Signals a `par let ...?` failure (`finch_abi::symbols::RT_SCOPE_SIGNAL_ERR`).
+///
+/// If `child_id == 0`, signals a parent-originated propagated error with
+/// `err_payload`. Otherwise signals a child-originated failure immediately
+/// (cancelling siblings and interrupting the parent before child cleanup).
+///
+/// # Safety
+/// `scope` must be a valid live pointer returned by `rt_scope_begin`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_signal_err(
+    scope: *mut RtScope,
+    child_id: u64,
+    err_payload: usize,
+) {
+    if scope.is_null() {
+        return;
+    }
+    // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    let scope_ref = unsafe { &(*scope).scope };
+    if child_id == 0 {
+        let _ = scope_ref.signal_parent_err(Payload::raw(err_payload, None));
+    } else {
+        scope_ref.signal_child_err_only(child_id);
+    }
+}
+
+/// Requests cancellation of all unfinished children in `scope`
+/// (`finch_abi::symbols::RT_SCOPE_CANCEL`).
+///
+/// # Safety
+/// `scope` must be a valid live pointer returned by `rt_scope_begin`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_cancel(scope: *mut RtScope) {
+    if scope.is_null() {
+        return;
+    }
+    // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    let scope_ref = unsafe { &(*scope).scope };
+    scope_ref.cancel();
+}
+
+/// Drains `scope` with cancellation masked until `live_count == 0`
+/// (`finch_abi::symbols::RT_SCOPE_DRAIN`).
+///
+/// Returns `CallStatus::Ok` (0) on normal drain, `CallStatus::Err` (1) if a
+/// propagated error won (writing its payload to `out_err` if non-null), or
+/// `CallStatus::Cancel` (2) if ancestor cancellation won.
+///
+/// # Safety
+/// - `scope` must be a valid live pointer returned by `rt_scope_begin`.
+/// - `out_err`, if non-null, must point to writable aligned `usize` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize) -> u8 {
+    if scope.is_null() {
+        return CallStatus::Ok.as_u8();
+    }
+    // SAFETY: Caller guarantees `scope` is a live `RtScope` pointer.
+    let scope_ref = unsafe { &(*scope).scope };
+    match scope_ref.drain() {
+        ScopeExitOutcome::Normal => CallStatus::Ok.as_u8(),
+        ScopeExitOutcome::Error(payload) => {
+            if !out_err.is_null() {
+                // SAFETY: Caller guarantees `out_err` is valid for writes.
+                unsafe { *out_err = payload.into_raw_word() };
+            }
+            CallStatus::Err.as_u8()
+        }
+        ScopeExitOutcome::Interrupted(_) => CallStatus::Cancel.as_u8(),
+    }
+}
+
+/// Unlinks and destroys a drained scope handle (`finch_abi::symbols::RT_SCOPE_END`).
+///
+/// # Safety
+/// `scope` must be null or a valid pointer returned by `rt_scope_begin` that
+/// has not already been passed to `rt_scope_end`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_end(scope: *mut RtScope) {
+    if scope.is_null() {
+        return;
+    }
+    // SAFETY: Caller transfers ownership of `RtScope` allocated by `rt_scope_begin`.
+    let boxed = unsafe { Box::from_raw(scope) };
+    boxed.scope.end();
+}
