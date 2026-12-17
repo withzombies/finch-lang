@@ -190,7 +190,7 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
                     String::new()
                 }
             }
-            LocalKind::Param => unreachable!(),
+            LocalKind::Param => " // param".to_owned(),
         };
         let _ = writeln!(
             out,

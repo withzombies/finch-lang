@@ -9,6 +9,13 @@
 //! executed with `env_clear().env("PATH", "/usr/bin:/bin")` to prove zero
 //! runtime dependency on `cargo` or `finchc`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

@@ -777,7 +777,7 @@ fn lower_call(
             let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
 
             if has_status_edges
-                && dest.is_none()
+                && (dest.is_none() || dest_layout.is_zero_sized())
                 && results.len() == 1
                 && sig.returns[0].value_type == types::I8
             {
@@ -1248,7 +1248,11 @@ fn lower_specialized_runtime_call(
             if mir_args.len() >= 2 && matches!(mir_args[1], Operand::Const(MirConst::FnPtr(_))) =>
         {
             let Operand::Const(MirConst::FnPtr(thunk_fid)) = mir_args[1] else {
-                unreachable!()
+                return Err(CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: "par_let spawn thunk argument must be a FnPtr constant".to_owned(),
+                    span,
+                });
             };
             let entry_info = ensure_par_thunk_entry(fl.cg, thunk_fid)?;
             let scope_ptr = fl.expect_scalar(lowered_args[0].0, "par_let spawn scope", span)?;
@@ -1414,7 +1418,11 @@ fn lower_specialized_runtime_call(
                 ret: inner_ret_ty, ..
             } = &lowered_args[1].1
             else {
-                unreachable!()
+                return Err(CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: "withTimeout second argument must be a closure".to_owned(),
+                    span,
+                });
             };
             let cl_addr = match lowered_args[1].0 {
                 LoweredValue::Addr { addr, .. } => addr,
@@ -1607,7 +1615,11 @@ fn lower_specialized_runtime_call(
                 ret: fac_ret_ty, ..
             } = &lowered_args[2].1
             else {
-                unreachable!()
+                return Err(CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: "scope.serve third argument must be a factory closure".to_owned(),
+                    span,
+                });
             };
             let cl_addr = match lowered_args[2].0 {
                 LoweredValue::Addr { addr, .. } => addr,
@@ -1736,7 +1748,11 @@ fn lower_specialized_runtime_call(
                 ret: reply_ty,
             } = &lowered_args[1].1
             else {
-                unreachable!()
+                return Err(CodegenError::InvalidMir {
+                    function: fl.mir_fn.symbol.clone(),
+                    message: "service.call second argument must be a closure".to_owned(),
+                    span,
+                });
             };
             let cl_addr = match lowered_args[1].0 {
                 LoweredValue::Addr { addr, .. } => addr,

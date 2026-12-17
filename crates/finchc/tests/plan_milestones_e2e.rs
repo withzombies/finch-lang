@@ -15,6 +15,13 @@
 //! 5. Runtime startup flag validation (`--finch-par-map-default=4`, `=2048`, invalid
 //!    `=0`/`=-5`/`=abc`, and `--` application argument passthrough).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

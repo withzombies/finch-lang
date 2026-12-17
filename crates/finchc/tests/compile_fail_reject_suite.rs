@@ -17,6 +17,13 @@
 //! 3. **No output binary or object file exists** at `<temp_out>` or `<temp_out>.o`
 //!    (`book/compiler.md` line 38: "No object should be linked after an error").
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;

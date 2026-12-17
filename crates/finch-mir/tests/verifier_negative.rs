@@ -2,6 +2,13 @@
 //! `book/mir.md`, `book/memory.md`, `book/handoff.md`, `book/scoped.md`, and
 //! `book/plan.md`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use finch_abi::symbols;
 use finch_diagnostics::{DiagnosticBag, Span};
 use finch_mir::{

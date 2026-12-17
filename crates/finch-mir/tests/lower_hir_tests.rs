@@ -1,6 +1,13 @@
 //! Comprehensive end-to-end TDD integration tests for HIR -> Monomorphized MIR lowering
 //! (`finch_sema::check_source` / `check_package` -> `finch_mir::lower_typed_package` -> `verify_module`).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use finch_mir::{LowerOptions, MirModule, format_module, lower_typed_package, verify_module};
 use finch_sema::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ModuleInput, PackageInput,

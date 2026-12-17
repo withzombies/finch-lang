@@ -2,6 +2,13 @@
 //! (`RUSTFLAGS="-D warnings"`) compilation and runtime invocation of generated
 //! Rust C-ABI `staticlib` wrapper crates.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

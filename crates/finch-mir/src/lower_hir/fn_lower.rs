@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use finch_abi::symbols;
-use finch_diagnostics::Span;
+use finch_diagnostics::{Diagnostic, Span};
 use finch_sema::hir::{HirCondition, HirStringPart};
 use finch_sema::{
     CaptureMode, DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirLocal, HirStmt, HirStmtKind,
@@ -140,6 +140,34 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         !self.is_terminated()
     }
 
+    /// Records an internal MIR lowering diagnostic instead of panicking on an unexpected HIR shape.
+    pub(crate) fn emit_internal_error(&mut self, message: impl Into<String>, span: Span) {
+        let msg = message.into();
+        let mut diag =
+            Diagnostic::error(format!("internal MIR lowering error: {msg}")).with_code("E9001");
+        if !span.is_dummy() {
+            diag = diag.with_primary_label(span, msg);
+        }
+        self.ctx.diagnostics.emit(diag);
+    }
+
+    /// Produces a safe placeholder operand for `ret_ty` after emitting a lowering diagnostic.
+    pub(crate) fn fallback_operand(&mut self, ret_ty: &Ty) -> Operand {
+        let mty = self.lower_ty(ret_ty);
+        self.ctx.default_const_operand(&mty)
+    }
+
+    /// Emits an internal lowering diagnostic and returns a safe placeholder operand for `ret_ty`.
+    pub(crate) fn internal_error_operand(
+        &mut self,
+        message: impl Into<String>,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        self.emit_internal_error(message, span);
+        self.fallback_operand(ret_ty)
+    }
+
     /// If the current function returns `Result<T, E>`, returns `Some((result_enum_id, err_mir_ty))`.
     pub fn result_return_err_info(&mut self) -> Option<(EnumId, MirType)> {
         let ret_resolved = self.resolve_ty(&self.ret_ty);
@@ -172,7 +200,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         } else {
             None
         };
-        if res_err_info.is_none() {
+        let Some((res_eid, err_mty)) = res_err_info else {
             if cancel_first {
                 let _ = self.b.emit_scope_exit_drain(scope_local, span);
             } else {
@@ -204,9 +232,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.set_cancel_mask(false, span);
             }
             return;
-        }
-
-        let (res_eid, err_mty) = res_err_info.expect("checked above");
+        };
         if cancel_first {
             let bb_after_cancel = self.b.new_block();
             self.b.call(
@@ -673,34 +699,39 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .iter()
                 .map(|&fl| Operand::copy_local(fl))
                 .collect();
-            let lid = if is_class {
-                let cid = class_id.expect("class_id in InitSelf");
-                let l = self
-                    .b
-                    .new_local(MirType::Class(cid), false, Some("self".into()), span);
-                self.b.assign(
-                    l,
-                    Rvalue::AllocClass {
-                        class_id: cid,
-                        fields: ops,
-                    },
-                    span,
-                );
-                l
-            } else {
-                let sid = struct_id.expect("struct_id in InitSelf");
-                let l = self
-                    .b
-                    .new_local(MirType::Struct(sid), true, Some("self".into()), span);
-                self.b.assign(
-                    l,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Struct(sid),
-                        operands: ops,
-                    },
-                    span,
-                );
-                l
+            let lid = match (is_class, class_id, struct_id) {
+                (true, Some(cid), _) => {
+                    let l = self
+                        .b
+                        .new_local(MirType::Class(cid), false, Some("self".into()), span);
+                    self.b.assign(
+                        l,
+                        Rvalue::AllocClass {
+                            class_id: cid,
+                            fields: ops,
+                        },
+                        span,
+                    );
+                    l
+                }
+                (false, _, Some(sid)) => {
+                    let l = self
+                        .b
+                        .new_local(MirType::Struct(sid), true, Some("self".into()), span);
+                    self.b.assign(
+                        l,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Struct(sid),
+                            operands: ops,
+                        },
+                        span,
+                    );
+                    l
+                }
+                _ => {
+                    self.emit_internal_error("InitSelf binding missing target type id", span);
+                    return LocalId::RETURN_PLACE;
+                }
             };
             self.locals.insert(
                 sema_id,

@@ -747,6 +747,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::move_local(eq);
                 }
                 AstBinOp::Lt | AstBinOp::Le | AstBinOp::Gt | AstBinOp::Ge => {
+                    let mir_cmp = match op {
+                        AstBinOp::Lt => BinaryOp::Lt,
+                        AstBinOp::Le => BinaryOp::Le,
+                        AstBinOp::Gt => BinaryOp::Gt,
+                        AstBinOp::Ge => BinaryOp::Ge,
+                        _ => {
+                            return self.internal_error_operand(
+                                format!("unexpected string comparison operator {op:?}"),
+                                res_ty,
+                                span,
+                            );
+                        }
+                    };
                     let cmp_i32 = self.b.new_temp(MirType::i32(), None, span);
                     self.emit_runtime_call(
                         symbols::RT_STRING_CMP,
@@ -754,13 +767,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         Some(Place::local(cmp_i32)),
                         span,
                     );
-                    let mir_cmp = match op {
-                        AstBinOp::Lt => BinaryOp::Lt,
-                        AstBinOp::Le => BinaryOp::Le,
-                        AstBinOp::Gt => BinaryOp::Gt,
-                        AstBinOp::Ge => BinaryOp::Ge,
-                        _ => unreachable!(),
-                    };
                     let out = self.b.new_temp(MirType::Bool, None, span);
                     self.b.assign(
                         out,
@@ -869,7 +875,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | AstBinOp::Or
             | AstBinOp::Coalesce
             | AstBinOp::RangeHalfOpen
-            | AstBinOp::RangeClosed => unreachable!(),
+            | AstBinOp::RangeClosed => {
+                return self.internal_error_operand(
+                    format!("short-circuit or range binary op {op:?} was not lowered earlier"),
+                    res_ty,
+                    span,
+                );
+            }
         };
 
         let mty = self.lower_ty(res_ty);
@@ -1806,8 +1818,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             supplied_fields,
         } = target
         {
+            let Some(rec_expr) = receiver else {
+                return self.internal_error_operand("StructCopy missing receiver", ret_ty, span);
+            };
             return self.lower_struct_copy(
-                receiver.expect("StructCopy has receiver"),
+                rec_expr,
                 *struct_def,
                 supplied_fields,
                 args,

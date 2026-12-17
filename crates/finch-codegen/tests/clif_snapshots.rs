@@ -555,3 +555,110 @@ fn clif_snapshot_typedesc_hooks_destroy_visit_promote_and_drop() {
         "drop_fn must not emit rt_rc_dec on self:\n{holder_drop_ir}"
     );
 }
+
+#[test]
+fn clif_snapshot_void_dest_runtime_call_dispatches_cancel_status() {
+    // Regression test: `lower_scoped` passes `dest = Some(acquired: Void)` for
+    // `rt_mutex_lock` / `rt_semaphore_acquire`. Codegen must dispatch `CallStatus::Cancel`
+    // to `cancel_bb` rather than falling through to `ok_bb` and unlocking an unowned lock.
+    let mut m = MirModule::new("void_dest_cancel_clif");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "acquire_cancel",
+        vec![(Some("sem".into()), MirType::RawPtr, Span::DUMMY)],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = true;
+    let acquired = b.new_temp(MirType::Void, Some("acquired".into()), Span::DUMMY);
+    let bb_ok = b.new_block();
+    let bb_cancel = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_SEMAPHORE_ACQUIRE),
+        vec![Operand::copy_local(LocalId::new(1))],
+        Some(Place::local(acquired)),
+        bb_ok,
+        None,
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb_ok);
+    b.ret(Span::DUMMY);
+    b.switch_to_block(bb_cancel);
+    b.propagate_cancel(Span::DUMMY);
+    m.add_function(b.finish());
+
+    let opts = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::Library);
+    let clif = dump_clif_with_options(&m, &opts).expect("void-dest cancel CLIF should verify");
+
+    assert!(
+        clif.contains("rt_semaphore_acquire"),
+        "expected rt_semaphore_acquire call:\n{clif}"
+    );
+    assert!(
+        clif.contains("icmp eq") && clif.contains("icmp.i8 eq") && clif.contains("trap user1"),
+        "expected CallStatus dispatch and invalid status trap for Void-dest acquire:\n{clif}"
+    );
+}
+
+#[test]
+fn clif_snapshot_rt_string_cmp_returns_i32() {
+    // Regression test: `rt_string_cmp` returns `i32` (not `i8`); lowering a call
+    // storing its result into a `MirType::i32()` local must verify cleanly without
+    // panicking in Cranelift `FunctionBuilder::def_var`.
+    let mut m = MirModule::new("string_cmp_clif");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "cmp_strings",
+        vec![
+            (Some("a".into()), MirType::String, Span::DUMMY),
+            (Some("b".into()), MirType::String, Span::DUMMY),
+        ],
+        MirType::Bool,
+        Span::DUMMY,
+    );
+    let cmp_i32 = b.new_temp(MirType::i32(), Some("cmp".into()), Span::DUMMY);
+    let bb_next = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_STRING_CMP),
+        vec![
+            Operand::move_local(LocalId::new(1)),
+            Operand::move_local(LocalId::new(2)),
+        ],
+        Some(Place::local(cmp_i32)),
+        bb_next,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(bb_next);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Lt,
+            lhs: Operand::move_local(cmp_i32),
+            rhs: Operand::Const(finch_mir::MirConst::Int {
+                value: 0,
+                bits: 32,
+                signed: true,
+            }),
+        },
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+    m.add_function(b.finish());
+
+    let opts = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::Library);
+    let clif = dump_clif_with_options(&m, &opts).expect("rt_string_cmp CLIF should verify");
+
+    assert!(
+        clif.contains("rt_string_cmp") && clif.contains("-> i32"),
+        "expected rt_string_cmp returning i32:\n{clif}"
+    );
+}

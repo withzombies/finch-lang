@@ -11,6 +11,13 @@
 //! without `cargo` or `finchc` available, asserting exit code 0, empty stderr,
 //! and exact stdout lines.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

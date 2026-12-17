@@ -145,7 +145,7 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
 
         let mut active_bb = bb;
 
-        for (s_idx, mut stmt) in old_stmts.into_iter().enumerate() {
+        for (s_idx, stmt) in old_stmts.into_iter().enumerate() {
             // Skip synthetic `drop_flag` initializations we just prepended in `bb0`.
             if b_idx == BlockId::ENTRY.index()
                 && let StatementKind::Assign { dest, .. } = &stmt.kind
@@ -159,11 +159,11 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
             let span = stmt.span;
             let live_next = &live_after[s_idx];
 
-            match &mut stmt.kind {
-                StatementKind::Assign { dest, value } => {
+            match stmt.kind {
+                StatementKind::Assign { dest, mut value } => {
                     // (a) Count occurrences of each local in this RHS so a local used twice
                     //     in the same rvalue is only promoted to Move on its LAST occurrence!
-                    let mut use_counts = count_rvalue_local_uses(value);
+                    let mut use_counts = count_rvalue_local_uses(&value);
                     let mut pre_stmts = Vec::new();
                     let mut post_move_flag_clears = Vec::new();
 
@@ -195,20 +195,27 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                     func.blocks[active_bb.index()].statements.extend(pre_stmts);
 
                     // (b) Strict replacement ordering if `dest` holds a live/maybe-live ARC value!
-                    let dest_ty = module.place_ty(func, dest);
-                    let dest_is_arc = dest_ty.as_ref().is_some_and(|ty| ty.needs_arc(module))
-                        && !module.place_is_weak(func, dest);
+                    let dest_arc_ty = if !module.place_is_weak(func, &dest) {
+                        module
+                            .place_ty(func, &dest)
+                            .filter(|ty| ty.needs_arc(module))
+                    } else {
+                        None
+                    };
 
-                    if dest.is_local() && dest_is_arc {
+                    if dest.is_local()
+                        && let Some(d_ty) = dest_arc_ty
+                    {
                         let d_local = dest.local;
                         let d_state = cur_init[d_local.index()];
-                        let d_ty = dest_ty.expect("checked");
                         let cyclic = d_ty.reaches_cycle(module);
                         let scope = func.locals[d_local.index()].scope;
 
                         match d_state {
                             InitState::Uninit => {
-                                func.blocks[active_bb.index()].statements.push(stmt);
+                                func.blocks[active_bb.index()]
+                                    .statements
+                                    .push(Statement::assign(dest, value, span));
                                 func.blocks[active_bb.index()]
                                     .statements
                                     .extend(post_move_flag_clears);
@@ -245,12 +252,8 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                                     span,
                                     scope,
                                 );
-                                let rhs = match stmt.kind {
-                                    StatementKind::Assign { value, .. } => value,
-                                    _ => unreachable!(),
-                                };
                                 let stmts = &mut func.blocks[active_bb.index()].statements;
-                                stmts.push(Statement::assign(Place::local(new_tmp), rhs, span));
+                                stmts.push(Statement::assign(Place::local(new_tmp), value, span));
                                 stmts.extend(post_move_flag_clears);
                                 stmts.push(Statement::assign(
                                     Place::local(old_tmp),
@@ -301,13 +304,13 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                                     span,
                                     scope,
                                 );
-                                let rhs = match stmt.kind {
-                                    StatementKind::Assign { value, .. } => value,
-                                    _ => unreachable!(),
-                                };
                                 {
                                     let stmts = &mut func.blocks[active_bb.index()].statements;
-                                    stmts.push(Statement::assign(Place::local(new_tmp), rhs, span));
+                                    stmts.push(Statement::assign(
+                                        Place::local(new_tmp),
+                                        value,
+                                        span,
+                                    ));
                                     stmts.extend(post_move_flag_clears);
                                 }
                                 let bb_was_init = func.add_block();
@@ -384,16 +387,16 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                                 stats.rc_decs_inserted += 1;
                             }
                         }
-                    } else if !dest.is_local() && dest_is_arc {
+                    } else if !dest.is_local()
+                        && let Some(d_ty) = dest_arc_ty
+                    {
                         // Projected destination (e.g. `screen->state = ScreenState(2, nil)`):
                         // 1. Evaluate replacement into `_new`
                         // 2. Stash displaced old claim into `_old = Copy(dest)` (transfers claim)
                         // 3. Install entire replacement: `dest = Move(_new)`
                         // 4. Release displaced `_old` (`RcDec(_old)`) AFTER write completes!
-                        let d_ty = dest_ty.expect("checked");
                         let cyclic = d_ty.reaches_cycle(module);
                         let scope = func.locals[dest.local.index()].scope;
-                        let dest_place = dest.clone();
                         let new_tmp = func.add_local(
                             d_ty.clone(),
                             LocalKind::Temp,
@@ -410,20 +413,16 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                             span,
                             scope,
                         );
-                        let rhs = match stmt.kind {
-                            StatementKind::Assign { value, .. } => value,
-                            _ => unreachable!(),
-                        };
                         let stmts = &mut func.blocks[active_bb.index()].statements;
-                        stmts.push(Statement::assign(Place::local(new_tmp), rhs, span));
+                        stmts.push(Statement::assign(Place::local(new_tmp), value, span));
                         stmts.extend(post_move_flag_clears);
                         stmts.push(Statement::assign(
                             Place::local(old_tmp),
-                            Rvalue::Use(Operand::Copy(dest_place.clone())),
+                            Rvalue::Use(Operand::Copy(dest.clone())),
                             span,
                         ));
                         stmts.push(Statement::assign(
-                            dest_place,
+                            dest,
                             Rvalue::Use(Operand::move_local(new_tmp)),
                             span,
                         ));
@@ -435,7 +434,9 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                     } else {
                         // Non-ARC destination (or weak property): keep assignment directly.
                         let d_local = dest.is_local().then_some(dest.local);
-                        func.blocks[active_bb.index()].statements.push(stmt);
+                        func.blocks[active_bb.index()]
+                            .statements
+                            .push(Statement::assign(dest, value, span));
                         func.blocks[active_bb.index()]
                             .statements
                             .extend(post_move_flag_clears);
@@ -444,7 +445,7 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                         }
                     }
                 }
-                StatementKind::WeakStore { dest, value } => {
+                StatementKind::WeakStore { dest, mut value } => {
                     let mut use_counts = BTreeMap::new();
                     if let Some(p) = value.place() {
                         *use_counts.entry(p.local).or_insert(0) += 1;
@@ -454,7 +455,7 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                     elaborate_operand(
                         module,
                         func,
-                        value,
+                        &mut value,
                         live_next,
                         &pinned_resources,
                         Some(dest.local),
@@ -467,19 +468,28 @@ pub fn run_arc_elaboration(module: &MirModule, func: &mut MirFunction) -> ArcEla
                         &mut stats,
                     );
                     func.blocks[active_bb.index()].statements.extend(pre_stmts);
-                    func.blocks[active_bb.index()].statements.push(stmt);
+                    func.blocks[active_bb.index()]
+                        .statements
+                        .push(Statement::new(
+                            StatementKind::WeakStore { dest, value },
+                            span,
+                        ));
                     func.blocks[active_bb.index()]
                         .statements
                         .extend(post_clears);
                 }
-                StatementKind::RcDec { place, .. } => {
+                StatementKind::RcDec { place, cyclic } => {
                     if place.is_local() {
                         cur_init[place.local.index()] = InitState::Uninit;
                     }
-                    func.blocks[active_bb.index()].statements.push(stmt);
+                    func.blocks[active_bb.index()]
+                        .statements
+                        .push(Statement::new(StatementKind::RcDec { place, cyclic }, span));
                 }
-                _ => {
-                    func.blocks[active_bb.index()].statements.push(stmt);
+                other => {
+                    func.blocks[active_bb.index()]
+                        .statements
+                        .push(Statement::new(other, span));
                 }
             }
         }
