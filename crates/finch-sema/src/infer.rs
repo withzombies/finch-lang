@@ -2503,7 +2503,7 @@ impl<'a> FnChecker<'a> {
                     };
                 }
                 let mut h_elems = Vec::with_capacity(elems.len());
-                let mut elem_ty = exp_elem.cloned();
+                let mut elem_ty = exp_elem.filter(|t| !matches!(t, Ty::Infer(_))).cloned();
                 for e in elems {
                     let he = self.check_expr(e, elem_ty.as_ref());
                     if let Some(et) = &elem_ty {
@@ -3107,6 +3107,84 @@ impl<'a> FnChecker<'a> {
                     span,
                 };
             }
+            (Ty::Array(elem), "first") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 2,
+                        field_name: "first".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::optional((**elem).clone()),
+                    span,
+                };
+            }
+            (Ty::Array(elem), "last") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 3,
+                        field_name: "last".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::optional((**elem).clone()),
+                    span,
+                };
+            }
+            (Ty::Optional(_), "isSome") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 0,
+                        field_name: "isSome".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+            }
+            (Ty::Optional(_), "isNone") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 1,
+                        field_name: "isNone".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+            }
+            (Ty::Result { .. }, "isOk") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 0,
+                        field_name: "isOk".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+            }
+            (Ty::Result { .. }, "isErr") => {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 1,
+                        field_name: "isErr".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
+                    span,
+                };
+            }
             (Ty::Opaque { def, .. }, "count")
                 if *def == WellKnown::Utf8View.def_id()
                     || *def == WellKnown::ScalarView.def_id() =>
@@ -3120,6 +3198,22 @@ impl<'a> FnChecker<'a> {
                         is_weak: false,
                     },
                     ty: Ty::int(),
+                    span,
+                };
+            }
+            (Ty::Opaque { def, .. }, "isEmpty")
+                if *def == WellKnown::Utf8View.def_id()
+                    || *def == WellKnown::ScalarView.def_id() =>
+            {
+                return HirExpr {
+                    kind: HirExprKind::FieldAccess {
+                        receiver: Box::new(rec),
+                        field_index: 1,
+                        field_name: "isEmpty".to_string(),
+                        is_class_field: false,
+                        is_weak: false,
+                    },
+                    ty: Ty::Bool,
                     span,
                 };
             }
@@ -3764,7 +3858,10 @@ impl<'a> FnChecker<'a> {
         } else if let Some(r) = find_first_return_ty(&hbody) {
             r
         } else {
-            exp_ret.cloned().unwrap_or(Ty::Void)
+            exp_ret
+                .filter(|t| !matches!(t, Ty::Infer(_)))
+                .cloned()
+                .unwrap_or(Ty::Void)
         };
 
         self.scopes.pop();
@@ -4106,6 +4203,62 @@ impl<'a> FnChecker<'a> {
                 );
             }
 
+            // C4a. Built-in static calls on primitive/container types (`Set.from(...)`, `Int.defaultValue()`, `String.decode(from:)`, etc.)
+            if let ExprKind::Ident(ty_ident) = &receiver.kind
+                && self.lookup_local(&ty_ident.name).is_none()
+                && let Some(res) = self.try_builtin_type_static_call(
+                    &ty_ident.name,
+                    &[],
+                    field,
+                    &explicit_type_args,
+                    args,
+                    &arg_labels,
+                    &arg_spans,
+                    expected,
+                    span,
+                )
+            {
+                return res;
+            }
+            if let ExprKind::TypeApply { target, type_args } = &receiver.kind
+                && let ExprKind::Ident(ty_ident) = &target.kind
+                && self.lookup_local(&ty_ident.name).is_none()
+                && matches!(
+                    ty_ident.name.as_str(),
+                    "Set" | "Array" | "Dictionary" | "Map"
+                )
+            {
+                let recv_targs: Vec<Ty> = type_args
+                    .iter()
+                    .map(|te| {
+                        resolve_type_expr(
+                            self.ctx,
+                            self.module_id,
+                            te,
+                            &self.tp_scope,
+                            &self.tp_bounds,
+                            self.self_ty.as_ref(),
+                            self.in_trait,
+                            self.bag,
+                        )
+                        .0
+                    })
+                    .collect();
+                if let Some(res) = self.try_builtin_type_static_call(
+                    &ty_ident.name,
+                    &recv_targs,
+                    field,
+                    &explicit_type_args,
+                    args,
+                    &arg_labels,
+                    &arg_spans,
+                    expected,
+                    span,
+                ) {
+                    return res;
+                }
+            }
+
             // C4. Static method or enum constructor on nominal type `Port.parse(443)`, `Job.pending(buf)`, `File.open(p)`!
             if let ExprKind::Ident(ty_ident) = &receiver.kind
                 && self.lookup_local(&ty_ident.name).is_none()
@@ -4214,6 +4367,13 @@ impl<'a> FnChecker<'a> {
                 for a in args {
                     hargs.push(self.check_expr(&a.value, None));
                 }
+                let is_exactly =
+                    arg_labels.len() == 1 && arg_labels[0].as_deref() == Some("exactly");
+                let ret_ty = if is_exactly {
+                    Ty::optional(Ty::Int(ik))
+                } else {
+                    Ty::Int(ik)
+                };
                 return HirExpr {
                     kind: HirExprKind::Call {
                         callee: None,
@@ -4221,9 +4381,28 @@ impl<'a> FnChecker<'a> {
                         target: CallTarget::Indirect,
                         args: hargs,
                     },
-                    ty: Ty::Int(ik),
+                    ty: ret_ty,
                     span,
                 };
+            }
+            if ident.name == "Float64" {
+                let mut hargs = Vec::new();
+                for a in args {
+                    hargs.push(self.check_expr(&a.value, None));
+                }
+                return HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: None,
+                        receiver: None,
+                        target: CallTarget::Indirect,
+                        args: hargs,
+                    },
+                    ty: Ty::Float64,
+                    span,
+                };
+            }
+            if ident.name == "Set" {
+                return self.check_set_ctor(&explicit_type_args, args, expected, span);
             }
             if ident.name == "Never" {
                 self.bag.emit(
@@ -4276,10 +4455,9 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // Case E: `Service<ProfileCache>()` parsed as `Call { callee: TypeApply { target: Ident("Service"), type_args }, ... }`
+        // Case E: `Service<ProfileCache>()`, `Set<Int>()`, `Map<String, Int>()` parsed as `Call { callee: TypeApply { ... }, ... }`
         if let ExprKind::TypeApply { target, type_args } = &callee.kind
             && let ExprKind::Ident(ident) = &target.kind
-            && let Some(tdef) = self.lookup_type_def_unqualified(&ident.name)
         {
             let targs: Vec<Ty> = type_args
                 .iter()
@@ -4297,7 +4475,36 @@ impl<'a> FnChecker<'a> {
                     .0
                 })
                 .collect();
-            return self.check_type_construction(tdef, &targs, args, &arg_labels, &arg_spans, span);
+            if ident.name == "Set" {
+                return self.check_set_ctor(&targs, args, expected, span);
+            }
+            if matches!(ident.name.as_str(), "Dictionary" | "Map") && args.is_empty() {
+                let k = targs.first().cloned().unwrap_or(Ty::Error);
+                let v = targs.get(1).cloned().unwrap_or(Ty::Error);
+                return HirExpr {
+                    kind: HirExprKind::DictLit(vec![]),
+                    ty: Ty::dict(k, v),
+                    span,
+                };
+            }
+            if ident.name == "Array" && args.is_empty() {
+                let elem = targs.first().cloned().unwrap_or(Ty::Error);
+                return HirExpr {
+                    kind: HirExprKind::ArrayLit(vec![]),
+                    ty: Ty::array(elem),
+                    span,
+                };
+            }
+            if let Some(tdef) = self.lookup_type_def_unqualified(&ident.name) {
+                return self.check_type_construction(
+                    tdef,
+                    &targs,
+                    args,
+                    &arg_labels,
+                    &arg_spans,
+                    span,
+                );
+            }
         }
 
         // Case F: General indirect call `(getClosure())(args)`
@@ -4404,6 +4611,11 @@ impl<'a> FnChecker<'a> {
                         } else if tag == 1 && matches!(err.as_ref(), Ty::Infer(_)) {
                             **err = ha.ty.clone();
                         }
+                    } else if let Ty::Optional(inner) = &mut resolved_exp
+                        && tag == 1
+                        && matches!(inner.as_ref(), Ty::Infer(_))
+                    {
+                        **inner = ha.ty.clone();
                     }
                 }
                 hargs.push(ha);
@@ -4453,6 +4665,13 @@ impl<'a> FnChecker<'a> {
                 subst.insert(gp.id, a.clone());
             }
             let expanded = ta.target.substitute(&subst, None);
+            if matches!(expanded, Ty::Dict(_, _)) && args.is_empty() {
+                return HirExpr {
+                    kind: HirExprKind::DictLit(vec![]),
+                    ty: expanded,
+                    span,
+                };
+            }
             if let Some(nom) = expanded.nominal_def() {
                 tdef = nom;
                 targs = match expanded {
@@ -4899,12 +5118,231 @@ impl<'a> FnChecker<'a> {
                     span,
                 }
             }
+            WellKnown::Cancellation => {
+                if !args.is_empty() {
+                    self.bag.emit(
+                        Diagnostic::error("`Cancellation()` takes no arguments")
+                            .with_code("E0236")
+                            .with_primary_label(span, "expected 0 arguments"),
+                    );
+                }
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: None,
+                        receiver: None,
+                        target: CallTarget::Direct {
+                            def_id: wk.def_id(),
+                            type_args: vec![],
+                        },
+                        args: vec![],
+                    },
+                    ty: Ty::well_known_opaque(WellKnown::Cancellation, vec![]),
+                    span,
+                }
+            }
             _ => HirExpr {
                 kind: HirExprKind::Error,
                 ty: Ty::Error,
                 span,
             },
         }
+    }
+
+    fn check_set_ctor(
+        &mut self,
+        type_args: &[Ty],
+        args: &[CallArg],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        if !args.is_empty() {
+            self.bag.emit(
+                Diagnostic::error(
+                    "`Set()` takes no arguments; use `Set.from([...])` to build from an array",
+                )
+                .with_code("E0236")
+                .with_primary_label(span, "expected 0 arguments"),
+            );
+        }
+        let elem_ty = type_args
+            .first()
+            .cloned()
+            .or_else(|| match expected {
+                Some(Ty::Set(inner)) => Some((**inner).clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                self.bag.emit(
+                    Diagnostic::error("cannot infer element type of empty `Set()`")
+                        .with_code("E0367")
+                        .with_primary_label(
+                            span,
+                            "add a type annotation such as `Set<Int>` or write `Set<Int>()`",
+                        ),
+                );
+                Ty::Error
+            });
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: None,
+                receiver: None,
+                target: CallTarget::Direct {
+                    def_id: WellKnown::SetCtor.def_id(),
+                    type_args: vec![elem_ty.clone()],
+                },
+                args: vec![],
+            },
+            ty: Ty::set(elem_ty),
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_builtin_type_static_call(
+        &mut self,
+        type_name: &str,
+        recv_targs: &[Ty],
+        member: &ast::Ident,
+        method_targs: &[Ty],
+        args: &[CallArg],
+        arg_labels: &[Option<String>],
+        arg_spans: &[Span],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        // 1. `Set.from(_:)` / `Set<T>.from(_:)`
+        if type_name == "Set" && member.name == "from" {
+            if args.len() != 1 || arg_labels[0].is_some() {
+                self.bag.emit(
+                    Diagnostic::error("`Set.from(_:)` expects one unlabeled array argument")
+                        .with_code("E0236")
+                        .with_primary_label(span, "expected `Set.from(items)`"),
+                );
+                return Some(HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                });
+            }
+            let expected_elem = recv_targs.first().cloned().or_else(|| match expected {
+                Some(Ty::Set(inner)) => Some((**inner).clone()),
+                _ => None,
+            });
+            let exp_arr = expected_elem.as_ref().map(|e| Ty::array(e.clone()));
+            let ha = self.check_expr(&args[0].value, exp_arr.as_ref());
+            let elem_ty = match &ha.ty {
+                Ty::Array(inner) => (**inner).clone(),
+                Ty::Error => expected_elem.unwrap_or(Ty::Error),
+                other => {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "`Set.from(_:)` expects an array `[T]`, found `{}`",
+                            self.ctx.display_ty(other)
+                        ))
+                        .with_code("E0371")
+                        .with_primary_label(arg_spans[0], "expected an array"),
+                    );
+                    Ty::Error
+                }
+            };
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: None,
+                    target: CallTarget::Direct {
+                        def_id: WellKnown::SetFromMethod.def_id(),
+                        type_args: vec![elem_ty.clone()],
+                    },
+                    args: vec![ha],
+                },
+                ty: Ty::set(elem_ty),
+                span,
+            });
+        }
+
+        // 2. Resolve primitive / container type for built-in static trait methods (`defaultValue`, `decode`)
+        let target_ty = match type_name {
+            "Bool" => Ty::Bool,
+            "Float64" => Ty::Float64,
+            "String" => Ty::String,
+            "Array" => {
+                let e = recv_targs.first().cloned().or_else(|| match expected {
+                    Some(Ty::Array(inner)) => Some((**inner).clone()),
+                    _ => None,
+                })?;
+                Ty::array(e)
+            }
+            "Set" => {
+                let e = recv_targs.first().cloned().or_else(|| match expected {
+                    Some(Ty::Set(inner)) => Some((**inner).clone()),
+                    _ => None,
+                })?;
+                Ty::set(e)
+            }
+            "Dictionary" | "Map" => {
+                let (k, v) = if recv_targs.len() >= 2 {
+                    (recv_targs[0].clone(), recv_targs[1].clone())
+                } else if let Some(Ty::Dict(k, v)) = expected {
+                    ((**k).clone(), (**v).clone())
+                } else {
+                    return None;
+                };
+                Ty::dict(k, v)
+            }
+            other => Ty::Int(IntKind::from_name(other)?),
+        };
+
+        if member.name == "defaultValue"
+            && arg_labels.is_empty()
+            && satisfies_trait(
+                self.ctx,
+                &target_ty,
+                WellKnown::DefaultTrait.def_id(),
+                &self.where_env,
+            )
+        {
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: None,
+                    target: CallTarget::Direct {
+                        def_id: WellKnown::DefaultValueMethod.def_id(),
+                        type_args: vec![target_ty.clone()],
+                    },
+                    args: vec![],
+                },
+                ty: target_ty,
+                span,
+            });
+        }
+
+        if member.name == "decode"
+            && satisfies_trait(
+                self.ctx,
+                &target_ty,
+                WellKnown::Decode.def_id(),
+                &self.where_env,
+            )
+        {
+            let sig = self.ctx.funcs[&WellKnown::DecodeMethod.def_id()].clone();
+            if let Some(mapping) = match_call_labels(&sig, arg_labels) {
+                return Some(self.check_trait_method_call(
+                    None,
+                    &target_ty,
+                    None,
+                    WellKnown::Decode.def_id(),
+                    WellKnown::DecodeMethod.def_id(),
+                    method_targs,
+                    args,
+                    &mapping,
+                    expected,
+                    false,
+                    span,
+                ));
+            }
+        }
+
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5050,7 +5488,25 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 3. Static trait method on concrete type (`Port.decode(from: reader)`)
+        // 3. Reject static call on a trait name directly (e.g. `Decode.decode(from:)` without `T: Decode`)
+        if self.ctx.traits.contains_key(&tdef) {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "cannot call static trait method `{}` directly on trait `{}`",
+                    member.name,
+                    self.ctx.def_name(tdef)
+                ))
+                .with_code("E0277")
+                .with_primary_label(span, "call static trait methods through a concrete type or generic parameter `<T: Trait>`"),
+            );
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span,
+            };
+        }
+
+        // 4. Static trait method on concrete type (`Port.decode(from: reader)`)
         let target_ty = crate::collect::instantiate_nominal(
             self.ctx,
             tdef,
@@ -5087,22 +5543,56 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 4. Reject static call on a trait name directly (e.g. `Decode.decode(from:)` without `T: Decode`)
-        if self.ctx.traits.contains_key(&tdef) {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "cannot call static trait method `{}` directly on trait `{}`",
-                    member.name,
-                    self.ctx.def_name(tdef)
-                ))
-                .with_code("E0277")
-                .with_primary_label(span, "call static trait methods through a concrete type or generic parameter `<T: Trait>`"),
-            );
+        // 4b. Built-in static trait methods on concrete nominal types (e.g. `Optional<Int>.defaultValue()`, `Optional<Int>.decode(from:)`)
+        if !target_ty.is_error()
+            && member.name == "defaultValue"
+            && arg_labels.is_empty()
+            && satisfies_trait(
+                self.ctx,
+                &target_ty,
+                WellKnown::DefaultTrait.def_id(),
+                &self.where_env,
+            )
+        {
             return HirExpr {
-                kind: HirExprKind::Error,
-                ty: Ty::Error,
+                kind: HirExprKind::Call {
+                    callee: None,
+                    receiver: None,
+                    target: CallTarget::Direct {
+                        def_id: WellKnown::DefaultValueMethod.def_id(),
+                        type_args: vec![target_ty.clone()],
+                    },
+                    args: vec![],
+                },
+                ty: target_ty,
                 span,
             };
+        }
+        if !target_ty.is_error()
+            && member.name == "decode"
+            && satisfies_trait(
+                self.ctx,
+                &target_ty,
+                WellKnown::Decode.def_id(),
+                &self.where_env,
+            )
+        {
+            let sig = self.ctx.funcs[&WellKnown::DecodeMethod.def_id()].clone();
+            if let Some(mapping) = match_call_labels(&sig, arg_labels) {
+                return self.check_trait_method_call(
+                    None,
+                    &target_ty,
+                    None,
+                    WellKnown::Decode.def_id(),
+                    WellKnown::DecodeMethod.def_id(),
+                    method_targs,
+                    args,
+                    &mapping,
+                    expected,
+                    false,
+                    span,
+                );
+            }
         }
 
         self.bag.emit(
@@ -5352,12 +5842,14 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 2. Built-in methods on `Array`, `Result`, `String`, `Dict`, `Int`
+        // 2. Built-in methods on `Array`, `Result`, `Optional`, `String`, `Dict`, `Set`, `Int`
         let builtin_bucket: Option<&'static str> = match &rec_ty {
             Ty::Array(_) => Some("Array"),
             Ty::Result { .. } => Some("Result"),
+            Ty::Optional(_) => Some("Optional"),
             Ty::String => Some("String"),
             Ty::Dict(_, _) => Some("Dict"),
+            Ty::Set(_) => Some("Set"),
             Ty::Int(_) => Some("Int"),
             _ => None,
         };
@@ -5568,29 +6060,36 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 7. Built-in `Debug.debugDescription()` / `Display.description()` / `Encode` on primitives
-        if method.name == "debugDescription"
-            && arg_labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &rec_ty,
-                WellKnown::Debug.def_id(),
-                &self.where_env,
-            )
+        // 7. Built-in trait methods on primitive / container types (`Debug`, `Display`, `Encode`, `Equatable`, `Hashable`, `Comparable`, `Iterable`)
+        let builtin_trait_method: Option<(WellKnown, WellKnown)> = match method.name.as_str() {
+            "debugDescription" => Some((WellKnown::Debug, WellKnown::DebugDescriptionMethod)),
+            "description" => Some((WellKnown::Display, WellKnown::DisplayDescriptionMethod)),
+            "encode" => Some((WellKnown::Encode, WellKnown::EncodeMethod)),
+            "equals" => Some((WellKnown::Equatable, WellKnown::EquatableEqualsMethod)),
+            "hash" => Some((WellKnown::Hashable, WellKnown::HashableHashMethod)),
+            "compare" => Some((WellKnown::Comparable, WellKnown::ComparableCompareMethod)),
+            "cursor" => Some((WellKnown::Iterable, WellKnown::IterableCursorMethod)),
+            _ => None,
+        };
+        if let Some((trait_wk, method_wk)) = builtin_trait_method
+            && satisfies_trait(self.ctx, &rec_ty, trait_wk.def_id(), &self.where_env)
         {
-            return HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: Some(Box::new(hrec)),
-                    target: CallTarget::Direct {
-                        def_id: WellKnown::DebugDescriptionMethod.def_id(),
-                        type_args: vec![],
-                    },
-                    args: vec![],
-                },
-                ty: Ty::String,
-                span,
-            };
+            let sig = self.ctx.funcs[&method_wk.def_id()].clone();
+            if let Some(mapping) = match_call_labels(&sig, arg_labels) {
+                return self.check_trait_method_call(
+                    Some(hrec),
+                    &rec_ty,
+                    None,
+                    trait_wk.def_id(),
+                    method_wk.def_id(),
+                    type_args,
+                    args,
+                    &mapping,
+                    expected,
+                    false,
+                    span,
+                );
+            }
         }
 
         // 8. Check if `receiver` is a struct or class with a function-typed stored field (e.g. `job.run()`)!
@@ -5858,7 +6357,7 @@ impl<'a> FnChecker<'a> {
 
         // Bind receiver container type parameters
         match rec_ty {
-            Ty::Array(elem) => {
+            Ty::Array(elem) | Ty::Set(elem) => {
                 subst.insert(TypeParamId::new(0), (**elem).clone());
             }
             Ty::Dict(k, v) => {
@@ -5869,6 +6368,10 @@ impl<'a> FnChecker<'a> {
                 let res_info = &self.ctx.enums[&WellKnown::Result.def_id()];
                 subst.insert(res_info.generics[0].id, (**ok).clone());
                 subst.insert(res_info.generics[1].id, (**err).clone());
+            }
+            Ty::Optional(inner) => {
+                let opt_info = &self.ctx.enums[&WellKnown::Optional.def_id()];
+                subst.insert(opt_info.generics[0].id, (**inner).clone());
             }
             _ => {}
         }
@@ -6081,7 +6584,13 @@ impl<'a> FnChecker<'a> {
                 continue;
             }
             let raw_pty = &sig.params[pi].ty;
-            let expected_pty = raw_pty.substitute(&subst, self_ty);
+            let mut closure_subst = subst.clone();
+            for gp in &sig.generics {
+                closure_subst
+                    .entry(gp.id)
+                    .or_insert_with(|| self.fresh_infer());
+            }
+            let expected_pty = raw_pty.substitute(&closure_subst, self_ty);
             let ha = self.check_expr(&args[ai].value, Some(&expected_pty));
             self.unify_into_subst(raw_pty, &ha.ty, &mut subst);
             checked_args[ai] = Some(ha);
@@ -6433,6 +6942,9 @@ impl<'a> FnChecker<'a> {
         if ne.is_error() || na.is_error() || na.is_never() || matches!(ne, Ty::Infer(_)) {
             return;
         }
+        if ne.contains_infer() && ty_matches_with_infer(&ne, &na) {
+            return;
+        }
         if self.where_env.are_equal(self.ctx, &ne, &na) {
             return;
         }
@@ -6599,4 +7111,57 @@ fn find_first_return_ty(blk: &HirBlock) -> Option<Ty> {
         }
     }
     None
+}
+
+fn ty_matches_with_infer(expected: &Ty, actual: &Ty) -> bool {
+    match (expected, actual) {
+        (Ty::Error | Ty::Infer(_), _) | (_, Ty::Error | Ty::Never) => true,
+        (Ty::Optional(a), Ty::Optional(b))
+        | (Ty::Array(a), Ty::Array(b))
+        | (Ty::Set(a), Ty::Set(b)) => ty_matches_with_infer(a, b),
+        (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => {
+            ty_matches_with_infer(k1, k2) && ty_matches_with_infer(v1, v2)
+        }
+        (Ty::Result { ok: o1, err: e1 }, Ty::Result { ok: o2, err: e2 }) => {
+            ty_matches_with_infer(o1, o2) && ty_matches_with_infer(e1, e2)
+        }
+        (Ty::Tuple(f1), Ty::Tuple(f2)) => {
+            f1.len() == f2.len()
+                && f1
+                    .iter()
+                    .zip(f2.iter())
+                    .all(|(a, b)| ty_matches_with_infer(&a.ty, &b.ty))
+        }
+        (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
+        | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
+        | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
+        | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 }) => {
+            d1 == d2
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| ty_matches_with_infer(x, y))
+        }
+        (
+            Ty::Fn {
+                params: p1,
+                ret: r1,
+                ..
+            },
+            Ty::Fn {
+                params: p2,
+                ret: r2,
+                ..
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|(x, y)| ty_matches_with_infer(x, y))
+                && ty_matches_with_infer(r1, r2)
+        }
+        _ => expected == actual,
+    }
 }

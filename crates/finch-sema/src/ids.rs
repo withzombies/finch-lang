@@ -267,6 +267,117 @@ pub enum WellKnown {
     EncoderEndRecordMethod = 190,
     EncoderBeginEnumMethod = 191,
     EncoderEndEnumMethod = 192,
+
+    // ---- Extended stdlib types, traits & methods (strictly >= 200 for ABI stability) ----
+    MapAlias = 200,
+    DefaultTrait = 201,
+    DefaultValueMethod = 202,
+    Listener = 203,
+    Stream = 204,
+    SetCtor = 205,
+    SetFromMethod = 206,
+
+    // ---- Codec trait methods (`book/encoding.md`, `book/decoding.md`) ----
+    EncoderIntegerMethod = 210,
+    EncoderStringMethod = 211,
+    EncoderBooleanMethod = 212,
+    EncoderNullMethod = 213,
+    DecoderRecordMethod = 214,
+    DecoderIntegerMethod = 215,
+    DecoderStringMethod = 216,
+    DecoderBooleanMethod = 217,
+    DecoderOptionalMethod = 218,
+    RecordDecoderFieldMethod = 219,
+    RecordDecoderRequiredMethod = 220,
+    HasherCombineMethod = 221,
+    HasherFinishMethod = 222,
+
+    // ---- String & view methods ----
+    StringSuffixMethod = 225,
+    StringDropFirstMethod = 226,
+    StringDropLastMethod = 227,
+    StringHasPrefixMethod = 228,
+    StringHasSuffixMethod = 229,
+    StringContainsMethod = 230,
+    StringByteOffsetOfMethod = 231,
+    StringTrimmedMethod = 232,
+    StringLowercasedMethod = 233,
+    StringUppercasedMethod = 234,
+    StringReplacingMethod = 235,
+    StringSplitSeparatorMethod = 236,
+    StringLinesMethod = 237,
+    StringRepeatingMethod = 238,
+    Utf8ViewToArrayMethod = 239,
+    ScalarViewToArrayMethod = 240,
+
+    // ---- Array<T> methods ----
+    ArrayGetMethod = 245,
+    ArraySliceMethod = 246,
+    ArrayAppendingContentsOfMethod = 247,
+    ArrayInsertingAtMethod = 248,
+    ArrayRemovingAtMethod = 249,
+    ArrayRemovingFirstMethod = 250,
+    ArrayRemovingLastMethod = 251,
+    ArrayReplacingAtWithMethod = 252,
+    ArrayReversedMethod = 253,
+    ArraySortedMethod = 254,
+    ArraySortedByMethod = 255,
+    ArrayCompactMapMethod = 256,
+    ArrayFlatMapMethod = 257,
+    ArrayReduceMethod = 258,
+    ArrayEnumeratedMethod = 259,
+    ArrayFirstWhereMethod = 260,
+    ArrayAllSatisfyMethod = 261,
+    ArrayJoinMethod = 262,
+    ArrayCursorZeroArgMethod = 263,
+    ArrayCursorInMethod = 264,
+    ArrayBufferMethod = 265,
+    ArrayLatestMethod = 266,
+
+    // ---- Dictionary<K, V> / Map<K, V> methods ----
+    DictContainsKeyMethod = 270,
+    DictGetDefaultMethod = 271,
+    DictInsertingForKeyMethod = 272,
+    DictMergingMethod = 273,
+    DictMapValuesMethod = 274,
+    DictFilterMethod = 275,
+    DictKeysMethod = 276,
+    DictValuesMethod = 277,
+
+    // ---- Set<T> methods ----
+    SetContainsMethod = 285,
+    SetInsertingMethod = 286,
+    SetRemovingMethod = 287,
+    SetUnionMethod = 288,
+    SetIntersectionMethod = 289,
+    SetSubtractingMethod = 290,
+    SetSymmetricDifferenceMethod = 291,
+    SetIsSubsetOfMethod = 292,
+    SetIsSupersetOfMethod = 293,
+    SetIsDisjointWithMethod = 294,
+    SetToArrayMethod = 295,
+
+    // ---- Numeric methods ----
+    IntCheckedDivMethod = 305,
+    IntAbsMethod = 306,
+    IntMinMethod = 307,
+    IntMaxMethod = 308,
+    IntClampedToMethod = 309,
+
+    // ---- Stream & I/O methods ----
+    StreamMapMethod = 310,
+    StreamFilterMethod = 311,
+    StreamParMapMethod = 312,
+    StreamParEachMethod = 313,
+    StreamToArrayMethod = 314,
+    StreamsMergeCollection = 317,
+    SocketConnectMethod = 320,
+    ListenerBindMethod = 321,
+    ListenerAcceptMethod = 322,
+    ListenerLocalPortMethod = 323,
+    ListenerConnectionsMethod = 324,
+    ListenerCloseMethod = 325,
+    ReaderReadBytesMethod = 326,
 }
 
 impl WellKnown {
@@ -429,6 +540,101 @@ impl WellKnown {
             190 => Some(Self::EncoderEndRecordMethod),
             191 => Some(Self::EncoderBeginEnumMethod),
             192 => Some(Self::EncoderEndEnumMethod),
+            200 => Some(Self::MapAlias),
+            201 => Some(Self::DefaultTrait),
+            202 => Some(Self::DefaultValueMethod),
+            203 => Some(Self::Listener),
+            204 => Some(Self::Stream),
+            205 => Some(Self::SetCtor),
+            206 => Some(Self::SetFromMethod),
+            210 => Some(Self::EncoderIntegerMethod),
+            211 => Some(Self::EncoderStringMethod),
+            212 => Some(Self::EncoderBooleanMethod),
+            213 => Some(Self::EncoderNullMethod),
+            214 => Some(Self::DecoderRecordMethod),
+            215 => Some(Self::DecoderIntegerMethod),
+            216 => Some(Self::DecoderStringMethod),
+            217 => Some(Self::DecoderBooleanMethod),
+            218 => Some(Self::DecoderOptionalMethod),
+            219 => Some(Self::RecordDecoderFieldMethod),
+            220 => Some(Self::RecordDecoderRequiredMethod),
+            221 => Some(Self::HasherCombineMethod),
+            222 => Some(Self::HasherFinishMethod),
+            225 => Some(Self::StringSuffixMethod),
+            226 => Some(Self::StringDropFirstMethod),
+            227 => Some(Self::StringDropLastMethod),
+            228 => Some(Self::StringHasPrefixMethod),
+            229 => Some(Self::StringHasSuffixMethod),
+            230 => Some(Self::StringContainsMethod),
+            231 => Some(Self::StringByteOffsetOfMethod),
+            232 => Some(Self::StringTrimmedMethod),
+            233 => Some(Self::StringLowercasedMethod),
+            234 => Some(Self::StringUppercasedMethod),
+            235 => Some(Self::StringReplacingMethod),
+            236 => Some(Self::StringSplitSeparatorMethod),
+            237 => Some(Self::StringLinesMethod),
+            238 => Some(Self::StringRepeatingMethod),
+            239 => Some(Self::Utf8ViewToArrayMethod),
+            240 => Some(Self::ScalarViewToArrayMethod),
+            245 => Some(Self::ArrayGetMethod),
+            246 => Some(Self::ArraySliceMethod),
+            247 => Some(Self::ArrayAppendingContentsOfMethod),
+            248 => Some(Self::ArrayInsertingAtMethod),
+            249 => Some(Self::ArrayRemovingAtMethod),
+            250 => Some(Self::ArrayRemovingFirstMethod),
+            251 => Some(Self::ArrayRemovingLastMethod),
+            252 => Some(Self::ArrayReplacingAtWithMethod),
+            253 => Some(Self::ArrayReversedMethod),
+            254 => Some(Self::ArraySortedMethod),
+            255 => Some(Self::ArraySortedByMethod),
+            256 => Some(Self::ArrayCompactMapMethod),
+            257 => Some(Self::ArrayFlatMapMethod),
+            258 => Some(Self::ArrayReduceMethod),
+            259 => Some(Self::ArrayEnumeratedMethod),
+            260 => Some(Self::ArrayFirstWhereMethod),
+            261 => Some(Self::ArrayAllSatisfyMethod),
+            262 => Some(Self::ArrayJoinMethod),
+            263 => Some(Self::ArrayCursorZeroArgMethod),
+            264 => Some(Self::ArrayCursorInMethod),
+            265 => Some(Self::ArrayBufferMethod),
+            266 => Some(Self::ArrayLatestMethod),
+            270 => Some(Self::DictContainsKeyMethod),
+            271 => Some(Self::DictGetDefaultMethod),
+            272 => Some(Self::DictInsertingForKeyMethod),
+            273 => Some(Self::DictMergingMethod),
+            274 => Some(Self::DictMapValuesMethod),
+            275 => Some(Self::DictFilterMethod),
+            276 => Some(Self::DictKeysMethod),
+            277 => Some(Self::DictValuesMethod),
+            285 => Some(Self::SetContainsMethod),
+            286 => Some(Self::SetInsertingMethod),
+            287 => Some(Self::SetRemovingMethod),
+            288 => Some(Self::SetUnionMethod),
+            289 => Some(Self::SetIntersectionMethod),
+            290 => Some(Self::SetSubtractingMethod),
+            291 => Some(Self::SetSymmetricDifferenceMethod),
+            292 => Some(Self::SetIsSubsetOfMethod),
+            293 => Some(Self::SetIsSupersetOfMethod),
+            294 => Some(Self::SetIsDisjointWithMethod),
+            295 => Some(Self::SetToArrayMethod),
+            305 => Some(Self::IntCheckedDivMethod),
+            306 => Some(Self::IntAbsMethod),
+            307 => Some(Self::IntMinMethod),
+            308 => Some(Self::IntMaxMethod),
+            309 => Some(Self::IntClampedToMethod),
+            310 => Some(Self::StreamMapMethod),
+            311 => Some(Self::StreamFilterMethod),
+            312 => Some(Self::StreamParMapMethod),
+            313 => Some(Self::StreamParEachMethod),
+            314 => Some(Self::StreamToArrayMethod),
+            317 => Some(Self::StreamsMergeCollection),
+            320 => Some(Self::SocketConnectMethod),
+            321 => Some(Self::ListenerBindMethod),
+            322 => Some(Self::ListenerAcceptMethod),
+            323 => Some(Self::ListenerLocalPortMethod),
+            324 => Some(Self::ListenerConnectionsMethod),
+            325 => Some(Self::ListenerCloseMethod),
+            326 => Some(Self::ReaderReadBytesMethod),
             _ => None,
         }
     }
@@ -463,6 +669,15 @@ impl WellKnown {
                 | Self::IntSatAddMethod
                 | Self::IntSatSubMethod
                 | Self::IntSatMulMethod
+                | Self::IntCheckedDivMethod
+                | Self::IntAbsMethod
+                | Self::IntMinMethod
+                | Self::IntMaxMethod
+                | Self::IntClampedToMethod
+                | Self::SocketCloseMethod
+                | Self::FileCloseMethod
+                | Self::ListenerLocalPortMethod
+                | Self::ListenerCloseMethod
         )
     }
 
@@ -503,6 +718,10 @@ impl WellKnown {
                 | Self::FileReadAllMethod
                 | Self::FileWriteAllMethod
                 | Self::ReaderReadLineMethod
+                | Self::ReaderReadBytesMethod
+                | Self::SocketConnectMethod
+                | Self::ListenerBindMethod
+                | Self::ListenerAcceptMethod
         )
     }
 
@@ -518,8 +737,13 @@ impl WellKnown {
                 | Self::TasksParRace
                 | Self::TasksWithTimeout
                 | Self::StreamsMerge
+                | Self::StreamsMergeCollection
                 | Self::StreamBufferMethod
                 | Self::StreamLatestMethod
+                | Self::StreamParMapMethod
+                | Self::StreamParEachMethod
+                | Self::ArrayBufferMethod
+                | Self::ArrayLatestMethod
         )
     }
 }

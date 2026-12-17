@@ -1,0 +1,188 @@
+/// Synchronization primitives: `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2..=10),
+/// `Semaphore`, and `Service<State>` actor wrapper (`book/state.md`, `book/sync.md`).
+
+import sync
+
+let moduleRequestCount = Atomic(0)
+let moduleCacheService = Service<LocalProfileStore>()
+
+pub struct SyncProfile: Equatable, Debug {
+    pub let id: Int
+    pub let name: String
+}
+
+class LocalProfileStore {
+    var entries: [Int: SyncProfile]
+}
+
+impl LocalProfileStore {
+    func lookup(for id: Int) -> SyncProfile? {
+        self.entries[id]
+    }
+
+    func update(_ profile: SyncProfile) {
+        self.entries[profile.id] = profile
+    }
+
+    func invalidate(_ id: Int) -> Bool {
+        if self.entries.containsKey(id) {
+            self.entries = self.entries.removing(id)
+            return true
+        }
+        return false
+    }
+}
+
+func makeProfileStore() -> Result<LocalProfileStore, Never> {
+    .ok(LocalProfileStore(entries: [:]))
+}
+
+pub struct ProfileService {
+    let owner: Service<LocalProfileStore>
+}
+
+impl ProfileService {
+    pub static func start(in scope: Scope) -> Result<ProfileService, StartupError<Never>> {
+        let owner = Service<LocalProfileStore>()
+        scope.serve(owner, makeProfileStore)?
+        return .ok(ProfileService(owner: owner))
+    }
+
+    pub func lookup(for id: Int) -> Result<SyncProfile?, ServiceError> {
+        self.owner.call { store in store.lookup(for: id) }
+    }
+
+    pub func update(_ profile: SyncProfile) -> Result<Void, ServiceError> {
+        self.owner.call { store in store.update(profile) }
+    }
+
+    pub func invalidate(_ id: Int) -> Result<Bool, ServiceError> {
+        self.owner.call { store in store.invalidate(id) }
+    }
+}
+
+pub enum TransferDecision: Equatable, Debug {
+    case moved
+    case empty
+}
+
+pub func moveOne(_ source: Mutex<Int>, to destination: Mutex<Int>) -> TransferDecision {
+    return sync.withLocks(source, destination) { from, to in
+        if from == 0 {
+            return ((from, to), .empty)
+        }
+        return ((from - 1, to + 1), .moved)
+    }
+}
+
+pub func moveAndLog(
+    _ source: Mutex<Int>,
+    to destination: Mutex<Int>,
+    log: Mutex<[String]>
+) -> TransferDecision {
+    return sync.withLocks(source, destination, log) { from, to, entries in
+        if from == 0 {
+            return ((from, to, entries), .empty)
+        }
+        return ((from - 1, to + 1, entries.appending("moved")), .moved)
+    }
+}
+
+pub enum AdmissionStatus {
+    case busy
+}
+
+pub func tryGuardedWork(_ gate: Semaphore) -> Result<Int, AdmissionStatus> {
+    let outcome = gate.tryWithPermit { 42 }
+    guard let count = outcome else {
+        return .err(.busy)
+    }
+    return .ok(count)
+}
+
+@Test
+func atomicCounterSemantics() {
+    let counter = Atomic(10)
+    let delta = 4
+    let after = counter.add(delta)
+    let before = after - delta
+    #expect(before == 10 && after == 14)
+
+    let prev = counter.fetchAdd(6)
+    #expect(prev == 14)
+    #expect(counter.read() == 20)
+
+    let globalCount = moduleRequestCount.add(1)
+    #expect(globalCount >= 1)
+}
+
+@Test
+func mutexAndMultiLockOrdering() {
+    let count = Mutex(10)
+    let alias = count
+    let before = count.read()
+    let previous = alias.update { value in value + 1 }
+    let after = count.read()
+    #expect(before == 10 && previous == 10 && after == 11)
+
+    let extracted = count.withLock { value in
+        (0, value)
+    }
+    #expect(extracted == 11 && count.read() == 0)
+
+    let src = Mutex(1)
+    let dst = Mutex(4)
+    let log = Mutex<[String]>([])
+    #expect(moveOne(src, to: dst) == .moved)
+    #expect(moveOne(src, to: dst) == .empty)
+    #expect(src.read() == 0 && dst.read() == 5)
+    #expect(moveAndLog(dst, to: src, log: log) == .moved)
+    #expect(log.read().count == 1)
+
+    // Verify 4-mutex and 10-mutex fixed signatures
+    let m1 = Mutex(1)
+    let m2 = Mutex(2)
+    let m3 = Mutex(3)
+    let m4 = Mutex(4)
+    let m5 = Mutex(5)
+    let m6 = Mutex(6)
+    let m7 = Mutex(7)
+    let m8 = Mutex(8)
+    let m9 = Mutex(9)
+    let m10 = Mutex(10)
+    let sum4 = sync.withLocks(m1, m2, m3, m4) { a, b, c, d in
+        ((a, b, c, d), a + b + c + d)
+    }
+    #expect(sum4 == 10)
+    let sum10 = sync.withLocks(m1, m2, m3, m4, m5, m6, m7, m8, m9, m10) {
+        a, b, c, d, e, f, g, h, i, j in
+        ((a, b, c, d, e, f, g, h, i, j), a + b + c + d + e + f + g + h + i + j)
+    }
+    #expect(sum10 == 55)
+}
+
+@Test
+func semaphoreAndServiceActorLifecycle() {
+    let gate = Semaphore(2)
+    let value = gate.withPermit { 7 }
+    #expect(value == 7)
+    #expect(tryGuardedWork(gate).unwrapOr(0) == 42)
+
+    let startup: Result<Void, StartupError<Never>> = withScope { scope in
+        scope.serve(moduleCacheService) { .ok(LocalProfileStore(entries: [:])) }?
+        let profiles = ProfileService.start(in: scope)?
+        let p = SyncProfile(id: 1, name: "Ada")
+        let _ = profiles.update(p)
+        let reply = profiles.lookup(for: 1)
+        let ok = match reply {
+            case let .ok(.some(found)) => found.name == "Ada"
+            case .ok(.none) => false
+            case .err(.unavailable) => false
+            case .err(.closed) => false
+            case .err(.outcomeUnknown) => false
+        }
+        #expect(ok)
+        return .ok(())
+    }
+    #expect(startup.isOk)
+}

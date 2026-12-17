@@ -1,0 +1,116 @@
+/// Lazy stream combinators (`streams.merge`, `streams.chain`, `streams.zip`),
+/// explicit buffering (`buffer(capacity:)`, `latest()`), and bounded concurrent
+/// stages (`parMap(limit:_:)`, `parEach(limit:_:)`) (`book/flows.md`, `book/merge.md`).
+
+import streams
+
+pub enum FeedError: Equatable, Debug {
+    case disconnected
+}
+
+pub enum CombinedEvent: Equatable, Debug {
+    case number(Int)
+    case label(String)
+}
+
+pub func sumChained(_ left: [Int], _ right: [Int]) -> Int {
+    var total = 0
+    for item in streams.chain(left, right) {
+        total += item
+    }
+    return total
+}
+
+pub func mergeTwoIntFeeds(_ left: [Int], _ right: [Int]) -> [Int] {
+    let merged = streams.merge(left, right)
+    var out: [Int] = []
+    for item in merged {
+        out = out.appending(item)
+    }
+    return out
+}
+
+pub func mergeManyFeeds(_ feeds: [[Int]]) -> [Int] {
+    streams.merge(feeds).toArray()
+}
+
+pub func processFallibleMerge(
+    _ primary: [Result<Int, FeedError>],
+    _ replica: [Result<Int, FeedError>]
+) -> Result<Int, FeedError> {
+    var total = 0
+    for item in streams.merge(primary, replica) {
+        let value = item?
+        total += value
+    }
+    return .ok(total)
+}
+
+@Test
+func streamChainZipAndMerge() {
+    let left = [1, 2, 3]
+    let right = [10, 20]
+    #expect(sumChained(left, right) == 36)
+
+    let names = ["Ada", "Lin"]
+    let scores = [10, 20, 30]
+    var paired = 0
+    for (name, score) in streams.zip(names, scores) {
+        if !name.isEmpty && score > 0 {
+            paired += 1
+        }
+    }
+    #expect(paired == 2)
+
+    let mergedTwo = mergeTwoIntFeeds(left, right)
+    #expect(mergedTwo.count == 5)
+
+    let mergedCollection = mergeManyFeeds([[1, 2], [3, 4], [5]])
+    #expect(mergedCollection.count == 5)
+
+    // Heterogeneous events wrapped into a common enum before merging
+    let a = left.buffer(capacity: 2).map { n in CombinedEvent.number(n) }
+    let b = names.buffer(capacity: 2).map { s in CombinedEvent.label(s) }
+    var eventCount = 0
+    for event in streams.merge(a, b) {
+        match event {
+            case .number(_) => { eventCount += 1 }
+            case .label(_) => { eventCount += 1 }
+        }
+    }
+    #expect(eventCount == 5)
+}
+
+@Test
+func streamBufferingLatestAndParPipeline() {
+    let inputs = [1, 2, 3, 4]
+    var bufferedSum = 0
+    for item in inputs.buffer(capacity: 2) {
+        bufferedSum += item
+    }
+    #expect(bufferedSum == 10)
+
+    var latestCount = 0
+    for _ in inputs.latest() {
+        latestCount += 1
+    }
+    #expect(latestCount >= 1)
+
+    let events = streams.merge([1, 2], [3, 4])
+    let doubled = events
+        .filter { n in n > 0 }
+        .parMap(limit: 4) { n in n * 2 }
+        .buffer(capacity: 4)
+    let results = doubled.toArray()
+    #expect(results.count == 4)
+
+    let done = Atomic(0)
+    streams.chain([1, 2], [3]).parEach(limit: 2) { n in
+        _ = done.add(n)
+    }
+    #expect(done.read() == 6)
+
+    let okFeed: [Result<Int, FeedError>] = [.ok(1), .ok(2)]
+    let otherFeed: [Result<Int, FeedError>] = [.ok(3)]
+    #expect(processFallibleMerge(okFeed, otherFeed).unwrapOr(0) == 6)
+}

@@ -1,0 +1,91 @@
+/// Reference-counted task-local `File` / `Reader` and thread-safe `Send`
+/// `Socket` / `Listener` I/O helpers & `@Test` suite (`book/resources.md`, `book/flows.md`).
+
+import io
+
+pub func readTwoLines(_ path: String) -> Result<String, IOError> {
+    let file = File.open(path)?
+    let alias = file
+    let first = alias.readLine()?
+    let second = file.readLine()?
+    file.close()
+    return .ok(first + second)
+}
+
+pub func readIndependentPositions(_ path: String) -> Result<(String, String), IOError> {
+    let file = io.File.open(path)?
+    let readerA = file.reader()?
+    let readerB = file.reader()?
+    let firstA = readerA.readLine()?
+    let firstB = readerB.readLine()?
+    let _ = readerA.readBytes(maxBytes: 64)?
+    return .ok((firstA, firstB))
+}
+
+pub func pingSocket(_ socket: Socket) -> Result<Int, IOError> {
+    let reader = socket
+    par let reply = reader.readByte()?
+    socket.writeAll("ping\n")?
+    return .ok(reply)
+}
+
+pub func serveBounded(_ listener: Listener) {
+    let handled = Atomic(0)
+    listener.connections().parEach(limit: 128) { socket in
+        let _ = socket.writeAll("ok\n")
+        socket.close()
+        _ = handled.add(1)
+    }
+}
+
+pub func runLoopbackExchange() -> Result<Int, IOError> {
+    let listener = io.Listener.bind("127.0.0.1:0")?
+    let port = listener.localPort()
+    let client = io.Socket.connect("127.0.0.1:\(port)")?
+    let server = listener.accept()?
+
+    let _ = client.writeAll("hello\n")?
+    let line = server.readLine()?
+    let bytes = server.read(maxBytes: 16)?
+
+    client.close()
+    server.close()
+    listener.close()
+    return .ok(line.count + bytes.count)
+}
+
+@Test
+func ioErrorCasesAndFileResourceSemantics() {
+    let closedErr: IOError = .closed
+    let unsupportedErr: IOError = .unsupported
+    let notFoundErr: IOError = .notFound
+    let otherErr: IOError = .other("timeout")
+
+    let tag = match closedErr {
+        case .closed => 1
+        case .unsupported => 2
+        case .notFound => 3
+        case .other(_) => 4
+    }
+    #expect(tag == 1)
+    let _ = (unsupportedErr, notFoundErr, otherErr)
+}
+
+@Test
+func ioSocketAndListenerExitSafeClose() {
+    let checkCloseInOnExit: (Socket) -> Void = { socket in
+        scoped {
+            let _ = socket
+        } onExit: {
+            socket.close()
+        }
+    }
+    let checkListenerCloseInOnExit: (Listener) -> Int = { listener in
+        scoped {
+            listener.localPort()
+        } onExit: {
+            listener.close()
+        }
+    }
+    let _ = (checkCloseInOnExit, checkListenerCloseInOnExit)
+}

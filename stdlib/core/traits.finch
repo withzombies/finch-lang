@@ -1,0 +1,157 @@
+/// Core trait utilities, conformances, and verification tests for Finch's
+/// standard library trait hierarchy (`Default`, `Display`, `Debug`, `Equatable`,
+/// `Hashable`, `Comparable`, `Cursor`, `Iterable`, `Drop`, `Send`).
+
+pub struct CounterTag: Equatable, Hashable, Debug, Encode, Decode {
+    pub let name: String
+    pub let priority: Int
+}
+
+impl Default for CounterTag {
+    static func defaultValue() -> CounterTag {
+        CounterTag(name: "", priority: 0)
+    }
+}
+
+impl Display for CounterTag {
+    func description() -> String {
+        "\(self.name)#\(self.priority)"
+    }
+}
+
+impl Comparable for CounterTag {
+    func compare(to other: CounterTag) -> Ordering {
+        if self.priority < other.priority { return .less }
+        if self.priority > other.priority { return .greater }
+        return self.name.compare(to: other.name)
+    }
+}
+
+pub func defaultOrValue<T: Default>(_ optionalValue: T?) -> T {
+    guard let value = optionalValue else {
+        return T.defaultValue()
+    }
+    return value
+}
+
+pub func formatDisplay<T: Display>(_ value: T) -> String {
+    value.description()
+}
+
+pub func formatDebug<T: Debug>(_ value: T) -> String {
+    value.debugDescription()
+}
+
+pub func areValuesEqual<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool {
+    lhs.equals(rhs)
+}
+
+pub func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> Ordering {
+    lhs.compare(to: rhs)
+}
+
+pub func sumIntIterable<C: Iterable>(_ source: C) -> Int where C.Iter.Item == Int {
+    var total = 0
+    for value in source {
+        total += value
+    }
+    return total
+}
+
+class CountdownCursor {
+    var current: Int
+}
+
+impl Cursor for CountdownCursor {
+    func next() -> Int? {
+        if self.current <= 0 {
+            return nil
+        }
+        let value = self.current
+        self.current -= 1
+        return .some(value)
+    }
+}
+
+pub struct Countdown {
+    pub let start: Int
+}
+
+impl Iterable for Countdown {
+    func cursor(in scope: Scope) -> CountdownCursor {
+        let _ = scope
+        return CountdownCursor(current: self.start)
+    }
+}
+
+class CleanupFlag {
+    var active: Bool
+}
+
+impl CleanupFlag {
+    func disable() {
+        self.active = false
+    }
+}
+
+class ScopedLease {
+    let flag: CleanupFlag
+}
+
+impl Drop for ScopedLease {
+    func drop() {
+        self.flag.disable()
+    }
+}
+
+@Test
+func coreDefaultConformances() {
+    let dInt: Int = Int.defaultValue()
+    let dBool: Bool = Bool.defaultValue()
+    let dStr: String = String.defaultValue()
+    let dArr: [Int] = Array<Int>.defaultValue()
+    let dDict: Dictionary<String, Int> = Dictionary<String, Int>.defaultValue()
+    let dMap: Map<String, Int> = Map<String, Int>.defaultValue()
+    let dSet: Set<Int> = Set<Int>.defaultValue()
+    let dOpt: Int? = Optional<Int>.defaultValue()
+    let dTag: CounterTag = defaultOrValue(nil)
+
+    #expect(dInt == 0)
+    #expect(!dBool)
+    #expect(dStr.isEmpty)
+    #expect(dArr.isEmpty)
+    #expect(dDict.isEmpty)
+    #expect(dMap.isEmpty)
+    #expect(dSet.isEmpty)
+    #expect(dOpt.isNone)
+    #expect(dTag.priority == 0)
+}
+
+@Test
+func coreTraitDispatchAndOrdering() {
+    let low = CounterTag(name: "alpha", priority: 1)
+    let high = CounterTag(name: "beta", priority: 2)
+    #expect(formatDisplay(low) == "alpha#1")
+    #expect(!formatDebug(high).isEmpty)
+    #expect(areValuesEqual(low, CounterTag(name: "alpha", priority: 1)))
+    let order = compareValues(low, high)
+    let isLess = match order {
+        case .less => true
+        case .equal => false
+        case .greater => false
+    }
+    #expect(isLess)
+}
+
+@Test
+func coreIterableCursorAndDrop() {
+    let total = sumIntIterable(Countdown(start: 4))
+    #expect(total == 10)
+    #expect(sumIntIterable([1, 2, 3, 4]) == 10)
+
+    let flag = CleanupFlag(active: true)
+    var lease: ScopedLease? = .some(ScopedLease(flag: flag))
+    #expect(flag.active)
+    lease = nil
+    #expect(!flag.active)
+}
