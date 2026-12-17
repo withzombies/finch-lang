@@ -544,3 +544,158 @@ func bad(_ s: String) {
         "cannot index `String`",
     );
 }
+
+#[test]
+fn unified_stdlib_on_demand_loading_prelude_purity_and_test_stripping() {
+    // 1. Unimported program loads ZERO embedded stdlib HIR modules and keeps prelude pure.
+    let plain = assert_ok(
+        r#"
+func abs(_ x: Int) -> Int {
+    if x < 0 { 0 - x } else { x }
+}
+
+func min(_ a: Int, _ b: Int) -> Int {
+    if a < b { a } else { b }
+}
+
+func main() {
+    print(abs(-7) + min(3, 9))
+}
+"#,
+    );
+    assert_eq!(
+        plain.package.modules.len(),
+        1,
+        "unimported program must not load embedded stdlib HIR modules"
+    );
+
+    // 2. Unimported stdlib qualifier and function suggestions work cleanly.
+    assert_reject(
+        r#"
+func main() {
+    let _ = math.gcd(12, 18)
+}
+"#,
+        "add `import math`",
+    );
+    assert_reject(
+        r#"
+func main() {
+    let _ = gcd(12, 18)
+}
+"#,
+        "import math",
+    );
+    assert_reject(
+        r#"
+func main() {
+    let _ = time.Duration.seconds(5)
+}
+"#,
+        "add `import time`",
+    );
+
+    // 3. Importing all unified stdlib modules loads them on demand, strips `@Test` functions,
+    //    and supports both module-qualified and unqualified access plus `Send` derivation.
+    let all_imported = assert_ok(
+        r#"
+import io
+import tasks
+import sync
+import streams
+import time
+import math
+import strings
+import collections
+import codec
+
+func main() {
+    // Qualified + unqualified `time`
+    let d1: time.Duration = time.Duration.seconds(5)
+    let d2: Duration = Duration.milliseconds(250)
+    assert(d1.millis == 5000 && d2.millis == 250)
+
+    // Qualified + unqualified `math`
+    assert(math.gcd(12, 18) == 6)
+    assert(lcm(4, 6) == 12)
+    let err: math.MathError = math.MathError.divisionByZero
+    let err2: MathError = MathError.overflow
+    assert(err != err2)
+
+    // Qualified + unqualified `strings`
+    let n1 = strings.parseInt("42")
+    let n2 = parseInt("ff", radix: 16)
+    assert(n1.unwrapOr(0) == 42 && n2.unwrapOr(0) == 255)
+
+    // Qualified + unqualified `io` (built-in + pure-Finch unified in `io`)
+    let hp1 = io.HostPort.parse("127.0.0.1:8080")
+    let hp2 = HostPort.parse("localhost:9000")
+    let p1 = io.joinPath("/etc", "hosts")
+    let p2 = normalizePath("/a/b/../c")
+    assert(p1 == "/etc/hosts" && p2 == "/a/c")
+    assert(hp1.unwrapOr(HostPort(host: "x", port: 1)).port == 8080)
+    assert(hp2.unwrapOr(HostPort(host: "x", port: 1)).port == 9000)
+
+    // Qualified + unqualified `collections`
+    let q0: collections.Queue<Int> = collections.emptyQueue()
+    let q1 = collections.queueEnqueue(q0, 10)
+    let q2: Queue<Int> = queueEnqueue(q1, 20)
+    assert(queuePeek(q2).unwrapOr(0) == 10)
+    let e1: collections.Either<Int, String> = collections.Either<Int, String>.left(7)
+    assert(collections.eitherLeft(e1).unwrapOr(0) == 7)
+
+    // Qualified + unqualified `tasks`, `sync`, `streams`, `codec`
+    let pol = tasks.RetryPolicy.fixed(attempts: 2, delayMs: 0)
+    assert(pol.isValid())
+    let flag = sync.OnceFlag.create()
+    assert(flag.tryClaim() && !flag.tryClaim())
+    let taken = streams.takeStream(streams.chain([1, 2], [3, 4]), count: 3)
+    assert(taken.count == 3)
+    let rt = codec.roundTripJson(d1)
+    assert(rt.unwrapOr(Duration.zero()).millis == 5000)
+
+    // Embedded stdlib types derive `Send` and transfer across `par let`
+    par let a = d1.millis + 1
+    par let b = pol.maxAttempts + 1
+    assert(a == 5001 && b == 3)
+}
+"#,
+    );
+
+    // Every loaded stdlib module must have ZERO `@Test` functions.
+    for (mid, hmod) in &all_imported.package.modules {
+        if mid.raw() < finch_sema::ModuleId::FIRST_USER {
+            let std_tests: Vec<&str> = hmod
+                .functions
+                .iter()
+                .filter(|f| f.is_test)
+                .map(|f| f.name.as_str())
+                .collect();
+            assert!(
+                std_tests.is_empty(),
+                "embedded stdlib module `{}` leaked @Test functions: {std_tests:?}",
+                hmod.name
+            );
+        }
+    }
+
+    // 4. Private declarations inside embedded stdlib modules must remain inaccessible.
+    assert_reject(
+        r#"
+import io
+func main() {
+    let _ = io.parsePortDigits("80")
+}
+"#,
+        "is private to module `io`",
+    );
+    assert_reject(
+        r#"
+import codec
+func main() {
+    let _ = codec.CodecPoint(x: 1, y: 2)
+}
+"#,
+        "is private",
+    );
+}

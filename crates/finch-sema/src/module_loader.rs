@@ -172,6 +172,21 @@ pub struct LoadedPackage {
     pub topo_order: Vec<ModuleId>,
 }
 
+/// All well-known standard library modules in canonical `(import_name, ModuleId)` order.
+pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
+    ("tasks", ModuleId::STD_TASKS),
+    ("sync", ModuleId::STD_SYNC),
+    ("streams", ModuleId::STD_STREAMS),
+    ("Json", ModuleId::STD_JSON),
+    ("Tiny", ModuleId::STD_TINY),
+    ("io", ModuleId::STD_IO),
+    ("time", ModuleId::STD_TIME),
+    ("math", ModuleId::STD_MATH),
+    ("strings", ModuleId::STD_STRINGS),
+    ("collections", ModuleId::STD_COLLECTIONS),
+    ("codec", ModuleId::STD_CODEC),
+];
+
 /// Maps well-known standard library module names to reserved [`ModuleId`]s.
 pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
     match name {
@@ -181,6 +196,87 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "Json" => Some(ModuleId::STD_JSON),
         "Tiny" => Some(ModuleId::STD_TINY),
         "io" => Some(ModuleId::STD_IO),
+        "time" => Some(ModuleId::STD_TIME),
+        "math" => Some(ModuleId::STD_MATH),
+        "strings" => Some(ModuleId::STD_STRINGS),
+        "collections" => Some(ModuleId::STD_COLLECTIONS),
+        "codec" => Some(ModuleId::STD_CODEC),
+        _ => None,
+    }
+}
+
+/// Embedded pure-Finch standard library `.finch` sources loaded on demand when a
+/// package imports the corresponding standard module (`ModuleId::STD_*`).
+pub fn embedded_stdlib_sources(
+    mid: ModuleId,
+) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+    const TASKS_FILES: &[(&str, &str)] = &[(
+        "stdlib/tasks/tasks.finch",
+        include_str!("../../../stdlib/tasks/tasks.finch"),
+    )];
+    const SYNC_FILES: &[(&str, &str)] = &[(
+        "stdlib/sync/sync.finch",
+        include_str!("../../../stdlib/sync/sync.finch"),
+    )];
+    const STREAMS_FILES: &[(&str, &str)] = &[(
+        "stdlib/streams/streams.finch",
+        include_str!("../../../stdlib/streams/streams.finch"),
+    )];
+    const IO_FILES: &[(&str, &str)] = &[
+        (
+            "stdlib/io/io.finch",
+            include_str!("../../../stdlib/io/io.finch"),
+        ),
+        (
+            "stdlib/io/path_and_addr.finch",
+            include_str!("../../../stdlib/io/path_and_addr.finch"),
+        ),
+    ];
+    const TIME_FILES: &[(&str, &str)] = &[(
+        "stdlib/time/duration.finch",
+        include_str!("../../../stdlib/time/duration.finch"),
+    )];
+    const MATH_FILES: &[(&str, &str)] = &[(
+        "stdlib/core/math.finch",
+        include_str!("../../../stdlib/core/math.finch"),
+    )];
+    const STRINGS_FILES: &[(&str, &str)] = &[(
+        "stdlib/core/strings.finch",
+        include_str!("../../../stdlib/core/strings.finch"),
+    )];
+    const COLLECTIONS_FILES: &[(&str, &str)] = &[
+        (
+            "stdlib/core/option_result.finch",
+            include_str!("../../../stdlib/core/option_result.finch"),
+        ),
+        (
+            "stdlib/core/collections.finch",
+            include_str!("../../../stdlib/core/collections.finch"),
+        ),
+        (
+            "stdlib/core/queues_and_bags.finch",
+            include_str!("../../../stdlib/core/queues_and_bags.finch"),
+        ),
+        (
+            "stdlib/core/traits.finch",
+            include_str!("../../../stdlib/core/traits.finch"),
+        ),
+    ];
+    const CODEC_FILES: &[(&str, &str)] = &[(
+        "stdlib/codec/codecs.finch",
+        include_str!("../../../stdlib/codec/codecs.finch"),
+    )];
+
+    match mid {
+        ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
+        ModuleId::STD_SYNC => Some(("sync", SYNC_FILES)),
+        ModuleId::STD_STREAMS => Some(("streams", STREAMS_FILES)),
+        ModuleId::STD_IO => Some(("io", IO_FILES)),
+        ModuleId::STD_TIME => Some(("time", TIME_FILES)),
+        ModuleId::STD_MATH => Some(("math", MATH_FILES)),
+        ModuleId::STD_STRINGS => Some(("strings", STRINGS_FILES)),
+        ModuleId::STD_COLLECTIONS => Some(("collections", COLLECTIONS_FILES)),
+        ModuleId::STD_CODEC => Some(("codec", CODEC_FILES)),
         _ => None,
     }
 }
@@ -271,20 +367,14 @@ pub fn load_package(
     let mut next_pkg: u32 = 2;
 
     // Register stdlib modules in name lookup.
-    for (name, mid) in [
-        ("tasks", ModuleId::STD_TASKS),
-        ("sync", ModuleId::STD_SYNC),
-        ("streams", ModuleId::STD_STREAMS),
-        ("Json", ModuleId::STD_JSON),
-        ("Tiny", ModuleId::STD_TINY),
-        ("io", ModuleId::STD_IO),
-    ] {
+    for &(name, mid) in STDLIB_MODULES {
         module_by_name.insert(name.to_string(), mid);
     }
 
     let mut next_mod = ModuleId::FIRST_USER;
 
-    // Register external summaries first.
+    // Register external summaries first (intentionally shadowing stdlib names when
+    // a package explicitly binds e.g. `[rust.math]`).
     for ext in &input.external_modules {
         let mid = ModuleId::new(next_mod);
         next_mod += 1;
@@ -299,8 +389,19 @@ pub fn load_package(
         external_modules.insert(mid, ext.clone());
     }
 
+    // Track exact source texts supplied directly by the caller so self-testing
+    // `stdlib/**/*.finch` (e.g. `finchc test stdlib/io/io.finch` or checking
+    // `stdlib/io` directly) never injects a duplicate copy of the same file.
+    let mut input_sources: HashSet<&str> = HashSet::new();
+    for mod_in in &input.modules {
+        for (_, src) in &mod_in.files {
+            input_sources.insert(src.as_str());
+        }
+    }
+
     // Parse all Finch source modules.
     let mut root_module = ModuleId::new(next_mod);
+    let mut user_module_names: HashSet<String> = HashSet::new();
     for mod_in in &input.modules {
         let mid = ModuleId::new(next_mod);
         next_mod += 1;
@@ -338,11 +439,9 @@ pub fn load_package(
             parsed_files.push(sf);
         }
 
-        if module_by_name.insert(mod_in.name.clone(), mid).is_some()
-            && !matches!(
-                mod_in.name.as_str(),
-                "tasks" | "sync" | "streams" | "Json" | "Tiny" | "io"
-            )
+        let prev_id = module_by_name.insert(mod_in.name.clone(), mid);
+        if !user_module_names.insert(mod_in.name.clone())
+            || (prev_id.is_some() && stdlib_module_id(&mod_in.name).is_none())
         {
             bag.emit(
                 Diagnostic::error(format!("duplicate module `{}`", mod_in.name)).with_code("E0201"),
@@ -363,7 +462,8 @@ pub fn load_package(
         );
     }
 
-    // Resolve import edges.
+    // Resolve import edges for user modules and queue any imported embedded stdlib modules.
+    let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
         for (imp_name, span) in &loaded.raw_imports {
@@ -376,6 +476,9 @@ pub fn load_package(
                     );
                 } else if seen.insert(target_id) {
                     loaded.resolved_imports.push(target_id);
+                    if embedded_stdlib_sources(target_id).is_some() {
+                        pending_std.push(target_id);
+                    }
                 }
             } else {
                 bag.emit(
@@ -385,6 +488,89 @@ pub fn load_package(
                 );
             }
         }
+    }
+
+    // On-demand transitive loading of embedded pure-Finch standard library modules.
+    let mut loaded_std: HashSet<ModuleId> = HashSet::new();
+    while let Some(std_mid) = pending_std.pop() {
+        if !loaded_std.insert(std_mid) {
+            continue;
+        }
+        let Some((mod_name, embedded_files)) = embedded_stdlib_sources(std_mid) else {
+            continue;
+        };
+
+        let files_to_load: Vec<(&'static str, &'static str)> = embedded_files
+            .iter()
+            .copied()
+            .filter(|(_, src)| !input_sources.contains(*src))
+            .collect();
+        if files_to_load.is_empty() {
+            continue;
+        }
+
+        let mut parsed_files = Vec::with_capacity(files_to_load.len());
+        let mut raw_imports = Vec::new();
+
+        for (virt_path, src) in files_to_load {
+            let file_id: FileId = source_map.add_file(virt_path.to_string(), src.to_string());
+            let mut sf = parse_with_target(file_id, src, target, bag);
+            // Strip `@Test` functions from embedded stdlib modules so `finch test`
+            // on user packages never runs stdlib's internal test suite.
+            sf.decls
+                .retain(|decl| !matches!(&decl.kind, DeclKind::Func(f) if f.is_test));
+            for decl in &sf.decls {
+                if let DeclKind::Import(imp) = &decl.kind {
+                    let imported = imp
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    raw_imports.push((imported, imp.span));
+                }
+            }
+            parsed_files.push(sf);
+        }
+
+        let mut seen = HashSet::new();
+        let mut resolved_imports = Vec::new();
+        for (imp_name, span) in &raw_imports {
+            if let Some(target_id) = stdlib_module_id(imp_name) {
+                // Embedded stdlib files may self-import their own module (e.g. `import io`
+                // inside `stdlib/io/io.finch` to call `io.File.open`); omit self-edges
+                // from `resolved_imports` so topological ordering remains acyclic.
+                if target_id != std_mid && seen.insert(target_id) {
+                    resolved_imports.push(target_id);
+                    if embedded_stdlib_sources(target_id).is_some() {
+                        pending_std.push(target_id);
+                    }
+                }
+            } else {
+                bag.emit(
+                    Diagnostic::error(format!("unknown stdlib module `{imp_name}`"))
+                        .with_code("E0203")
+                        .with_primary_label(
+                            *span,
+                            "no standard library module with this name found",
+                        ),
+                );
+            }
+        }
+
+        modules.insert(
+            std_mid,
+            LoadedModule {
+                id: std_mid,
+                package_id: PackageId::STD,
+                package_name: "std".to_string(),
+                name: mod_name.to_string(),
+                files: parsed_files,
+                raw_imports,
+                resolved_imports,
+            },
+        );
     }
 
     // Verify import graph is acyclic and compute topological order.
@@ -427,35 +613,41 @@ fn check_acyclic_imports(
         state.insert(u, 1);
         stack.push(u);
         if let Some(m) = modules.get(&u) {
-            for (imp_name, span) in &m.raw_imports {
-                if let Some(target_mod) = modules.values().find(|cand| &cand.name == imp_name) {
-                    let v = target_mod.id;
-                    if v == u {
-                        continue;
-                    }
-                    match state.get(&v).copied().unwrap_or(0) {
-                        0 => dfs(v, modules, state, stack, order, reported, bag),
-                        1 => {
-                            let edge = if u < v { (u, v) } else { (v, u) };
-                            if reported.insert(edge) {
-                                let cycle_start = stack.iter().position(|&id| id == v).unwrap_or(0);
-                                let mut names: Vec<String> = stack[cycle_start..]
-                                    .iter()
-                                    .filter_map(|id| modules.get(id).map(|lm| lm.name.clone()))
-                                    .collect();
-                                names.push(target_mod.name.clone());
-                                bag.emit(
-                                    Diagnostic::error(format!(
-                                        "cyclic module import detected: {}",
-                                        names.join(" -> ")
-                                    ))
-                                    .with_code("E0204")
-                                    .with_primary_label(*span, "creates an import cycle"),
-                                );
-                            }
+            for &v in &m.resolved_imports {
+                if v == u {
+                    continue;
+                }
+                let Some(target_mod) = modules.get(&v) else {
+                    continue;
+                };
+                let span = m
+                    .raw_imports
+                    .iter()
+                    .find(|(name, _)| name == &target_mod.name)
+                    .map(|(_, sp)| *sp)
+                    .unwrap_or(Span::DUMMY);
+                match state.get(&v).copied().unwrap_or(0) {
+                    0 => dfs(v, modules, state, stack, order, reported, bag),
+                    1 => {
+                        let edge = if u < v { (u, v) } else { (v, u) };
+                        if reported.insert(edge) {
+                            let cycle_start = stack.iter().position(|&id| id == v).unwrap_or(0);
+                            let mut names: Vec<String> = stack[cycle_start..]
+                                .iter()
+                                .filter_map(|id| modules.get(id).map(|lm| lm.name.clone()))
+                                .collect();
+                            names.push(target_mod.name.clone());
+                            bag.emit(
+                                Diagnostic::error(format!(
+                                    "cyclic module import detected: {}",
+                                    names.join(" -> ")
+                                ))
+                                .with_code("E0204")
+                                .with_primary_label(span, "creates an import cycle"),
+                            );
                         }
-                        _ => {}
                     }
+                    _ => {}
                 }
             }
         }

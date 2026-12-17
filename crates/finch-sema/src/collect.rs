@@ -400,27 +400,38 @@ impl SemaContext {
             ctx.seed_external_module(mid, pkg_id, ext);
         }
 
-        // Create scopes for all user modules.
+        // Create or update scopes for all loaded modules (user modules and on-demand embedded stdlib modules).
         for (&mid, lm) in &loaded.modules {
             let mut imported_names = HashMap::new();
             for (imp_name, _) in &lm.raw_imports {
-                if let Some(&target_id) = loaded.module_by_name.get(imp_name) {
+                let target_opt = if lm.package_id == PackageId::STD {
+                    crate::module_loader::stdlib_module_id(imp_name)
+                        .or_else(|| loaded.module_by_name.get(imp_name).copied())
+                } else {
+                    loaded.module_by_name.get(imp_name).copied()
+                };
+                if let Some(target_id) = target_opt {
                     let short = imp_name.rsplit('.').next().unwrap_or(imp_name).to_string();
                     imported_names.insert(short, target_id);
                     imported_names.insert(imp_name.clone(), target_id);
                 }
             }
-            ctx.modules.insert(
-                mid,
-                ModuleScope {
-                    id: mid,
-                    package_id: lm.package_id,
-                    name: lm.name.clone(),
-                    imports: lm.resolved_imports.clone(),
-                    imported_names,
-                    ..ModuleScope::default()
-                },
-            );
+            if let Some(existing) = ctx.modules.get_mut(&mid) {
+                existing.imports = lm.resolved_imports.clone();
+                existing.imported_names = imported_names;
+            } else {
+                ctx.modules.insert(
+                    mid,
+                    ModuleScope {
+                        id: mid,
+                        package_id: lm.package_id,
+                        name: lm.name.clone(),
+                        imports: lm.resolved_imports.clone(),
+                        imported_names,
+                        ..ModuleScope::default()
+                    },
+                );
+            }
         }
 
         ctx
@@ -463,6 +474,45 @@ impl SemaContext {
         self.defs.get(&id).map(|d| d.package_id)
     }
 
+    /// Looks up a public type/trait/alias `name` exported by any imported standard library
+    /// module (`PackageId::STD`) of `mid`.
+    ///
+    /// Returns `Ok(Some(def_id))` on a unique match, `Ok(None)` if not found, or
+    /// `Err(matches)` with `(module_name, def_id)` pairs if multiple imported stdlib
+    /// modules export distinct types with the same name.
+    pub fn lookup_imported_std_type(
+        &self,
+        mid: ModuleId,
+        name: &str,
+    ) -> Result<Option<DefId>, Vec<(String, DefId)>> {
+        let Some(scope) = self.modules.get(&mid) else {
+            return Ok(None);
+        };
+        let mut found: Vec<(String, DefId)> = Vec::new();
+        for &imp_mid in &scope.imports {
+            if imp_mid == mid {
+                continue;
+            }
+            let Some(imp_scope) = self.modules.get(&imp_mid) else {
+                continue;
+            };
+            if imp_scope.package_id != PackageId::STD {
+                continue;
+            }
+            if let Some(&def_id) = imp_scope.types.get(name)
+                && self.defs.get(&def_id).is_some_and(|d| d.vis.is_pub())
+                && !found.iter().any(|(_, id)| *id == def_id)
+            {
+                found.push((imp_scope.name.clone(), def_id));
+            }
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.first().map(|(_, id)| *id)),
+            _ => Err(found),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_def(
         &mut self,
@@ -489,15 +539,16 @@ impl SemaContext {
     }
 
     fn seed_prelude_and_stdlib(&mut self) {
-        for (mid, name) in [
-            (ModuleId::PRELUDE, "prelude"),
-            (ModuleId::STD_TASKS, "tasks"),
-            (ModuleId::STD_SYNC, "sync"),
-            (ModuleId::STD_STREAMS, "streams"),
-            (ModuleId::STD_JSON, "Json"),
-            (ModuleId::STD_TINY, "Tiny"),
-            (ModuleId::STD_IO, "io"),
-        ] {
+        self.modules.insert(
+            ModuleId::PRELUDE,
+            ModuleScope {
+                id: ModuleId::PRELUDE,
+                package_id: PackageId::STD,
+                name: "prelude".to_string(),
+                ..ModuleScope::default()
+            },
+        );
+        for &(name, mid) in crate::module_loader::STDLIB_MODULES {
             self.modules.insert(
                 mid,
                 ModuleScope {
@@ -5648,6 +5699,26 @@ pub fn resolve_type_path_def(
             }
             return Some(id);
         }
+        match ctx.lookup_imported_std_type(mid, name) {
+            Ok(Some(id)) => return Some(id),
+            Err(matches) => {
+                let quals: Vec<String> = matches
+                    .iter()
+                    .map(|(m, _)| format!("`{m}.{name}`"))
+                    .collect();
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "ambiguous type `{name}`: imported from multiple standard modules ({})",
+                        quals.join(", ")
+                    ))
+                    .with_code("E0213")
+                    .with_primary_label(path.span, "ambiguous type name")
+                    .with_help(format!("qualify the type as {}", quals.join(" or "))),
+                );
+                return None;
+            }
+            Ok(None) => {}
+        }
         bag.emit(
             Diagnostic::error(format!("cannot find type `{name}` in this scope"))
                 .with_code("E0213")
@@ -5999,6 +6070,27 @@ fn resolve_type_path(
                 }
                 resolved_def = Some((id, 1));
                 break;
+            }
+            match ctx.lookup_imported_std_type(mid, n) {
+                Ok(Some(id)) => {
+                    resolved_def = Some((id, 1));
+                    break;
+                }
+                Err(matches) => {
+                    let quals: Vec<String> =
+                        matches.iter().map(|(m, _)| format!("`{m}.{n}`")).collect();
+                    bag.emit(
+                        Diagnostic::error(format!(
+                            "ambiguous type `{n}`: imported from multiple standard modules ({})",
+                            quals.join(", ")
+                        ))
+                        .with_code("E0213")
+                        .with_primary_label(segments[0].span, "ambiguous type name")
+                        .with_help(format!("qualify the type as {}", quals.join(" or "))),
+                    );
+                    return Ty::Error;
+                }
+                Ok(None) => {}
             }
         } else {
             let mod_prefix: String = candidate_path.segments[..split - 1]
@@ -7560,7 +7652,7 @@ fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
 fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     // Public functions & methods
     for f in ctx.funcs.values() {
-        if f.package_id == PackageId::STD
+        if f.def_id.raw() < WellKnown::FIRST_USER_DEF
             || !f.vis.is_pub()
             || f.kind == FuncKind::SynthesizedInit
             || f.kind == FuncKind::SynthesizedCopy
@@ -7597,7 +7689,7 @@ fn check_visibility_leaks(ctx: &SemaContext, bag: &mut DiagnosticBag) {
         }
     }
     for e in ctx.enums.values() {
-        if e.package_id == PackageId::STD || !e.vis.is_pub() {
+        if e.def_id.raw() < WellKnown::FIRST_USER_DEF || !e.vis.is_pub() {
             continue;
         }
         for c in &e.cases {
