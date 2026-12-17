@@ -12,8 +12,8 @@ use finch_sema::{DefId, ModuleId, Ty, WellKnown};
 use crate::analysis::{
     FINCH_KEYWORDS, STDLIB_MODULES, builtin_method_key, builtin_properties_for_ty,
     find_enclosing_function, find_innermost_expr, format_func_sig, format_struct_copy_sig,
-    is_ident_continue, is_visible_from, resolve_module_qualifier, resolve_visible_type,
-    well_known_doc,
+    is_ident_continue, is_visible_from, resolve_module_qualifier, resolve_qualified_def,
+    resolve_visible_type, well_known_doc,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -187,6 +187,12 @@ impl<'a> DotCollector<'a> {
         let doc = self
             .snap
             .doc_for_span(sig.span)
+            .or_else(|| {
+                self.snap
+                    .external_def_docs
+                    .get(&sig.def_id)
+                    .map(String::as_str)
+            })
             .or_else(|| WellKnown::from_def_id(sig.def_id).and_then(well_known_doc))
             .map(MarkupContent::markdown);
         let key = format!("fn:{}", sig.callable_key.selector_string());
@@ -441,6 +447,7 @@ impl<'a> DotCollector<'a> {
             let doc = self
                 .snap
                 .doc_for_span(info.span)
+                .or_else(|| self.snap.external_def_docs.get(&def_id).map(String::as_str))
                 .or_else(|| WellKnown::from_def_id(def_id).and_then(well_known_doc))
                 .map(MarkupContent::markdown);
             self.push_item(
@@ -530,8 +537,19 @@ fn complete_dot_member(
     // Extract simple trailing identifier immediately before the dot, if any.
     let simple_recv_ident = trailing_ident_before(dctx.text, dot_offset);
 
-    // 1. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `Json.`, `Tiny.`, imported user/Rust module).
+    // 1. Qualified type qualifier (`mod.Type.`, e.g., `stats.Accumulator.`).
     if let Some(ident) = simple_recv_ident.as_deref() {
+        if let Some(qual_mod) = preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len())
+            && let Some(type_def) =
+                resolve_qualified_def(&dctx.snap.ctx, dctx.mod_id, qual_mod, ident)
+        {
+            collector.collect_static_type_members(type_def);
+            if !collector.items.is_empty() {
+                sort_completion_items(&mut collector.items);
+                return collector.items;
+            }
+        }
+        // 2. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `Json.`, `Tiny.`, imported user/Rust module).
         if let Some(target_mod) = resolve_module_qualifier(&dctx.snap.ctx, dctx.mod_id, ident) {
             collector.collect_module_members(target_mod);
             if !collector.items.is_empty() {
@@ -539,7 +557,7 @@ fn complete_dot_member(
                 return collector.items;
             }
         }
-        // 2. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, user enum/struct static methods).
+        // 3. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, user enum/struct static methods).
         if let Some(type_def) = resolve_visible_type(&dctx.snap.ctx, dctx.mod_id, ident) {
             collector.collect_static_type_members(type_def);
             if !collector.items.is_empty() {
@@ -1097,4 +1115,34 @@ fn sort_completion_items(items: &mut [CompletionItem]) {
         let sb = b.sort_text.as_deref().unwrap_or(&b.label);
         sa.cmp(sb).then(a.label.cmp(&b.label))
     });
+}
+
+/// Given `... mod_name.TypeName.` where `dot_offset` points at the trailing `.`,
+/// returns `Some("mod_name")`.
+fn preceding_dot_ident_before_recv(text: &str, dot_offset: usize, recv_len: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut end = dot_offset.min(bytes.len());
+    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    let ident_start = end.checked_sub(recv_len)?;
+    let mut scan = ident_start;
+    while scan > 0 && matches!(bytes[scan - 1], b' ' | b'\t') {
+        scan -= 1;
+    }
+    if scan == 0 || bytes[scan - 1] != b'.' {
+        return None;
+    }
+    let mut qual_end = scan - 1;
+    while qual_end > 0 && matches!(bytes[qual_end - 1], b' ' | b'\t') {
+        qual_end -= 1;
+    }
+    let mut qual_start = qual_end;
+    while qual_start > 0 && is_ident_continue(bytes[qual_start - 1]) {
+        qual_start -= 1;
+    }
+    if qual_start == qual_end {
+        return None;
+    }
+    text.get(qual_start..qual_end)
 }

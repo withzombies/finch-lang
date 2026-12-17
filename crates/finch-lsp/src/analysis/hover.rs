@@ -197,7 +197,11 @@ fn render_target_hover(
         SymbolTarget::Module(target_mod) => {
             let scope = snap.ctx.modules.get(target_mod)?;
             let sig = format!("module {}", scope.name);
-            Some(format_markdown_hover(&sig, None, None))
+            let extra = snap
+                .external_module_locations
+                .contains_key(target_mod)
+                .then_some("Rust FFI binding module (`[rust.*]` in `finch.toml`)");
+            Some(format_markdown_hover(&sig, None, extra))
         }
     }
 }
@@ -207,7 +211,10 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
 
     if let Some(func_sig) = snap.ctx.funcs.get(&def_id) {
         let sig = format_func_sig(&snap.ctx, func_sig);
-        let doc = snap.doc_for_span(func_sig.span).or(wk_doc);
+        let doc = snap
+            .doc_for_span(func_sig.span)
+            .or_else(|| snap.external_def_docs.get(&def_id).map(String::as_str))
+            .or(wk_doc);
         let mut extra_parts = Vec::new();
         if let Some(owner) = &func_sig.owner_ty {
             extra_parts.push(format!("Member of `{}`", snap.ctx.display_ty(owner)));
@@ -321,7 +328,10 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
     if let Some(op) = snap.ctx.opaques.get(&def_id) {
         let generics = format_generics(&snap.ctx, &op.generics);
         let sig = format!("type {}{generics}", op.name);
-        let doc = snap.doc_for_span(op.span).or(wk_doc);
+        let doc = snap
+            .doc_for_span(op.span)
+            .or_else(|| snap.external_def_docs.get(&def_id).map(String::as_str))
+            .or(wk_doc);
         let facts = snap
             .ctx
             .type_facts

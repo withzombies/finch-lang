@@ -149,19 +149,46 @@ pub fn apply_range_edit(buf: &mut String, range: Range, replacement: &str) {
     }
 }
 
-/// Converts a `file://` URI into a local [`PathBuf`], percent-decoding UTF-8 bytes.
+/// Converts a `file:` URI into a local [`PathBuf`], percent-decoding UTF-8 bytes.
+///
+/// Supports RFC 8089 `file:///path`, `file://localhost/path`, and single-slash
+/// hostless `file:/path` (as emitted by Java `File.toURI()` / JetBrains VFS),
+/// plus Windows drive-letter paths (`file:///C:/...`, `file:/C:/...`).
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path_part = if let Some(after_localhost) = rest.strip_prefix("localhost/") {
-        format!("/{after_localhost}")
-    } else if rest.starts_with('/') {
-        rest.to_string()
+    let after_scheme = uri
+        .get(..5)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        .and_then(|_| uri.get(5..))?;
+
+    let path_part = if let Some(after_slashes) = after_scheme.strip_prefix("//") {
+        if let Some(after_localhost) = after_slashes.strip_prefix("localhost/") {
+            format!("/{after_localhost}")
+        } else if let Some(after_localhost) = after_slashes.strip_prefix("LOCALHOST/") {
+            format!("/{after_localhost}")
+        } else if after_slashes.starts_with('/') {
+            after_slashes.to_string()
+        } else {
+            return None;
+        }
+    } else if after_scheme.starts_with('/') {
+        after_scheme.to_string()
     } else {
         return None;
     };
 
     let decoded = percent_decode(&path_part)?;
-    Some(PathBuf::from(decoded))
+    let normalized = normalize_decoded_uri_path(&decoded);
+    Some(PathBuf::from(normalized))
+}
+
+/// Strips the RFC 8089 leading slash before a Windows drive letter (`/C:/...` -> `C:/...`).
+fn normalize_decoded_uri_path(decoded: &str) -> &str {
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded.get(1..).unwrap_or(decoded)
+    } else {
+        decoded
+    }
 }
 
 /// Converts a local filesystem path into a canonical `file://` URI.
@@ -311,6 +338,29 @@ mod tests {
             file_uri_to_path("file:///tmp/caf%C3%A9%20dir/main.finch").as_deref(),
             Some(Path::new("/tmp/café dir/main.finch"))
         );
+        // RFC 8089 single-slash hostless `file:/...` URI (Java `File.toURI()` / JetBrains VFS).
+        assert_eq!(
+            file_uri_to_path("file:/Users/ryan/project/src/main.finch").as_deref(),
+            Some(Path::new("/Users/ryan/project/src/main.finch"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:/Users/ryan/my%20app/src/main.finch").as_deref(),
+            Some(Path::new("/Users/ryan/my app/src/main.finch"))
+        );
+        assert_eq!(
+            file_uri_to_path("file://localhost/Users/ryan/main.finch").as_deref(),
+            Some(Path::new("/Users/ryan/main.finch"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:///C:/Users/demo/main.finch").as_deref(),
+            Some(Path::new("C:/Users/demo/main.finch"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:/C:/Users/demo/main.finch").as_deref(),
+            Some(Path::new("C:/Users/demo/main.finch"))
+        );
+        assert_eq!(file_uri_to_path("file://remotehost/share/a.finch"), None);
+        assert_eq!(file_uri_to_path("file:relative/a.finch"), None);
         assert_eq!(file_uri_to_path("file:///bad%ZZ"), None);
         assert_eq!(file_uri_to_path("http://example.com"), None);
     }

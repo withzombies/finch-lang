@@ -1321,3 +1321,407 @@ fn e2e_binary_stdio_full_session() {
     assert!(hover.contents.value.contains("func answer() -> Int"));
     assert!(hover.contents.value.contains("Answers life."));
 }
+
+fn single_slash_file_uri(path: &std::path::Path) -> String {
+    let triple = path_to_file_uri(path);
+    let stripped = triple
+        .strip_prefix("file://")
+        .expect("path_to_file_uri starts with file://");
+    format!("file:{stripped}")
+}
+
+#[test]
+fn e2e_rust_interop_demo_zero_diagnostics_all_uri_forms_and_workspace_roots() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace repo root")
+        .to_path_buf();
+    let demo_dir = repo_root.join("examples/rust_interop_demo");
+    let main_path = demo_dir.join("src/main.finch");
+    let main_src = fs::read_to_string(&main_path).expect("read rust_interop_demo/src/main.finch");
+
+    let workspace_folders_cases = [
+        ("repo_root", repo_root.clone()),
+        ("demo_root", demo_dir.clone()),
+        ("demo_src", demo_dir.join("src")),
+        ("rust_stats_sibling", demo_dir.join("rust_stats")),
+    ];
+
+    for (label, ws_root) in &workspace_folders_cases {
+        for use_single_slash in [false, true] {
+            let doc_uri = if use_single_slash {
+                single_slash_file_uri(&main_path)
+            } else {
+                path_to_file_uri(&main_path)
+            };
+            let ws_uri = if use_single_slash {
+                single_slash_file_uri(ws_root)
+            } else {
+                path_to_file_uri(ws_root)
+            };
+
+            let (status, frames) = drive_lsp(&[
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "workspaceFolders": [{ "uri": ws_uri, "name": label }]
+                    }
+                }),
+                json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {
+                        "textDocument": {
+                            "uri": doc_uri,
+                            "languageId": "finch",
+                            "version": 1,
+                            "text": main_src
+                        }
+                    }
+                }),
+                json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+                json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+            ]);
+            assert_eq!(status, ExitStatus::Clean);
+
+            let pub_diag = frames
+                .iter()
+                .filter(|f| {
+                    f.get("method").and_then(Value::as_str)
+                        == Some("textDocument/publishDiagnostics")
+                })
+                .filter_map(|f| {
+                    serde_json::from_value::<PublishDiagnosticsParams>(f["params"].clone()).ok()
+                })
+                .find(|p| p.uri == doc_uri)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing publishDiagnostics for exact client URI `{doc_uri}` (ws={label}, single_slash={use_single_slash})"
+                    )
+                });
+            assert!(
+                pub_diag.diagnostics.is_empty(),
+                "expected 0 diagnostics for rust_interop_demo (ws={label}, single_slash={use_single_slash}), got: {:#?}",
+                pub_diag.diagnostics
+            );
+        }
+    }
+
+    // Verify Hover, Go-to-Definition (jumping into `rust_stats/src/lib.rs` & `finch.toml`),
+    // and Dot-Completion (`stats.`, `stats.Accumulator.`, `acc.`) using a single-slash `file:/...` URI!
+    let doc_uri = single_slash_file_uri(&main_path);
+    let pos_import_stats = find_position(&main_src, "stats\n");
+    let pos_weighted_sum = find_position(&main_src, "weightedSum");
+    let pos_accumulator_ty = find_position(&main_src, "Accumulator");
+    let pos_accumulator_new = find_position(&main_src, "new(10)");
+    let pos_acc_push = find_position(&main_src, "push(12)");
+
+    let mut completion_stats_src = main_src.clone();
+    completion_stats_src = completion_stats_src.replace("stats.weightedSum(10, 4, 8)", "stats.");
+    let pos_complete_stats = find_position_after(&completion_stats_src, "let weighted = stats.");
+
+    let mut completion_acc_ty_src = main_src.clone();
+    completion_acc_ty_src =
+        completion_acc_ty_src.replace("stats.Accumulator.new(10)", "stats.Accumulator.");
+    let pos_complete_acc_ty =
+        find_position_after(&completion_acc_ty_src, "let acc = stats.Accumulator.");
+
+    let mut completion_acc_inst_src = main_src.clone();
+    completion_acc_inst_src = completion_acc_inst_src.replace("acc.push(12)", "acc.");
+    let pos_complete_acc_inst =
+        find_position_after(&completion_acc_inst_src, "let afterFirst = acc.");
+
+    let (status, frames) = drive_lsp(&[
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "workspaceFolders": [{ "uri": single_slash_file_uri(&demo_dir.join("src")), "name": "src" }]
+            }
+        }),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": doc_uri,
+                    "languageId": "finch",
+                    "version": 1,
+                    "text": main_src
+                }
+            }
+        }),
+        // Hover checks
+        json!({"jsonrpc": "2.0", "id": 10, "method": "textDocument/hover", "params": { "textDocument": { "uri": doc_uri }, "position": pos_weighted_sum }}),
+        json!({"jsonrpc": "2.0", "id": 11, "method": "textDocument/hover", "params": { "textDocument": { "uri": doc_uri }, "position": pos_acc_push }}),
+        // Go-to-definition checks
+        json!({"jsonrpc": "2.0", "id": 20, "method": "textDocument/definition", "params": { "textDocument": { "uri": doc_uri }, "position": pos_import_stats }}),
+        json!({"jsonrpc": "2.0", "id": 21, "method": "textDocument/definition", "params": { "textDocument": { "uri": doc_uri }, "position": pos_weighted_sum }}),
+        json!({"jsonrpc": "2.0", "id": 22, "method": "textDocument/definition", "params": { "textDocument": { "uri": doc_uri }, "position": pos_accumulator_ty }}),
+        json!({"jsonrpc": "2.0", "id": 23, "method": "textDocument/definition", "params": { "textDocument": { "uri": doc_uri }, "position": pos_accumulator_new }}),
+        json!({"jsonrpc": "2.0", "id": 24, "method": "textDocument/definition", "params": { "textDocument": { "uri": doc_uri }, "position": pos_acc_push }}),
+        // Dot-completion on `stats.`
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": doc_uri, "version": 2 },
+                "contentChanges": [{ "text": completion_stats_src }]
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 30, "method": "textDocument/completion", "params": { "textDocument": { "uri": doc_uri }, "position": pos_complete_stats }}),
+        // Dot-completion on `stats.Accumulator.`
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": doc_uri, "version": 3 },
+                "contentChanges": [{ "text": completion_acc_ty_src }]
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 31, "method": "textDocument/completion", "params": { "textDocument": { "uri": doc_uri }, "position": pos_complete_acc_ty }}),
+        // Dot-completion on `acc.`
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": doc_uri, "version": 4 },
+                "contentChanges": [{ "text": completion_acc_inst_src }]
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 32, "method": "textDocument/completion", "params": { "textDocument": { "uri": doc_uri }, "position": pos_complete_acc_inst }}),
+        json!({"jsonrpc": "2.0", "id": 99, "method": "shutdown", "params": null}),
+        json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    ]);
+    assert_eq!(status, ExitStatus::Clean);
+
+    let hover_ws: Hover =
+        serde_json::from_value(find_response(&frames, 10)["result"].clone()).unwrap();
+    assert!(hover_ws.contents.value.contains("func weightedSum"));
+    assert!(hover_ws.contents.value.contains("weighted sum"));
+
+    let hover_push: Hover =
+        serde_json::from_value(find_response(&frames, 11)["result"].clone()).unwrap();
+    assert!(hover_push.contents.value.contains("func push"));
+    assert!(hover_push.contents.value.contains("running total"));
+
+    let def_mod: Location =
+        serde_json::from_value(find_response(&frames, 20)["result"].clone()).unwrap();
+    assert!(
+        def_mod
+            .uri
+            .ends_with("examples/rust_interop_demo/finch.toml"),
+        "expected import stats -> finch.toml, got {}",
+        def_mod.uri
+    );
+    assert_eq!(def_mod.range.start.line, 4);
+
+    let def_ws: Location =
+        serde_json::from_value(find_response(&frames, 21)["result"].clone()).unwrap();
+    assert!(
+        def_ws
+            .uri
+            .ends_with("examples/rust_interop_demo/rust_stats/src/lib.rs"),
+        "expected stats.weightedSum -> rust_stats/src/lib.rs, got {}",
+        def_ws.uri
+    );
+    assert_eq!(def_ws.range.start.line, 4);
+
+    let def_acc_ty: Location =
+        serde_json::from_value(find_response(&frames, 22)["result"].clone()).unwrap();
+    assert!(
+        def_acc_ty
+            .uri
+            .ends_with("examples/rust_interop_demo/rust_stats/src/lib.rs")
+    );
+    assert_eq!(def_acc_ty.range.start.line, 9);
+
+    let def_acc_new: Location =
+        serde_json::from_value(find_response(&frames, 23)["result"].clone()).unwrap();
+    assert!(
+        def_acc_new
+            .uri
+            .ends_with("examples/rust_interop_demo/rust_stats/src/lib.rs")
+    );
+    assert_eq!(def_acc_new.range.start.line, 16);
+
+    let def_push: Location =
+        serde_json::from_value(find_response(&frames, 24)["result"].clone()).unwrap();
+    assert!(
+        def_push
+            .uri
+            .ends_with("examples/rust_interop_demo/rust_stats/src/lib.rs")
+    );
+    assert_eq!(def_push.range.start.line, 24);
+
+    let comp_stats: CompletionList =
+        serde_json::from_value(find_response(&frames, 30)["result"].clone()).unwrap();
+    let stats_labels: Vec<&str> = comp_stats.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        stats_labels.iter().any(|l| l.starts_with("weightedSum(")),
+        "expected weightedSum in `stats.` completion, got: {stats_labels:?}"
+    );
+    assert!(
+        stats_labels.contains(&"Accumulator"),
+        "expected Accumulator in `stats.` completion, got: {stats_labels:?}"
+    );
+
+    let comp_acc_ty: CompletionList =
+        serde_json::from_value(find_response(&frames, 31)["result"].clone()).unwrap();
+    let acc_ty_labels: Vec<&str> = comp_acc_ty.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(
+        acc_ty_labels.iter().any(|l| l.starts_with("new(")),
+        "expected new(_:) in `stats.Accumulator.` completion, got: {acc_ty_labels:?}"
+    );
+
+    let comp_acc_inst: CompletionList =
+        serde_json::from_value(find_response(&frames, 32)["result"].clone()).unwrap();
+    let acc_inst_labels: Vec<&str> = comp_acc_inst
+        .items
+        .iter()
+        .map(|i| i.label.as_str())
+        .collect();
+    assert!(
+        acc_inst_labels.iter().any(|l| l.starts_with("push(")),
+        "expected push(_:) in `acc.` completion, got: {acc_inst_labels:?}"
+    );
+    assert!(
+        acc_inst_labels.iter().any(|l| l.starts_with("total(")),
+        "expected total() in `acc.` completion, got: {acc_inst_labels:?}"
+    );
+}
+
+#[test]
+fn e2e_workspace_demo_pulse_hub_resolves_workspace_true_dependencies() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace repo root")
+        .to_path_buf();
+    let ws_root = repo_root.join("examples/workspace_demo");
+    let main_path = ws_root.join("apps/pulse_hub/src/main.finch");
+    let main_src = fs::read_to_string(&main_path).expect("read pulse_hub/src/main.finch");
+
+    for use_single_slash in [false, true] {
+        let doc_uri = if use_single_slash {
+            single_slash_file_uri(&main_path)
+        } else {
+            path_to_file_uri(&main_path)
+        };
+        let ws_uri = if use_single_slash {
+            single_slash_file_uri(&ws_root)
+        } else {
+            path_to_file_uri(&ws_root)
+        };
+
+        let (status, frames) = drive_lsp(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "workspaceFolders": [{ "uri": ws_uri, "name": "workspace_demo" }]
+                }
+            }),
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": doc_uri,
+                        "languageId": "finch",
+                        "version": 1,
+                        "text": main_src
+                    }
+                }
+            }),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+            json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+        ]);
+        assert_eq!(status, ExitStatus::Clean);
+
+        let pub_diag = frames
+            .iter()
+            .filter(|f| {
+                f.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
+            })
+            .filter_map(|f| {
+                serde_json::from_value::<PublishDiagnosticsParams>(f["params"].clone()).ok()
+            })
+            .find(|p| p.uri == doc_uri)
+            .expect("publishDiagnostics for pulse_hub/src/main.finch");
+        assert!(
+            pub_diag.diagnostics.is_empty(),
+            "expected 0 diagnostics for workspace_demo pulse_hub (single_slash={use_single_slash}), got: {:#?}",
+            pub_diag.diagnostics
+        );
+    }
+}
+
+#[test]
+fn e2e_broken_rust_binding_emits_explicit_bindgen_diagnostic_on_import() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        r#"[package]
+name = "broken_ffi_app"
+version = "0.1.0"
+
+[rust.broken]
+path = "does_not_exist_rs"
+exports = ["foo"]
+"#,
+    )
+    .unwrap();
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = "import broken\nfunc main() {}\n";
+    fs::write(&main_path, main_src).unwrap();
+
+    let doc_uri = single_slash_file_uri(&main_path);
+    let (status, frames) = drive_lsp(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": doc_uri,
+                    "languageId": "finch",
+                    "version": 1,
+                    "text": main_src
+                }
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+        json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    ]);
+    assert_eq!(status, ExitStatus::Clean);
+
+    let pub_diag = frames
+        .iter()
+        .filter(|f| {
+            f.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
+        })
+        .filter_map(|f| {
+            serde_json::from_value::<PublishDiagnosticsParams>(f["params"].clone()).ok()
+        })
+        .find(|p| p.uri == doc_uri)
+        .expect("publishDiagnostics for broken_ffi_app");
+    assert!(
+        pub_diag
+            .diagnostics
+            .iter()
+            .any(|d| { d.code.as_deref() == Some("E0901") && d.message.contains("[rust.broken]") }),
+        "expected explicit E0901 bindgen failure diagnostic on `import broken`, got: {:#?}",
+        pub_diag.diagnostics
+    );
+}

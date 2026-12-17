@@ -7,8 +7,8 @@
 use finch_diagnostics::{BytePos, SourceMap, Span};
 
 use crate::position::{
-    apply_range_edit, byte_pos_to_utf16, span_to_range, utf16_pos_to_byte_offset_str,
-    utf16_to_byte_pos,
+    apply_range_edit, byte_pos_to_utf16, file_uri_to_path, span_to_range,
+    utf16_pos_to_byte_offset_str, utf16_to_byte_pos,
 };
 use crate::protocol::{Position, Range};
 
@@ -181,6 +181,35 @@ pub fn proof_span_to_range_and_apply_edit_never_panic() {
     }
 }
 
+/// Proves that `file_uri_to_path` never panics on RFC 8089 `file:///`,
+/// `file://localhost/`, single-slash `file:/`, Windows drive URIs, or arbitrary
+/// symbolic percent-encoded suffixes, and agrees between `file:///` and `file:/`.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_file_uri_to_path_rfc8089_never_panics() {
+    let prefix = match kani::any::<u8>() % 5 {
+        0 => "file:///",
+        1 => "file://localhost/",
+        2 => "file:/",
+        3 => "file:///C:/",
+        _ => "file:/C:/",
+    };
+    let tail = match kani::any::<u8>() % 4 {
+        0 => "a/b.finch",
+        1 => "my%20app/main.finch",
+        2 => "bad%ZZ",
+        _ => "",
+    };
+    let mut uri = String::with_capacity(prefix.len() + tail.len());
+    uri.push_str(prefix);
+    uri.push_str(tail);
+    let _ = file_uri_to_path(&uri);
+
+    // Equivalence between triple-slash and RFC 8089 single-slash hostless URIs.
+    let triple = format!("file:///users/{tail}");
+    let single = format!("file:/users/{tail}");
+    assert_eq!(file_uri_to_path(&triple), file_uri_to_path(&single));
+}
+
 #[cfg(test)]
 mod smoke {
     use super::*;
@@ -190,6 +219,7 @@ mod smoke {
         proof_byte_pos_to_utf16_monotonic_and_char_boundary();
         proof_utf16_to_byte_pos_equivalence_and_round_trip();
         proof_span_to_range_and_apply_edit_never_panic();
+        proof_file_uri_to_path_rfc8089_never_panics();
 
         // Representative astral surrogate pair + CRLF + lone CR round-trip check
         let mut sm = SourceMap::new();

@@ -1198,6 +1198,30 @@ pub fn call_target_def(target: &CallTarget) -> Option<DefId> {
     }
 }
 
+/// Resolves the [`DefId`] for any [`CallTarget`], including [`CallTarget::ExternalFfi`]
+/// calls resolved via their unique `ffi_c_symbol` in `ctx.funcs`.
+pub fn resolve_call_target_def(ctx: &SemaContext, target: &CallTarget) -> Option<DefId> {
+    if let Some(def_id) = call_target_def(target) {
+        return Some(def_id);
+    }
+    if let CallTarget::ExternalFfi {
+        module_id,
+        c_symbol,
+        ..
+    } = target
+    {
+        return ctx
+            .funcs
+            .iter()
+            .find(|(_, sig)| {
+                sig.module_id == *module_id
+                    && sig.ffi_c_symbol.as_deref() == Some(c_symbol.as_str())
+            })
+            .map(|(&def_id, _)| def_id);
+    }
+    None
+}
+
 /// Finds the AST `name.span` corresponding to a declaration span in `ast_files`.
 pub fn ast_name_span_for_decl(snap: &AnalysisSnapshot, decl_span: Span) -> Option<Span> {
     let sf = snap.ast_files.get(&decl_span.file)?;
