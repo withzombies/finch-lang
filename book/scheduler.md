@@ -90,7 +90,43 @@ native access and check the generation before retrying.
 Test kqueue on macOS and epoll on Linux. Route timers, joins, and channel
 waits through the same parking rules. Wake an idle poller when new work
 arrives. Keep blocking file operations, DNS, and foreign calls off the
-worker via a bounded pool.
+worker via a bounded pool. On **macOS arm64**, the `kqueue` poller,
+AArch64 fixed-stack green threads, work-stealing workers, and blocking
+FFI pool are implemented and tested; the Linux `epoll` backend and
+movable stacks remain open.
+
+## The SchedulerHooks bridge
+
+To keep synchronization primitives (`Scope`, `Mutex`, `Semaphore`,
+`Service`, and `withTimeout`) testable in isolation without tying their
+internals directly to the M:N worker loop, `finch-rt` decouples them
+through a `SchedulerHooks` trait (`finch-rt/src/sync/bridge.rs` and
+`finch-rt/src/sched_bridge.rs`).
+
+When a `Runtime` boots on **macOS arm64**, it installs
+`GreenThreadSchedulerHooks`, which multiplexes two execution contexts
+using high-bit namespace tags:
+
+- **Green-thread tasks (`GREEN_TASK_ID_BIT = 1 << 63`) and `kqueue` timers
+  (`KQUEUE_TIMER_BIT = 1 << 63`).** Inside an active green thread on a
+  Finch worker, `spawn_child_task`, `park_waiter`, `wake_waiter`,
+  `notify_task_interrupted`, and `schedule_timer` route directly to
+  `rt-sched`'s `ParkStateMachine`, AArch64 context switcher
+  (`park_current_task`), and `kqueue` reactor — never blocking an OS
+  worker thread. Both unconditional ancestor cancellation and targeted
+  `ScopeId` interruptions propagate into `Task::park` so parked sockets,
+  timers, and synchronization waits wake immediately.
+- **OS-thread fallback (bit 63 clear).** When called from an ordinary
+  Rust OS thread outside `Runtime` (for example, standalone Rust unit
+  tests exercising mutex handoff or scope draining), every hook delegates
+  transparently to the default OS-thread + `Condvar` + timer-wheel
+  backend.
+
+To prevent lock-order deadlocks, the bridge enforces a strict hierarchy:
+look up the task's `GreenTaskSlot` and release the global `green_tasks`
+map lock before locking `slot.state`; `slot.state` may call into
+`Task::park` (never the reverse); and neither lock is ever held across
+`park_current_task` or `RuntimeInner::enqueue_task`.
 
 ## How to falsify the design
 

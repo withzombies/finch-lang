@@ -52,14 +52,32 @@ payload. Allocate with a checked alignment and pad to the payload offset.
 The sign sketch hides a problem. Loading the sign non-atomically while
 another task updates that same word atomically is a conflicting access
 under the [Rust atomic memory model](https://doc.rust-lang.org/std/sync/atomic/).
-For the experiment keep a **separate mode field**. Change it in either
-direction only under exclusive access. Use a stable header address and
-an atomic mode load for unknown provenance. Count operations stay atomic
-from publication until a [verified demotion](#check-on-demand). Never
-reuse a cached local mode across a call that can publish the object.
-An alternative for the compact layout is to always read the
-signed word atomically, even on the mode test. Measure both against the
-all-atomic baseline before choosing the extra header space.
+To resolve that without adding a third header word, the macOS arm64
+implementation in `finch-abi` and `finch-rt` adopts the **always-atomic
+signed word** variant in a 16-byte `#[repr(C)]` `ObjHeader`:
+
+```text
+ObjHeader (16 bytes, 8-byte aligned):
+  offset 0: count: AtomicIsize            // +n = Local(n), -n = Shared(n), 0 = Dead
+  offset 8: tagged_desc: AtomicPtr<TypeDesc> // 8-byte-aligned TypeDesc* | (buffered << 2) | color (2 bits)
+
+BufferHeader (40 bytes, 8-byte aligned; null handle = empty buffer):
+  offset  0: header: ObjHeader            // embedded at offset 0 for uniform ARC calls
+  offset 16: len: usize                   // initialized elements or UTF-8 bytes
+  offset 24: cap: usize                   // allocated capacity
+  offset 32: foreign_borrows: AtomicUsize // active pinned FFI borrows blocking CoW reuse & demotion
+```
+
+Every mode check reads `count` atomically (`AtomicIsize`), avoiding
+mixed atomic/non-atomic data races while keeping the compact 16-byte
+header. The `tagged_desc` field requires 8-byte alignment on `TypeDesc`
+and masks/repacks the low 3 bits (2 Bacon–Rajan cycle-color bits and 1
+`buffered` suspect-list bit) via strict-provenance `map_addr` operations.
+`BufferHeader` places `ObjHeader` at offset 0 so any non-null CoW buffer
+(`String`, `Array`, `Dictionary`, `Set`) passes uniformly to ARC entry
+points, while `foreign_borrows` records active FFI borrow pins. A
+separate-mode-word layout and comparative measurements against an
+all-atomic baseline remain open performance experiments.
 
 For shared counts use checked atomic increments and decrements. A retain
 starts from a live claim. Candidate orderings are relaxed for retain,
@@ -275,6 +293,18 @@ out. Compare [two Rust designs](comparisons.md#regaining-uniqueness).
 If the runtime cannot establish exclusion, keep the original buffer
 in atomic mode and copy for mutation. Require the exclusion argument
 for each supported buffer representation before enabling its fast path.
+
+On **macOS arm64**, `finch-rt` implements this gate in
+`try_demote_unique_cow_buffer` for `Array`, `Dictionary`, and `Set`
+mutations: before mutating in place or transitioning `Shared(1) -> Local(1)`
+(`-1` to `+1`), it checks `foreign_borrows.load(Ordering::Acquire) == 0`,
+verifies the buffer is not buffered as a cycle suspect, and performs an
+`Acquire` load of `ObjHeader::count`. While any foreign call holds a pin
+(`rt_buffer_borrow_pin` / `rt_buffer_borrow_unpin`), `foreign_borrows > 0`
+forces copy-on-write allocation and blocks lazy demotion until the FFI
+borrow ends. Unit and end-to-end tests verify these invariants on macOS
+arm64; comparative throughput and atomic-operation benchmarks against the
+all-atomic baseline remain open.
 
 **Tests.** Retain an old alias before spawning, drop on both workers in
 both orders, promote a diamond once, move a buffer with an aliased string,

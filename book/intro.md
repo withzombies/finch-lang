@@ -4,7 +4,12 @@
 
 Finch is a proposed language for native applications. This book describes
 how the language should work, from [one request handler](request.md) down
-to [the machine code](cranelift.md). There’s no compiler or runtime yet.
+to [the machine code](cranelift.md). On **macOS arm64**, the initial
+compiler (`finchc`), M:N green-thread and ARC runtime (`finch-rt`),
+standard library (`stdlib/`), Rust import bridge (`finch-bindgen`), and
+native examples are now implemented and verified by automated tests;
+Linux arm64 and Linux x86-64 ports, movable stacks, and comparative
+benchmarks remain open (see [the implementation plan](plan.md)).
 
 Imagine a service that looks up a previous score and adds up new samples.
 Today the lookup reads an in-memory table. Tomorrow it might wait for a

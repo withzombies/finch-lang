@@ -7,19 +7,47 @@ should write Rust only where the generator cannot express the boundary.
 
 ## One package declaration, two export policies
 
-Proposed `finch.toml` for an application that needs two operations from
-a Rust crate. The names on the left become Finch package names.
+On **macOS arm64**, `finch-bindgen` parses `finch.toml` manifests with
+strict unknown-field rejection and validates `[package].target` (or the
+explicit `--target` flag) against the three supported triples before
+inspecting any Rust crate. The keys under `[rust.<pkg>]` become Finch
+package names.
 
 ```toml
+[package]
+name = "demo_app"
+version = "0.1.0"
+
 [rust.regex]
 crate = "regex"
 version = "1"
+features = ["unicode"]
 exports = ["Regex::new", "Regex::is_match"]
+renames = { "Regex::new" = "compile" }
+send_types = ["Regex"]
 
 [rust.stats]
 path = "../stats"
 exports = "*"
+adapter = "../stats-adapter"
+blocking = ["slow_query"]
+labels = { "mean" = ["_"] }
 ```
+
+Each `[rust.<pkg>]` table supports `crate`, `version`, `path`,
+`features`, `default-features`, `exports` (`["Path::item", ...]` or
+`"*"`), `adapter` (companion Rust adapter crate), `renames` (Rust path
+to Finch identifier), `blocking` (paths routed through the bounded
+blocking pool), `send_types` (opaque Rust types explicitly declared
+Finch `Send`, verified with generated Rust `Send + Sync` compile-time
+assertions), and `labels` (optional external Finch argument label
+overrides, defaulting to unlabeled `_`).
+
+**Reject** `exports = []`, duplicate paths in `exports`, `exports = "all"`,
+or a `[rust.<pkg>]` block specifying neither `path` nor `version` (with
+`crate`). **Reject** unsupported target triples such as
+`x86_64-pc-windows-msvc` or `x86_64-apple-darwin` before loading any
+Rust crate.
 
 The following sketch assumes a generated name mapping from `new` to
 `compile`, `is_match` to `isMatch`, and an unlabeled input to each.
@@ -90,13 +118,13 @@ for calling conventions and unwind boundaries. Export concrete functions
 through a C ABI. Keep Rust enums, slices, generic instantiations, and
 compiler-specific layout behind that boundary.
 
-| Crossing | First contract |
+| Crossing | Implemented macOS arm64 contract |
 | --- | --- |
 | Integer | Fixed width, same signedness on both sides. |
-| String or bytes | Read-only pointer and byte count, valid for this call. Handle empty inputs explicitly before making a Rust slice. |
+| String or bytes | Read-only pointer and byte count, valid for this call. Pin `BufferHeader.foreign_borrows` during the borrow and handle empty inputs explicitly before calling `slice::from_raw_parts`. |
 | Owned Rust object | Opaque handle with one destructor invoked on final Finch release. |
 | Result | Status plus initialized output on success or owned error on failure. |
-| Panic | Abort at the boundary in the first prototype. No unwinding through Finch. |
+| Panic | Every generated C-ABI entry point and destructor wraps its Rust body in `std::panic::catch_unwind(AssertUnwindSafe(...))` and calls `std::process::abort()` on panic. No unwinding through Finch. |
 
 Hold the input owner alive and prohibit mutation during a borrow. Validate
 UTF-8 where the wrapper cannot rely on a Finch string invariant. Copy if
@@ -132,26 +160,34 @@ after copying the Finch value.
 
 ## From a Cargo wrapper to a Finch import
 
-Exchanges 65–66 proposed a `finch-bindgen` crate. A wrapper author would
-export concrete operations selectively. For example, an opaque
-`CompiledRegex` could expose construction from UTF-8 and matching against
-a borrowed string. The generated Finch view can rename the handle to
-`Regex` and map Rust `Result` to a typed Finch result.
+Exchanges 65–66 proposed a `finch-bindgen` crate. On **macOS arm64**,
+`finch-bindgen` implements this pipeline end to end for local and
+companion-adapter Rust crates (with Linux arm64 and Linux x86-64 builds
+remaining open). A wrapper author exports concrete operations selectively
+or with `"*"`. For example, an opaque `CompiledRegex` exposes
+construction from UTF-8 and matching against a borrowed string, while
+`renames` maps `Regex::new` to `compile` and Rust `Result` maps to a
+typed Finch result.
 
-1. Resolve the declared export policy. Use Cargo to build the
-   selected wrapper and its Rust dependencies for the Finch target.
-   Compose one Rust static library for the runtime and selected wrappers.
-2. Generate the same versioned binding description for both the
-   `#[finch_export]` shims and the Finch package summary. Require an
-   explicit build artifact instead of depending on macro expansion order.
-3. Emit concrete C symbols for construct, match, and destroy. Pass a
-   pointer and byte count for each input. On success wrap the Rust
-   allocation in an opaque Finch owner. Its final destructor calls the
-   matching Rust drop shim once. A copy retains the Finch owner.
-4. Import the package summary in the type checker. Validate the target,
-   layout fingerprint, isolation, ownership, and blocking contracts against
-   the linked shim version. Lower each call through the
-   [foreign stack bridge](ffi.md).
+1. Resolve `finch.toml` and the declared export policy (`Selected` vs
+   `All`). Extract the public Rust API inventory and validate renames,
+   labels, `blocking`, and `send_types`.
+2. Generate an isolated companion Rust `staticlib` crate
+   (`finch_shim_<pkg>` with `Cargo.toml`, `crate-type = ["staticlib"]`,
+   and `#![deny(unsafe_op_in_unsafe_fn)]` in `src/lib.rs`) alongside a
+   versioned `BindingPackageSummary` containing the target triple,
+   `ABI_VERSION`, and an FNV-1a interface fingerprint.
+3. Emit concrete `extern "C"` symbols for constructors, methods, free
+   functions, and drop shims — each guarded by `std::panic::catch_unwind`
+   with `std::process::abort()` on panic, null/empty-slice checks, and
+   compile-time `Send + Sync` assertions exclusively for types listed in
+   `send_types`. On success wrap owned Rust allocations in an opaque
+   Finch `ObjHeader` whose final destructor calls the matching Rust drop
+   shim once. A copy retains the Finch owner.
+4. Import the package summary into `finch-sema` (verifying target, ABI
+   version, fingerprint, isolation, and blocking contracts) and lower
+   each call through the [foreign stack bridge](ffi.md), compiling and
+   linking the generated `staticlib` alongside `libfinch_rt.a`.
 
 The wrapper author is responsible for declaring those contracts truthfully.
 A proc macro cannot prove a database driver will never block or infer that

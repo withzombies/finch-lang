@@ -13,11 +13,22 @@ func main() {
 }
 ```
 
-The proposed command is `finchc build answer.finch -o answer`. Running
-`./answer` should print `42` followed by a newline and exit successfully.
-The executable should run without the compiler. The first target is the
-development host, macOS arm64. Bring up Linux arm64 second, then Linux
-x86-64. These are the only [supported targets](plan.md).
+The implemented macOS arm64 driver supports both `swiftc`-style
+single-file commands (`finchc build answer.finch -o answer` or
+`finchc run answer.finch`) and `cargo`-style `finch.toml` package
+directories (`finchc build`, `finchc run`, `finchc check`, `finchc test`,
+`finchc new <dir>`, `finchc init [<dir>]`), plus IR inspection
+subcommands (`dump-ast`, `dump-hir`, `dump-mir`, `dump-clif`). Running
+`./answer` prints `42` followed by a newline and exits with status `0`.
+The executable runs without Cargo or the compiler. The first implemented
+and tested target is macOS arm64 (`aarch64-apple-darwin`). Bringing up
+Linux arm64 second, then Linux x86-64, remains open. These are the only
+[supported targets](plan.md).
+
+**Reject** `finchc build answer.finch --target x86_64-pc-windows-msvc` or
+`finchc build answer.finch --target x86_64-apple-darwin`: the driver
+validates the target triple before selecting an ISA or loading wrappers
+and fails with an unsupported-target diagnostic.
 
 ## Define the small language first
 
@@ -88,14 +99,24 @@ Pattern coverage runs on typed patterns before lowering to switches.
 Region analysis runs over control flow with explicit captures and cleanup
 uses. Lower transfers, retain/release, and destruction after those checks.
 An eventual call may have normal, error, and cancellation successors,
-including cancellation of functions that cannot return errors. Start
-with explicit status returns and branch to cleanup blocks. Keep Rust panic
-unwinding out of this calling convention.
+including cancellation of functions that cannot return errors. The
+implemented macOS arm64 backend uses a **two-tier calling convention**:
+infallible, non-cancellable leaf functions use direct register or `sret`
+returns (`Direct`), while fallible or cancellable Finch functions and all
+closures use a uniform 3-exit `(outcome_ptr, ...args) -> u8` convention
+(`ThreeExit`) returning `CallStatus` (`0 = Ok`, `1 = Err`, `2 = Cancel`)
+with a 16-byte `OutcomeHeader` that carries targeted scope-interruption
+`scope_id` flags. Rust panic unwinding stays out of this calling
+convention. See [Lowering MIR to Cranelift](cranelift.md#two-tier-calling-convention-and-three-exit-calls)
+for the exact layout and lowering.
 
-Keep AST, typed representation, MIR, and code generation as modules of
-`finchc`. Use `finch-rt` for runtime code. Put shared layout and symbol
-definitions in `finch-abi` when both sides need them. Add an IR dump early
-so tests can inspect decisions such as the release on a failed call.
+Keep AST (`finch-syntax`), typed representation (`finch-sema`), MIR
+(`finch-mir`), code generation (`finch-codegen`), Rust interop
+(`finch-bindgen`), and the CLI driver (`finchc`) as workspace crates,
+with `finch-rt` for runtime code and `finch-abi` for shared layout and
+symbol definitions. Use `finchc dump-ast`, `dump-hir`, `dump-mir`, and
+`dump-clif` so tests can inspect decisions such as the release on a
+failed call or the witness thunk generated for an erased trait receiver.
 
 ## Keeping associated type inference local
 
@@ -148,14 +169,30 @@ or alternative implementations.
 Exchanges 40–43 proposed compact `.meta` files. A package can collect
 declarations before body checking, then check independent functions in
 parallel. Keep inference local so editing a body rarely changes a public
-type. An initial summary format could have four sections.
+type. On **macOS arm64**, `finchc` and `finch-sema` implement a
+deterministic 4-section JSON `.meta` summary format cached under
+`.finch-cache/` (bypassable with `--no-cache`) and fingerprinted with a
+64-bit FNV-1a hash over all exported interface facts.
 
-| Section | Contents |
+| Section | Implemented JSON `.meta` contents (`finch-sema::meta::ModuleSummary`) |
 | --- | --- |
-| Identity | Format and compiler versions, package ID, target, ABI, dependency fingerprints |
-| Types | Public definitions, enum cases, representation, alignment, isolation and cycle facts |
-| Functions and implementations | Signatures with ordered labels, inferred callback use, transfer and cleanup effects, conformance keys, associated type bindings and constraints, witness slots and symbols |
-| Generic bodies | Typed templates, trait default bodies, dependencies and fingerprints needed for specialization |
+| Identity | `format_version`, `compiler_version`, `abi_version`, package and module names, canonical target triple, 64-bit FNV-1a interface `fingerprint`, `dependency_fingerprints`, and `consulted_prelude_names` |
+| Types | Public structs, classes, enums, and type aliases; stored fields, defaults, enum cases, synthesized public `init`/`copy` flags, and inferred `Send` / cycle reachability `TypeFacts` |
+| Functions, traits, and conformances | Ordered-label signatures, inferred `callback_summaries`, transitive `exit_summary` effects, exported traits and supertraits, associated-type bindings, witness method slots, and mangled symbols |
+| Generic and default templates | Generic function/method and trait-default body `body_fingerprint` entries needed for downstream specialization invalidation |
+
+When rebuilding a package on macOS arm64, `finchc` validates `format_version`,
+`abi_version`, canonical target triple, and the recomputed FNV-1a fingerprint
+before reusing a cached `.meta` summary. Editing a private function body
+without changing exported types, signatures, `Send`/cycle facts, callback
+summaries, exit summaries, or generic/default templates yields an identical
+interface fingerprint (`InvalidationStatus::Unchanged`) and avoids
+re-checking downstream modules. Changing any exported field, enum case,
+callback behavior, exit effect, or trait default alters the fingerprint
+and invalidates dependents automatically. **Reject** loading a stale or
+tampered `.meta` file whose `abi_version`, target triple, or FNV-1a
+fingerprint fails verification; `finchc` treats it as incompatible and
+rebuilds cleanly from source.
 
 Load the prelude through the same declaration summaries once available.
 Track the prelude version and the names consulted during lookup so

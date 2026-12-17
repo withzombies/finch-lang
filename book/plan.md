@@ -262,6 +262,18 @@ dictionary and verify iteration visits the key once. Remove it twice
 and expect no entries. Reject `nil` for an `Int` entry and reject
 subscript assignment through the immutable snapshot.
 
+**Set and Map test.** Verify on macOS arm64 (`stdlib/core/collections.finch`,
+`finch-sema`, and `finchc`) that `Map<K, V>`, `Dictionary<K, V>`, and
+`[K: V]` are interchangeable via `pub typealias Map<K, V> = Dictionary<K, V>`,
+and exercise value-returning `inserting(_:forKey:)`, `removing(_:)`,
+`merging(_:)`, `mapValues`, `filter`, `keys()`, and `values()`. Exercise
+`Array.contains(_:)` separately from `Array.contains(where:)` with no
+type-based overloading. Construct `Set.from([1, 2, 3])` and verify
+non-mutating `inserting`, `removing`, `union`, `intersection`,
+`subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`,
+and `isDisjoint(with:)`. **Reject** bare `let s = Set()` with no element
+type context and **reject** `Set.from(42)` for expecting an array `[T]`.
+
 **String slicing test.** Reject integer and integer-range subscripts
 on `String`. Accept `text.utf8[0]` as `UInt8`. Check [byte slices](everyday.md#slicing-at-a-byte-offset)
 at every offset in both spellings of `é`. Expect an empty string
@@ -278,8 +290,22 @@ before enabling user-defined hooks.
 
 **Everyday syntax test.** Accept a [constant default](everyday.md)
 computed from literals and reject one that calls a runtime function.
-Check raw and interpolated strings, tuple swaps, bound methods, and
-attempts to write a computed property without a setter.
+Check raw and interpolated strings, tuple swaps, positional `.0`/`.1`
+tuple indexing, bound methods, and attempts to write a computed property
+without a setter.
+
+**Newline continuation and whitespace operator test.** Verify in
+`finch-syntax` that block-level newlines terminate statements so a
+following `(expr)`, `[index]`, `-x`, or expression after bare `return`
+starts a separate statement rather than continuing the previous line,
+while newlines inside `(...)`/`[...]`/`\(...\)`, after trailing binary or
+assignment operators, commas, `:`, `->`, or `=>`, or before leading `.`,
+`?.`, or `where` (including across intervening `///` doc comments)
+continue the expression. Accept optional `;` for one-liners, nestable
+`/* ... */` block comments, and whitespace-disambiguated prefix `!flag`
+vs attached postfix `opt!` and `call()?`. **Reject** `opt !` with
+intervening whitespace as a postfix force-unwrap and **reject** an
+unclosed nested block comment.
 
 **Exit test.** Parse JSON into an enum. Verify missing cases, shadowing,
 value snapshots, shared class identity, and balanced destruction for
@@ -338,6 +364,16 @@ and derive `Send`. Accept `.ok(42)` for `Result<Int, Never>`. Reject
 and `.err(())` for `Result<Int, Never>`. Accept the same error payload
 for `Result<Int, Void>`.
 
+**Never-payload exhaustiveness test.** Verify in `finch-sema` and
+`finchc` on macOS arm64 that `match` on `Result<Int, Never>` is
+exhaustive with only `case let .ok(v) => v`, and `match` on
+`StartupError<Never>` is exhaustive with only `case let .service(reason) => ...`,
+omitting the transitively uninhabited `.err(Never)` and
+`.initialization(Never)` variants. **Reject** an explicit `.err(_)` or
+`.initialization(_)` arm on those types as unreachable (`E0310`), and
+**reject** omitting `.err(_)` on `Result<Int, Void>` as non-exhaustive
+(`E0311`).
+
 **Result method test.** Exercise [all four methods](errors.md#result-methods)
 on both cases. Count one call on the selected branch and zero on the
 other. Verify `map` preserves a nested result and `andThen` returns
@@ -377,6 +413,20 @@ lookup selects the right one. Add a public method to the dependency.
 Verify it remains unavailable until [explicitly forwarded](conformance.md#explicit-method-forwarding).
 Compare layout, generated calls and retain counts for integer and
 class payloads. Check that transformations preserve validation.
+
+**Typealias, core traits, and `Hasher` test.** Verify in `finch-sema`,
+`finchc`, and `stdlib/core/traits.finch` on macOS arm64 that
+`typealias Name<T> = Target` expands transparently across modules while
+preserving the underlying nominal owner (**reject** an inherent `impl`
+or orphan trait `impl` targeting a foreign type through a local
+`typealias`). Exercise prelude `Display` (`description()`), `Equatable`
+(`equals(_:)`), `Hashable` (`hash(into:)` with task-local SipHash-1-3
+`Hasher` keeping value `self` immutable), `Comparable` (`compare(to:)`
+returning `Ordering`), `Default` (`static func defaultValue()`), and
+bounded generic synthesis `struct Pair<T: Equatable>: Equatable`.
+**Reject** synthesizing `Equatable` or `Hashable` on a generic struct
+whose type parameter lacks the required trait bound, and **reject**
+sharing a task-local `Hasher` across tasks.
 
 **Associated type test.** Accept `associatedtype Item` and
 `associatedtype Iter: Cursor` in traits. Reject `type Item` with a
