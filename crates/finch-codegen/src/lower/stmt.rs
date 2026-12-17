@@ -195,15 +195,16 @@ fn lower_rc_op(
             ..
         } => {
             // Aggregate (struct, tuple, enum, closure, existential): recursively walk ARC slots!
-            let dec_acyclic_ref = if matches!(op, RcOp::DecAcyclic | RcOp::DecCyclic) {
-                Some(fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?)
-            } else {
-                None
-            };
-            let dec_cyclic_ref = if matches!(op, RcOp::DecAcyclic | RcOp::DecCyclic) {
-                Some(fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?)
-            } else {
-                None
+            let (acyclic_ref, cyclic_ref) = match op {
+                RcOp::DecAcyclic => {
+                    let dec_a = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?;
+                    (dec_a, dec_a)
+                }
+                RcOp::DecCyclic => (
+                    fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?,
+                    fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?,
+                ),
+                RcOp::Inc | RcOp::MakeShared | RcOp::MakeSharedLeaves => (helper_ref, helper_ref),
             };
 
             emit_walk_arc_value(
@@ -213,16 +214,10 @@ fn lower_rc_op(
                 addr,
                 &ty,
                 &mut |fb, handle, field_cyclic| {
-                    let target_ref = match op {
-                        RcOp::DecAcyclic => dec_acyclic_ref.unwrap(),
-                        RcOp::DecCyclic => {
-                            if field_cyclic {
-                                dec_cyclic_ref.unwrap()
-                            } else {
-                                dec_acyclic_ref.unwrap()
-                            }
-                        }
-                        _ => helper_ref,
+                    let target_ref = if field_cyclic {
+                        cyclic_ref
+                    } else {
+                        acyclic_ref
                     };
                     fb.ins().call(target_ref, &[handle]);
                 },

@@ -559,36 +559,60 @@ fn lower_binary(
         // -------------------------------------------------------------------
         // Comparisons -> canonical `Bool` (`0` or `1` in `I8`)
         // -------------------------------------------------------------------
-        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            if matches!(lhs_ty, MirType::Float64) {
-                let cc = match op {
-                    BinaryOp::Eq => FloatCC::Equal,
-                    BinaryOp::Ne => FloatCC::NotEqual,
-                    BinaryOp::Lt => FloatCC::LessThan,
-                    BinaryOp::Le => FloatCC::LessThanOrEqual,
-                    BinaryOp::Gt => FloatCC::GreaterThan,
-                    BinaryOp::Ge => FloatCC::GreaterThanOrEqual,
-                    _ => unreachable!(),
-                };
-                Ok(fb.ins().fcmp(cc, lhs, rhs))
-            } else {
-                let signed = is_signed_int(&lhs_ty);
-                let cc = match (op, signed) {
-                    (BinaryOp::Eq, _) => IntCC::Equal,
-                    (BinaryOp::Ne, _) => IntCC::NotEqual,
-                    (BinaryOp::Lt, true) => IntCC::SignedLessThan,
-                    (BinaryOp::Lt, false) => IntCC::UnsignedLessThan,
-                    (BinaryOp::Le, true) => IntCC::SignedLessThanOrEqual,
-                    (BinaryOp::Le, false) => IntCC::UnsignedLessThanOrEqual,
-                    (BinaryOp::Gt, true) => IntCC::SignedGreaterThan,
-                    (BinaryOp::Gt, false) => IntCC::UnsignedGreaterThan,
-                    (BinaryOp::Ge, true) => IntCC::SignedGreaterThanOrEqual,
-                    (BinaryOp::Ge, false) => IntCC::UnsignedGreaterThanOrEqual,
-                    _ => unreachable!(),
-                };
-                Ok(fb.ins().icmp(cc, lhs, rhs))
-            }
-        }
+        BinaryOp::Eq => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::Equal,
+            IntCC::Equal,
+            IntCC::Equal,
+        )),
+        BinaryOp::Ne => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::NotEqual,
+            IntCC::NotEqual,
+            IntCC::NotEqual,
+        )),
+        BinaryOp::Lt => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::LessThan,
+            IntCC::SignedLessThan,
+            IntCC::UnsignedLessThan,
+        )),
+        BinaryOp::Le => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::LessThanOrEqual,
+            IntCC::SignedLessThanOrEqual,
+            IntCC::UnsignedLessThanOrEqual,
+        )),
+        BinaryOp::Gt => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::GreaterThan,
+            IntCC::SignedGreaterThan,
+            IntCC::UnsignedGreaterThan,
+        )),
+        BinaryOp::Ge => Ok(emit_cmp(
+            fb,
+            &lhs_ty,
+            lhs,
+            rhs,
+            FloatCC::GreaterThanOrEqual,
+            IntCC::SignedGreaterThanOrEqual,
+            IntCC::UnsignedGreaterThanOrEqual,
+        )),
 
         // -------------------------------------------------------------------
         // Bitwise operators
@@ -773,6 +797,27 @@ pub fn store_value_at(
         LoweredValue::Addr { addr: src_addr, .. } => {
             emit_memcpy(fb, dst_addr, src_addr, size, align);
         }
+    }
+}
+
+fn emit_cmp(
+    fb: &mut FunctionBuilder<'_>,
+    lhs_ty: &MirType,
+    lhs: Value,
+    rhs: Value,
+    fcc: FloatCC,
+    signed_cc: IntCC,
+    unsigned_cc: IntCC,
+) -> Value {
+    if matches!(lhs_ty, MirType::Float64) {
+        fb.ins().fcmp(fcc, lhs, rhs)
+    } else {
+        let cc = if is_signed_int(lhs_ty) {
+            signed_cc
+        } else {
+            unsigned_cc
+        };
+        fb.ins().icmp(cc, lhs, rhs)
     }
 }
 

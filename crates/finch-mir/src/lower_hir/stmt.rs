@@ -973,9 +973,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             b.switch_to_block(targets.continue_block);
         });
 
-        let bb_user_body = body_entry.expect("body entry set");
-        let targets = loop_targets.expect("loop targets set");
-        let item_local = item_local_out.expect("item local set");
+        let (Some(bb_user_body), Some(targets), Some(item_local)) =
+            (body_entry, loop_targets, item_local_out)
+        else {
+            self.emit_internal_error("for-loop builder did not invoke body callback", span);
+            self.b.switch_to_block(res.after_block);
+            return;
+        };
 
         // Switch into `bb_user_body` to lower the user's pattern binding and loop body!
         self.b.switch_to_block(bb_user_body);

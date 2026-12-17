@@ -277,7 +277,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- String methods ----
             WellKnown::StringNormalizedMethod => {
-                let (rec, _) = eval_rec.expect("String.normalized receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.normalized receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let form_op = self.lower_expr(&args[0]);
                 let form_mty = self.lower_ty(&args[0].ty);
                 let form_tmp = self.b.new_temp(form_mty, None, span);
@@ -297,7 +303,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringPrefixMethod => {
-                let (rec, _) = eval_rec.expect("String.prefix receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.prefix receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let n = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
@@ -309,7 +321,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringSliceUtf8Method => {
-                let (rec, _) = eval_rec.expect("String.slice(utf8:) receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.slice(utf8:) receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let range_op = self.lower_expr(&args[0]);
                 let range_mty = self.lower_ty(&args[0].ty);
                 let range_tmp = self.b.new_temp(range_mty, None, span);
@@ -331,7 +349,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Array & Dict methods ----
             WellKnown::ArrayAppendingMethod => {
-                let (rec, _) = eval_rec.expect("Array.appending receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Array.appending receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let elem = self.lower_expr(&args[0]);
                 let mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(mty, Some("arr_appended".into()), span);
@@ -355,7 +379,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::ArrayParMapMethod => self.lower_array_par_map(eval_rec, args, ret_ty, span),
             WellKnown::ArrayParEachMethod => self.lower_array_par_each(eval_rec, args, span),
             WellKnown::DictRemovingMethod => {
-                let (rec, _) = eval_rec.expect("Dict.removing receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Dict.removing receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let key = self.lower_expr(&args[0]);
                 let mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(mty, None, span);
@@ -370,7 +400,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Atomic ----
             WellKnown::AtomicReadMethod => {
-                let (rec, _) = eval_rec.expect("Atomic.read receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Atomic.read receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self.b.new_temp(MirType::i64(), None, span);
                 self.emit_runtime_call(
                     symbols::RT_ATOMIC_READ,
@@ -381,7 +417,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::AtomicAddMethod => {
-                let (rec, _) = eval_rec.expect("Atomic.add receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Atomic.add receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let delta = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::i64(), None, span);
                 self.emit_runtime_call(
@@ -393,7 +435,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::AtomicFetchAddMethod => {
-                let (rec, _) = eval_rec.expect("Atomic.fetchAdd receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Atomic.fetchAdd receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let delta = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::i64(), None, span);
                 self.emit_runtime_call(
@@ -412,7 +460,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_mutex_with_lock(eval_rec, args, ret_ty, span)
             }
             WellKnown::MutexUnlockMethod => {
-                let (rec, rec_ty) = eval_rec.expect("Mutex.unlock receiver");
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Mutex.unlock receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let mutex_mty = self.ctx.lower_ty(&rec_ty);
                 let mtmp = self.b.new_temp(mutex_mty, Some("mutex".into()), span);
                 self.b.assign(mtmp, Rvalue::Use(rec), span);
@@ -436,7 +490,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Semaphore ----
             WellKnown::SemaphoreAcquireMethod => {
-                let (rec, _) = eval_rec.expect("Semaphore.acquire receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Semaphore.acquire receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let bb_ok = self.b.new_block();
                 let cancel = Some(self.make_cancel_block(span));
                 self.b.call(
@@ -453,7 +513,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::const_void()
             }
             WellKnown::SemaphoreTryAcquireMethod => {
-                let (rec, _) = eval_rec.expect("Semaphore.tryAcquire receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Semaphore.tryAcquire receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let raw = self.b.new_temp(MirType::u8(), None, span);
                 self.emit_runtime_call(
                     symbols::RT_SEMAPHORE_TRY_ACQUIRE,
@@ -503,7 +569,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(raw)
             }
             WellKnown::SemaphoreReleaseMethod => {
-                let (rec, _) = eval_rec.expect("Semaphore.release receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Semaphore.release receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 self.emit_runtime_call(symbols::RT_SEMAPHORE_RELEASE, vec![rec], None, span);
                 Operand::const_void()
             }
@@ -620,7 +692,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Extended String & View Methods (`225..=240`) ----
             WellKnown::StringSuffixMethod => {
-                let (rec, _) = eval_rec.expect("String.suffix receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.suffix receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let n = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
@@ -632,7 +710,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringDropFirstMethod => {
-                let (rec, _) = eval_rec.expect("String.dropFirst receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.dropFirst receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let n = if let Some(a) = args.first() {
                     self.lower_expr(a)
                 } else {
@@ -648,7 +732,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringDropLastMethod => {
-                let (rec, _) = eval_rec.expect("String.dropLast receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.dropLast receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let n = if let Some(a) = args.first() {
                     self.lower_expr(a)
                 } else {
@@ -664,7 +754,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringHasPrefixMethod => {
-                let (rec, _) = eval_rec.expect("String.hasPrefix receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.hasPrefix receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -676,7 +772,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringHasSuffixMethod => {
-                let (rec, _) = eval_rec.expect("String.hasSuffix receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.hasSuffix receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -688,7 +790,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringContainsMethod => {
-                let (rec, _) = eval_rec.expect("String.contains receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.contains receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -700,7 +808,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringByteOffsetOfMethod => {
-                let (rec, _) = eval_rec.expect("String.byteOffset receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.byteOffset receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let needle = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -713,7 +827,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringTrimmedMethod => {
-                let (rec, _) = eval_rec.expect("String.trimmed receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.trimmed receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
                     "rt_string_trimmed",
@@ -724,7 +844,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringLowercasedMethod => {
-                let (rec, _) = eval_rec.expect("String.lowercased receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.lowercased receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
                     "rt_string_lowercased",
@@ -735,7 +861,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringUppercasedMethod => {
-                let (rec, _) = eval_rec.expect("String.uppercased receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.uppercased receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
                     "rt_string_uppercased",
@@ -746,7 +878,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringReplacingMethod => {
-                let (rec, _) = eval_rec.expect("String.replacing receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.replacing receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let target = self.lower_expr(&args[0]);
                 let repl = self.lower_expr(&args[1]);
                 let out = self.b.new_temp(MirType::String, None, span);
@@ -759,7 +897,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringSplitSeparatorMethod => {
-                let (rec, _) = eval_rec.expect("String.split receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.split receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let sep = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -772,14 +916,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::StringLinesMethod => {
-                let (rec, _) = eval_rec.expect("String.lines receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.lines receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call("rt_string_lines", vec![rec], Some(Place::local(out)), span);
                 Operand::move_local(out)
             }
             WellKnown::StringRepeatingMethod => {
-                let (rec, _) = eval_rec.expect("String.repeating receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing String.repeating receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let n = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
@@ -791,7 +947,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::Utf8ViewToArrayMethod => {
-                let (rec, rec_ty) = eval_rec.expect("Utf8View.toArray receiver");
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Utf8View.toArray receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let view_mty = self.ctx.lower_ty(&rec_ty);
                 let view_tmp = self.b.new_temp(view_mty, None, span);
                 self.b.assign(view_tmp, Rvalue::Use(rec), span);
@@ -806,7 +968,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::ScalarViewToArrayMethod => {
-                let (rec, rec_ty) = eval_rec.expect("ScalarView.toArray receiver");
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing ScalarView.toArray receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let view_mty = self.ctx.lower_ty(&rec_ty);
                 let view_tmp = self.b.new_temp(view_mty, None, span);
                 self.b.assign(view_tmp, Rvalue::Use(rec), span);
@@ -860,7 +1028,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             WellKnown::ArrayAllSatisfyMethod => self.lower_array_all_satisfy(eval_rec, args, span),
             WellKnown::ArrayJoinMethod => {
-                let (rec, _) = eval_rec.expect("Array.join receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Array.join receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let sep = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::String, None, span);
                 self.emit_runtime_call(
@@ -877,7 +1051,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Extended Dictionary / Map Methods (`270..=277`) ----
             WellKnown::DictContainsKeyMethod => {
-                let (rec, _) = eval_rec.expect("Dict.containsKey receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Dict.containsKey receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let key = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -892,7 +1072,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_dict_get_default(eval_rec, args, ret_ty, span)
             }
             WellKnown::DictInsertingForKeyMethod => {
-                let (rec, _) = eval_rec.expect("Dict.inserting receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Dict.inserting receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let val = self.lower_expr(&args[0]);
                 let key = self.lower_expr(&args[1]);
                 let out_mty = self.lower_ty(ret_ty);
@@ -906,7 +1092,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::DictMergingMethod => {
-                let (rec, _) = eval_rec.expect("Dict.merging receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Dict.merging receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -923,7 +1115,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             WellKnown::DictFilterMethod => self.lower_dict_filter(eval_rec, args, ret_ty, span),
             WellKnown::DictKeysMethod => {
-                let (rec, _) = eval_rec.expect("Dict.keys receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand("missing Dict.keys receiver", ret_ty, span);
+                };
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call(
@@ -935,7 +1129,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::DictValuesMethod => {
-                let (rec, _) = eval_rec.expect("Dict.values receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Dict.values receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call(
@@ -962,7 +1162,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             WellKnown::SetFromMethod => self.lower_set_from(args, ret_ty, span),
             WellKnown::SetContainsMethod => {
-                let (rec, _) = eval_rec.expect("Set.contains receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.contains receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let elem = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -974,7 +1180,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetInsertingMethod => {
-                let (rec, _) = eval_rec.expect("Set.inserting receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.inserting receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let elem = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -987,7 +1199,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetRemovingMethod => {
-                let (rec, _) = eval_rec.expect("Set.removing receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.removing receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let elem = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -1000,7 +1218,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetUnionMethod => {
-                let (rec, _) = eval_rec.expect("Set.union receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand("missing Set.union receiver", ret_ty, span);
+                };
                 let other = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -1013,7 +1233,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetIntersectionMethod => {
-                let (rec, _) = eval_rec.expect("Set.intersection receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.intersection receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -1026,7 +1252,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetSubtractingMethod => {
-                let (rec, _) = eval_rec.expect("Set.subtracting receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.subtracting receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -1039,7 +1271,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetSymmetricDifferenceMethod => {
-                let (rec, _) = eval_rec.expect("Set.symmetricDifference receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.symmetricDifference receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
@@ -1052,7 +1290,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetIsSubsetOfMethod => {
-                let (rec, _) = eval_rec.expect("Set.isSubset receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.isSubset receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -1064,7 +1308,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetIsSupersetOfMethod => {
-                let (rec, _) = eval_rec.expect("Set.isSuperset receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.isSuperset receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -1076,7 +1326,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetIsDisjointWithMethod => {
-                let (rec, _) = eval_rec.expect("Set.isDisjoint receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.isDisjoint receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let other = self.lower_expr(&args[0]);
                 let out = self.b.new_temp(MirType::Bool, None, span);
                 self.emit_runtime_call(
@@ -1088,7 +1344,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Operand::move_local(out)
             }
             WellKnown::SetToArrayMethod => {
-                let (rec, _) = eval_rec.expect("Set.toArray receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Set.toArray receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call("rt_set_to_array", vec![rec], Some(Place::local(out)), span);
@@ -1282,7 +1544,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if eval_rec.is_none() && eval_args.len() == 1 {
             if let Ty::Int(target_kind) = &ret_resolved {
                 let src_ty = self.resolve_ty(&args[0].ty);
-                let op = eval_args.into_iter().next().expect("1 arg");
+                let Some(op) = eval_args.into_iter().next() else {
+                    return self.internal_error_operand(
+                        "missing conversion argument",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self.b.new_temp(ret_mty, Some("int_cast".into()), span);
                 let unary = if src_ty == Ty::Float64 {
                     UnaryOp::FloatToInt {
@@ -1306,7 +1574,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return Operand::move_local(out);
             }
             if ret_resolved == Ty::Float64 {
-                let op = eval_args.into_iter().next().expect("1 arg");
+                let Some(op) = eval_args.into_iter().next() else {
+                    return self.internal_error_operand(
+                        "missing conversion argument",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let out = self
                     .b
                     .new_temp(MirType::Float64, Some("float_cast".into()), span);
@@ -1331,7 +1605,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => finch_sema::IntKind::Int,
                 };
                 let src_mty = super::types::int_kind_to_mir(src_kind);
-                let op = eval_args.into_iter().next().expect("1 arg");
+                let Some(op) = eval_args.into_iter().next() else {
+                    return self.internal_error_operand(
+                        "missing conversion argument",
+                        ret_ty,
+                        span,
+                    );
+                };
                 let src_tmp = self.b.new_temp(src_mty, Some("exact_src".into()), span);
                 self.b.assign(src_tmp, Rvalue::Use(op), span);
 
@@ -2139,7 +2419,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         kind: OptComb,
         span: Span,
     ) -> Operand {
-        let (rec_op, rec_ty) = eval_rec.expect("Optional combinator receiver");
+        let Some((rec_op, rec_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Optional combinator receiver",
+                ret_ty,
+                span,
+            );
+        };
         let rec_mty = self.ctx.lower_ty(&rec_ty);
         let opt_tmp = self.b.new_temp(rec_mty, Some("opt_val".into()), span);
         self.b.assign(opt_tmp, Rvalue::Use(rec_op), span);
@@ -2276,7 +2562,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         kind: ResComb,
         span: Span,
     ) -> Operand {
-        let (rec_op, rec_ty) = eval_rec.expect("Result combinator receiver");
+        let Some((rec_op, rec_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Result combinator receiver", ret_ty, span);
+        };
         let rec_mty = self.ctx.lower_ty(&rec_ty);
         let res_tmp = self.b.new_temp(rec_mty, Some("res_val".into()), span);
         self.b.assign(res_tmp, Rvalue::Use(rec_op), span);
@@ -2484,7 +2772,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         op: CheckedOp,
         span: Span,
     ) -> Operand {
-        let (lhs_op, lhs_ty) = eval_rec.expect("Int checked op receiver");
+        let Some((lhs_op, lhs_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Int checked op receiver", ret_ty, span);
+        };
         let rhs_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -2557,7 +2847,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         op: CheckedOp,
         span: Span,
     ) -> Operand {
-        let (lhs_op, lhs_ty) = eval_rec.expect("Int saturating op receiver");
+        let Some((lhs_op, lhs_ty)) = eval_rec else {
+            self.emit_internal_error("missing Int saturating op receiver", span);
+            return Operand::Const(MirConst::Int {
+                value: 0,
+                bits: 64,
+                signed: true,
+            });
+        };
         let rhs_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -3067,7 +3364,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.forEach receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            self.emit_internal_error("missing Array.forEach receiver", span);
+            return Operand::const_void();
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -3158,7 +3458,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.map receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.map receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -3275,7 +3577,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.filter receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.filter receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -3399,7 +3703,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         by_predicate: bool,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.contains receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            self.emit_internal_error("missing Array.contains receiver", span);
+            return Operand::const_bool(false);
+        };
         let target_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -3528,7 +3835,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.parMap receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.parMap receiver", ret_ty, span);
+        };
         let (limit_op, cb_expr) = if args.len() >= 2 {
             (self.lower_expr(&args[0]), &args[1])
         } else {
@@ -3702,7 +4011,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (mutex_op, mutex_ty) = eval_rec.expect("Mutex.read receiver");
+        let Some((mutex_op, mutex_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Mutex.read receiver", ret_ty, span);
+        };
         let mutex_mty = self.ctx.lower_ty(&mutex_ty);
         let mtmp = self.b.new_temp(mutex_mty, Some("mutex".into()), span);
         self.b.assign(mtmp, Rvalue::Use(mutex_op), span);
@@ -3757,7 +4068,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (mutex_op, mutex_ty) = eval_rec.expect("Mutex.update receiver");
+        let Some((mutex_op, mutex_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Mutex.update receiver", ret_ty, span);
+        };
         let mutex_mty = self.ctx.lower_ty(&mutex_ty);
         let mtmp = self.b.new_temp(mutex_mty, Some("mutex".into()), span);
         self.b.assign(mtmp, Rvalue::Use(mutex_op), span);
@@ -3844,7 +4157,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (mutex_op, mutex_ty) = eval_rec.expect("Mutex.withLock receiver");
+        let Some((mutex_op, mutex_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Mutex.withLock receiver", ret_ty, span);
+        };
         let mutex_mty = self.ctx.lower_ty(&mutex_ty);
         let mtmp = self.b.new_temp(mutex_mty, Some("mutex".into()), span);
         self.b.assign(mtmp, Rvalue::Use(mutex_op), span);
@@ -4111,7 +4426,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         is_try: bool,
         span: Span,
     ) -> Operand {
-        let (sem_op, sem_ty) = eval_rec.expect("Semaphore.withPermit receiver");
+        let Some((sem_op, sem_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Semaphore.withPermit receiver",
+                ret_ty,
+                span,
+            );
+        };
         let sem_mty = self.ctx.lower_ty(&sem_ty);
         let stmp = self.b.new_temp(sem_mty, Some("sem".into()), span);
         self.b.assign(stmp, Rvalue::Use(sem_op), span);
@@ -4290,7 +4611,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let (scope_op, _) = eval_rec.expect("Scope.spawn receiver");
+        let Some((scope_op, _)) = eval_rec else {
+            self.emit_internal_error("missing Scope.spawn receiver", span);
+            return Operand::const_void();
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -4333,7 +4657,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (scope_op, _) = eval_rec.expect("Scope.serve receiver");
+        let Some((scope_op, _)) = eval_rec else {
+            return self.internal_error_operand("missing Scope.serve receiver", ret_ty, span);
+        };
         let svc_op = self.lower_expr(&args[0]);
         let factory_op = self.lower_expr(&args[1]);
         if !self.is_live() {
@@ -4364,7 +4690,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (svc_op, _) = eval_rec.expect("Service.call receiver");
+        let Some((svc_op, _)) = eval_rec else {
+            return self.internal_error_operand("missing Service.call receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -4406,7 +4734,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (ch_op, _) = eval_rec.expect("Channel.send receiver");
+        let Some((ch_op, _)) = eval_rec else {
+            return self.internal_error_operand("missing Channel.send receiver", ret_ty, span);
+        };
         let val_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -4450,7 +4780,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (ch_op, _) = eval_rec.expect("Channel.recv receiver");
+        let Some((ch_op, _)) = eval_rec else {
+            return self.internal_error_operand("missing Channel.recv receiver", ret_ty, span);
+        };
         let out_mty = self.lower_ty(ret_ty);
         let out = self.b.new_temp(out_mty, None, span);
         let bb_ok = self.b.new_block();
@@ -4762,7 +5094,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (lhs_op, lhs_ty) = eval_rec.expect("Int.checkedDivide receiver");
+        let Some((lhs_op, lhs_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Int.checkedDivide receiver", ret_ty, span);
+        };
         let rhs_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -4899,7 +5233,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     }
 
     fn lower_int_abs(&mut self, eval_rec: Option<(Operand, Ty)>, span: Span) -> Operand {
-        let (val_op, val_ty) = eval_rec.expect("Int.abs receiver");
+        let Some((val_op, val_ty)) = eval_rec else {
+            self.emit_internal_error("missing Int.abs receiver", span);
+            return Operand::Const(MirConst::Int {
+                value: 0,
+                bits: 64,
+                signed: true,
+            });
+        };
         let kind = match val_ty {
             Ty::Int(k) => k,
             _ => finch_sema::IntKind::Int,
@@ -4956,7 +5297,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         is_min: bool,
         span: Span,
     ) -> Operand {
-        let (lhs_op, lhs_ty) = eval_rec.expect("Int.min/max receiver");
+        let Some((lhs_op, lhs_ty)) = eval_rec else {
+            self.emit_internal_error("missing Int.min/max receiver", span);
+            return Operand::Const(MirConst::Int {
+                value: 0,
+                bits: 64,
+                signed: true,
+            });
+        };
         let rhs_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5001,7 +5349,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let (val_op, val_ty) = eval_rec.expect("Int.clamped receiver");
+        let Some((val_op, val_ty)) = eval_rec else {
+            self.emit_internal_error("missing Int.clamped receiver", span);
+            return Operand::Const(MirConst::Int {
+                value: 0,
+                bits: 64,
+                signed: true,
+            });
+        };
         let range_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5095,7 +5450,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.get receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.get receiver", ret_ty, span);
+        };
         let idx_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5201,7 +5558,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.slice receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.slice receiver", ret_ty, span);
+        };
         let range_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5419,7 +5778,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.appending(contentsOf:) receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Array.appending(contentsOf:) receiver",
+                ret_ty,
+                span,
+            );
+        };
         let other_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5441,7 +5806,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.inserting receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.inserting receiver", ret_ty, span);
+        };
         let val_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5635,7 +6002,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.removing(at:) receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Array.removing(at:) receiver",
+                ret_ty,
+                span,
+            );
+        };
         let at_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5750,7 +6123,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.removingFirst/Last receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Array.removingFirst/Last receiver",
+                ret_ty,
+                span,
+            );
+        };
         let out_mty = self.lower_ty(ret_ty);
         let elem_mty = self.seq_elem_mty(&arr_ty);
         let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
@@ -5852,7 +6231,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, _arr_ty) = eval_rec.expect("Array.replacing(at:with:) receiver");
+        let Some((arr_op, _arr_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Array.replacing(at:with:) receiver",
+                ret_ty,
+                span,
+            );
+        };
         let at_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -5880,7 +6265,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.reversed receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.reversed receiver", ret_ty, span);
+        };
         let out_mty = self.lower_ty(ret_ty);
         let elem_mty = self.seq_elem_mty(&arr_ty);
         let arr_tmp = self.b.new_temp(out_mty.clone(), None, span);
@@ -5973,7 +6360,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.sorted receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.sorted receiver", ret_ty, span);
+        };
         let cb_tmp = if let Some(cb_expr) = cmp_arg {
             let cb_op = self.lower_expr(cb_expr);
             if !self.is_live() {
@@ -6184,7 +6573,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.compactMap receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.compactMap receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6322,7 +6713,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.flatMap receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.flatMap receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6422,7 +6815,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.reduce receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.reduce receiver", ret_ty, span);
+        };
         let init_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6520,7 +6915,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.enumerated receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Array.enumerated receiver", ret_ty, span);
+        };
         let arr_mty = self.ctx.lower_ty(&arr_ty);
         let arr_tmp = self.b.new_temp(arr_mty, None, span);
         self.b.assign(arr_tmp, Rvalue::Use(arr_op), span);
@@ -6618,7 +7015,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.first(where:) receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Array.first(where:) receiver",
+                ret_ty,
+                span,
+            );
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6743,7 +7146,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.allSatisfy receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            self.emit_internal_error("missing Array.allSatisfy receiver", span);
+            return Operand::const_bool(false);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6845,7 +7251,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         args: &[HirExpr],
         span: Span,
     ) -> Operand {
-        let (arr_op, arr_ty) = eval_rec.expect("Array.cursor receiver");
+        let Some((arr_op, arr_ty)) = eval_rec else {
+            self.emit_internal_error("missing Array.cursor receiver", span);
+            return Operand::Const(MirConst::NullPtr);
+        };
         for a in args {
             let _ = self.lower_expr(a);
             if !self.is_live() {
@@ -6893,7 +7302,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (rec, rec_ty) = eval_rec.expect("Dict.get(default:) receiver");
+        let Some((rec, rec_ty)) = eval_rec else {
+            return self.internal_error_operand(
+                "missing Dict.get(default:) receiver",
+                ret_ty,
+                span,
+            );
+        };
         let key_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -6951,7 +7366,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (rec, rec_ty) = eval_rec.expect("Dict.mapValues receiver");
+        let Some((rec, rec_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Dict.mapValues receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -7092,7 +7509,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let (rec, rec_ty) = eval_rec.expect("Dict.filter receiver");
+        let Some((rec, rec_ty)) = eval_rec else {
+            return self.internal_error_operand("missing Dict.filter receiver", ret_ty, span);
+        };
         let cb_op = self.lower_expr(&args[0]);
         if !self.is_live() {
             return Operand::const_void();
@@ -7335,7 +7754,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         return Operand::const_void();
                     }
                 }
-                let (rec, _) = eval_rec.expect("Stream/Array buffer/latest/toArray receiver");
+                let Some((rec, _)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream/Array buffer/latest/toArray receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
                 rec
             }
             WellKnown::StreamsChain | WellKnown::StreamsMerge => {

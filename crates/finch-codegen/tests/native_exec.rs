@@ -7,6 +7,13 @@
 //! overflow trap signals, ARC destruction callbacks, closures, witness dispatch,
 //! 3-exit `Ok | Err | Cancel` propagation, and clean missing-runtime diagnostics.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

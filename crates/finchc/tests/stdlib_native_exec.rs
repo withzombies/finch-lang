@@ -6,6 +6,13 @@
 //! 2. Compiling and natively executing every `.finch` test suite under `stdlib/`
 //!    (all 10 files) via `finchc test`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -672,4 +679,23 @@ func main() {
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
+}
+
+#[test]
+fn native_string_comparisons_and_sorted() {
+    let out = build_and_run_finch_source(
+        "string_cmp_sorted",
+        r#"
+func main() {
+    assert("alpha" < "beta")
+    assert("beta" > "alpha")
+    assert("alpha" <= "alpha")
+    assert("gamma" >= "beta")
+    let words = ["delta", "alpha", "charlie", "bravo"]
+    let ordered = words.sorted()
+    print(ordered.join(","))
+}
+"#,
+    );
+    assert_eq!(out, "alpha,bravo,charlie,delta");
 }

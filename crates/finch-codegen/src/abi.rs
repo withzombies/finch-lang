@@ -280,7 +280,7 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_STRING_BYTES_PTR => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_CONCAT => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_EQ => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
-        symbols::RT_STRING_CMP => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        symbols::RT_STRING_CMP => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
         symbols::RT_STRING_HASH => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[types::I64]),
         symbols::RT_STRING_PREFIX | symbols::RT_STRING_SUFFIX => {
             make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
@@ -728,7 +728,11 @@ fn emit_c_main_wrapper(
                 let call = fb.ins().call(tramp_ref, &[]);
                 fb.inst_results(call)[0]
             }
-            EntryMode::Library => unreachable!(),
+            EntryMode::Library => {
+                return Err(CodegenError::Module(
+                    "cannot emit C `main` entry wrapper in EntryMode::Library".to_owned(),
+                ));
+            }
         };
 
         fb.ins().return_(&[exit_code]);

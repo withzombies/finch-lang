@@ -83,7 +83,7 @@ pub fn generate_shim_crate(
         mapped,
         summary,
         options.finch_abi_path.is_some(),
-    );
+    )?;
 
     Ok(GeneratedShimCrate {
         shim_crate_name,
@@ -175,7 +175,7 @@ fn emit_lib_rs(
     mapped: &MappedPackage,
     summary: &BindingPackageSummary,
     use_finch_abi: bool,
-) -> String {
+) -> Result<String, BindgenError> {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -216,19 +216,13 @@ fn emit_lib_rs(
         .functions
         .iter()
         .any(|f| f.rust.params.iter().any(|p| param_uses_str(&p.ty)));
-    let needs_owned_buf = summary.free_buf_symbol.is_some();
-
     if needs_bytes_helper {
         emit_bytes_helper(&mut out);
     }
     if needs_str_helper {
         emit_str_helper(&mut out);
     }
-    if needs_owned_buf {
-        let free_sym = summary
-            .free_buf_symbol
-            .as_deref()
-            .expect("free_buf_symbol checked above");
+    if let Some(free_sym) = summary.free_buf_symbol.as_deref() {
         emit_owned_buf_helpers(&mut out, free_sym);
     }
 
@@ -413,10 +407,16 @@ fn emit_lib_rs(
 
     // Emit C-ABI function/method shims.
     for (mapped_fn, summary_fn) in mapped.functions.iter().zip(summary.functions.iter()) {
-        emit_function_shim(&mut out, target_ident, mapped_fn, &summary_fn.c_symbol);
+        emit_function_shim(
+            &mut out,
+            &summary.package_name,
+            target_ident,
+            mapped_fn,
+            &summary_fn.c_symbol,
+        )?;
     }
 
-    out
+    Ok(out)
 }
 
 fn emit_bytes_helper(out: &mut String) {
@@ -604,20 +604,33 @@ fn emit_standalone_type_desc_def(out: &mut String) {
 
 fn emit_function_shim(
     out: &mut String,
+    package_name: &str,
     target_ident: &str,
     mapped_fn: &crate::naming::MappedFunction,
     c_symbol: &str,
-) {
+) -> Result<(), BindgenError> {
     let func = &mapped_fn.rust;
     let mut c_params: Vec<String> = Vec::new();
     let mut prelude_stmts: Vec<String> = Vec::new();
     let mut call_args: Vec<String> = Vec::new();
 
+    let require_owner = || {
+        func.owner_type
+            .as_deref()
+            .ok_or_else(|| BindgenError::InvalidContract {
+                package: package_name.to_string(),
+                message: format!(
+                    "method `{}` has a receiver ({:?}) but no owner type",
+                    func.rust_path, func.receiver
+                ),
+            })
+    };
+
     // 1. Receiver parameter (if instance method).
     match func.receiver {
         ReceiverKind::None => {}
         ReceiverKind::SharedRef => {
-            let owner = func.owner_type.as_deref().expect("receiver implies owner");
+            let owner = require_owner()?;
             c_params.push("self_ptr: *const u8".to_string());
             prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
             prelude_stmts.push(format!(
@@ -628,7 +641,7 @@ fn emit_function_shim(
             ));
         }
         ReceiverKind::MutRef => {
-            let owner = func.owner_type.as_deref().expect("receiver implies owner");
+            let owner = require_owner()?;
             c_params.push("self_ptr: *mut u8".to_string());
             prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
             prelude_stmts.push(format!(
@@ -639,7 +652,7 @@ fn emit_function_shim(
             ));
         }
         ReceiverKind::ByValue => {
-            let owner = func.owner_type.as_deref().expect("receiver implies owner");
+            let owner = require_owner()?;
             c_params.push("self_ptr: *mut u8".to_string());
             prelude_stmts.push("if self_ptr.is_null() { ::std::process::abort(); }".to_string());
             prelude_stmts.push(
@@ -728,6 +741,7 @@ fn emit_function_shim(
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
+    Ok(())
 }
 
 fn emit_param_marshaling(
