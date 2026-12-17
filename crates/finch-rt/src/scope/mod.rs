@@ -15,6 +15,6 @@ pub use scope::{
     rt_scope_drain, rt_scope_end, rt_scope_signal_err, rt_scope_spawn, rt_task_join, with_scope,
 };
 pub use timeout::{
-    RtTimeoutBodyFn, TimeoutError, WithTimeoutOutcome, rt_scope_with_timeout, with_timeout,
-    with_timeout_on_clock,
+    RtTimeoutBodyFn, TimeoutError, WithTimeoutOutcome, rt_scope_with_timeout,
+    rt_timeout_call_three_exit, with_timeout, with_timeout_on_clock,
 };

@@ -39,6 +39,6 @@ pub use semaphore::{
 };
 pub use service::{
     DEFAULT_MAILBOX_CAPACITY, RtService, RtServiceCallFn, RtServiceFactoryFn, Service,
-    ServiceCallError, ServiceError, StartupError, rt_service_call, rt_service_close,
-    rt_service_free, rt_service_new, rt_service_serve,
+    ServiceCallError, ServiceError, StartupError, rt_service_call, rt_service_call_closure,
+    rt_service_close, rt_service_free, rt_service_new, rt_service_serve, rt_service_serve_closure,
 };

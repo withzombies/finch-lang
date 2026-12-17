@@ -262,6 +262,7 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
         env_ptr: *mut u8,
         outcome_ptr: *mut u8,
+        ran: bool,
     }
 
     unsafe extern "C" fn trampoline(
@@ -269,8 +270,10 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         _scope: *mut RtScope,
         _out_payload: *mut usize,
     ) -> u8 {
-        // SAFETY: `ctx` points to the stack-allocated `TimeoutClosureCtx` below.
-        let c = unsafe { &*ctx.cast::<TimeoutClosureCtx>() };
+        // SAFETY: `ctx` points to the stack-allocated `TimeoutClosureCtx` below,
+        // invoked synchronously on the calling thread inside `rt_scope_with_timeout`.
+        let c = unsafe { &mut *ctx.cast::<TimeoutClosureCtx>() };
+        c.ran = true;
         // SAFETY: `fn_ptr` expects `(outcome_ptr, env_ptr)` and consumes `env_ptr`.
         unsafe { (c.fn_ptr)(c.outcome_ptr, c.env_ptr) }
     }
@@ -279,11 +282,12 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         fn_ptr,
         env_ptr,
         outcome_ptr,
+        ran: false,
     };
     let mut payload: usize = 0;
     // SAFETY: `ctx`, `payload`, and `out_expired` are valid writable pointers for the
     // synchronous duration of `rt_scope_with_timeout`.
-    unsafe {
+    let status = unsafe {
         rt_scope_with_timeout(
             std::ptr::null_mut(),
             duration_ms,
@@ -292,5 +296,12 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
             &mut payload,
             out_expired,
         )
+    };
+    if !ctx.ran && !env_ptr.is_null() {
+        // Ancestor cancellation prevented `trampoline` from running; release caller's
+        // transferred `env_ptr` claim once.
+        // SAFETY: Caller transferred one live ARC strong reference to `env_ptr`.
+        unsafe { crate::arc::header::rt_rc_dec(env_ptr.cast()) };
     }
+    status
 }

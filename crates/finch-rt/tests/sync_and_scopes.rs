@@ -2728,3 +2728,273 @@ fn masked_scope_join_waits_for_child_despite_sibling_first_error() {
         }
     });
 }
+
+#[test]
+fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked_env() {
+    use finch_abi::{TypeDesc, TypeFlags};
+    use finch_rt::arc::header::{rt_alloc_obj, rt_make_shared, rt_rc_dec};
+    use finch_rt::sync::{rt_service_call_closure, rt_service_serve_closure};
+
+    static ENV_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static WORK_ENTERED: AtomicBool = AtomicBool::new(false);
+    static ALLOW_WORK_FINISH: AtomicBool = AtomicBool::new(false);
+    static WORK_COMPLETED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn env_drop(_payload: *mut u8) {
+        ENV_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    static ENV_DESC: TypeDesc = TypeDesc {
+        type_id: 0x5356_4345_4E56_0001,
+        size: finch_abi::OBJ_HEADER_SIZE + 8,
+        align: 8,
+        payload_offset: finch_abi::OBJ_HEADER_SIZE,
+        flags: TypeFlags::IS_CLASS
+            .union(TypeFlags::SHAREABLE)
+            .union(TypeFlags::HAS_DROP),
+        drop_hook: Some(env_drop),
+        destroy_fields: None,
+        visit_strong: None,
+        promote_children: None,
+    };
+
+    unsafe extern "C" fn factory_ok(outcome_ptr: *mut u8, env_ptr: *mut u8) -> u8 {
+        if !env_ptr.is_null() {
+            // SAFETY: Compiled closures consume their transferred `env_ptr`.
+            unsafe { rt_rc_dec(env_ptr.cast()) };
+        }
+        // Write Result.ok(0x1234usize) at outcome_ptr + 16 (tag 0 at +16, payload at +24).
+        // SAFETY: `outcome_ptr` has room for 16B header + 16B Result.
+        unsafe {
+            *(outcome_ptr.add(16).cast::<u32>()) = 0;
+            *(outcome_ptr.add(24).cast::<usize>()) = 0x1234;
+        }
+        CallStatus::Ok.as_u8()
+    }
+
+    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: usize) -> u8 {
+        WORK_ENTERED.store(true, Ordering::SeqCst);
+        while !ALLOW_WORK_FINISH.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Write a 32-byte reply into outcome_ptr + 16 after caller stack frame has unwound!
+        // SAFETY: `outcome_ptr` was allocated on the owner task's own heap buffer.
+        unsafe {
+            for i in 0..4usize {
+                *(outcome_ptr.add(16 + i * 8).cast::<u64>()) = 0xDEAD_BEEF_CAFE_0000 + i as u64;
+            }
+            if !env_ptr.is_null() {
+                rt_rc_dec(env_ptr.cast());
+            }
+        }
+        WORK_COMPLETED.store(true, Ordering::SeqCst);
+        CallStatus::Ok.as_u8()
+    }
+
+    unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: usize) -> u8 {
+        panic!("work closure must not run on closed/idle service");
+    }
+
+    run_in_fresh_task(|_| {
+        ENV_DROPS.store(0, Ordering::SeqCst);
+        WORK_ENTERED.store(false, Ordering::SeqCst);
+        ALLOW_WORK_FINISH.store(false, Ordering::SeqCst);
+        WORK_COMPLETED.store(false, Ordering::SeqCst);
+
+        // 1. Rejected call on idle service must release caller's transferred `env_ptr`!
+        let idle_svc = rt_service_new(4);
+        // SAFETY: `ENV_DESC` is a valid static descriptor.
+        let idle_env = unsafe { rt_alloc_obj(&ENV_DESC) };
+        // SAFETY: `idle_env` is a valid live ARC header.
+        unsafe { rt_make_shared(idle_env) };
+        let mut err_kind: u8 = 0;
+        let mut reply = [0u8; 32];
+        // SAFETY: `idle_svc`, `never_called`, `idle_env`, `reply`, `err_kind` satisfy contract.
+        let st_idle = unsafe {
+            rt_service_call_closure(
+                idle_svc,
+                never_called,
+                idle_env.cast::<u8>(),
+                0,
+                reply.as_mut_ptr(),
+                reply.len(),
+                &mut err_kind,
+            )
+        };
+        assert_eq!(st_idle, CallStatus::Err.as_u8());
+        assert_eq!(err_kind, 1, "expected ServiceError::Unavailable");
+        assert_eq!(
+            ENV_DROPS.load(Ordering::SeqCst),
+            1,
+            "rejected call must drop uninvoked env_ptr once"
+        );
+        // SAFETY: `idle_svc` was allocated by `rt_service_new`.
+        unsafe { rt_service_free(idle_svc) };
+
+        // 2. Active service: cancel caller while owner is mid-flight inside `slow_work`,
+        // unwind caller's stack frame completely, THEN let owner finish writing its reply!
+        // SAFETY: null parent scope begins a fresh root scope.
+        let scope = unsafe { rt_scope_begin(std::ptr::null_mut()) };
+        let svc = rt_service_new(4);
+        let mut serve_err: u8 = 0;
+        // SAFETY: `svc`, `scope`, `factory_ok`, `serve_err` satisfy contract.
+        let serve_st = unsafe {
+            rt_service_serve_closure(
+                svc,
+                scope,
+                factory_ok,
+                std::ptr::null_mut(),
+                16,
+                8,
+                0,
+                &mut serve_err,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(serve_st, CallStatus::Ok.as_u8());
+
+        #[inline(never)]
+        fn call_on_inner_stack_frame(svc_addr: usize, env_addr: usize) -> u8 {
+            let mut stack_reply = [0xAAu8; 32];
+            let mut stack_err: u8 = 0;
+            // SAFETY: `svc_addr` and `env_addr` are valid live pointers for this call.
+            unsafe {
+                rt_service_call_closure(
+                    svc_addr as *mut _,
+                    slow_work,
+                    env_addr as *mut u8,
+                    0,
+                    stack_reply.as_mut_ptr(),
+                    stack_reply.len(),
+                    &mut stack_err,
+                )
+            }
+        }
+
+        // SAFETY: `ENV_DESC` is a valid static descriptor.
+        let work_env = unsafe { rt_alloc_obj(&ENV_DESC) };
+        // SAFETY: `work_env` is a valid live ARC header.
+        unsafe { rt_make_shared(work_env) };
+
+        let svc_addr = svc as usize;
+        let env_addr = work_env as usize;
+        let caller_tid_box = Arc::new(StdMutex::new(None::<TaskId>));
+        let caller_tid_clone = Arc::clone(&caller_tid_box);
+        let caller_done = Signal::new();
+        let caller_done_clone = Arc::clone(&caller_done);
+        let caller_status = Arc::new(AtomicUsize::new(99));
+        let caller_status_clone = Arc::clone(&caller_status);
+
+        let caller_handle = thread::spawn(move || {
+            run_in_fresh_task(|tid| {
+                *caller_tid_clone.lock().unwrap() = Some(tid);
+                let st = call_on_inner_stack_frame(svc_addr, env_addr);
+                // Scrub inner stack frame immediately after returning early!
+                let mut scrub = [0x55u8; 1024];
+                std::hint::black_box(&mut scrub);
+                caller_status_clone.store(st as usize, Ordering::SeqCst);
+                caller_done_clone.set();
+            });
+        });
+
+        while !WORK_ENTERED.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        let caller_tid = caller_tid_box.lock().unwrap().expect("caller tid");
+        scheduler_hooks().notify_task_interrupted(caller_tid, Interruption::Cancelled);
+        // Wait for caller thread to return early AND unwind/scrub its stack frame!
+        caller_done.wait();
+        caller_handle.join().unwrap();
+        assert_eq!(
+            caller_status.load(Ordering::SeqCst),
+            CallStatus::Cancel as usize
+        );
+
+        // Now allow owner task to complete `slow_work` and drop its unclaimed `Vec<u8>` reply.
+        ALLOW_WORK_FINISH.store(true, Ordering::SeqCst);
+        while !WORK_COMPLETED.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // SAFETY: `scope` and `svc` are valid live pointers.
+        unsafe {
+            rt_scope_cancel(scope);
+            let _ = rt_scope_drain(scope, std::ptr::null_mut());
+            rt_scope_end(scope);
+            rt_service_free(svc);
+        }
+        assert_eq!(
+            ENV_DROPS.load(Ordering::SeqCst),
+            2,
+            "both rejected env and in-flight env must be released exactly once"
+        );
+    });
+}
+
+#[test]
+fn rt_timeout_call_three_exit_releases_env_on_pre_cancelled_task() {
+    use finch_abi::{TypeDesc, TypeFlags};
+    use finch_rt::arc::header::{rt_alloc_obj, rt_make_shared};
+    use finch_rt::scope::rt_timeout_call_three_exit;
+
+    static TIMEOUT_ENV_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static BODY_CALLED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn env_drop(_payload: *mut u8) {
+        TIMEOUT_ENV_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    static TIMEOUT_ENV_DESC: TypeDesc = TypeDesc {
+        type_id: 0x544D_4F45_4E56_0002,
+        size: finch_abi::OBJ_HEADER_SIZE + 8,
+        align: 8,
+        payload_offset: finch_abi::OBJ_HEADER_SIZE,
+        flags: TypeFlags::IS_CLASS
+            .union(TypeFlags::SHAREABLE)
+            .union(TypeFlags::HAS_DROP),
+        drop_hook: Some(env_drop),
+        destroy_fields: None,
+        visit_strong: None,
+        promote_children: None,
+    };
+
+    unsafe extern "C" fn skipped_body(_outcome: *mut u8, _env: *mut u8) -> u8 {
+        BODY_CALLED.store(true, Ordering::SeqCst);
+        CallStatus::Ok.as_u8()
+    }
+
+    run_in_fresh_task(|tid| {
+        TIMEOUT_ENV_DROPS.store(0, Ordering::SeqCst);
+        BODY_CALLED.store(false, Ordering::SeqCst);
+
+        // Pre-cancel current task so `with_timeout` short-circuits with `AncestorInterrupted`.
+        scheduler_hooks().notify_task_interrupted(tid, Interruption::Cancelled);
+
+        // SAFETY: `TIMEOUT_ENV_DESC` is a valid static descriptor.
+        let env = unsafe { rt_alloc_obj(&TIMEOUT_ENV_DESC) };
+        // SAFETY: `env` is a valid live ARC header.
+        unsafe { rt_make_shared(env) };
+
+        let mut outcome = [0u64; 4];
+        let mut expired: u8 = 0;
+        // SAFETY: `outcome` and `expired` are valid writable buffers; `env` is transferred.
+        let status = unsafe {
+            rt_timeout_call_three_exit(
+                50,
+                skipped_body,
+                env.cast::<u8>(),
+                outcome.as_mut_ptr().cast::<u8>(),
+                &mut expired,
+            )
+        };
+        assert_eq!(status, CallStatus::Cancel.as_u8());
+        assert_eq!(expired, 2, "expected ancestor-cancelled expired code 2");
+        assert!(!BODY_CALLED.load(Ordering::SeqCst));
+        assert_eq!(
+            TIMEOUT_ENV_DROPS.load(Ordering::SeqCst),
+            1,
+            "pre-cancelled timeout must release transferred env_ptr once"
+        );
+    });
+}

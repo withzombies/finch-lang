@@ -1065,14 +1065,50 @@ pub unsafe fn rt_service_free(service: *mut RtService) {
     }
 }
 
+/// Owned `Send` wrapper for a transferred closure environment ARC handle.
+///
+/// If the closure is rejected, cancelled, or dropped before being invoked,
+/// [`Drop`] releases the caller's transferred strong reference exactly once.
+struct OwnedClosureEnv {
+    ptr: *mut u8,
+    consumed: bool,
+}
+
+// SAFETY: Finch handoff rules promote `env_ptr` to shared atomic RC mode
+// (`rt_make_shared`) and verify all captures are `Send` prior to transfer.
+unsafe impl Send for OwnedClosureEnv {}
+
+impl OwnedClosureEnv {
+    /// Marks the transferred environment claim as consumed by the compiled
+    /// closure entrypoint and returns the raw environment pointer.
+    fn take_ptr(&mut self) -> *mut u8 {
+        self.consumed = true;
+        self.ptr
+    }
+}
+
+impl Drop for OwnedClosureEnv {
+    fn drop(&mut self) {
+        if !self.consumed && !self.ptr.is_null() {
+            // SAFETY: Caller transferred one live strong reference to `ptr` and
+            // `fn_ptr` never ran to consume it.
+            unsafe { crate::arc::header::rt_rc_dec(self.ptr.cast()) };
+        }
+    }
+}
+
 /// Starts a `Service` owner inside `scope` using a compiled `ThreeExit` Finch factory
 /// closure `(outcome_ptr, env_ptr) -> u8` returning `Result<State, E>`.
 ///
+/// Owns all cross-task data in heap-allocated/move closures (never passing caller-stack
+/// pointers across tasks) and releases `env_ptr` if startup is rejected before the
+/// factory closure runs.
+///
 /// # Safety
-/// - `service` and `scope` must be valid live handles.
+/// - `service` and `scope` must be valid live handles (or null, which returns `Unavailable`).
 /// - `fn_ptr` must be a valid `ThreeExit` closure returning `Result<State, E>`.
 /// - Caller transfers one strong reference to `env_ptr` (or passes null).
-/// - `out_err_kind` and `out_err_buf` (when `err_buf_size > 0`) must be writable.
+/// - `out_err_kind` and `out_err_buf` (when `err_buf_size > 0`) must be writable on caller's stack.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_serve_closure(
     service: *mut RtService,
@@ -1086,52 +1122,23 @@ pub unsafe extern "C" fn rt_service_serve_closure(
     out_err_buf: *mut u8,
     err_buf_size: usize,
 ) -> u8 {
-    struct FactoryCtx {
-        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
-        env_ptr: *mut u8,
-        result_size: usize,
-        payload_offset: usize,
-        out_err_buf: *mut u8,
-        err_buf_size: usize,
+    let mut owned_env = OwnedClosureEnv {
+        ptr: env_ptr,
+        consumed: false,
+    };
+
+    if service.is_null() || scope.is_null() {
+        if !out_err_kind.is_null() {
+            // SAFETY: Caller guarantees `out_err_kind` is writable.
+            unsafe { *out_err_kind = 1 };
+        }
+        return CallStatus::Err.as_u8();
     }
 
-    unsafe extern "C" fn factory_trampoline(
-        ctx: *mut u8,
-        out_state: *mut usize,
-        _out_err: *mut usize,
-    ) -> u8 {
-        // SAFETY: `ctx` points to the synchronous `FactoryCtx` on caller's stack.
-        let c = unsafe { &*ctx.cast::<FactoryCtx>() };
-        let words = (16 + c.result_size.max(8)).div_ceil(8) + 2;
-        let mut buf = vec![0usize; words];
-        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
-        // SAFETY: `fn_ptr` writes `Result<State, E>` into `outcome_ptr + 16`.
-        let _status = unsafe { (c.fn_ptr)(outcome_ptr, c.env_ptr) };
-        // SAFETY: `outcome_ptr + 16` holds the 4-byte enum discriminant of `Result`.
-        let tag = unsafe { *(outcome_ptr.add(16).cast::<u32>()) };
-        if tag == 0 {
-            // `.ok(state)`: load 8-byte scalar/class state word.
-            // SAFETY: `payload_offset` is within `buf`.
-            let state_word = unsafe { *(outcome_ptr.add(16 + c.payload_offset).cast::<usize>()) };
-            if !out_state.is_null() {
-                // SAFETY: `out_state` is writable.
-                unsafe { *out_state = state_word };
-            }
-            CallStatus::Ok.as_u8()
-        } else {
-            if !c.out_err_buf.is_null() && c.err_buf_size > 0 {
-                // SAFETY: Both buffers have at least `err_buf_size` bytes.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        outcome_ptr.add(16 + c.payload_offset),
-                        c.out_err_buf,
-                        c.err_buf_size,
-                    );
-                }
-            }
-            CallStatus::Err.as_u8()
-        }
-    }
+    // SAFETY: Caller guarantees `service` and `scope` are live valid pointers.
+    let svc_ref = unsafe { &(*service).service };
+    // SAFETY: Caller guarantees `scope` is a live valid `RtScope`.
+    let scope_arc = unsafe { &(*scope).scope };
 
     unsafe extern "C" fn drop_arc_state(word: usize) {
         if word != 0 {
@@ -1140,42 +1147,92 @@ pub unsafe extern "C" fn rt_service_serve_closure(
         }
     }
 
-    let mut ctx = FactoryCtx {
-        fn_ptr,
-        env_ptr,
-        result_size,
-        payload_offset,
-        out_err_buf,
-        err_buf_size,
-    };
-    let mut err_word: usize = 0;
     let drop_fn = if state_is_arc != 0 {
         Some(drop_arc_state as unsafe extern "C" fn(usize))
     } else {
         None
     };
-    // SAFETY: `rt_service_serve` awaits factory completion synchronously before returning.
-    unsafe {
-        rt_service_serve(
-            service,
-            scope,
-            factory_trampoline,
-            (&mut ctx as *mut FactoryCtx).cast::<u8>(),
-            drop_fn,
-            out_err_kind,
-            &mut err_word,
-        )
+
+    let res = svc_ref.serve(scope_arc, move || -> Result<RawState, Vec<u8>> {
+        let words = (16 + result_size.max(8)).div_ceil(8) + 2;
+        let mut buf = vec![0usize; words];
+        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
+        let env_raw = owned_env.take_ptr();
+        // SAFETY: `fn_ptr` writes `Result<State, E>` into `outcome_ptr + 16` and consumes `env_ptr`.
+        let _status = unsafe { fn_ptr(outcome_ptr, env_raw) };
+        // SAFETY: `outcome_ptr + 16` holds the 4-byte enum discriminant of `Result`.
+        let tag = unsafe { *(outcome_ptr.add(16).cast::<u32>()) };
+        if tag == 0 {
+            // `.ok(state)`: load 8-byte scalar/class state word.
+            // SAFETY: `16 + payload_offset + size_of::<usize>()` lies within `buf`.
+            let state_word = unsafe { *(outcome_ptr.add(16 + payload_offset).cast::<usize>()) };
+            Ok(RawState {
+                word: state_word,
+                drop_fn,
+            })
+        } else {
+            let mut err_bytes = vec![0u8; err_buf_size];
+            if err_buf_size > 0 {
+                // SAFETY: `buf` has at least `16 + payload_offset + err_buf_size` bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        outcome_ptr.add(16 + payload_offset),
+                        err_bytes.as_mut_ptr(),
+                        err_buf_size,
+                    );
+                }
+            }
+            Err(err_bytes)
+        }
+    });
+
+    match res {
+        Ok(()) => CallStatus::Ok.as_u8(),
+        Err(StartupError::Service(ServiceError::Unavailable)) => {
+            if !out_err_kind.is_null() {
+                // SAFETY: Caller guarantees `out_err_kind` is writable.
+                unsafe { *out_err_kind = 1 };
+            }
+            CallStatus::Err.as_u8()
+        }
+        Err(StartupError::Service(ServiceError::Closed | ServiceError::OutcomeUnknown)) => {
+            if !out_err_kind.is_null() {
+                // SAFETY: Caller guarantees `out_err_kind` is writable.
+                unsafe { *out_err_kind = 2 };
+            }
+            CallStatus::Err.as_u8()
+        }
+        Err(StartupError::Initialization(err_bytes)) => {
+            if !out_err_kind.is_null() {
+                // SAFETY: Caller guarantees `out_err_kind` is writable.
+                unsafe { *out_err_kind = 3 };
+            }
+            if !out_err_buf.is_null() && !err_bytes.is_empty() {
+                let copy_len = err_bytes.len().min(err_buf_size);
+                // SAFETY: Caller's `out_err_buf` is live on caller's stack and covers `err_buf_size` bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(err_bytes.as_ptr(), out_err_buf, copy_len);
+                }
+            }
+            CallStatus::Err.as_u8()
+        }
     }
 }
 
 /// Submits a typed call to `service` using a compiled `ThreeExit` Finch closure
 /// `(outcome_ptr, env_ptr, state_word) -> u8` returning `Reply` of `reply_size` bytes.
 ///
+/// Owns all cross-task data in a move closure returning an owned `Vec<u8>` reply buffer,
+/// copying into `reply_buf` only back on the caller's thread after `svc_ref.call` returns
+/// `Ok`. If the caller is cancelled or the service closes mid-flight, no caller-stack
+/// pointer is ever dereferenced by the owner task, and uninvoked `env_ptr` claims are
+/// released via `Drop`.
+///
 /// # Safety
-/// - `service` must be a valid live `RtService` pointer.
+/// - `service` must be a valid live `RtService` pointer (or null, which returns `Unavailable`).
 /// - `fn_ptr` must be a valid `ThreeExit` closure `(outcome_ptr, env_ptr, state) -> u8`.
 /// - Caller transfers one strong reference to `env_ptr` (or passes null).
-/// - `reply_buf` (when `reply_size > 0`) and `out_err_kind` must be writable.
+/// - `reply_buf` (when `reply_size > 0`) and `out_err_kind` must be writable on caller's stack.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_service_call_closure(
     service: *mut RtService,
@@ -1186,58 +1243,73 @@ pub unsafe extern "C" fn rt_service_call_closure(
     reply_size: usize,
     out_err_kind: *mut u8,
 ) -> u8 {
-    struct CallCtx {
-        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, usize) -> u8,
-        env_ptr: *mut u8,
-        state_is_arc: u8,
-        reply_buf: *mut u8,
-        reply_size: usize,
+    let mut owned_env = OwnedClosureEnv {
+        ptr: env_ptr,
+        consumed: false,
+    };
+
+    if service.is_null() {
+        if !out_err_kind.is_null() {
+            // SAFETY: Caller guarantees `out_err_kind` is writable.
+            unsafe { *out_err_kind = 1 };
+        }
+        return CallStatus::Err.as_u8();
     }
 
-    unsafe extern "C" fn call_trampoline(
-        state_word: usize,
-        ctx: *mut u8,
-        _out_reply: *mut usize,
-    ) -> u8 {
-        // SAFETY: `ctx` points to the synchronous `CallCtx` on caller's stack.
-        let c = unsafe { &*ctx.cast::<CallCtx>() };
-        if c.state_is_arc != 0 && state_word != 0 {
+    // SAFETY: Caller guarantees `service` is a valid live `RtService` pointer.
+    let svc_ref = unsafe { &(*service).service };
+
+    let res = svc_ref.call(move |state: &mut RawState| -> (u8, Vec<u8>) {
+        if state_is_arc != 0 && state.word != 0 {
             // Retain `state` for the closure's consumed parameter claim so the service
             // preserves ownership of `state` across calls.
-            // SAFETY: `state_word` is a live ARC object header pointer owned by the service.
-            unsafe { crate::arc::header::rt_rc_inc(state_word as *mut finch_abi::ObjHeader) };
+            // SAFETY: `state.word` is a live ARC object header pointer owned by the service.
+            unsafe { crate::arc::header::rt_rc_inc(state.word as *mut finch_abi::ObjHeader) };
         }
-        let words = (16 + c.reply_size.max(8)).div_ceil(8) + 2;
+        let words = (16 + reply_size.max(8)).div_ceil(8) + 2;
         let mut buf = vec![0usize; words];
         let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
-        // SAFETY: `fn_ptr` writes `reply_size` bytes into `outcome_ptr + 16`.
-        let status = unsafe { (c.fn_ptr)(outcome_ptr, c.env_ptr, state_word) };
-        if status == CallStatus::Ok.as_u8() && !c.reply_buf.is_null() && c.reply_size > 0 {
-            // SAFETY: Both `outcome_ptr + 16` and `c.reply_buf` cover `c.reply_size` bytes.
+        let env_raw = owned_env.take_ptr();
+        // SAFETY: `fn_ptr` writes `reply_size` bytes into `outcome_ptr + 16` and consumes `env_ptr`.
+        let status = unsafe { fn_ptr(outcome_ptr, env_raw, state.word) };
+        let mut reply_bytes = Vec::new();
+        if status == CallStatus::Ok.as_u8() && reply_size > 0 {
+            reply_bytes.resize(reply_size, 0);
+            // SAFETY: `outcome_ptr + 16` covers `reply_size` bytes inside `buf`.
             unsafe {
-                std::ptr::copy_nonoverlapping(outcome_ptr.add(16), c.reply_buf, c.reply_size);
+                std::ptr::copy_nonoverlapping(
+                    outcome_ptr.add(16),
+                    reply_bytes.as_mut_ptr(),
+                    reply_size,
+                );
             }
         }
-        status
-    }
+        (status, reply_bytes)
+    });
 
-    let mut ctx = CallCtx {
-        fn_ptr,
-        env_ptr,
-        state_is_arc,
-        reply_buf,
-        reply_size,
-    };
-    let mut dummy_reply: usize = 0;
-    // SAFETY: `rt_service_call` blocks until `call_trampoline` finishes (or returns error).
-    unsafe {
-        rt_service_call(
-            service,
-            call_trampoline,
-            (&mut ctx as *mut CallCtx).cast::<u8>(),
-            None,
-            &mut dummy_reply,
-            out_err_kind,
-        )
+    match res {
+        Ok((status, reply_bytes)) => {
+            if status == CallStatus::Ok.as_u8() && !reply_buf.is_null() && !reply_bytes.is_empty() {
+                let copy_len = reply_bytes.len().min(reply_size);
+                // SAFETY: Caller's `reply_buf` is live on caller's stack and covers `reply_size` bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(reply_bytes.as_ptr(), reply_buf, copy_len);
+                }
+            }
+            status
+        }
+        Err(ServiceCallError::Service(err)) => {
+            let code = match err {
+                ServiceError::Unavailable => 1,
+                ServiceError::Closed => 2,
+                ServiceError::OutcomeUnknown => 3,
+            };
+            if !out_err_kind.is_null() {
+                // SAFETY: Caller guarantees `out_err_kind` is writable.
+                unsafe { *out_err_kind = code };
+            }
+            CallStatus::Err.as_u8()
+        }
+        Err(ServiceCallError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
     }
 }
