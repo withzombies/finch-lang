@@ -1,0 +1,578 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+
+use finch_lint::{ColorMode, LintCode, LintConfig, LintRule, lint_source, lint_standalone_file};
+
+fn warning_codes(src: &str) -> Vec<String> {
+    let report = lint_source("test.finch", src, &LintConfig::new());
+    assert!(
+        !report.has_errors(),
+        "expected clean type-check, got:\n{}",
+        report.render(ColorMode::Plain)
+    );
+    report
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter_map(|d| d.code.map(|c| c.as_str().to_string()))
+        .collect()
+}
+
+#[test]
+fn catalog_has_nine_unique_rules() {
+    let all = LintRule::all();
+    assert_eq!(all.len(), 9);
+    for (idx, rule) in all.iter().enumerate() {
+        assert_eq!(LintCode::parse(rule.code.code()), Some(rule.code));
+        assert_eq!(LintCode::parse(rule.name), Some(rule.code));
+        for other in &all[idx + 1..] {
+            assert_ne!(rule.code, other.code);
+            assert_ne!(rule.name, other.name);
+        }
+    }
+}
+
+#[test]
+fn hard_compile_error_short_circuits_linting() {
+    let src = "func main() {\n    var x = 1\n    let bad: Int = \"nope\"\n}\n";
+    let report = lint_source("bad.finch", src, &LintConfig::new());
+    assert!(report.has_errors());
+    assert_eq!(report.warning_count, 0);
+    assert_eq!(report.exit_code(false), 1);
+}
+
+#[test]
+fn l0001_never_mutated_var_positive_clean_and_suppressed() {
+    let bad = r#"
+func demo() -> Int {
+    var x = 10
+    return x + 1
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0001"]);
+
+    let clean = r#"
+struct Counter {
+    var value: Int
+}
+
+func demo() -> Int {
+    let immutable = 10
+    var reassigned = 1
+    reassigned = 2
+    var added = 0
+    added += immutable
+    var arr = [1, 2, 3]
+    arr[0] = 9
+    var counter = Counter(value: 0)
+    counter.value = 5
+    return reassigned + added + arr[0] + counter.value
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed_line = r#"
+func demo() -> Int {
+    // finch-lint: allow(L0001)
+    var x = 10
+    return x
+}
+"#;
+    assert_eq!(warning_codes(suppressed_line), Vec::<String>::new());
+
+    let suppressed_trailing = r#"
+func demo() -> Int {
+    var x = 10 // finch-lint: allow(never-mutated-var)
+    return x
+}
+"#;
+    assert_eq!(warning_codes(suppressed_trailing), Vec::<String>::new());
+
+    let suppressed_file_header = r#"
+// finch-lint: allow(L0001)
+
+func a() -> Int {
+    var x = 1
+    return x
+}
+
+func b() -> Int {
+    var y = 2
+    return y
+}
+"#;
+    assert_eq!(warning_codes(suppressed_file_header), Vec::<String>::new());
+
+    // Without blank line, applies only to the immediately following function.
+    let suppressed_only_first = r#"// finch-lint: allow(L0001)
+func a() -> Int {
+    var x = 1
+    return x
+}
+func b() -> Int {
+    var y = 2
+    return y
+}
+"#;
+    assert_eq!(warning_codes(suppressed_only_first), vec!["L0001"]);
+}
+
+#[test]
+fn l0002_c_style_index_loop_positive_clean_and_suppressed() {
+    let bad_zero = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(bad_zero), vec!["L0002"]);
+
+    let bad_one_add = r#"
+func sumTail(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 1
+    while i < xs.count {
+        total += xs[i]
+        i = i + 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(bad_one_add), vec!["L0002"]);
+
+    let clean_for = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(clean_for), Vec::<String>::new());
+
+    // Variable step (e.g. parser / CLI scanning) must not trigger L0002.
+    let clean_variable_step = r#"
+func countPairs(_ xs: [Int]) -> Int {
+    var pairs = 0
+    var i = 0
+    while i < xs.count {
+        if xs[i] == 0 {
+            i += 2
+        } else {
+            pairs += 1
+            i += 1
+        }
+    }
+    return pairs
+}
+"#;
+    assert_eq!(warning_codes(clean_variable_step), Vec::<String>::new());
+
+    // Starting at 2 is not 0 or 1.
+    let clean_start_two = r#"
+func skipTwo(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 2
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(clean_start_two), Vec::<String>::new());
+
+    let suppressed_above_var = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    // finch-lint: allow(c-style-index-loop)
+    var i = 0
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(suppressed_above_var), Vec::<String>::new());
+
+    let suppressed_above_while = r#"
+func sum(_ xs: [Int]) -> Int {
+    var total = 0
+    var i = 0
+    // finch-lint: allow(L0002)
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(suppressed_above_while), Vec::<String>::new());
+}
+
+#[test]
+fn l0003_collapsible_match_positive_clean_and_suppressed() {
+    let bad = r#"
+func a(_ r: Result<Int, String>) -> Int {
+    return match r {
+        case let .ok(v) => v
+        case .err(_) => 0
+    }
+}
+
+func b(_ opt: Int?) -> Int {
+    return match opt {
+        case let .some(v) => v
+        case nil => 42
+    }
+}
+
+func c(_ r: Result<Int, String>) -> Result<Void, String> {
+    match r {
+        case .ok(_) => {}
+        case .err(_) => { return .err("mapped") }
+    }
+    return .ok(())
+}
+
+func d(_ r: Result<Int, String>) -> Bool {
+    return match r {
+        case .ok(_) => true
+        case .err(_) => false
+    }
+}
+
+func e(_ opt: Int?) -> Bool {
+    return match opt {
+        case .some(_) => false
+        case nil => true
+    }
+}
+"#;
+    assert_eq!(
+        warning_codes(bad),
+        vec!["L0003", "L0003", "L0003", "L0003", "L0003"]
+    );
+
+    let clean = r#"
+func transform(_ r: Result<Int, String>) -> Int {
+    return match r {
+        case let .ok(v) => v + 1
+        case let .err(msg) => msg.count
+    }
+}
+
+func idiomatic(_ r: Result<Int, String>, _ opt: Int?) -> Int {
+    return r.unwrapOr(0) + (opt ?? 1)
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed = r#"
+// finch-lint: allow(collapsible-match)
+func a(_ r: Result<Int, String>) -> Int {
+    return match r {
+        case let .ok(v) => v
+        case .err(_) => 0
+    }
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0004_anonymous_wide_tuple_positive_clean_and_suppressed() {
+    let bad = r#"
+func triple() -> (String, String, String)? {
+    return nil
+}
+
+func quad() -> Result<(Int, Int, Int, Int), String> {
+    return .err("nope")
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0004", "L0004"]);
+
+    let clean = r#"
+struct Triple {
+    let a: String
+    let b: String
+    let c: String
+}
+
+func pair() -> (Int, String) {
+    return (1, "ok")
+}
+
+func named() -> Triple? {
+    return nil
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed = r#"
+// finch-lint: allow(anonymous-wide-tuple)
+func triple() -> (Int, Int, Int) {
+    return (1, 2, 3)
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0005_too_many_parameters_positive_clean_and_suppressed() {
+    let bad = r#"
+func seven(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int) -> Int {
+    return a + b + c + d + e + f + g
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0005"]);
+
+    let clean = r#"
+func six(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int {
+    return a + b + c + d + e + f
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed = r#"
+// finch-lint: allow(L0005)
+func seven(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int) -> Int {
+    return a + b + c + d + e + f + g
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0006_redundant_bool_expr_positive_clean_and_suppressed() {
+    let bad = r#"
+func check(_ flag: Bool) -> Bool {
+    if flag == true {
+        print("yes")
+    }
+    if flag == false {
+        print("no")
+    }
+    if flag {
+        return true
+    } else {
+        return false
+    }
+}
+
+func invert(_ flag: Bool) -> Bool {
+    return if flag { false } else { true }
+}
+
+func invertRet(_ flag: Bool) -> Bool {
+    let _ = flag
+    if flag {
+        return false
+    } else {
+        return true
+    }
+}
+"#;
+    assert_eq!(
+        warning_codes(bad),
+        vec!["L0006", "L0006", "L0006", "L0006", "L0006"]
+    );
+
+    let clean = r#"
+func check(_ flag: Bool, _ x: Int) -> Bool {
+    return if flag { x > 0 } else { false }
+}
+
+func direct(_ flag: Bool) -> Bool {
+    return !flag
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed = r#"
+func check(_ flag: Bool) -> Bool {
+    // finch-lint: allow(redundant-bool-expr)
+    return if flag { true } else { false }
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0007_repeated_compile_in_loop_positive_clean_and_suppressed() {
+    let bad = r#"
+import regex
+
+func scan(_ lines: [String]) -> Int {
+    var hits = 0
+    for line in lines {
+        let _ = regex.Regex.compile("[0-9]+")
+        hits += line.count
+    }
+    return hits
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0007"]);
+
+    let clean = r#"
+import regex
+
+func scan(_ lines: [String]) -> Int {
+    let _ = regex.Regex.compile("[0-9]+")
+    var hits = 0
+    for line in lines {
+        hits += line.count
+    }
+    return hits
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed = r#"
+import regex
+
+func scan(_ lines: [String]) -> Int {
+    var hits = 0
+    for line in lines {
+        // finch-lint: allow(repeated-compile-in-loop)
+        let _ = regex.Regex.compile("[0-9]+")
+        hits += line.count
+    }
+    return hits
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0008_sequential_work_in_loop_positive_clean_and_suppressed() {
+    let bad = r#"
+import compress
+
+func zipAll(_ chunks: [[UInt8]]) {
+    for chunk in chunks {
+        let _ = compress.gzip(chunk)
+    }
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0008"]);
+
+    let clean_concurrent = r#"
+import compress
+
+func zipAll(_ chunks: [[UInt8]]) {
+    withScope { scope in
+        for chunk in chunks {
+            scope.spawn {
+                let _ = compress.gzip(chunk)
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(warning_codes(clean_concurrent), Vec::<String>::new());
+
+    let clean_outside_loop = r#"
+import compress
+
+func zipOne(_ chunk: [UInt8]) {
+    let _ = compress.gzip(chunk)
+}
+"#;
+    assert_eq!(warning_codes(clean_outside_loop), Vec::<String>::new());
+
+    let suppressed = r#"
+import compress
+
+func zipAll(_ chunks: [[UInt8]]) {
+    // finch-lint: allow(L0008)
+    for chunk in chunks {
+        let _ = compress.gzip(chunk)
+    }
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn l0009_manual_middleware_stack_positive_clean_and_suppressed() {
+    let bad = r#"
+struct NativeHttpTransport {}
+struct DefaultHeadersTransport<T> {
+    let inner: T
+}
+struct RetryingTransport<T> {
+    let inner: T
+}
+
+func makeTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>> {
+    return RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()))
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0009"]);
+
+    let clean_generic = r#"
+struct DefaultHeadersTransport<T> {
+    let inner: T
+}
+struct RetryingTransport<T> {
+    let inner: T
+}
+
+func wrap<T>(_ inner: T) -> RetryingTransport<DefaultHeadersTransport<T>> {
+    return RetryingTransport(inner: DefaultHeadersTransport(inner: inner))
+}
+"#;
+    assert_eq!(warning_codes(clean_generic), Vec::<String>::new());
+
+    let suppressed = r#"
+struct NativeHttpTransport {}
+struct DefaultHeadersTransport<T> {
+    let inner: T
+}
+struct RetryingTransport<T> {
+    let inner: T
+}
+
+// finch-lint: allow(manual-middleware-stack)
+func makeTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>> {
+    return RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()))
+}
+"#;
+    assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn standalone_file_and_multi_rule_allow_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("combo.finch");
+    fs::write(
+        &file,
+        r#"// finch-lint: allow(L0001, c-style-index-loop)
+func demo(_ xs: [Int]) -> Int {
+    var unused = 1
+    var i = 0
+    while i < xs.count {
+        print(xs[i])
+        i += 1
+    }
+    return unused
+}
+"#,
+    )
+    .unwrap();
+
+    let report = lint_standalone_file(&file, &LintConfig::new()).unwrap();
+    assert!(report.is_clean(), "{}", report.render(ColorMode::Plain));
+    assert_eq!(report.files_linted, 1);
+    assert_eq!(report.exit_code(true), 0);
+}

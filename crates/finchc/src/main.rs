@@ -2,10 +2,11 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use finch_diagnostics::DiagnosticEmitter;
 use finchc::cli::{Command, parse_args, render_help};
 use finchc::doctest::{DoctestOptions, run_doctests, run_mdbook_preprocessor};
 use finchc::driver::{
-    DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, run_interactive,
+    DriverError, build, check, dump_ast, dump_clif, dump_hir, dump_mir, lint, run_interactive,
     test_interactive,
 };
 use finchc::scaffold::{create_new_package, init_existing_package};
@@ -53,6 +54,26 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
                 outcome.target.canonical_triple()
             );
             Ok(0)
+        }
+        Command::Lint(args) => {
+            let outcome = lint(&args)?;
+            if !outcome.diagnostics.is_empty() {
+                let rendered = DiagnosticEmitter::new(&outcome.source_map, color)
+                    .render_bag(&outcome.diagnostics);
+                eprint!("{rendered}");
+                if !rendered.ends_with('\n') {
+                    eprintln!();
+                }
+            }
+            eprintln!(
+                "{}",
+                finch_lint::format_summary("finchc lint", outcome.warning_count)
+            );
+            if args.deny_warnings && outcome.warning_count > 0 {
+                Ok(1)
+            } else {
+                Ok(0)
+            }
         }
         Command::Build(args) => {
             let outcome = build(&args, false)?;

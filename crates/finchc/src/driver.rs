@@ -26,12 +26,15 @@ use finch_codegen::{
     compile_module, dump_clif_with_options, link_executable,
 };
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
+use finch_lint::{LintConfig, lint_checked_package};
 use finch_mir::{LowerOptions, format_module, lower_typed_package};
 use finch_sema::{SemaConfig, SemaOutput, TypedPackage, check_package};
 use finch_syntax::{TargetEnv, parse_with_target};
 
 use crate::cache::{CacheError, CacheUpdateReport, MetaCache};
-use crate::cli::{BuildArgs, CheckArgs, CliError, DumpArgs, DumpMirArgs, RunArgs, TestArgs};
+use crate::cli::{
+    BuildArgs, CheckArgs, CliError, DumpArgs, DumpMirArgs, LintArgs, RunArgs, TestArgs,
+};
 use crate::project::{LoadedProject, ProjectError, load_project};
 use crate::runtime_locator::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use crate::scaffold::ScaffoldError;
@@ -43,6 +46,17 @@ pub struct CheckOutcome {
     pub package_name: String,
     pub sema: SemaOutput,
     pub cache_report: Option<CacheUpdateReport>,
+}
+
+/// Result of running `finchc lint`.
+#[derive(Debug)]
+pub struct LintOutcome {
+    pub target: SupportedTarget,
+    pub package_name: String,
+    pub source_map: SourceMap,
+    pub diagnostics: DiagnosticBag,
+    pub warning_count: usize,
+    pub files_linted: usize,
 }
 
 /// Result of running `finchc build`.
@@ -82,6 +96,7 @@ pub enum DriverError {
     Runtime(RuntimeLocateError),
     Scaffold(ScaffoldError),
     Cache(CacheError),
+    UnknownLintRule(String),
     Io {
         action: &'static str,
         path: PathBuf,
@@ -165,6 +180,9 @@ impl DriverError {
             Self::Runtime(err) => format!("error: {err}\n"),
             Self::Scaffold(err) => format!("error: {err}\n"),
             Self::Cache(err) => format!("error: {err}\n"),
+            Self::UnknownLintRule(rule) => {
+                format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
+            }
             Self::Io {
                 action,
                 path,
@@ -187,6 +205,53 @@ impl std::error::Error for DriverError {}
 pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
     let project = load_project(args.path.as_deref(), args.target.as_deref())?;
     check_loaded_project(&project, !args.no_cache)
+}
+
+/// Runs front-end parsing and semantic checking followed by `finch-lint` passes (`finchc lint`).
+pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
+    let project = load_project(args.path.as_deref(), args.target.as_deref())?;
+    let mut config = LintConfig::new()
+        .with_deny_warnings(args.deny_warnings)
+        .with_target(project.target);
+    for raw in &args.allow {
+        for token in raw.split(',') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !config.allow_by_name(trimmed) {
+                return Err(DriverError::UnknownLintRule(trimmed.to_string()));
+            }
+        }
+    }
+
+    let user_files: std::collections::BTreeSet<String> = project
+        .package_input
+        .modules
+        .iter()
+        .flat_map(|m| m.files.iter().map(|(name, _)| name.clone()))
+        .collect();
+    let checked = check_loaded_project(&project, false)?;
+    let files_linted = user_files.len();
+    let mut diagnostics = checked.sema.diagnostics;
+    let lint_bag = lint_checked_package(
+        &checked.sema.package,
+        &checked.sema.source_map,
+        &config,
+        Some(&user_files),
+    );
+    diagnostics.extend(lint_bag);
+    diagnostics.sort_deterministic();
+    let warning_count = diagnostics.warning_count();
+
+    Ok(LintOutcome {
+        target: checked.target,
+        package_name: checked.package_name,
+        source_map: checked.sema.source_map,
+        diagnostics,
+        warning_count,
+        files_linted,
+    })
 }
 
 /// Runs the full compilation pipeline and links a standalone executable (`finchc build`).
@@ -693,5 +758,59 @@ fn format_hir_func(
             f.locals.len(),
             body.stmts.len()
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod lint_tests {
+    use std::fs;
+
+    use crate::cli::{Command, parse_args};
+    use crate::driver::lint;
+
+    #[test]
+    fn finchc_lint_parses_and_reports_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("demo.finch");
+        fs::write(
+            &file,
+            "func main() {\n    var unusedMut = 7\n    print(unusedMut)\n}\n",
+        )
+        .unwrap();
+
+        let Command::Lint(args) =
+            parse_args(["lint", "-D", "warnings", file.to_str().unwrap()]).unwrap()
+        else {
+            panic!("expected Command::Lint");
+        };
+        assert!(args.deny_warnings);
+        let outcome = lint(&args).unwrap();
+        assert_eq!(outcome.warning_count, 1);
+        assert_eq!(outcome.files_linted, 1);
+
+        let Command::Lint(allow_args) = parse_args([
+            "lint",
+            "--allow",
+            "never-mutated-var",
+            file.to_str().unwrap(),
+        ])
+        .unwrap() else {
+            panic!("expected Command::Lint");
+        };
+        let clean = lint(&allow_args).unwrap();
+        assert_eq!(clean.warning_count, 0);
+    }
+
+    #[test]
+    fn finchc_lint_fails_on_type_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bad.finch");
+        fs::write(&file, "func main() {\n    let x: Int = true\n}\n").unwrap();
+
+        let Command::Lint(args) = parse_args(["lint", file.to_str().unwrap()]).unwrap() else {
+            panic!("expected Command::Lint");
+        };
+        assert!(lint(&args).is_err());
     }
 }

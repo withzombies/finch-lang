@@ -581,6 +581,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "finch-lint"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-diagnostics",
+ "finch-sema",
+ "finch-syntax",
+ "tempfile",
+]
+
+[[package]]
 name = "finch-lsp"
 version = "0.1.0"
 dependencies = [
@@ -612,6 +623,7 @@ dependencies = [
  "finch-codegen",
  "finch-diagnostics",
  "finch-fmt",
+ "finch-lint",
  "finch-mir",
  "finch-sema",
  "finch-syntax",
@@ -679,6 +691,7 @@ dependencies = [
  "finch-bindgen",
  "finch-codegen",
  "finch-diagnostics",
+ "finch-lint",
  "finch-mir",
  "finch-sema",
  "finch-syntax",

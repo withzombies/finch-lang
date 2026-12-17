@@ -17,6 +17,8 @@ pub enum Command {
     Run(RunArgs),
     /// `finchc check [<path>] [--target <triple>]`
     Check(CheckArgs),
+    /// `finchc lint [--deny-warnings | -D warnings] [--allow <code_or_name>] [<path>]`
+    Lint(LintArgs),
     /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <triple>]`
     Test(TestArgs),
     /// `finchc doctest [<path>] [--run] [--release] [--runtime-lib <path>] [--target <triple>] [--filter <substr>]`
@@ -68,6 +70,15 @@ pub struct CheckArgs {
     pub path: Option<PathBuf>,
     pub target: Option<String>,
     pub no_cache: bool,
+}
+
+/// Arguments for `finchc lint`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LintArgs {
+    pub path: Option<PathBuf>,
+    pub deny_warnings: bool,
+    pub allow: Vec<String>,
+    pub target: Option<String>,
 }
 
 /// Arguments for `finchc test`.
@@ -183,6 +194,7 @@ where
         "build" => parse_build(&items[1..]),
         "run" => parse_run(&items[1..]),
         "check" => parse_check(&items[1..]),
+        "lint" => parse_lint(&items[1..]),
         "test" => parse_test(&items[1..]),
         "doctest" => parse_doctest(&items[1..]),
         "new" => parse_new(&items[1..]),
@@ -331,6 +343,66 @@ fn parse_check(args: &[String]) -> Result<Command, CliError> {
         i += 1;
     }
     Ok(Command::Check(out))
+}
+
+fn parse_lint(args: &[String]) -> Result<Command, CliError> {
+    let mut out = LintArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
+            "--deny-warnings" => out.deny_warnings = true,
+            "-D" => {
+                let val = take_value(args, &mut i, arg)?;
+                if val == "warnings" {
+                    out.deny_warnings = true;
+                } else {
+                    return Err(CliError::new(format!(
+                        "unknown option `-D {val}` for `finchc lint`"
+                    )));
+                }
+            }
+            "--allow" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.allow.push(val);
+            }
+            "--target" => {
+                let val = take_value(args, &mut i, arg)?;
+                out.target = Some(val);
+            }
+            _ if arg.starts_with("-D") => {
+                if &arg[2..] == "warnings" {
+                    out.deny_warnings = true;
+                } else {
+                    return Err(CliError::new(format!(
+                        "unknown option `{arg}` for `finchc lint`"
+                    )));
+                }
+            }
+            _ if arg.starts_with("--allow=") => {
+                out.allow.push(arg[8..].to_string());
+            }
+            _ if arg.starts_with("--target=") => {
+                out.target = Some(arg[9..].to_string());
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::new(format!(
+                    "unknown option `{arg}` for `finchc lint`"
+                )));
+            }
+            _ => {
+                if out.path.is_some() {
+                    return Err(CliError::new(format!(
+                        "unexpected extra input path `{arg}` for `finchc lint`"
+                    )));
+                }
+                out.path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Lint(out))
 }
 
 fn parse_test(args: &[String]) -> Result<Command, CliError> {
@@ -635,6 +707,17 @@ Options:
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
+        Some("lint") => "\
+Usage: finchc lint [<path>] [options]
+
+Type-check and run static lint rules (`L0001..=L0009`) on a `.finch` file or package directory.
+
+Options:
+  --deny-warnings, -D warnings  Exit with status 1 if any lint warnings are emitted
+  --allow <code_or_name>        Suppress a lint rule (e.g. `L0001` or `never-mutated-var`)
+  --target <triple>             Target triple
+  -h, --help                    Show this help"
+            .to_string(),
         Some("test") => "\
 Usage: finchc test [<path>] [options]
 
@@ -689,6 +772,7 @@ Commands:
   build [<path>]       Compile a `.finch` file or `finch.toml` package to a native binary
   run [<path>]         Compile and run a `.finch` file or package (`-- <args...>` forwarded)
   check [<path>]       Run front-end semantic & safety checks without linking
+  lint [<path>]        Run static lint checks (`--deny-warnings` to fail on warnings)
   test [<path>]        Discover and execute `@Test` functions
   doctest [<path>]     Check (and optionally `--run`) Markdown ` ```finch ` doctests
   new <dir>            Create a new Finch package directory

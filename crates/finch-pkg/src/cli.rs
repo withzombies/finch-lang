@@ -16,6 +16,7 @@ pub enum Command {
     Test(TestArgs),
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
+    Lint(LintArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
     Lsp(LspArgs),
@@ -115,6 +116,18 @@ pub struct FmtArgs {
     pub manifest_path: Option<PathBuf>,
     pub verbose: bool,
     pub paths: Vec<PathBuf>,
+}
+
+/// `finch lint [--manifest-path <path>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]`
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LintArgs {
+    pub manifest_path: Option<PathBuf>,
+    pub deny_warnings: bool,
+    pub allow: Vec<String>,
+    pub package: Option<String>,
+    pub workspace: bool,
+    pub target: Option<String>,
+    pub target_path: Option<PathBuf>,
 }
 
 /// `finch tree [-p <pkg>] [--manifest-path <path>]`
@@ -223,6 +236,7 @@ where
         "test" => parse_test(rest),
         "doctest" => parse_doctest(rest),
         "fmt" => parse_fmt(rest),
+        "lint" => parse_lint(rest),
         "tree" => parse_tree(rest),
         "clean" => parse_clean(rest),
         "lsp" => Ok(Command::Lsp(LspArgs {
@@ -243,6 +257,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites.\n".to_string(),
         Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
+        Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0009`) after parsing and type-checking.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
@@ -258,6 +273,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  test     Run scoped unit and integration `@Test` suites\n",
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
+            "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",
             "  tree     Display the ASCII workspace dependency tree\n",
             "  clean    Remove `target/` and `.finch-cache/` build artifacts\n",
             "  lsp      Start the `finch-lsp` language server\n",
@@ -743,6 +759,85 @@ fn parse_fmt(args: &[String]) -> Result<Command, CliError> {
         i += 1;
     }
     Ok(Command::Fmt(out))
+}
+
+fn parse_lint(args: &[String]) -> Result<Command, CliError> {
+    let mut out = LintArgs::default();
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
+            "--deny-warnings" => out.deny_warnings = true,
+            "-D" => {
+                i += 1;
+                let val = take_value(args, i, "lint", "-D")?;
+                if val == "warnings" {
+                    out.deny_warnings = true;
+                } else {
+                    return Err(CliError::UnknownFlag {
+                        subcommand: "lint",
+                        flag: format!("-D {val}"),
+                    });
+                }
+            }
+            "--allow" => {
+                i += 1;
+                out.allow.push(take_value(args, i, "lint", "--allow")?);
+            }
+            "-p" | "--package" => {
+                i += 1;
+                out.package = Some(take_value(args, i, "lint", arg)?);
+            }
+            "--workspace" => out.workspace = true,
+            "--target" => {
+                i += 1;
+                out.target = Some(take_value(args, i, "lint", "--target")?);
+            }
+            "--manifest-path" => {
+                i += 1;
+                out.manifest_path = Some(PathBuf::from(take_value(
+                    args,
+                    i,
+                    "lint",
+                    "--manifest-path",
+                )?));
+            }
+            _ => {
+                if let Some(val) = arg.strip_prefix("-D") {
+                    if val == "warnings" {
+                        out.deny_warnings = true;
+                    } else {
+                        return Err(CliError::UnknownFlag {
+                            subcommand: "lint",
+                            flag: arg.clone(),
+                        });
+                    }
+                } else if let Some(val) = arg.strip_prefix("--allow=") {
+                    out.allow.push(val.to_string());
+                } else if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
+                    out.package = Some(val.to_string());
+                } else if let Some(val) = arg.strip_prefix("--target=") {
+                    out.target = Some(val.to_string());
+                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
+                    out.manifest_path = Some(PathBuf::from(val));
+                } else if arg.starts_with('-') {
+                    return Err(CliError::UnknownFlag {
+                        subcommand: "lint",
+                        flag: arg.clone(),
+                    });
+                } else if out.target_path.is_none() {
+                    out.target_path = Some(PathBuf::from(arg));
+                } else {
+                    return Err(CliError::UnexpectedPositional {
+                        subcommand: "lint",
+                        value: arg.clone(),
+                    });
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Lint(out))
 }
 
 fn parse_tree(args: &[String]) -> Result<Command, CliError> {
