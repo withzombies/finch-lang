@@ -128,7 +128,7 @@ impl CpuContext {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 core::arch::global_asm!(
     ".text",
     ".globl _finch_context_switch",
@@ -200,7 +200,7 @@ core::arch::global_asm!(
 // SAFETY: Assembly symbols `_finch_context_switch`, `_finch_task_trampoline`, and
 // `_finch_call_on_stack` are defined immediately above in `global_asm!` with matching
 // macOS AArch64 C ABI signatures.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 unsafe extern "C" {
     /// Saves the current AArch64 callee-saved registers into `from` and restores `to`.
     ///
@@ -226,6 +226,35 @@ unsafe extern "C" {
         thunk: NativeThunkFn,
         arg: *mut c_void,
     ) -> i32;
+}
+
+/// Miri stubs for AArch64 assembly primitives so `finch-rt` compiles and runs
+/// host-thread / non-asm tests cleanly under `cargo +nightly miri`.
+#[cfg(miri)]
+fn finch_task_trampoline() {}
+
+/// Miri stub for `finch_context_switch` (inline/global assembly is not executable under Miri).
+///
+/// # Safety
+/// Must never be invoked under Miri; aborts immediately if called.
+#[cfg(miri)]
+pub unsafe fn finch_context_switch(_from: *mut CpuContext, _to: *const CpuContext) {
+    std::process::abort();
+}
+
+/// Miri stub for `finch_call_on_stack`: invokes `thunk(arg)` directly on the host stack
+/// without switching stack pointers.
+///
+/// # Safety
+/// Caller guarantees `thunk` and `arg` satisfy the `NativeThunkFn` C ABI contract.
+#[cfg(miri)]
+pub unsafe fn finch_call_on_stack(
+    _native_stack_top: *mut u8,
+    thunk: NativeThunkFn,
+    arg: *mut c_void,
+) -> i32 {
+    // SAFETY: Caller upholds the `NativeThunkFn` contract.
+    unsafe { thunk(arg) }
 }
 
 /// Safe-ish Rust wrapper around `_finch_context_switch`.
@@ -257,7 +286,7 @@ pub unsafe fn call_on_native_stack(
     unsafe { finch_call_on_stack(sp, thunk, arg) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64", not(miri)))]
 mod tests {
     use super::*;
     use core::cell::UnsafeCell;

@@ -472,11 +472,12 @@ struct TimerWheel {
     next_id: AtomicU64,
     state: Mutex<TimerWheelState>,
     condvar: Condvar,
+    started: OnceLock<()>,
 }
 
 impl TimerWheel {
     fn new() -> Arc<Self> {
-        let wheel = Arc::new(Self {
+        Arc::new(Self {
             epoch: Instant::now(),
             next_id: AtomicU64::new(1),
             state: Mutex::new(TimerWheelState {
@@ -484,12 +485,17 @@ impl TimerWheel {
                 callbacks: HashMap::new(),
             }),
             condvar: Condvar::new(),
+            started: OnceLock::new(),
+        })
+    }
+
+    fn ensure_started(self: &Arc<Self>) {
+        self.started.get_or_init(|| {
+            let bg = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("finch-rt-timer".to_string())
+                .spawn(move || bg.run_loop());
         });
-        let bg = Arc::clone(&wheel);
-        let _ = thread::Builder::new()
-            .name("finch-rt-timer".to_string())
-            .spawn(move || bg.run_loop());
-        wheel
     }
 
     fn now_ns(&self) -> u64 {
@@ -498,10 +504,11 @@ impl TimerWheel {
     }
 
     fn schedule(
-        &self,
+        self: &Arc<Self>,
         deadline_ns: u64,
         callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> TimerHandle {
+        self.ensure_started();
         let id = TimerHandle(self.next_id.fetch_add(1, Ordering::Relaxed));
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.callbacks.insert(id, callback);

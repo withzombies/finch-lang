@@ -532,7 +532,10 @@ mod tests {
             header: BufferHeader::new_local(&SAMPLE_DESC, 2, 2),
             elems: [19, 23],
         };
-        let hdr_ptr = core::ptr::addr_of_mut!(inline.header);
+        // Obtain a pointer with provenance over the entire `InlineIntBuffer`
+        // allocation (not narrowed to `inline.header`), matching how heap
+        // allocations expose `BufferHeader` followed by trailing payload bytes.
+        let hdr_ptr = core::ptr::addr_of_mut!(inline).cast::<BufferHeader>();
         // SAFETY: `inline` is `#[repr(C)]` with `elems: [i64; 2]` immediately
         // after `BufferHeader` at 8-byte alignment (`BufferHeader::data_offset(8) == 40`).
         unsafe {

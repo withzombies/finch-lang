@@ -369,7 +369,7 @@ pub fn array_new_cyclic(cap: usize, ops: ElemOps) -> *mut BufferHeader {
 }
 
 #[inline]
-fn next_growth_cap(current_cap: usize, required: usize) -> usize {
+pub(crate) fn next_growth_cap(current_cap: usize, required: usize) -> usize {
     let doubled = current_cap.saturating_mul(2).max(4);
     doubled.max(required)
 }

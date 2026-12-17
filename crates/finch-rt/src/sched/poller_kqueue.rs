@@ -306,7 +306,7 @@ impl KqueuePoller {
             flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
             fflags: 0,
             data: 0,
-            udata: token.to_u64() as *mut libc::c_void,
+            udata: core::ptr::without_provenance_mut(token.to_u64() as usize),
         };
 
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
@@ -475,7 +475,7 @@ impl KqueuePoller {
             flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
             fflags: libc::NOTE_USECONDS,
             data: micros,
-            udata: id as *mut libc::c_void,
+            udata: core::ptr::without_provenance_mut(id as usize),
         };
         // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
         let rc = unsafe {
@@ -619,7 +619,7 @@ impl KqueuePoller {
                     }
                 }
                 libc::EVFILT_READ | libc::EVFILT_WRITE => {
-                    let token = PollToken::from_u64(ev.udata as u64);
+                    let token = PollToken::from_u64(ev.udata.addr() as u64);
                     let direction = if ev.filter == libc::EVFILT_READ {
                         PollDirection::Read
                     } else {

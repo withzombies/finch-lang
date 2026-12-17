@@ -127,7 +127,7 @@ pub(crate) unsafe fn invalidate_weak_for(target: *mut ObjHeader) {
         return;
     }
 
-    let addr = target as usize;
+    let addr = target.addr();
     let removed = {
         let mut guard = weak_table()
             .shard_for(addr)
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
         return;
     }
 
-    let addr = target as usize;
+    let addr = target.addr();
     let block = {
         let mut guard = weak_table()
             .shard_for(addr)

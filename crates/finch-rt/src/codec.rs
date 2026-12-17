@@ -371,21 +371,27 @@ struct OpenedRecord {
     visited: HashSet<String>,
 }
 
+/// Owned `Send` wrapper for a heap-allocated child [`RtCodecHandle`] preserving
+/// strict pointer provenance across arena storage and teardown.
+struct OwnedCodecHandle(*mut RtCodecHandle);
+
+// SAFETY: Every `OwnedCodecHandle` wraps a unique `Box::into_raw` allocation owned
+// exclusively by its parent `CodecDoc` arena and freed once on root teardown.
+unsafe impl Send for OwnedCodecHandle {}
+
 struct CodecDoc {
     nodes: Vec<CodecNode>,
     opened_records: Vec<OpenedRecord>,
-    /// Arena keeping child `RtCodecHandle` allocations pinned until root teardown
-    /// (stored as raw pointer addresses so `CodecDoc` remains `Send`).
-    child_handles: Vec<usize>,
+    /// Arena keeping child `RtCodecHandle` allocations pinned until root teardown.
+    child_handles: Vec<OwnedCodecHandle>,
 }
 
 impl Drop for CodecDoc {
     fn drop(&mut self) {
-        for addr in self.child_handles.drain(..) {
-            let ptr = addr as *mut RtCodecHandle;
-            // SAFETY: Every address in `child_handles` was allocated with `Box::into_raw`
-            // exclusively by this `CodecDoc` and is freed exactly once here.
-            unsafe { drop(Box::from_raw(ptr)) };
+        for handle in self.child_handles.drain(..) {
+            // SAFETY: Every pointer in `child_handles` was allocated with `Box::into_raw`
+            // exclusively by this `CodecDoc` and is freed at most once.
+            unsafe { drop(Box::from_raw(handle.0)) };
         }
     }
 }
@@ -1015,7 +1021,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
         doc: Arc::clone(&h.doc),
         index: rec_idx,
     }));
-    doc.child_handles.push(rec_ptr as usize);
+    doc.child_handles.push(OwnedCodecHandle(rec_ptr));
     if !out_rec.is_null() {
         // SAFETY: Caller guarantees `out_rec` is writable when non-null.
         unsafe { *out_rec = rec_ptr };
@@ -1180,7 +1186,7 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
         doc: Arc::clone(&h.doc),
         index: cidx,
     }));
-    doc.child_handles.push(child_ptr as usize);
+    doc.child_handles.push(OwnedCodecHandle(child_ptr));
     child_ptr
 }
 
@@ -1225,7 +1231,19 @@ pub unsafe extern "C" fn rt_codec_dec_free(root_dec: *mut RtCodecHandle) {
         return;
     }
     // SAFETY: Caller transfers ownership of `root_dec` allocated by `rt_codec_parse_*`.
-    unsafe { drop(Box::from_raw(root_dec)) };
+    let root = unsafe { Box::from_raw(root_dec) };
+    // Break the `CodecDoc -> child RtCodecHandle -> Arc<Mutex<CodecDoc>>` reference
+    // cycle deterministically before dropping `root` so zero arena memory leaks.
+    let children = {
+        let mut doc = root.doc.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut doc.child_handles)
+    };
+    for child in children {
+        // SAFETY: Every pointer in `child_handles` was created by `Box::into_raw`
+        // for this document arena and is reclaimed exactly once here.
+        unsafe { drop(Box::from_raw(child.0)) };
+    }
+    drop(root);
 }
 
 #[cfg(test)]
@@ -1253,18 +1271,26 @@ mod tests {
                 ),
                 DEC_ERR_INVALID_VALUE
             );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
             assert_eq!(
                 rt_codec_dec_integer(std::ptr::null_mut(), &mut out_int, &mut out_err),
                 DEC_ERR_INVALID_VALUE
             );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
             assert_eq!(
                 rt_codec_dec_string(std::ptr::null_mut(), &mut out_str, &mut out_err),
                 DEC_ERR_INVALID_VALUE
             );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
             assert_eq!(
                 rt_codec_dec_boolean(std::ptr::null_mut(), &mut out_bool, &mut out_err),
                 DEC_ERR_INVALID_VALUE
             );
+            crate::arc::header::rt_rc_dec(out_err.cast());
+            out_err = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_dec_is_null(std::ptr::null_mut()), 0);
             assert!(
                 rt_codec_rec_field_decoder(std::ptr::null_mut(), EMPTY_BUFFER_HANDLE).is_null()
@@ -1319,6 +1345,9 @@ mod tests {
             );
             assert_eq!(int_val, 42);
             rt_codec_dec_free(root_dec);
+            crate::arc::header::rt_rc_dec(key_x.cast());
+            crate::arc::header::rt_rc_dec(rec_name.cast());
+            crate::arc::header::rt_rc_dec(input.cast());
         }
     }
 }

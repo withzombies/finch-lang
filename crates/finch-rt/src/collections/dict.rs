@@ -606,7 +606,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     // Check if updating an existing key (does not increase `len`) or
                     // inserting a new key within 75% load factor.
                     let existing = dict_probe(buf, &meta, k_tmp).is_ok();
-                    if existing || (len + 1) * 4 <= cap * 3 {
+                    if existing || len < (cap >> 2) * 3 {
                         dict_insert_owned_in_place(buf, k_tmp, v_tmp);
                         buf
                     } else {
@@ -627,7 +627,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     }
                 } else {
                     // Shared or pinned: CoW clone with element retains.
-                    let needs_grow = (len + 1) * 4 > cap * 3;
+                    let needs_grow = len >= (cap >> 2) * 3;
                     let new_cap = if needs_grow {
                         (cap * 2).max(MIN_DICT_CAP)
                     } else {

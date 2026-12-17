@@ -239,23 +239,23 @@ fn screen_token_replacement_order_weak_invalidation_and_drop() {
     // SAFETY: All pointers are properly allocated and released according to ARC rules.
     unsafe {
         let screen_obj = rt_alloc_obj(&SCREEN_DESC);
-        let screen = &mut *screen_obj
+        let screen: *mut ScreenPayload = screen_obj
             .cast::<u8>()
             .add(OBJ_HEADER_SIZE)
             .cast::<ScreenPayload>();
-        screen.version = 0;
-        screen.token = core::ptr::null_mut();
-        screen.observed = 0;
+        (*screen).version = 0;
+        (*screen).token = core::ptr::null_mut();
+        (*screen).observed = 0;
 
         // First assignment: version = 1, token = .some(Token(screen: .some(screen)))
         let token_obj = rt_alloc_obj(&TOKEN_DESC);
-        let token = &mut *token_obj
+        let token: *mut TokenPayload = token_obj
             .cast::<u8>()
             .add(OBJ_HEADER_SIZE)
             .cast::<TokenPayload>();
-        rt_weak_store(core::ptr::addr_of_mut!(token.screen_weak), screen_obj);
-        token.token_self_weak_observed_nil = core::ptr::addr_of!(saw_self_weak_nil).cast_mut();
-        token.token_self_weak_slot = core::ptr::addr_of_mut!(external_weak_to_token);
+        rt_weak_store(core::ptr::addr_of_mut!((*token).screen_weak), screen_obj);
+        (*token).token_self_weak_observed_nil = core::ptr::addr_of!(saw_self_weak_nil).cast_mut();
+        (*token).token_self_weak_slot = core::ptr::addr_of_mut!(external_weak_to_token);
 
         // Create an external weak link to `token_obj` and verify it upgrades while live.
         rt_weak_store(core::ptr::addr_of_mut!(external_weak_to_token), token_obj);
@@ -264,20 +264,20 @@ fn screen_token_replacement_order_weak_invalidation_and_drop() {
         rt_rc_dec(check_live);
 
         // Install (version: 1, token: .some(token_obj))
-        screen.version = 1;
-        screen.token = token_obj; // moves ownership into screen
+        (*screen).version = 1;
+        (*screen).token = token_obj; // moves ownership into screen
 
         // Second assignment (strict replacement order):
         // 1. Stash displaced claim (`old_tok`).
         // 2. Install complete new state (`version = 2, token = nil`).
         // 3. Release displaced claim (`rt_rc_dec(old_tok)`).
-        let old_tok = screen.token;
-        screen.version = 2;
-        screen.token = core::ptr::null_mut();
+        let old_tok = (*screen).token;
+        (*screen).version = 2;
+        (*screen).token = core::ptr::null_mut();
         rt_rc_dec(old_tok);
 
         // Expect observed == 2, weak link to Token observed nil during Drop, Drop ran once.
-        assert_eq!(screen.observed, 2);
+        assert_eq!((*screen).observed, 2);
         assert!(saw_self_weak_nil.load(Ordering::SeqCst));
         assert_eq!(snap.delta_drops(), 1);
 
@@ -470,13 +470,18 @@ fn concurrent_shared_arc_and_weak_load_vs_final_release_race() {
                 rt_weak_store(slot as *mut *mut WeakControlBlock, obj);
             }
 
+            struct SendWeakPtr(*mut WeakControlBlock);
+            // SAFETY: Each thread receives its own weak control block reference to upgrade and destroy.
+            unsafe impl Send for SendWeakPtr {}
+
             let barrier = Arc::new(std::sync::Barrier::new(5));
             let mut threads = Vec::with_capacity(4);
             for slot in weak_slots {
                 let b = Arc::clone(&barrier);
-                let slot_addr = slot as usize;
+                let send_slot = SendWeakPtr(slot);
                 threads.push(std::thread::spawn(move || {
-                    let mut local_slot = slot_addr as *mut WeakControlBlock;
+                    let send_slot = send_slot;
+                    let mut local_slot = send_slot.0;
                     b.wait();
                     for _ in 0..16 {
                         let upgraded = rt_weak_load(core::ptr::addr_of_mut!(local_slot));
@@ -1599,7 +1604,7 @@ fn array_set_replacement_order_sees_updated_array_in_drop() {
 
     #[repr(C)]
     struct ObserverPayload {
-        arr_ptr_slot: *const *mut BufferHeader,
+        arr_ptr_slot: *const core::cell::Cell<*mut BufferHeader>,
         id: i64,
     }
 
@@ -1608,7 +1613,7 @@ fn array_set_replacement_order_sees_updated_array_in_drop() {
         let obs = unsafe { &*payload.cast::<ObserverPayload>() };
         if !obs.arr_ptr_slot.is_null() {
             // SAFETY: Array slot holds the live array whose element 0 was just replaced.
-            let arr = unsafe { *obs.arr_ptr_slot };
+            let arr = unsafe { (*obs.arr_ptr_slot).get() };
             let mut elem0: *mut ObjHeader = core::ptr::null_mut();
             // SAFETY: Array has length 1; reading index 0 sees the NEW element already installed!
             unsafe {
@@ -1638,8 +1643,8 @@ fn array_set_replacement_order_sees_updated_array_in_drop() {
     let rc_ops = array_elem_ops_rc();
     // SAFETY: Verifies `rt_array_set` installs replacement BEFORE releasing displaced element.
     unsafe {
-        let mut arr = rt_array_new(2, &rc_ops);
-        let arr_slot: *const *mut BufferHeader = core::ptr::addr_of!(arr);
+        let arr_cell = core::cell::Cell::new(rt_array_new(2, &rc_ops));
+        let arr_slot: *const core::cell::Cell<*mut BufferHeader> = core::ptr::addr_of!(arr_cell);
 
         let first = rt_alloc_obj(&OBSERVER_DESC);
         let fp = &mut *first
@@ -1657,15 +1662,23 @@ fn array_set_replacement_order_sees_updated_array_in_drop() {
         sp.arr_ptr_slot = core::ptr::null();
         sp.id = 2;
 
-        arr = rt_array_push(arr, core::ptr::addr_of!(first).cast::<u8>(), &rc_ops);
+        arr_cell.set(rt_array_push(
+            arr_cell.get(),
+            core::ptr::addr_of!(first).cast::<u8>(),
+            &rc_ops,
+        ));
         rt_rc_dec(first); // array now owns the sole claim on `first`
 
         // Replace slot 0 with `second` -> `first`'s Drop hook MUST observe `second` (id == 2)!
-        arr = rt_array_set(arr, 0, core::ptr::addr_of!(second).cast::<u8>());
+        arr_cell.set(rt_array_set(
+            arr_cell.get(),
+            0,
+            core::ptr::addr_of!(second).cast::<u8>(),
+        ));
         assert_eq!(OBSERVED_LEN_AND_VAL.load(Ordering::SeqCst), 2);
 
         rt_rc_dec(second);
-        rt_rc_dec(arr.cast::<ObjHeader>());
+        rt_rc_dec(arr_cell.get().cast::<ObjHeader>());
     }
 
     assert_eq!(snap.delta_live(), 0);
@@ -1684,12 +1697,17 @@ fn multithreaded_all_atomic_arc_hammer_balanced_drop() {
         let barrier = Arc::new(std::sync::Barrier::new(8));
         let mut threads = Vec::with_capacity(8);
 
+        struct SendObjPtr(*mut ObjHeader);
+        // SAFETY: `obj` was allocated in shared atomic RC mode (`alloc_obj_shared`).
+        unsafe impl Send for SendObjPtr {}
+
         for _ in 0..8 {
             rt_rc_inc(obj);
             let b = Arc::clone(&barrier);
-            let addr = obj as usize;
+            let send_obj = SendObjPtr(obj);
             threads.push(std::thread::spawn(move || {
-                let ptr = addr as *mut ObjHeader;
+                let send_obj = send_obj;
+                let ptr = send_obj.0;
                 b.wait();
                 for _ in 0..2_000 {
                     rt_rc_inc(ptr);

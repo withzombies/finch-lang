@@ -2808,7 +2808,7 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         CallStatus::Ok.as_u8()
     }
 
-    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: usize) -> u8 {
+    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: *mut u8) -> u8 {
         WORK_ENTERED.store(true, Ordering::SeqCst);
         while !ALLOW_WORK_FINISH.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(2));
@@ -2827,7 +2827,7 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         CallStatus::Ok.as_u8()
     }
 
-    unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: usize) -> u8 {
+    unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: *mut u8) -> u8 {
         panic!("work closure must not run on closed/idle service");
     }
 
@@ -2890,16 +2890,23 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         };
         assert_eq!(serve_st, CallStatus::Ok.as_u8());
 
+        struct SendPtr<T>(*mut T);
+        // SAFETY: Test transfers pointers to live `RtService` and shared ARC env across threads.
+        unsafe impl<T> Send for SendPtr<T> {}
+
         #[inline(never)]
-        fn call_on_inner_stack_frame(svc_addr: usize, env_addr: usize) -> u8 {
+        fn call_on_inner_stack_frame(
+            svc_ptr: *mut finch_rt::sync::RtService,
+            env_ptr: *mut u8,
+        ) -> u8 {
             let mut stack_reply = [0xAAu8; 32];
             let mut stack_err: u8 = 0;
-            // SAFETY: `svc_addr` and `env_addr` are valid live pointers for this call.
+            // SAFETY: `svc_ptr` and `env_ptr` are valid live pointers for this call.
             unsafe {
                 rt_service_call_closure(
-                    svc_addr as *mut _,
+                    svc_ptr,
                     slow_work,
-                    env_addr as *mut u8,
+                    env_ptr,
                     0,
                     stack_reply.as_mut_ptr(),
                     stack_reply.len(),
@@ -2913,8 +2920,8 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         // SAFETY: `work_env` is a valid live ARC header.
         unsafe { rt_make_shared(work_env) };
 
-        let svc_addr = svc as usize;
-        let env_addr = work_env as usize;
+        let svc_send = SendPtr(svc);
+        let env_send = SendPtr(work_env.cast::<u8>());
         let caller_tid_box = Arc::new(StdMutex::new(None::<TaskId>));
         let caller_tid_clone = Arc::clone(&caller_tid_box);
         let caller_done = Signal::new();
@@ -2923,9 +2930,11 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         let caller_status_clone = Arc::clone(&caller_status);
 
         let caller_handle = thread::spawn(move || {
+            let svc_send = svc_send;
+            let env_send = env_send;
             run_in_fresh_task(|tid| {
                 *caller_tid_clone.lock().unwrap() = Some(tid);
-                let st = call_on_inner_stack_frame(svc_addr, env_addr);
+                let st = call_on_inner_stack_frame(svc_send.0, env_send.0);
                 // Scrub inner stack frame immediately after returning early!
                 let mut scrub = [0x55u8; 1024];
                 std::hint::black_box(&mut scrub);

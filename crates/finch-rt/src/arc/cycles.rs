@@ -101,7 +101,7 @@ impl TaskSuspectList {
 
     /// Returns `true` if `obj` is currently registered in this suspect list.
     pub fn contains(&self, obj: *const ObjHeader) -> bool {
-        self.index.contains_key(&(obj as usize))
+        self.index.contains_key(&obj.addr())
     }
 
     /// Marks `obj` purple and adds it to the suspect list in O(1) if not already
@@ -120,7 +120,7 @@ impl TaskSuspectList {
         }
         hdr.set_cycle_color(CycleColor::Purple);
         if !hdr.is_buffered() {
-            let addr = obj as usize;
+            let addr = obj.addr();
             hdr.set_buffered(true);
             let pos = self.entries.len();
             self.entries.push(obj);
@@ -137,11 +137,11 @@ impl TaskSuspectList {
         if obj.is_null() {
             return;
         }
-        let addr = obj as usize;
+        let addr = obj.addr();
         if let Some(pos) = self.index.remove(&addr) {
             self.entries.swap_remove(pos);
             if pos < self.entries.len() {
-                let moved_addr = self.entries[pos] as usize;
+                let moved_addr = self.entries[pos].addr();
                 self.index.insert(moved_addr, pos);
             }
         }
@@ -393,7 +393,7 @@ impl TaskSuspectList {
             for root in purple_roots {
                 // SAFETY: `root` is live and local.
                 if unsafe { is_traversable_gray_node(root) } {
-                    let addr = root as usize;
+                    let addr = root.addr();
                     if let std::collections::hash_map::Entry::Vacant(e) = scratch_rc.entry(addr) {
                         // SAFETY: `root` is live and local.
                         let rc = unsafe { (*root).count.load(Ordering::Relaxed) as usize };
@@ -407,7 +407,7 @@ impl TaskSuspectList {
             }
 
             while let Some(x) = work.pop() {
-                let x_addr = x as usize;
+                let x_addr = x.addr();
                 let mut children: Vec<*mut ObjHeader> = Vec::new();
                 // SAFETY: `x` carries a valid `'static` `TypeDesc`.
                 let desc = unsafe { (*x).desc() };
@@ -429,7 +429,7 @@ impl TaskSuspectList {
                     if !unsafe { is_traversable_gray_node(child) } {
                         continue;
                     }
-                    let c_addr = child as usize;
+                    let c_addr = child.addr();
                     if let std::collections::hash_map::Entry::Vacant(e) = scratch_rc.entry(c_addr) {
                         // SAFETY: `child` is live and local.
                         let rc = unsafe { (*child).count.load(Ordering::Relaxed) as usize };
@@ -453,7 +453,7 @@ impl TaskSuspectList {
 
             let mut black_work: Vec<*mut ObjHeader> = Vec::new();
             for &x in &gray_nodes {
-                let addr = x as usize;
+                let addr = x.addr();
                 if scratch_rc.get(&addr).copied().unwrap_or(0) > 0 {
                     // SAFETY: `x` is live.
                     unsafe { (*x).set_cycle_color(CycleColor::Black) };
@@ -462,10 +462,10 @@ impl TaskSuspectList {
             }
 
             while let Some(x) = black_work.pop() {
-                let x_addr = x as usize;
+                let x_addr = x.addr();
                 if let Some(children) = edges.get(&x_addr) {
                     for &child in children {
-                        let c_addr = child as usize;
+                        let c_addr = child.addr();
                         if scratch_rc.contains_key(&c_addr) {
                             // SAFETY: `child` is live in `gray_nodes`.
                             let c_hdr = unsafe { &*child };
@@ -488,7 +488,7 @@ impl TaskSuspectList {
                     hdr.count.store(0, Ordering::Release);
                     hdr.set_buffered(false);
                     white_nodes.push(x);
-                    white_set.insert(x as usize);
+                    white_set.insert(x.addr());
                 }
             }
 
@@ -500,10 +500,10 @@ impl TaskSuspectList {
             }
 
             for &x in &white_nodes {
-                let x_addr = x as usize;
+                let x_addr = x.addr();
                 if let Some(children) = edges.get(&x_addr) {
                     for &child in children {
-                        if !child.is_null() && !white_set.contains(&(child as usize)) {
+                        if !child.is_null() && !white_set.contains(&child.addr()) {
                             self.pending_releases.push(child);
                         }
                     }

@@ -14,4 +14,7 @@ pub mod scope;
 pub mod sync;
 mod trap;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use finch_abi::{ABI_VERSION, CallStatus, ObjHeader, SupportedTarget, TypeDesc};

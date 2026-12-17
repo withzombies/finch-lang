@@ -476,7 +476,7 @@ pub unsafe extern "C" fn rt_set_insert(
             let meta = *set_meta_ptr(buf);
 
             if try_demote_unique_cow_buffer(buf) {
-                if (len + 1) * 4 <= cap * 3 {
+                if len < (cap >> 2) * 3 {
                     set_insert_owned_in_place(buf, k_tmp);
                     buf
                 } else {
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn rt_set_insert(
                     new_buf
                 }
             } else {
-                let needs_grow = (len + 1) * 4 > cap * 3;
+                let needs_grow = len >= (cap >> 2) * 3;
                 let new_cap = if needs_grow {
                     (cap * 2).max(MIN_SET_CAP)
                 } else {

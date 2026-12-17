@@ -600,7 +600,7 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
         if x.is_null() {
             continue;
         }
-        let addr = x as usize;
+        let addr = x.addr();
         if !visited.insert(addr) {
             continue;
         }
@@ -671,7 +671,7 @@ pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
         if x.is_null() {
             continue;
         }
-        let addr = x as usize;
+        let addr = x.addr();
         if !visited.insert(addr) {
             continue;
         }
