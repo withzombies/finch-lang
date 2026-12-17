@@ -1,0 +1,1101 @@
+//! Comprehensive native + Miri verification suite for Wave 1C `batteries_sys`:
+//! - `rt_batt_fs_op` (all 14 ops + error codes)
+//! - `rt_batt_watch_poll` (real macOS `kqueue` `EVFILT_VNODE` + snapshot diffing)
+//! - `rt_batt_datetime_now_utc` & `rt_batt_datetime_tz_info` (real UTC & TZif)
+//! - `rt_batt_sqlite_open` / `close` / `query` (real `-lsqlite3` TLV + batch)
+//! - `rt_batt_http_exchange` (real `-lcurl` against local HTTP server)
+//! - Concrete smoke execution of every Kani proof in `src/kani_proofs/batteries_sys.rs`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+// NOTE for @w1-integrator:
+// While Wave 1C is developed on its disjoint branch before `pub mod batteries_sys;`
+// is wired into `crates/finch-rt/src/lib.rs`, we mount `src/batteries_sys/mod.rs`
+// directly via `#[path]`. Once `src/lib.rs` exports `pub mod batteries_sys;`,
+// replace the 3 lines below with `use finch_rt::batteries_sys;` to avoid duplicate
+// `#[no_mangle]` symbols!
+#[allow(unused_imports)]
+use finch_rt::{arc, collections};
+#[path = "../src/batteries_sys/mod.rs"]
+mod batteries_sys;
+
+use finch_abi::{EMPTY_OBJ_HANDLE, ObjHeader};
+use finch_rt::arc::header::rt_rc_dec;
+use finch_rt::collections::string::string_from_str;
+
+#[cfg(not(miri))]
+use batteries_sys::wire_sys::{
+    FS_ERR_ALREADY_EXISTS, FS_ERR_IS_DIRECTORY, FS_ERR_NOT_FOUND, FS_KIND_DIR, FS_KIND_FILE,
+    FS_KIND_SYMLINK, HTTP_VER_AUTO, SQL_TAG_BLOB, SQL_TAG_FLOAT, SQL_TAG_NULL, SQL_TAG_TEXT,
+};
+use batteries_sys::wire_sys::{
+    FS_ERR_INVALID_INPUT, HTTP_VER_1_1, SQL_TAG_INT, SqlValue, WIRE_ERR, WIRE_OK, WireReader,
+    WireWriter, alloc_u8_array_handle, encode_sql_params_wire, read_bytes_handle,
+};
+use batteries_sys::{
+    rt_batt_datetime_now_utc, rt_batt_datetime_tz_info, rt_batt_fs_op, rt_batt_http_exchange,
+    rt_batt_sqlite_close, rt_batt_sqlite_open, rt_batt_sqlite_query, rt_batt_watch_poll,
+};
+
+/// Owned RC=1 Finch handle guard that releases the handle via `rt_rc_dec` on drop.
+struct OwnedHandle(*mut ObjHeader);
+
+impl OwnedHandle {
+    fn from_str(s: &str) -> Self {
+        Self(string_from_str(s).cast::<ObjHeader>())
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        Self(alloc_u8_array_handle(bytes))
+    }
+
+    fn take(raw: *mut ObjHeader) -> Self {
+        Self(raw)
+    }
+
+    fn as_const(&self) -> *const ObjHeader {
+        self.0.cast_const()
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        // SAFETY: `self.0` is null or a live RC=1 Finch handle owned by `self`.
+        unsafe { read_bytes_handle(self.0.cast_const()) }
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is a live owned Finch handle.
+            unsafe {
+                rt_rc_dec(self.0);
+            }
+            self.0 = EMPTY_OBJ_HANDLE;
+        }
+    }
+}
+
+fn build_http_req_wire(
+    version_pref: u8,
+    follow_redirects: bool,
+    timeout_ms: i64,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(64 + body.len());
+    w.push_u8(version_pref);
+    w.push_u8(u8::from(follow_redirects));
+    w.push_i64_be(timeout_ms);
+    w.push_u32_be(headers.len() as u32);
+    for (k, v) in headers {
+        w.push_len_prefixed_str(k).unwrap();
+        w.push_len_prefixed_str(v).unwrap();
+    }
+    w.push_len_prefixed_bytes(body).unwrap();
+    w.into_vec()
+}
+
+fn build_watch_paths_wire(paths: &[&str]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(64);
+    w.push_u32_be(paths.len() as u32);
+    for p in paths {
+        w.push_len_prefixed_str(p).unwrap();
+    }
+    w.into_vec()
+}
+
+// ---------------------------------------------------------------------------
+// Miri-Safe Cross-Platform C-ABI & Wire Tests (Run under both Native & Miri!)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn miri_safe_fs_op_c_abi_and_validation() {
+    // Invalid op -> err_code 5
+    let res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(99, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    });
+    let b = res.to_bytes();
+    assert_eq!(b[0], WIRE_ERR);
+    assert_eq!(b[1], FS_ERR_INVALID_INPUT);
+
+    // Invalid flags for write_bytes -> err_code 5
+    let p = OwnedHandle::from_str("/tmp/ignored");
+    let res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(2, p.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 99)
+    });
+    assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+
+    // NUL byte in path -> err_code 5
+    let bad_p = OwnedHandle::from_str("abc\0def");
+    let res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(1, bad_p.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    });
+    assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+
+    // system_temp_dir (op = 13)
+    let tmp = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(13, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    });
+    let tmp_bytes = tmp.to_bytes();
+    assert_eq!(tmp_bytes[0], WIRE_OK);
+    assert!(tmp_bytes.len() > 1);
+
+    // Invalid create_temp prefix containing '/' -> err_code 5
+    let bad_prefix = OwnedHandle::from_str("../escape");
+    let res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            14,
+            EMPTY_OBJ_HANDLE,
+            bad_prefix.as_const(),
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    });
+    assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+}
+
+#[test]
+fn miri_safe_datetime_and_tz_validation() {
+    let now = OwnedHandle::take(unsafe { rt_batt_datetime_now_utc() });
+    let bytes = now.to_bytes();
+    assert_eq!(bytes.len(), 12);
+    let sec = i64::from_be_bytes(bytes[0..8].try_into().unwrap());
+    let nsec = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+    assert!(sec >= 1_600_000_000, "unexpected UTC sec={sec}");
+    assert!(nsec < 1_000_000_000, "unexpected UTC nsec={nsec}");
+
+    // op = 0: detect system timezone
+    let sys_tz = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(0, EMPTY_OBJ_HANDLE) });
+    let tz_bytes = sys_tz.to_bytes();
+    assert_eq!(tz_bytes[0], WIRE_OK);
+    let tz_str = std::str::from_utf8(&tz_bytes[1..]).unwrap();
+    assert!(!tz_str.is_empty());
+
+    // op = 1: reject path traversal, leading slash, NUL, empty
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../etc/passwd",
+        "America/../UTC",
+        "UTC\0x",
+    ] {
+        let h = OwnedHandle::from_str(bad);
+        let r = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, h.as_const()) });
+        let rb = r.to_bytes();
+        assert_eq!(rb[0], WIRE_ERR, "expected error for bad tz `{bad:?}`");
+        assert_eq!(rb[1], FS_ERR_INVALID_INPUT);
+    }
+
+    // op = 1: valid UTC TZif
+    let utc = OwnedHandle::from_str("UTC");
+    let tzif = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, utc.as_const()) });
+    let tb = tzif.to_bytes();
+    assert_eq!(tb[0], WIRE_OK);
+    assert!(tb.len() >= 5);
+    assert_eq!(&tb[1..5], b"TZif");
+
+    // unknown op
+    let bad_op = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(99, EMPTY_OBJ_HANDLE) });
+    assert_eq!(bad_op.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+}
+
+#[test]
+fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
+    // Watch: empty wire returns [1, 0, 0, 0, 0]
+    let w_empty = OwnedHandle::take(unsafe { rt_batt_watch_poll(EMPTY_OBJ_HANDLE, 0) });
+    assert_eq!(w_empty.to_bytes(), vec![WIRE_OK, 0, 0, 0, 0]);
+
+    // Watch: malformed truncated wire returns err_code 5
+    let bad_wire = OwnedHandle::from_bytes(&[0, 0, 0, 2, 0, 0]);
+    let w_bad = OwnedHandle::take(unsafe { rt_batt_watch_poll(bad_wire.as_const(), 0) });
+    assert_eq!(w_bad.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+
+    // SQLite: invalid open flags
+    let mem = OwnedHandle::from_str(":memory:");
+    let s_bad_flag = OwnedHandle::take(unsafe { rt_batt_sqlite_open(mem.as_const(), 99) });
+    assert_eq!(
+        s_bad_flag.to_bytes()[0..2],
+        [WIRE_ERR, FS_ERR_INVALID_INPUT]
+    );
+
+    // SQLite: open in-memory + query + close
+    let s_open = OwnedHandle::take(unsafe { rt_batt_sqlite_open(EMPTY_OBJ_HANDLE, 2) });
+    let open_b = s_open.to_bytes();
+    assert_eq!(open_b[0], WIRE_OK);
+    assert_eq!(open_b.len(), 9);
+    let db_id = i64::from_be_bytes(open_b[1..9].try_into().unwrap());
+    assert!(db_id > 0);
+
+    let sql = OwnedHandle::from_str("SELECT ?1 AS val");
+    let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
+    let params = OwnedHandle::from_bytes(&params_vec);
+    let q = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, sql.as_const(), params.as_const())
+    });
+    let qb = q.to_bytes();
+    assert_eq!(qb[0], WIRE_OK);
+    let mut r = WireReader::new(&qb[1..]);
+    let _changes = r.read_i64_be().unwrap();
+    let _rowid = r.read_i64_be().unwrap();
+    assert_eq!(r.read_u32_be().unwrap(), 1);
+    assert_eq!(r.read_len_prefixed_str().unwrap(), "val");
+    assert_eq!(r.read_u32_be().unwrap(), 1);
+    assert_eq!(r.read_u8().unwrap(), SQL_TAG_INT);
+    assert_eq!(r.read_i64_be().unwrap(), 77);
+
+    let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) });
+    assert_eq!(s_close.to_bytes(), vec![WIRE_OK]);
+
+    // HTTP: reject header injection, invalid scheme, invalid method
+    let get = OwnedHandle::from_str("GET");
+    let bad_url = OwnedHandle::from_str("file:///etc/passwd");
+    let req_ok = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 1000, &[], b""));
+    let h_bad_url = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(get.as_const(), bad_url.as_const(), req_ok.as_const())
+    });
+    assert_eq!(h_bad_url.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+
+    let ok_url = OwnedHandle::from_str("http://127.0.0.1:9/");
+    let bad_hdr_req = OwnedHandle::from_bytes(&build_http_req_wire(
+        HTTP_VER_1_1,
+        false,
+        1000,
+        &[("X-Test", "bad\r\nInjected: 1")],
+        b"",
+    ));
+    let h_bad_hdr = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(get.as_const(), ok_url.as_const(), bad_hdr_req.as_const())
+    });
+    assert_eq!(h_bad_hdr.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
+
+    #[cfg(miri)]
+    {
+        // Under Miri, test watch_poll with a non-empty path wire through the deterministic stub.
+        let w_wire = OwnedHandle::from_bytes(&build_watch_paths_wire(&["/tmp/miri_file"]));
+        let w_res = OwnedHandle::take(unsafe { rt_batt_watch_poll(w_wire.as_const(), 10) });
+        let wb = w_res.to_bytes();
+        assert_eq!(wb[0], WIRE_OK);
+        let mut wr = WireReader::new(&wb[1..]);
+        assert_eq!(wr.read_u32_be().unwrap(), 1);
+        let _kind = wr.read_u8().unwrap();
+        let _fflags = wr.read_u32_be().unwrap();
+        assert_eq!(wr.read_len_prefixed_str().unwrap(), "/tmp/miri_file");
+
+        // Under Miri, `rt_batt_http_exchange` runs deterministic stub and echoes body.
+        let post = OwnedHandle::from_str("POST");
+        let req_echo = OwnedHandle::from_bytes(&build_http_req_wire(
+            HTTP_VER_1_1,
+            true,
+            5000,
+            &[("Accept", "*/*")],
+            b"miri-body",
+        ));
+        let h_ok = OwnedHandle::take(unsafe {
+            rt_batt_http_exchange(post.as_const(), ok_url.as_const(), req_echo.as_const())
+        });
+        let hb = h_ok.to_bytes();
+        assert_eq!(hb[0], WIRE_OK);
+        assert_eq!(u16::from_be_bytes([hb[1], hb[2]]), 200);
+        assert_eq!(hb[3], HTTP_VER_1_1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native OS Integration Tests (Real FS, kqueue, TZif, -lsqlite3, -lcurl)
+// ---------------------------------------------------------------------------
+
+#[cfg(not(miri))]
+#[test]
+fn native_fs_all_14_ops_end_to_end() {
+    // op 14: create_temp dir (flags = 1)
+    let prefix = OwnedHandle::from_str("finch_fs_test_");
+    let suffix = OwnedHandle::from_str("_dir");
+    let tmp_dir_res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            14,
+            EMPTY_OBJ_HANDLE,
+            prefix.as_const(),
+            suffix.as_const(),
+            1,
+        )
+    });
+    let td_bytes = tmp_dir_res.to_bytes();
+    assert_eq!(td_bytes[0], WIRE_OK);
+    let root_dir = std::str::from_utf8(&td_bytes[1..]).unwrap().to_owned();
+    assert!(root_dir.contains("finch_fs_test_"));
+    assert!(root_dir.ends_with("_dir"));
+
+    // op 4: mkdir (single & recursive)
+    let sub_a = format!("{root_dir}/sub_a");
+    let sub_nested = format!("{root_dir}/deep/nested/dir");
+    let h_sub_a = OwnedHandle::from_str(&sub_a);
+    let h_sub_nested = OwnedHandle::from_str(&sub_nested);
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(4, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(
+                4,
+                h_sub_nested.as_const(),
+                EMPTY_OBJ_HANDLE,
+                EMPTY_OBJ_HANDLE,
+                1,
+            )
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+
+    // op 2: write_bytes (create/truncate=0, append=1, atomic=2, create_new=3)
+    let file_a = format!("{root_dir}/alpha.txt");
+    let h_file_a = OwnedHandle::from_str(&file_a);
+    let d1 = OwnedHandle::from_bytes(b"hello");
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d1.as_const(), 0)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    let d2 = OwnedHandle::from_bytes(b" world");
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d2.as_const(), 1)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+
+    // op 1: read_bytes
+    let read1 = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            1,
+            h_file_a.as_const(),
+            EMPTY_OBJ_HANDLE,
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    assert_eq!(read1[0], WIRE_OK);
+    assert_eq!(&read1[1..], b"hello world");
+
+    // op 2 flags=2: atomic write overwrite
+    let d3 = OwnedHandle::from_bytes(b"atomic-contents");
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d3.as_const(), 2)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    let read2 = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            1,
+            h_file_a.as_const(),
+            EMPTY_OBJ_HANDLE,
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    assert_eq!(&read2[1..], b"atomic-contents");
+
+    // op 2 flags=3: create_new fails on existing file with FS_ERR_ALREADY_EXISTS (4)
+    let create_new_err = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d1.as_const(), 3)
+    })
+    .to_bytes();
+    assert_eq!(create_new_err[0..2], [WIRE_ERR, FS_ERR_ALREADY_EXISTS]);
+
+    // op 1 on directory -> FS_ERR_IS_DIRECTORY (3)
+    let dir_read_err = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(1, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    assert_eq!(dir_read_err[0..2], [WIRE_ERR, FS_ERR_IS_DIRECTORY]);
+
+    // op 1 on missing file -> FS_ERR_NOT_FOUND (1)
+    let missing_path = format!("{root_dir}/does_not_exist.txt");
+    let h_missing = OwnedHandle::from_str(&missing_path);
+    let not_found = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            1,
+            h_missing.as_const(),
+            EMPTY_OBJ_HANDLE,
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    assert_eq!(not_found[0..2], [WIRE_ERR, FS_ERR_NOT_FOUND]);
+
+    // op 3: metadata on missing -> 27 bytes [1, 0, 0, ...]
+    let meta_missing = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            3,
+            h_missing.as_const(),
+            EMPTY_OBJ_HANDLE,
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    assert_eq!(meta_missing.len(), 27);
+    assert_eq!(meta_missing[0], WIRE_OK);
+    assert_eq!(meta_missing[1], 0);
+    assert!(meta_missing[2..].iter().all(|&b| b == 0));
+
+    // op 7: copy_file
+    let file_b = format!("{root_dir}/beta.txt");
+    let h_file_b = OwnedHandle::from_str(&file_b);
+    let cp = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            7,
+            h_file_a.as_const(),
+            h_file_b.as_const(),
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    assert_eq!(cp[0], WIRE_OK);
+    assert_eq!(u64::from_be_bytes(cp[1..9].try_into().unwrap()), 15);
+
+    // op 6: rename
+    let file_c = format!("{root_dir}/gamma.txt");
+    let h_file_c = OwnedHandle::from_str(&file_c);
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(
+                6,
+                h_file_b.as_const(),
+                h_file_c.as_const(),
+                EMPTY_OBJ_HANDLE,
+                0,
+            )
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+
+    // op 8 (symlink) & op 9 (read_link) & op 10 (canonicalize)
+    let link_p = format!("{root_dir}/link_to_alpha");
+    let h_link = OwnedHandle::from_str(&link_p);
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(
+                8,
+                h_file_a.as_const(),
+                h_link.as_const(),
+                EMPTY_OBJ_HANDLE,
+                0,
+            )
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    let rlink = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(9, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    assert_eq!(rlink[0], WIRE_OK);
+    assert_eq!(std::str::from_utf8(&rlink[1..]).unwrap(), file_a);
+
+    let canon = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(10, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    assert_eq!(canon[0], WIRE_OK);
+    assert!(
+        std::str::from_utf8(&canon[1..])
+            .unwrap()
+            .ends_with("/alpha.txt")
+    );
+
+    // op 3: stat (flags=0) follows symlink -> file; lstat (flags=1) -> symlink
+    let stat_link = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(3, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    assert_eq!(stat_link.len(), 27);
+    assert_eq!(stat_link[1], 1);
+    assert_eq!(stat_link[2], FS_KIND_FILE);
+    assert_eq!(u64::from_be_bytes(stat_link[3..11].try_into().unwrap()), 15);
+
+    let lstat_link = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(3, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 1)
+    })
+    .to_bytes();
+    assert_eq!(lstat_link.len(), 27);
+    assert_eq!(lstat_link[1], 1);
+    assert_eq!(lstat_link[2], FS_KIND_SYMLINK);
+
+    // op 12: set_permissions (chmod 0o750)
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(
+                12,
+                h_file_a.as_const(),
+                EMPTY_OBJ_HANDLE,
+                EMPTY_OBJ_HANDLE,
+                0o750,
+            )
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    let meta_after = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(
+            3,
+            h_file_a.as_const(),
+            EMPTY_OBJ_HANDLE,
+            EMPTY_OBJ_HANDLE,
+            0,
+        )
+    })
+    .to_bytes();
+    let mode = u32::from_be_bytes(meta_after[11..15].try_into().unwrap());
+    assert_eq!(mode & 0o7777, 0o750);
+
+    // op 11: list_dir sorted deterministically
+    let h_root = OwnedHandle::from_str(&root_dir);
+    let listed = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(11, h_root.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    assert_eq!(listed[0], WIRE_OK);
+    let mut r = WireReader::new(&listed[1..]);
+    let count = r.read_u32_be().unwrap();
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let kind = r.read_u8().unwrap();
+        let name = r.read_len_prefixed_str().unwrap().to_owned();
+        entries.push((kind, name));
+    }
+    assert_eq!(
+        entries,
+        vec![
+            (FS_KIND_FILE, "alpha.txt".to_owned()),
+            (FS_KIND_DIR, "deep".to_owned()),
+            (FS_KIND_FILE, "gamma.txt".to_owned()),
+            (FS_KIND_SYMLINK, "link_to_alpha".to_owned()),
+            (FS_KIND_DIR, "sub_a".to_owned()),
+        ]
+    );
+
+    // op 14: create_temp file inside root_dir with 0o600
+    let fpre = OwnedHandle::from_str("tmp_");
+    let fsuf = OwnedHandle::from_str(".dat");
+    let tmp_f = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(14, h_root.as_const(), fpre.as_const(), fsuf.as_const(), 0)
+    })
+    .to_bytes();
+    assert_eq!(tmp_f[0], WIRE_OK);
+    let tmp_file_path = std::str::from_utf8(&tmp_f[1..]).unwrap().to_owned();
+    let h_tmp_f = OwnedHandle::from_str(&tmp_file_path);
+    let meta_tf = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(3, h_tmp_f.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+    })
+    .to_bytes();
+    let tf_mode = u32::from_be_bytes(meta_tf[11..15].try_into().unwrap());
+    assert_eq!(tf_mode & 0o777, 0o600);
+
+    // op 5: remove file (0), remove empty dir (1), remove_dir_all (2)
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(5, h_tmp_f.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(5, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 1)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_fs_op(5, h_root.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 2)
+        })
+        .to_bytes(),
+        vec![WIRE_OK]
+    );
+}
+
+#[cfg(all(target_os = "macos", not(miri)))]
+#[test]
+fn native_kqueue_watch_poll_detects_create_and_modify() {
+    use std::fs;
+    use std::thread;
+    use std::time::Duration;
+
+    // Create temp directory via rt_batt_fs_op
+    let pre = OwnedHandle::from_str("finch_watch_");
+    let dir_res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(14, EMPTY_OBJ_HANDLE, pre.as_const(), EMPTY_OBJ_HANDLE, 1)
+    })
+    .to_bytes();
+    assert_eq!(dir_res[0], WIRE_OK);
+    let watch_dir = std::str::from_utf8(&dir_res[1..]).unwrap().to_owned();
+    let existing_file = format!("{watch_dir}/existing.txt");
+    fs::write(&existing_file, b"v1").unwrap();
+
+    // 1. Timeout with no changes returns 0 events cleanly.
+    let wire_bytes = build_watch_paths_wire(&[&watch_dir]);
+    let h_wire = OwnedHandle::from_bytes(&wire_bytes);
+    let idle = OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 30) }).to_bytes();
+    assert_eq!(idle, vec![WIRE_OK, 0, 0, 0, 0]);
+
+    // 2. Creating a new file in watched directory triggers exact WATCH_KIND_CREATED event.
+    let new_file_bg = format!("{watch_dir}/created_item.txt");
+    let handle = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        fs::write(&new_file_bg, b"hello-kqueue").unwrap();
+    });
+    let ev_res =
+        OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 2_000) }).to_bytes();
+    handle.join().unwrap();
+
+    assert_eq!(ev_res[0], WIRE_OK);
+    let mut r = WireReader::new(&ev_res[1..]);
+    let ev_count = r.read_u32_be().unwrap();
+    assert!(ev_count >= 1, "expected at least 1 kqueue watch event");
+    let mut saw_created = false;
+    for _ in 0..ev_count {
+        let kind = r.read_u8().unwrap();
+        let _fflags = r.read_u32_be().unwrap();
+        let path = r.read_len_prefixed_str().unwrap();
+        if kind == 1 && path.ends_with("/created_item.txt") {
+            saw_created = true;
+        }
+    }
+    assert!(saw_created, "expected created event for created_item.txt");
+
+    // 3. Modifying an existing child file triggers WATCH_KIND_MODIFIED event.
+    let mod_file_bg = existing_file.clone();
+    let handle2 = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        fs::write(&mod_file_bg, b"v2-updated-content").unwrap();
+    });
+    let ev_res2 =
+        OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 2_000) }).to_bytes();
+    handle2.join().unwrap();
+    assert_eq!(ev_res2[0], WIRE_OK);
+    let mut r2 = WireReader::new(&ev_res2[1..]);
+    let ev_count2 = r2.read_u32_be().unwrap();
+    assert!(ev_count2 >= 1, "expected modify event on existing.txt");
+
+    let _ = fs::remove_dir_all(&watch_dir);
+}
+
+#[cfg(all(target_os = "macos", not(miri)))]
+#[test]
+fn native_datetime_tzif_reads_real_zoneinfo() {
+    for tz in ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"] {
+        let h_tz = OwnedHandle::from_str(tz);
+        let res = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, h_tz.as_const()) });
+        let bytes = res.to_bytes();
+        assert_eq!(
+            bytes[0], WIRE_OK,
+            "expected zoneinfo read to succeed for {tz}"
+        );
+        assert!(bytes.len() > 44, "TZif for {tz} unexpectedly short");
+        assert_eq!(&bytes[1..5], b"TZif", "invalid TZif magic for {tz}");
+    }
+}
+
+#[cfg(all(target_os = "macos", not(miri)))]
+#[test]
+fn native_sqlite_real_queries_tlv_and_readonly() {
+    // 1. In-memory DB: multi-statement batch + parameterized all-5-TLV roundtrip.
+    let open_res =
+        OwnedHandle::take(unsafe { rt_batt_sqlite_open(EMPTY_OBJ_HANDLE, 2) }).to_bytes();
+    assert_eq!(open_res[0], WIRE_OK);
+    let db_id = i64::from_be_bytes(open_res[1..9].try_into().unwrap());
+
+    let batch_sql = OwnedHandle::from_str(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, n INTEGER, f REAL, t TEXT, b BLOB, opt TEXT);
+         INSERT INTO items (n, f, t, b, opt) VALUES (10, 1.5, 'seed', X'DEADBEEF', NULL);",
+    );
+    let batch_res = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, batch_sql.as_const(), EMPTY_OBJ_HANDLE)
+    })
+    .to_bytes();
+    assert_eq!(batch_res[0], WIRE_OK);
+    let mut br = WireReader::new(&batch_res[1..]);
+    assert_eq!(br.read_i64_be().unwrap(), 1); // 1 row inserted
+    assert_eq!(br.read_i64_be().unwrap(), 1); // last_insert_rowid == 1
+
+    // Parameterized INSERT testing all 5 types + empty text & empty blob (must NOT become NULL!).
+    let ins_sql =
+        OwnedHandle::from_str("INSERT INTO items (n, f, t, b, opt) VALUES (?1, ?2, ?3, ?4, ?5)");
+    let params_bytes = encode_sql_params_wire(&[
+        SqlValue::Int(-999),
+        SqlValue::Float(3.25),
+        SqlValue::Text("finch-λ".to_owned()),
+        SqlValue::Blob(vec![0, 1, 2, 255]),
+        SqlValue::Null,
+    ])
+    .unwrap();
+    let h_params = OwnedHandle::from_bytes(&params_bytes);
+    let ins_res = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, ins_sql.as_const(), h_params.as_const())
+    })
+    .to_bytes();
+    assert_eq!(ins_res[0], WIRE_OK);
+    let mut ir = WireReader::new(&ins_res[1..]);
+    assert_eq!(ir.read_i64_be().unwrap(), 1);
+    assert_eq!(ir.read_i64_be().unwrap(), 2);
+
+    // Parameterized empty text & empty blob insert
+    let empty_params_bytes = encode_sql_params_wire(&[
+        SqlValue::Int(0),
+        SqlValue::Float(0.0),
+        SqlValue::Text(String::new()),
+        SqlValue::Blob(Vec::new()),
+        SqlValue::Null,
+    ])
+    .unwrap();
+    let h_empty_params = OwnedHandle::from_bytes(&empty_params_bytes);
+    let ins2 = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, ins_sql.as_const(), h_empty_params.as_const())
+    })
+    .to_bytes();
+    assert_eq!(ins2[0], WIRE_OK);
+
+    // SELECT back row 2 and verify every column name and TLV cell!
+    let sel_sql = OwnedHandle::from_str("SELECT id, n, f, t, b, opt FROM items WHERE id = ?1");
+    let sel_p = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(2)]).unwrap());
+    let sel_res = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, sel_sql.as_const(), sel_p.as_const())
+    })
+    .to_bytes();
+    assert_eq!(sel_res[0], WIRE_OK);
+    let mut sr = WireReader::new(&sel_res[1..]);
+    let _changes = sr.read_i64_be().unwrap();
+    let _rowid = sr.read_i64_be().unwrap();
+    let col_count = sr.read_u32_be().unwrap();
+    assert_eq!(col_count, 6);
+    let cols: Vec<String> = (0..col_count)
+        .map(|_| sr.read_len_prefixed_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(cols, vec!["id", "n", "f", "t", "b", "opt"]);
+    assert_eq!(sr.read_u32_be().unwrap(), 1);
+
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_INT);
+    assert_eq!(sr.read_i64_be().unwrap(), 2);
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_INT);
+    assert_eq!(sr.read_i64_be().unwrap(), -999);
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_FLOAT);
+    assert_eq!(f64::from_bits(sr.read_u64_be().unwrap()), 3.25);
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_TEXT);
+    assert_eq!(sr.read_len_prefixed_str().unwrap(), "finch-λ");
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_BLOB);
+    assert_eq!(sr.read_len_prefixed_bytes().unwrap(), &[0, 1, 2, 255]);
+    assert_eq!(sr.read_u8().unwrap(), SQL_TAG_NULL);
+    assert_eq!(sr.remaining(), 0);
+
+    // Verify empty text & empty blob on row 3 stayed Text & Blob (not Null)
+    let sel_p3 = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(3)]).unwrap());
+    let sel_res3 = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, sel_sql.as_const(), sel_p3.as_const())
+    })
+    .to_bytes();
+    let mut sr3 = WireReader::new(&sel_res3[1..]);
+    let _ = sr3.read_i64_be().unwrap();
+    let _ = sr3.read_i64_be().unwrap();
+    for _ in 0..sr3.read_u32_be().unwrap() {
+        let _ = sr3.read_len_prefixed_str().unwrap();
+    }
+    assert_eq!(sr3.read_u32_be().unwrap(), 1);
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_INT);
+    let _ = sr3.read_i64_be().unwrap();
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_INT);
+    let _ = sr3.read_i64_be().unwrap();
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_FLOAT);
+    let _ = sr3.read_u64_be().unwrap();
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_TEXT);
+    assert_eq!(sr3.read_len_prefixed_str().unwrap(), "");
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_BLOB);
+    assert_eq!(sr3.read_len_prefixed_bytes().unwrap(), &[]);
+    assert_eq!(sr3.read_u8().unwrap(), SQL_TAG_NULL);
+
+    // Syntax error returns WIRE_ERR + non-zero SQLite code + message
+    let bad_sql = OwnedHandle::from_str("SELEC FROMM ???");
+    let err_res = OwnedHandle::take(unsafe {
+        rt_batt_sqlite_query(db_id, bad_sql.as_const(), EMPTY_OBJ_HANDLE)
+    })
+    .to_bytes();
+    assert_eq!(err_res[0], WIRE_ERR);
+    assert_ne!(err_res[1], 0);
+    assert!(!err_res[2..].is_empty());
+
+    // Close DB
+    assert_eq!(
+        OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) }).to_bytes(),
+        vec![WIRE_OK]
+    );
+    // Double close fails cleanly
+    assert_eq!(
+        OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) }).to_bytes()[0],
+        WIRE_ERR
+    );
+
+    // 2. File-backed DB rw_create (0) then readonly (1)
+    let pre = OwnedHandle::from_str("finch_sql_");
+    let suf = OwnedHandle::from_str(".db");
+    let db_path_res = OwnedHandle::take(unsafe {
+        rt_batt_fs_op(14, EMPTY_OBJ_HANDLE, pre.as_const(), suf.as_const(), 0)
+    })
+    .to_bytes();
+    let db_path = std::str::from_utf8(&db_path_res[1..]).unwrap().to_owned();
+    let h_db_path = OwnedHandle::from_str(&db_path);
+
+    let rw_open =
+        OwnedHandle::take(unsafe { rt_batt_sqlite_open(h_db_path.as_const(), 0) }).to_bytes();
+    assert_eq!(rw_open[0], WIRE_OK);
+    let rw_id = i64::from_be_bytes(rw_open[1..9].try_into().unwrap());
+    let init_sql =
+        OwnedHandle::from_str("CREATE TABLE kv(k TEXT, v INT); INSERT INTO kv VALUES('a', 1);");
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_sqlite_query(rw_id, init_sql.as_const(), EMPTY_OBJ_HANDLE)
+        })
+        .to_bytes()[0],
+        WIRE_OK
+    );
+    assert_eq!(
+        OwnedHandle::take(unsafe { rt_batt_sqlite_close(rw_id) }).to_bytes(),
+        vec![WIRE_OK]
+    );
+
+    let ro_open =
+        OwnedHandle::take(unsafe { rt_batt_sqlite_open(h_db_path.as_const(), 1) }).to_bytes();
+    assert_eq!(ro_open[0], WIRE_OK);
+    let ro_id = i64::from_be_bytes(ro_open[1..9].try_into().unwrap());
+    let ro_write = OwnedHandle::from_str("INSERT INTO kv VALUES('b', 2);");
+    assert_eq!(
+        OwnedHandle::take(unsafe {
+            rt_batt_sqlite_query(ro_id, ro_write.as_const(), EMPTY_OBJ_HANDLE)
+        })
+        .to_bytes()[0],
+        WIRE_ERR
+    );
+    assert_eq!(
+        OwnedHandle::take(unsafe { rt_batt_sqlite_close(ro_id) }).to_bytes(),
+        vec![WIRE_OK]
+    );
+
+    let _ = std::fs::remove_file(&db_path);
+}
+
+#[cfg(all(target_os = "macos", not(miri)))]
+#[test]
+fn native_http_exchange_real_libcurl_local_server() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Serve 5 sequential HTTP/1.1 requests: GET, POST, 302 no-follow, 302 follow -> /final, HEAD.
+    let server = thread::spawn(move || {
+        for _ in 0..6 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let first_line = req.lines().next().unwrap_or("");
+            if first_line.starts_with("GET /hello ") {
+                let has_hdr = req
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("x-finch-client: wave1c"));
+                let body = if has_hdr {
+                    "hello-from-finch"
+                } else {
+                    "missing-hdr"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Server: local\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.starts_with("POST /echo ") {
+                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nX-Echoed: yes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.starts_with("GET /redir ") {
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{addr}/final\r\nX-Hop: redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.starts_with("GET /final ") {
+                let body = "arrived";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nX-Hop: final\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if first_line.starts_with("HEAD /ping ") {
+                let resp = "HTTP/1.1 200 OK\r\nX-Ping: pong\r\nContent-Length: 123\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    // 1. GET /hello with custom header
+    let get = OwnedHandle::from_str("GET");
+    let url1 = OwnedHandle::from_str(&format!("http://{addr}/hello"));
+    let req1 = OwnedHandle::from_bytes(&build_http_req_wire(
+        HTTP_VER_1_1,
+        false,
+        5_000,
+        &[("X-Finch-Client", "wave1c")],
+        b"",
+    ));
+    let res1 = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(get.as_const(), url1.as_const(), req1.as_const())
+    })
+    .to_bytes();
+    assert_eq!(res1[0], WIRE_OK);
+    let mut r1 = WireReader::new(&res1[1..]);
+    let status1 = u16::from_be_bytes(r1.read_exact(2).unwrap().try_into().unwrap());
+    let ver1 = r1.read_u8().unwrap();
+    assert_eq!(status1, 200);
+    assert_eq!(ver1, HTTP_VER_1_1);
+    let hdr_cnt1 = r1.read_u32_be().unwrap();
+    let mut hdrs1 = Vec::new();
+    for _ in 0..hdr_cnt1 {
+        let k = r1.read_len_prefixed_str().unwrap().to_owned();
+        let v = r1.read_len_prefixed_str().unwrap().to_owned();
+        hdrs1.push((k, v));
+    }
+    assert!(
+        hdrs1
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-server") && v == "local")
+    );
+    assert_eq!(r1.read_len_prefixed_bytes().unwrap(), b"hello-from-finch");
+
+    // 2. POST /echo with body
+    let post = OwnedHandle::from_str("POST");
+    let url2 = OwnedHandle::from_str(&format!("http://{addr}/echo"));
+    let req2 = OwnedHandle::from_bytes(&build_http_req_wire(
+        HTTP_VER_AUTO,
+        false,
+        5_000,
+        &[("Content-Type", "text/plain")],
+        b"payload-123",
+    ));
+    let res2 = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(post.as_const(), url2.as_const(), req2.as_const())
+    })
+    .to_bytes();
+    assert_eq!(res2[0], WIRE_OK);
+    let mut r2 = WireReader::new(&res2[1..]);
+    let status2 = u16::from_be_bytes(r2.read_exact(2).unwrap().try_into().unwrap());
+    let _ver2 = r2.read_u8().unwrap();
+    assert_eq!(status2, 201);
+    for _ in 0..r2.read_u32_be().unwrap() {
+        let _ = r2.read_len_prefixed_str().unwrap();
+        let _ = r2.read_len_prefixed_str().unwrap();
+    }
+    assert_eq!(r2.read_len_prefixed_bytes().unwrap(), b"payload-123");
+
+    // 3. GET /redir without follow_redirects -> 302
+    let url3 = OwnedHandle::from_str(&format!("http://{addr}/redir"));
+    let req3 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 5_000, &[], b""));
+    let res3 = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(get.as_const(), url3.as_const(), req3.as_const())
+    })
+    .to_bytes();
+    assert_eq!(res3[0], WIRE_OK);
+    assert_eq!(u16::from_be_bytes([res3[1], res3[2]]), 302);
+
+    // 4. GET /redir with follow_redirects=true -> 200 "arrived" and only final headers
+    let req4 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, true, 5_000, &[], b""));
+    let res4 = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(get.as_const(), url3.as_const(), req4.as_const())
+    })
+    .to_bytes();
+    assert_eq!(res4[0], WIRE_OK);
+    let mut r4 = WireReader::new(&res4[1..]);
+    let status4 = u16::from_be_bytes(r4.read_exact(2).unwrap().try_into().unwrap());
+    let _ver4 = r4.read_u8().unwrap();
+    assert_eq!(status4, 200);
+    let mut hops = Vec::new();
+    for _ in 0..r4.read_u32_be().unwrap() {
+        let k = r4.read_len_prefixed_str().unwrap().to_owned();
+        let v = r4.read_len_prefixed_str().unwrap().to_owned();
+        if k.eq_ignore_ascii_case("x-hop") {
+            hops.push(v);
+        }
+    }
+    assert_eq!(hops, vec!["final".to_owned()]);
+    assert_eq!(r4.read_len_prefixed_bytes().unwrap(), b"arrived");
+
+    // 5. HEAD /ping -> 200 empty body, does not hang
+    let head = OwnedHandle::from_str("HEAD");
+    let url5 = OwnedHandle::from_str(&format!("http://{addr}/ping"));
+    let req5 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 5_000, &[], b""));
+    let res5 = OwnedHandle::take(unsafe {
+        rt_batt_http_exchange(head.as_const(), url5.as_const(), req5.as_const())
+    })
+    .to_bytes();
+    assert_eq!(res5[0], WIRE_OK);
+    let mut r5 = WireReader::new(&res5[1..]);
+    assert_eq!(
+        u16::from_be_bytes(r5.read_exact(2).unwrap().try_into().unwrap()),
+        200
+    );
+    let _ = r5.read_u8().unwrap();
+    for _ in 0..r5.read_u32_be().unwrap() {
+        let _ = r5.read_len_prefixed_str().unwrap();
+        let _ = r5.read_len_prefixed_str().unwrap();
+    }
+    assert!(r5.read_len_prefixed_bytes().unwrap().is_empty());
+
+    server.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Compile-Check & Miri Smoke Execution of `src/kani_proofs/batteries_sys.rs`
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "kani-check")]
+#[allow(dead_code)]
+pub(crate) mod kani {
+    #[inline]
+    pub fn any<T: Default>() -> T {
+        T::default()
+    }
+    #[inline]
+    pub fn assume(_cond: bool) {}
+}
+
+#[cfg(feature = "kani-check")]
+#[path = "../src/kani_proofs/batteries_sys.rs"]
+mod batteries_sys_proofs;
+
+#[cfg(feature = "kani-check")]
+#[test]
+fn batteries_sys_kani_proofs_smoke_pass() {
+    batteries_sys_proofs::run_smoke_proofs();
+}

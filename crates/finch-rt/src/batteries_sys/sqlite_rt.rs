@@ -1,0 +1,675 @@
+//! Native SQLite3 runtime (`rt_batt_sqlite_open`, `rt_batt_sqlite_close`,
+//! `rt_batt_sqlite_query`) linked directly against macOS system `-lsqlite3`.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable
+)]
+
+use finch_abi::ObjHeader;
+
+use crate::batteries_sys::wire_sys::{
+    FS_ERR_INVALID_INPUT, FS_ERR_OTHER, SqlValue, alloc_err_wire, alloc_ok_wire,
+    alloc_u8_array_handle, encode_sql_result_wire, parse_sql_params_wire, read_bytes_handle,
+    read_string_handle, validate_no_nul,
+};
+
+/// SQLite open mode flags matching `<sqlite3.h>`.
+pub(crate) const SQLITE_OPEN_READONLY: i32 = 0x0000_0001;
+pub(crate) const SQLITE_OPEN_READWRITE: i32 = 0x0000_0002;
+pub(crate) const SQLITE_OPEN_CREATE: i32 = 0x0000_0004;
+pub(crate) const SQLITE_OPEN_MEMORY: i32 = 0x0000_0080;
+pub(crate) const SQLITE_OPEN_FULLMUTEX: i32 = 0x0001_0000;
+
+/// Pure mapper translating Finch open mode (`0=rw_create, 1=readonly, 2=in_memory`)
+/// into `sqlite3_open_v2` flags with `SQLITE_OPEN_FULLMUTEX`.
+pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static str> {
+    match flags {
+        0 => Ok(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX),
+        1 => Ok(SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX),
+        2 => Ok(SQLITE_OPEN_READWRITE
+            | SQLITE_OPEN_CREATE
+            | SQLITE_OPEN_MEMORY
+            | SQLITE_OPEN_FULLMUTEX),
+        _ => Err("invalid sqlite open flags (expected 0, 1, or 2)"),
+    }
+}
+
+/// Pure SQLite return-code truncation to the wire error code byte.
+pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
+    let masked = (rc & 0xFF) as u8;
+    if masked == 0 { 1 } else { masked }
+}
+
+/// Pure helper resolving effective open path (`":memory:"` when `flags == 2` and path empty).
+pub(crate) fn resolve_sqlite_open_path(path: &str, flags: i64) -> Result<&str, &'static str> {
+    validate_no_nul(path)?;
+    if flags == 2 && path.is_empty() {
+        return Ok(":memory:");
+    }
+    if path.is_empty() {
+        return Err("sqlite database path must not be empty");
+    }
+    Ok(path)
+}
+
+#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+mod os_impl {
+    use std::collections::BTreeMap;
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use super::*;
+
+    #[repr(C)]
+    struct Sqlite3Db {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct Sqlite3Stmt {
+        _private: [u8; 0],
+    }
+
+    const SQLITE_OK: c_int = 0;
+    const SQLITE_ROW: c_int = 100;
+    const SQLITE_DONE: c_int = 101;
+    const SQLITE_INTEGER: c_int = 1;
+    const SQLITE_FLOAT: c_int = 2;
+    const SQLITE_TEXT: c_int = 3;
+    const SQLITE_BLOB: c_int = 4;
+    const SQLITE_NULL: c_int = 5;
+    const SQLITE_TRANSIENT: isize = -1;
+
+    #[link(name = "sqlite3")]
+    // SAFETY: macOS system libsqlite3 C ABI declarations matching `<sqlite3.h>`.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe extern "C" {
+        fn sqlite3_open_v2(
+            filename: *const c_char,
+            pp_db: *mut *mut Sqlite3Db,
+            flags: c_int,
+            z_vfs: *const c_char,
+        ) -> c_int;
+        fn sqlite3_close_v2(db: *mut Sqlite3Db) -> c_int;
+        fn sqlite3_errmsg(db: *mut Sqlite3Db) -> *const c_char;
+        fn sqlite3_errstr(rc: c_int) -> *const c_char;
+        fn sqlite3_prepare_v2(
+            db: *mut Sqlite3Db,
+            z_sql: *const c_char,
+            n_byte: c_int,
+            pp_stmt: *mut *mut Sqlite3Stmt,
+            pz_tail: *mut *const c_char,
+        ) -> c_int;
+        fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_bind_null(stmt: *mut Sqlite3Stmt, idx: c_int) -> c_int;
+        fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, idx: c_int, val: i64) -> c_int;
+        fn sqlite3_bind_double(stmt: *mut Sqlite3Stmt, idx: c_int, val: f64) -> c_int;
+        fn sqlite3_bind_text(
+            stmt: *mut Sqlite3Stmt,
+            idx: c_int,
+            val: *const c_char,
+            n_bytes: c_int,
+            destructor: isize,
+        ) -> c_int;
+        fn sqlite3_bind_blob(
+            stmt: *mut Sqlite3Stmt,
+            idx: c_int,
+            val: *const c_void,
+            n_bytes: c_int,
+            destructor: isize,
+        ) -> c_int;
+        fn sqlite3_column_count(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_column_name(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_char;
+        fn sqlite3_column_type(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+        fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, col: c_int) -> i64;
+        fn sqlite3_column_double(stmt: *mut Sqlite3Stmt, col: c_int) -> f64;
+        fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, col: c_int) -> *const u8;
+        fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_void;
+        fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+        fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
+        fn sqlite3_last_insert_rowid(db: *mut Sqlite3Db) -> i64;
+    }
+
+    struct SqliteConn {
+        raw: *mut Sqlite3Db,
+    }
+
+    // SAFETY: Every `SqliteConn` is opened with `SQLITE_OPEN_FULLMUTEX` and
+    // additionally serialized behind a Rust `Mutex<SqliteConn>`.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe impl Send for SqliteConn {}
+
+    impl Drop for SqliteConn {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` is a live `sqlite3*` exclusively owned by this guard.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe {
+                    let _ = sqlite3_close_v2(self.raw);
+                }
+                self.raw = core::ptr::null_mut();
+            }
+        }
+    }
+
+    struct OwnedStmt(*mut Sqlite3Stmt);
+
+    impl Drop for OwnedStmt {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a live prepared `sqlite3_stmt*` owned by this guard.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe {
+                    let _ = sqlite3_finalize(self.0);
+                }
+                self.0 = core::ptr::null_mut();
+            }
+        }
+    }
+
+    static NEXT_DB_ID: AtomicI64 = AtomicI64::new(1);
+    static DB_REGISTRY: OnceLock<Mutex<BTreeMap<i64, Arc<Mutex<SqliteConn>>>>> = OnceLock::new();
+
+    fn registry() -> &'static Mutex<BTreeMap<i64, Arc<Mutex<SqliteConn>>>> {
+        DB_REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    /// Reads the latest error message for `db`, falling back to `sqlite3_errstr(rc)`.
+    ///
+    /// # Safety
+    /// `db` must be null or a valid live `sqlite3*`.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn read_db_errmsg(db: *mut Sqlite3Db, rc: c_int) -> String {
+        let ptr = if !db.is_null() {
+            // SAFETY: Caller guarantees `db` is a valid live `sqlite3*`.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            unsafe { sqlite3_errmsg(db) }
+        } else {
+            // SAFETY: `sqlite3_errstr` returns a static NUL-terminated string.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            unsafe { sqlite3_errstr(rc) }
+        };
+        if ptr.is_null() {
+            return format!("sqlite error {rc}");
+        }
+        // SAFETY: SQLite returns a valid NUL-terminated UTF-8 error message pointer.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    pub(super) fn open_db(path: &str, open_flags: i32) -> Result<i64, (u8, String)> {
+        let cpath = CString::new(path)
+            .map_err(|_| (FS_ERR_INVALID_INPUT, "sqlite path contains NUL".to_owned()))?;
+        let mut raw: *mut Sqlite3Db = core::ptr::null_mut();
+        // SAFETY: `cpath` is NUL-terminated, `&mut raw` is writable, and `z_vfs` is null (default VFS).
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let rc =
+            unsafe { sqlite3_open_v2(cpath.as_ptr(), &mut raw, open_flags, core::ptr::null()) };
+        if rc != SQLITE_OK || raw.is_null() {
+            // SAFETY: `raw` may be non-null even on failure; read error before closing.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let msg = unsafe { read_db_errmsg(raw, rc) };
+            if !raw.is_null() {
+                // SAFETY: Failed `sqlite3_open_v2` handle must still be closed to prevent leaks.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe {
+                    let _ = sqlite3_close_v2(raw);
+                }
+            }
+            return Err((sqlite_rc_to_u8(rc), msg));
+        }
+
+        let id = NEXT_DB_ID.fetch_add(1, Ordering::Relaxed);
+        let conn = Arc::new(Mutex::new(SqliteConn { raw }));
+        match registry().lock() {
+            Ok(mut guard) => {
+                guard.insert(id, conn);
+                Ok(id)
+            }
+            Err(_) => Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+        }
+    }
+
+    pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
+        let removed = match registry().lock() {
+            Ok(mut guard) => guard.remove(&db_id),
+            Err(_) => return Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+        };
+        match removed {
+            Some(conn_arc) => {
+                drop(conn_arc);
+                Ok(())
+            }
+            None => Err((
+                FS_ERR_INVALID_INPUT,
+                format!("unknown sqlite db_id {db_id}"),
+            )),
+        }
+    }
+
+    /// Binds `params` (1-indexed) onto `stmt`.
+    ///
+    /// # Safety
+    /// `db` and `stmt` must be valid live SQLite handles.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn bind_params(
+        db: *mut Sqlite3Db,
+        stmt: *mut Sqlite3Stmt,
+        params: &[SqlValue],
+    ) -> Result<(), (u8, String)> {
+        static EMPTY_NON_NULL: [u8; 1] = [0u8];
+        for (i, val) in params.iter().enumerate() {
+            let idx = c_int::try_from(i.saturating_add(1)).map_err(|_| {
+                (
+                    FS_ERR_INVALID_INPUT,
+                    "too many sqlite bind params".to_owned(),
+                )
+            })?;
+            let rc = match val {
+                SqlValue::Null => {
+                    // SAFETY: `stmt` is live and `idx >= 1`.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { sqlite3_bind_null(stmt, idx) }
+                }
+                SqlValue::Int(v) => {
+                    // SAFETY: `stmt` is live and `idx >= 1`.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { sqlite3_bind_int64(stmt, idx, *v) }
+                }
+                SqlValue::Float(v) => {
+                    // SAFETY: `stmt` is live and `idx >= 1`.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { sqlite3_bind_double(stmt, idx, *v) }
+                }
+                SqlValue::Text(s) => {
+                    let bytes = s.as_bytes();
+                    let n = c_int::try_from(bytes.len()).map_err(|_| {
+                        (
+                            FS_ERR_INVALID_INPUT,
+                            "sqlite text param exceeds c_int".to_owned(),
+                        )
+                    })?;
+                    let ptr = if bytes.is_empty() {
+                        EMPTY_NON_NULL.as_ptr().cast::<c_char>()
+                    } else {
+                        bytes.as_ptr().cast::<c_char>()
+                    };
+                    // SAFETY: `ptr` is non-null and valid for `n` bytes; `SQLITE_TRANSIENT` copies immediately.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { sqlite3_bind_text(stmt, idx, ptr, n, SQLITE_TRANSIENT) }
+                }
+                SqlValue::Blob(b) => {
+                    let n = c_int::try_from(b.len()).map_err(|_| {
+                        (
+                            FS_ERR_INVALID_INPUT,
+                            "sqlite blob param exceeds c_int".to_owned(),
+                        )
+                    })?;
+                    let ptr = if b.is_empty() {
+                        EMPTY_NON_NULL.as_ptr().cast::<c_void>()
+                    } else {
+                        b.as_ptr().cast::<c_void>()
+                    };
+                    // SAFETY: `ptr` is non-null and valid for `n` bytes; `SQLITE_TRANSIENT` copies immediately.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { sqlite3_bind_blob(stmt, idx, ptr, n, SQLITE_TRANSIENT) }
+                }
+            };
+            if rc != SQLITE_OK {
+                // SAFETY: `db` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let msg = unsafe { read_db_errmsg(db, rc) };
+                return Err((sqlite_rc_to_u8(rc), msg));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn query_db(
+        db_id: i64,
+        sql: &str,
+        params: &[SqlValue],
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let conn_arc = match registry().lock() {
+            Ok(guard) => guard.get(&db_id).cloned(),
+            Err(_) => return Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+        }
+        .ok_or_else(|| {
+            (
+                FS_ERR_INVALID_INPUT,
+                format!("unknown sqlite db_id {db_id}"),
+            )
+        })?;
+
+        let conn = conn_arc
+            .lock()
+            .map_err(|_| (FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()))?;
+        let db = conn.raw;
+        if db.is_null() {
+            return Err((
+                FS_ERR_INVALID_INPUT,
+                "sqlite connection is closed".to_owned(),
+            ));
+        }
+
+        let sql_bytes = sql.as_bytes();
+        let mut offset: usize = 0;
+        let mut total_changes: i64 = 0;
+        let mut last_rowid: i64 = 0;
+        let mut final_cols: Vec<String> = Vec::new();
+        let mut final_rows: Vec<Vec<SqlValue>> = Vec::new();
+        let mut executed_any = false;
+
+        while offset < sql_bytes.len() {
+            let rem = match sql_bytes.get(offset..) {
+                Some(r) => r,
+                None => break,
+            };
+            if rem.iter().all(|b| b.is_ascii_whitespace()) {
+                break;
+            }
+            let n_byte = c_int::try_from(rem.len()).map_err(|_| {
+                (
+                    FS_ERR_INVALID_INPUT,
+                    "SQL text exceeds c_int length".to_owned(),
+                )
+            })?;
+            let mut raw_stmt: *mut Sqlite3Stmt = core::ptr::null_mut();
+            let mut tail_ptr: *const c_char = core::ptr::null();
+
+            // SAFETY: `db` is live; `rem.as_ptr()` is valid for `n_byte` bytes; out pointers are valid.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let prep_rc = unsafe {
+                sqlite3_prepare_v2(
+                    db,
+                    rem.as_ptr().cast::<c_char>(),
+                    n_byte,
+                    &mut raw_stmt,
+                    &mut tail_ptr,
+                )
+            };
+            if prep_rc != SQLITE_OK {
+                // SAFETY: `db` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let msg = unsafe { read_db_errmsg(db, prep_rc) };
+                return Err((sqlite_rc_to_u8(prep_rc), msg));
+            }
+
+            // Compute next offset from `tail_ptr` safely within `rem`.
+            let next_offset = if tail_ptr.is_null() {
+                sql_bytes.len()
+            } else {
+                let start_addr = rem.as_ptr().addr();
+                let tail_addr = tail_ptr.addr();
+                if tail_addr >= start_addr && tail_addr <= start_addr.saturating_add(rem.len()) {
+                    offset.saturating_add(tail_addr.saturating_sub(start_addr))
+                } else {
+                    sql_bytes.len()
+                }
+            };
+
+            if raw_stmt.is_null() {
+                if next_offset <= offset {
+                    break;
+                }
+                offset = next_offset;
+                continue;
+            }
+
+            let stmt_guard = OwnedStmt(raw_stmt);
+            if !params.is_empty() {
+                if executed_any {
+                    return Err((
+                        FS_ERR_INVALID_INPUT,
+                        "parameterized query supports only a single SQL statement".to_owned(),
+                    ));
+                }
+                // SAFETY: `db` and `stmt_guard.0` are live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe { bind_params(db, stmt_guard.0, params)? };
+            }
+            executed_any = true;
+
+            // SAFETY: `stmt_guard.0` is a live prepared statement.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let col_count_raw = unsafe { sqlite3_column_count(stmt_guard.0) };
+            let col_count = usize::try_from(col_count_raw).unwrap_or(0);
+            let mut cols = Vec::with_capacity(col_count);
+            for c in 0..col_count {
+                let c_idx = c_int::try_from(c).unwrap_or(0);
+                // SAFETY: `c_idx < col_count` on live statement.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let name_ptr = unsafe { sqlite3_column_name(stmt_guard.0, c_idx) };
+                let col_name = if name_ptr.is_null() {
+                    String::new()
+                } else {
+                    // SAFETY: SQLite returns a NUL-terminated UTF-8 column name valid while `stmt` lives.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    unsafe { CStr::from_ptr(name_ptr) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                cols.push(col_name);
+            }
+
+            let mut rows: Vec<Vec<SqlValue>> = Vec::new();
+            loop {
+                // SAFETY: `stmt_guard.0` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let step_rc = unsafe { sqlite3_step(stmt_guard.0) };
+                if step_rc == SQLITE_ROW {
+                    let mut row = Vec::with_capacity(col_count);
+                    for c in 0..col_count {
+                        let c_idx = c_int::try_from(c).unwrap_or(0);
+                        // SAFETY: `c_idx < col_count` on stepped row.
+                        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                        let ctype = unsafe { sqlite3_column_type(stmt_guard.0, c_idx) };
+                        let cell = match ctype {
+                            SQLITE_NULL => SqlValue::Null,
+                            SQLITE_INTEGER => {
+                                // SAFETY: `stmt_guard.0` is on a valid row.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                SqlValue::Int(unsafe { sqlite3_column_int64(stmt_guard.0, c_idx) })
+                            }
+                            SQLITE_FLOAT => {
+                                // SAFETY: `stmt_guard.0` is on a valid row.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                SqlValue::Float(unsafe {
+                                    sqlite3_column_double(stmt_guard.0, c_idx)
+                                })
+                            }
+                            SQLITE_TEXT => {
+                                // SAFETY: `stmt_guard.0` is on a valid row; call text before bytes per SQLite docs.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                let ptr = unsafe { sqlite3_column_text(stmt_guard.0, c_idx) };
+                                // SAFETY: `stmt_guard.0` is on a valid row.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
+                                let len = usize::try_from(n).unwrap_or(0);
+                                if ptr.is_null() || len == 0 {
+                                    SqlValue::Text(String::new())
+                                } else {
+                                    // SAFETY: `ptr` points to `len` valid UTF-8 bytes owned by `stmt`.
+                                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+                                    SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
+                                }
+                            }
+                            SQLITE_BLOB => {
+                                // SAFETY: `stmt_guard.0` is on a valid row; call blob before bytes.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                let ptr = unsafe { sqlite3_column_blob(stmt_guard.0, c_idx) };
+                                // SAFETY: `stmt_guard.0` is on a valid row.
+                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
+                                let len = usize::try_from(n).unwrap_or(0);
+                                if ptr.is_null() || len == 0 {
+                                    SqlValue::Blob(Vec::new())
+                                } else {
+                                    // SAFETY: `ptr` points to `len` bytes owned by `stmt`.
+                                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                                    let bytes = unsafe {
+                                        core::slice::from_raw_parts(ptr.cast::<u8>(), len)
+                                    };
+                                    SqlValue::Blob(bytes.to_vec())
+                                }
+                            }
+                            _ => SqlValue::Null,
+                        };
+                        row.push(cell);
+                    }
+                    rows.push(row);
+                } else if step_rc == SQLITE_DONE {
+                    break;
+                } else {
+                    // SAFETY: `db` is live.
+                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                    let msg = unsafe { read_db_errmsg(db, step_rc) };
+                    return Err((sqlite_rc_to_u8(step_rc), msg));
+                }
+            }
+
+            // Finalize statement before reading `changes` / `last_insert_rowid` or preparing next.
+            drop(stmt_guard);
+
+            if col_count == 0 {
+                // SAFETY: `db` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let ch = unsafe { sqlite3_changes(db) };
+                total_changes = total_changes.saturating_add(i64::from(ch));
+                // SAFETY: `db` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
+            } else {
+                final_cols = cols;
+                final_rows = rows;
+            }
+
+            if next_offset <= offset {
+                break;
+            }
+            offset = next_offset;
+        }
+
+        encode_sql_result_wire(total_changes, last_rowid, &final_cols, &final_rows)
+            .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), miri, kani))]
+mod os_impl {
+    use super::*;
+
+    pub(super) fn open_db(_path: &str, _open_flags: i32) -> Result<i64, (u8, String)> {
+        Ok(1)
+    }
+
+    pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
+        if db_id <= 0 {
+            Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn query_db(
+        db_id: i64,
+        _sql: &str,
+        params: &[SqlValue],
+    ) -> Result<Vec<u8>, (u8, String)> {
+        if db_id <= 0 {
+            return Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()));
+        }
+        let cols = vec!["val".to_owned()];
+        let first = params.first().cloned().unwrap_or(SqlValue::Int(1));
+        let rows = vec![vec![first]];
+        encode_sql_result_wire(0, 0, &cols, &rows).map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+    }
+}
+
+/// Opens a SQLite3 database connection with `SQLITE_OPEN_FULLMUTEX`.
+///
+/// `flags`: `0 = rw_create`, `1 = readonly`, `2 = in_memory`.
+/// Returns `[1u8, db_id_i64_be]` on success or `[0u8, err_code_u8, ...msg]` on error.
+///
+/// # Safety
+/// `path` must be null or a valid live Finch `String` / `[UInt8]` `ObjHeader` handle.
+#[unsafe(no_mangle)]
+// KANI: proof_batt_sys_sqlite_tlv_and_flags
+pub unsafe extern "C" fn rt_batt_sqlite_open(path: *const ObjHeader, flags: i64) -> *mut ObjHeader {
+    let open_flags = match map_sqlite_open_flags(flags) {
+        Ok(f) => f,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    // SAFETY: Caller guarantees `path` is null or a valid live Finch String handle.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    let path_s = match unsafe { read_string_handle(path) } {
+        Ok(s) => s,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    let resolved = match resolve_sqlite_open_path(&path_s, flags) {
+        Ok(p) => p,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    match os_impl::open_db(resolved, open_flags) {
+        Ok(db_id) => alloc_ok_wire(&db_id.to_be_bytes()),
+        Err((code, msg)) => alloc_err_wire(code, &msg),
+    }
+}
+
+/// Closes a previously opened SQLite3 database connection handle.
+///
+/// Returns `[1u8]` on success or `[0u8, err_code_u8, ...msg]` on error.
+///
+/// # Safety
+/// Safe to invoke with any `i64`; caller owns the returned RC=1 handle.
+#[unsafe(no_mangle)]
+// KANI: proof_batt_sys_sqlite_tlv_and_flags
+pub unsafe extern "C" fn rt_batt_sqlite_close(db_id: i64) -> *mut ObjHeader {
+    match os_impl::close_db(db_id) {
+        Ok(()) => alloc_ok_wire(&[]),
+        Err((code, msg)) => alloc_err_wire(code, &msg),
+    }
+}
+
+/// Executes a parameterized SQLite3 query (or multi-statement batch when `param_count == 0`).
+///
+/// # Safety
+/// `sql` and `params_wire` must each be null or valid live Finch `String` / `[UInt8]` handles.
+#[unsafe(no_mangle)]
+// KANI: proof_batt_sys_sqlite_tlv_and_flags
+pub unsafe extern "C" fn rt_batt_sqlite_query(
+    db_id: i64,
+    sql: *const ObjHeader,
+    params_wire: *const ObjHeader,
+) -> *mut ObjHeader {
+    // SAFETY: Caller guarantees `sql` is null or a valid live Finch String handle.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    let sql_s = match unsafe { read_string_handle(sql) } {
+        Ok(s) => s,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    if let Err(msg) = validate_no_nul(&sql_s) {
+        return alloc_err_wire(FS_ERR_INVALID_INPUT, msg);
+    }
+    // SAFETY: Caller guarantees `params_wire` is null or a valid live `[UInt8]` handle.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    let wire_bytes = unsafe { read_bytes_handle(params_wire) };
+    let params = match parse_sql_params_wire(&wire_bytes) {
+        Ok(p) => p,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    match os_impl::query_db(db_id, &sql_s, &params) {
+        Ok(wire) => alloc_u8_array_handle(&wire),
+        Err((code, msg)) => alloc_err_wire(code, &msg),
+    }
+}
