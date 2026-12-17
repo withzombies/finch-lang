@@ -1,0 +1,24 @@
+/// Secondary binary target (`src/bin/pulse_probe.finch`) exercising diamond shared crates.
+
+import finch_metrics
+import finch_metrics.agg
+import finch_wire
+import pulse_hub
+
+func main() {
+    let summary = agg.summarizeValues([7, 14, 21])
+    let hist = finch_metrics.Histogram.fromLatencies([7, 14, 21], fastLimit: 10, slowLimit: 50)
+    let tags = finch_metrics.TagSet.empty().adding("probe")
+    let frame = finch_wire.buildFrame(
+        service: "pulse-probe",
+        tags: tags,
+        summary: summary,
+        histogram: hist
+    )
+    let pulse = pulse_hub.aggregatePulse(
+        service: "pulse-probe",
+        primaryLatencies: [7, 14],
+        secondaryLatencies: [21]
+    )
+    print("pulse_probe: total=\(frame.totalMillis) avg=\(summary.average()) ticks=\(pulse.workerTicks)")
+}

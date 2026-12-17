@@ -1,0 +1,15 @@
+/// Primary `pulse_hub` executable importing its own library target plus shared workspace crates.
+
+import finch_wire
+import pulse_hub
+
+func main() {
+    let res = pulse_hub.aggregatePulse(
+        service: "pulse-hub",
+        primaryLatencies: [4, 8, 12],
+        secondaryLatencies: [18, 28]
+    )
+    let json = finch_wire.encodeFrame(res.frame).unwrapOr("ERR")
+    print("pulse_hub: ticks=\(res.workerTicks) weighted=\(res.weightedScore)")
+    print("pulse_hub_json=\(json)")
+}

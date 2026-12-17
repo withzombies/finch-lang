@@ -1,0 +1,48 @@
+/// Submodule `finch_metrics.agg` providing rolling summary statistics.
+
+pub struct RollingSummary: Equatable, Debug {
+    pub let count: Int
+    pub let total: Int
+    pub let min: Int
+    pub let max: Int
+}
+
+impl RollingSummary {
+    pub func average() -> Int {
+        if self.count == 0 {
+            return 0
+        }
+        return self.total / self.count
+    }
+}
+
+pub func summarizeValues(_ values: [Int]) -> RollingSummary {
+    if values.count == 0 {
+        return RollingSummary(count: 0, total: 0, min: 0, max: 0)
+    }
+    var count = 0
+    var total = 0
+    var minVal = values[0]
+    var maxVal = values[0]
+    for v in values {
+        count += 1
+        total += v
+        if v < minVal {
+            minVal = v
+        }
+        if v > maxVal {
+            maxVal = v
+        }
+    }
+    return RollingSummary(count: count, total: total, min: minVal, max: maxVal)
+}
+
+@Test
+func testRollingSummaryBasic() {
+    let summary = summarizeValues([12, 18, 30, 20])
+    #expect(summary.count == 4)
+    #expect(summary.total == 80)
+    #expect(summary.min == 12)
+    #expect(summary.max == 30)
+    #expect(summary.average() == 20)
+}

@@ -1,0 +1,1164 @@
+//! Cargo-style workspace & multi-project package graph discovery, target
+//! layout resolution (`src/lib.finch`, `src/main.finch`, `src/bin/*.finch`,
+//! `tests/*.finch`), diamond deduplication, cycle detection, and topological sorting.
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use finch_abi::SupportedTarget;
+use finch_bindgen::{BindgenError, RustPackageConfig, validate_target};
+use finch_diagnostics::{DiagnosticBag, FileId};
+use finch_sema::ModuleInput;
+use finch_syntax::lexer::lex;
+use finch_syntax::lexer::token::{Keyword, TokenKind};
+
+use crate::manifest::{
+    MANIFEST_FILE_NAME, ManifestError, PkgDependencySpec, RawManifest, WorkspaceDependencySpec,
+    canonicalize_best_effort, find_enclosing_workspace, locate_manifest,
+};
+
+/// Default shared cache directory name under the workspace or package root.
+pub const CACHE_DIR_NAME: &str = ".finch-cache";
+
+/// A library target discovered inside a package (`src/lib.finch` or library `src/`).
+#[derive(Debug, Clone)]
+pub struct LibTarget {
+    /// Entry file (typically `src/lib.finch`, or the first root `.finch` file).
+    pub entry_path: PathBuf,
+    /// Root directory containing library source files (`<pkg>/src`).
+    pub source_root: PathBuf,
+    /// `true` if `src/lib.finch` explicitly exists.
+    pub has_lib_file: bool,
+}
+
+/// A binary target discovered inside a package (`src/main.finch` or `src/bin/<name>.finch`).
+#[derive(Debug, Clone)]
+pub struct BinTarget {
+    /// Binary name (package name for `src/main.finch`, stem for `src/bin/<name>.finch`).
+    pub name: String,
+    /// Entry `.finch` source file.
+    pub path: PathBuf,
+    /// `true` for `src/main.finch`, `false` for `src/bin/*.finch`.
+    pub is_default_main: bool,
+}
+
+/// An external integration test suite discovered under `tests/<name>.finch`.
+#[derive(Debug, Clone)]
+pub struct IntegrationTestTarget {
+    /// Suite name derived from the file stem.
+    pub name: String,
+    /// Path to `tests/<name>.finch`.
+    pub path: PathBuf,
+}
+
+/// All Cargo-style compilation targets discovered for a Finch package.
+#[derive(Debug, Clone, Default)]
+pub struct PackageTargets {
+    pub lib: Option<LibTarget>,
+    pub bins: Vec<BinTarget>,
+    pub integration_tests: Vec<IntegrationTestTarget>,
+}
+
+/// Resolved Finch package dependency edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDepEdge {
+    /// Import alias / key in `[dependencies]` or `[dev-dependencies]`.
+    pub alias: String,
+    /// Canonical directory of the dependency package.
+    pub dir: PathBuf,
+    /// Actual declared `[package].name` of the dependency package.
+    pub package_name: String,
+}
+
+/// Metadata and targets for one loaded Finch package in the workspace graph.
+#[derive(Debug, Clone)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+    pub manifest_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub target_override: Option<String>,
+    pub is_workspace_member: bool,
+    pub targets: PackageTargets,
+    pub dependencies: BTreeMap<String, ResolvedDepEdge>,
+    pub dev_dependencies: BTreeMap<String, ResolvedDepEdge>,
+    pub rust_deps: BTreeMap<String, RustPackageConfig>,
+}
+
+impl PackageInfo {
+    /// Returns the package's `src/` directory if it exists, otherwise the manifest directory.
+    pub fn source_root(&self) -> PathBuf {
+        let src = self.manifest_dir.join("src");
+        if src.is_dir() {
+            src
+        } else {
+            self.manifest_dir.clone()
+        }
+    }
+
+    /// Collects all `.finch` files belonging to this package (sources + integration tests),
+    /// sorted deterministically.
+    pub fn all_finch_files(&self) -> Result<Vec<PathBuf>, WorkspaceError> {
+        let mut files = Vec::new();
+        let src_dir = self.manifest_dir.join("src");
+        if src_dir.is_dir() {
+            collect_finch_files_recursive(&src_dir, &mut files)?;
+        }
+        let tests_dir = self.manifest_dir.join("tests");
+        if tests_dir.is_dir() {
+            collect_finch_files_recursive(&tests_dir, &mut files)?;
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+}
+
+/// Complete resolved Finch workspace or standalone package graph.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    /// Canonical workspace root directory when inside a `[workspace]`, else `None`.
+    pub workspace_root: Option<PathBuf>,
+    /// Effective root directory owning shared `target/` and `.finch-cache/`.
+    pub root_dir: PathBuf,
+    /// Shared build output directory (`<root_dir>/target`).
+    pub target_dir: PathBuf,
+    /// Shared cache directory (`<root_dir>/.finch-cache`).
+    pub cache_dir: PathBuf,
+    /// Resolved `[workspace.dependencies]` map (`dep_name -> canonical_dir`).
+    pub workspace_deps: BTreeMap<String, PathBuf>,
+    /// Ordered list of workspace member package names (or single package name for standalone).
+    pub members: Vec<String>,
+    /// Current package corresponding to `cwd` / `--manifest-path` (`None` at a virtual workspace root).
+    pub current_package: Option<String>,
+    /// All packages in the resolved graph keyed by package name.
+    pub packages: BTreeMap<String, PackageInfo>,
+    /// Reverse index from canonical manifest directory to package name.
+    pub dir_to_name: BTreeMap<PathBuf, String>,
+    /// Validated target triple for this invocation.
+    pub target: SupportedTarget,
+}
+
+/// Errors produced while loading or validating a workspace or dependency graph.
+#[derive(Debug)]
+pub enum WorkspaceError {
+    Manifest(ManifestError),
+    Bindgen(BindgenError),
+    MemberNotFound {
+        workspace_root: PathBuf,
+        member: String,
+        expected_manifest: PathBuf,
+    },
+    MemberMissingPackage {
+        manifest_path: PathBuf,
+    },
+    DependencyNotFound {
+        package: String,
+        dependency: String,
+        path: PathBuf,
+    },
+    UnknownWorkspaceDependency {
+        package: String,
+        dependency: String,
+    },
+    WorkspaceDependencyOutsideWorkspace {
+        package: String,
+        dependency: String,
+    },
+    DuplicatePackageName {
+        name: String,
+        first_dir: PathBuf,
+        second_dir: PathBuf,
+    },
+    CyclicDependency {
+        chain: Vec<String>,
+    },
+    UnknownPackage {
+        name: String,
+        available: Vec<String>,
+    },
+    UnknownBinary {
+        package: String,
+        bin_name: String,
+        available: Vec<String>,
+    },
+    AmbiguousBinary {
+        available: Vec<String>,
+    },
+    NoBinaryTarget {
+        package: String,
+    },
+    NoLibraryTarget {
+        package: String,
+    },
+    NoSourceFiles {
+        package: String,
+        source_root: PathBuf,
+    },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl From<ManifestError> for WorkspaceError {
+    fn from(err: ManifestError) -> Self {
+        Self::Manifest(err)
+    }
+}
+
+impl From<BindgenError> for WorkspaceError {
+    fn from(err: BindgenError) -> Self {
+        Self::Bindgen(err)
+    }
+}
+
+impl fmt::Display for WorkspaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Manifest(err) => write!(f, "{err}"),
+            Self::Bindgen(err) => write!(f, "{err}"),
+            Self::MemberNotFound {
+                workspace_root,
+                member,
+                expected_manifest,
+            } => write!(
+                f,
+                "workspace member `{member}` in `{}` is missing `{}`",
+                workspace_root.display(),
+                expected_manifest.display()
+            ),
+            Self::MemberMissingPackage { manifest_path } => write!(
+                f,
+                "workspace member `{}` must declare a `[package]` section",
+                manifest_path.display()
+            ),
+            Self::DependencyNotFound {
+                package,
+                dependency,
+                path,
+            } => write!(
+                f,
+                "dependency `{dependency}` of package `{package}` not found at `{}`",
+                path.display()
+            ),
+            Self::UnknownWorkspaceDependency {
+                package,
+                dependency,
+            } => write!(
+                f,
+                "dependency `{dependency}` in `{package}` specifies `workspace = true`, but `{dependency}` is not defined in `[workspace.dependencies]`"
+            ),
+            Self::WorkspaceDependencyOutsideWorkspace {
+                package,
+                dependency,
+            } => write!(
+                f,
+                "dependency `{dependency}` in `{package}` specifies `workspace = true`, but no enclosing `[workspace]` manifest was found"
+            ),
+            Self::DuplicatePackageName {
+                name,
+                first_dir,
+                second_dir,
+            } => write!(
+                f,
+                "duplicate package name `{name}` found at `{}` and `{}`",
+                first_dir.display(),
+                second_dir.display()
+            ),
+            Self::CyclicDependency { chain } => write!(
+                f,
+                "cyclic Finch package dependency detected: {}",
+                chain.join(" -> ")
+            ),
+            Self::UnknownPackage { name, available } => {
+                if available.is_empty() {
+                    write!(f, "package `{name}` not found in workspace")
+                } else {
+                    write!(
+                        f,
+                        "package `{name}` not found in workspace (available: {})",
+                        available.join(", ")
+                    )
+                }
+            }
+            Self::UnknownBinary {
+                package,
+                bin_name,
+                available,
+            } => {
+                if available.is_empty() {
+                    write!(
+                        f,
+                        "binary target `{bin_name}` not found in package `{package}` (package defines no binaries)"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "binary target `{bin_name}` not found in package `{package}` (available: {})",
+                        available.join(", ")
+                    )
+                }
+            }
+            Self::AmbiguousBinary { available } => write!(
+                f,
+                "multiple binary targets found ({}); specify `-p <pkg>` or `--bin <name>`",
+                available.join(", ")
+            ),
+            Self::NoBinaryTarget { package } => write!(
+                f,
+                "package `{package}` has no binary target (`src/main.finch` or `src/bin/*.finch`)"
+            ),
+            Self::NoLibraryTarget { package } => {
+                write!(f, "package `{package}` has no library target")
+            }
+            Self::NoSourceFiles {
+                package,
+                source_root,
+            } => write!(
+                f,
+                "package `{package}` has no `.finch` source files under `{}`",
+                source_root.display()
+            ),
+            Self::Io { path, source } => {
+                write!(f, "I/O error at `{}`: {source}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceError {}
+
+impl Workspace {
+    /// Discovers and loads the enclosing workspace or standalone package starting
+    /// from `cwd` (or `--manifest-path`), validating the target triple upfront.
+    pub fn discover(
+        cwd: &Path,
+        explicit_manifest_path: Option<&Path>,
+        explicit_target: Option<&str>,
+    ) -> Result<Self, WorkspaceError> {
+        if let Some(triple) = explicit_target {
+            let _ = validate_target(Some(triple))?;
+        }
+
+        let manifest_path = locate_manifest(cwd, explicit_manifest_path)?;
+        let manifest_dir = manifest_path
+            .parent()
+            .map(canonicalize_best_effort)
+            .unwrap_or_else(|| canonicalize_best_effort(cwd));
+        let manifest = RawManifest::from_path(&manifest_path)?;
+
+        // Check if this manifest IS a workspace root, or is enclosed by an ancestor workspace.
+        let (ws_root_opt, ws_manifest_opt) = if manifest.workspace.is_some() {
+            (Some(manifest_dir.clone()), Some(manifest.clone()))
+        } else if let Some((anc_dir, anc_manifest)) = find_enclosing_workspace(&manifest_dir)? {
+            // Only attach to ancestor workspace if `manifest_dir` is one of its declared members
+            // (or equals the ancestor root).
+            let is_member = anc_dir == manifest_dir
+                || anc_manifest.workspace.as_ref().is_some_and(|ws| {
+                    ws.members
+                        .iter()
+                        .any(|m| canonicalize_best_effort(&anc_dir.join(m)) == manifest_dir)
+                });
+            if is_member {
+                (Some(anc_dir), Some(anc_manifest))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let root_dir = ws_root_opt.clone().unwrap_or_else(|| manifest_dir.clone());
+        let target = manifest.resolve_target(explicit_target)?;
+
+        let mut workspace_deps = BTreeMap::new();
+        if let (Some(ws_root), Some(ws_manifest)) = (&ws_root_opt, &ws_manifest_opt)
+            && let Some(ws_sec) = &ws_manifest.workspace
+        {
+            for (dep_name, spec) in &ws_sec.dependencies {
+                if let WorkspaceDependencySpec::Detailed(d) = spec
+                    && let Some(rel) = &d.path
+                {
+                    let resolved = if rel.is_absolute() {
+                        rel.clone()
+                    } else {
+                        ws_root.join(rel)
+                    };
+                    workspace_deps.insert(dep_name.clone(), canonicalize_best_effort(&resolved));
+                }
+            }
+        }
+
+        let mut loader = GraphLoader {
+            workspace_root: ws_root_opt.clone(),
+            workspace_deps: &workspace_deps,
+            packages: BTreeMap::new(),
+            dir_to_name: BTreeMap::new(),
+            visiting_stack: Vec::new(),
+            loaded_dirs: BTreeSet::new(),
+        };
+
+        let mut members = Vec::new();
+        if let (Some(ws_root), Some(ws_manifest)) = (&ws_root_opt, &ws_manifest_opt) {
+            if let Some(ws_sec) = &ws_manifest.workspace {
+                for member_rel in &ws_sec.members {
+                    let member_dir = canonicalize_best_effort(&ws_root.join(member_rel));
+                    let member_manifest = member_dir.join(MANIFEST_FILE_NAME);
+                    if !member_manifest.is_file() {
+                        return Err(WorkspaceError::MemberNotFound {
+                            workspace_root: ws_root.clone(),
+                            member: member_rel.clone(),
+                            expected_manifest: member_manifest,
+                        });
+                    }
+                    let pkg_name = loader.load_package_recursive(&member_dir, true)?;
+                    if !members.contains(&pkg_name) {
+                        members.push(pkg_name);
+                    }
+                }
+            }
+            if ws_manifest.package.is_some() {
+                let root_pkg_name = loader.load_package_recursive(ws_root, true)?;
+                if !members.contains(&root_pkg_name) {
+                    members.push(root_pkg_name);
+                }
+            }
+        } else {
+            let pkg_name = loader.load_package_recursive(&manifest_dir, true)?;
+            members.push(pkg_name);
+        }
+
+        let GraphLoader {
+            packages,
+            dir_to_name,
+            ..
+        } = loader;
+
+        // Verify no dependency cycles exist across the normal dependency graph.
+        for member in &members {
+            let _ = compute_topo_order(&packages, member, false)?;
+        }
+
+        let current_package = if manifest.package.is_some() {
+            dir_to_name.get(&manifest_dir).cloned()
+        } else {
+            None
+        };
+
+        let target_dir = root_dir.join("target");
+        let cache_dir = root_dir.join(CACHE_DIR_NAME);
+
+        Ok(Self {
+            workspace_root: ws_root_opt,
+            root_dir,
+            target_dir,
+            cache_dir,
+            workspace_deps,
+            members,
+            current_package,
+            packages,
+            dir_to_name,
+            target,
+        })
+    }
+
+    /// Looks up a package by name.
+    pub fn package(&self, name: &str) -> Result<&PackageInfo, WorkspaceError> {
+        self.packages
+            .get(name)
+            .ok_or_else(|| WorkspaceError::UnknownPackage {
+                name: name.to_string(),
+                available: self.members.clone(),
+            })
+    }
+
+    /// Selects target packages according to `-p <pkg>`, `--workspace`, and `cwd`.
+    pub fn select_packages(
+        &self,
+        package_flag: Option<&str>,
+        workspace_flag: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        if let Some(pkg_name) = package_flag {
+            let _ = self.package(pkg_name)?;
+            return Ok(vec![pkg_name.to_string()]);
+        }
+        if workspace_flag {
+            return Ok(self.members.clone());
+        }
+        if let Some(cur) = &self.current_package {
+            return Ok(vec![cur.clone()]);
+        }
+        Ok(self.members.clone())
+    }
+
+    /// Returns all transitive Finch library dependencies + `root_pkg` itself in
+    /// deterministic topological order (upstream dependencies first, diamond-deduplicated).
+    pub fn topo_order_for(
+        &self,
+        root_pkg: &str,
+        include_root_dev_deps: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        compute_topo_order(&self.packages, root_pkg, include_root_dev_deps)
+    }
+
+    /// Resolves a binary target for `finch run` given optional `-p` and `--bin`.
+    pub fn resolve_run_target(
+        &self,
+        package_flag: Option<&str>,
+        bin_flag: Option<&str>,
+    ) -> Result<(&PackageInfo, &BinTarget), WorkspaceError> {
+        if let Some(pkg_name) = package_flag {
+            let pkg = self.package(pkg_name)?;
+            let bin = select_package_bin(pkg, bin_flag)?;
+            return Ok((pkg, bin));
+        }
+
+        if let Some(cur) = &self.current_package {
+            let pkg = self.package(cur)?;
+            if let Some(bin_name) = bin_flag {
+                if let Some(b) = pkg.targets.bins.iter().find(|b| b.name == bin_name) {
+                    return Ok((pkg, b));
+                }
+            } else {
+                let bin = select_package_bin(pkg, None)?;
+                return Ok((pkg, bin));
+            }
+        }
+
+        // Virtual workspace root or `--bin` search across workspace members.
+        let mut matches: Vec<(&PackageInfo, &BinTarget)> = Vec::new();
+        for member_name in &self.members {
+            let pkg = self.package(member_name)?;
+            for bin in &pkg.targets.bins {
+                if let Some(wanted) = bin_flag {
+                    if bin.name == wanted {
+                        matches.push((pkg, bin));
+                    }
+                } else if bin.is_default_main || pkg.targets.bins.len() == 1 {
+                    matches.push((pkg, bin));
+                }
+            }
+        }
+
+        if matches.len() == 1
+            && let Some(&(pkg, bin)) = matches.first()
+        {
+            return Ok((pkg, bin));
+        }
+
+        if matches.is_empty() {
+            if let Some(wanted) = bin_flag {
+                let mut all_bins = Vec::new();
+                for m in &self.members {
+                    if let Some(p) = self.packages.get(m) {
+                        for b in &p.targets.bins {
+                            all_bins.push(b.name.clone());
+                        }
+                    }
+                }
+                return Err(WorkspaceError::UnknownBinary {
+                    package: "<workspace>".to_string(),
+                    bin_name: wanted.to_string(),
+                    available: all_bins,
+                });
+            }
+            return Err(WorkspaceError::NoBinaryTarget {
+                package: self
+                    .current_package
+                    .clone()
+                    .unwrap_or_else(|| "<workspace>".to_string()),
+            });
+        }
+
+        let available = matches
+            .iter()
+            .map(|(p, b)| format!("{} ({})", b.name, p.name))
+            .collect();
+        Err(WorkspaceError::AmbiguousBinary { available })
+    }
+}
+
+fn select_package_bin<'a>(
+    pkg: &'a PackageInfo,
+    bin_flag: Option<&str>,
+) -> Result<&'a BinTarget, WorkspaceError> {
+    if let Some(wanted) = bin_flag {
+        return pkg
+            .targets
+            .bins
+            .iter()
+            .find(|b| b.name == wanted)
+            .ok_or_else(|| WorkspaceError::UnknownBinary {
+                package: pkg.name.clone(),
+                bin_name: wanted.to_string(),
+                available: pkg.targets.bins.iter().map(|b| b.name.clone()).collect(),
+            });
+    }
+
+    if let Some(default_bin) = pkg.targets.bins.iter().find(|b| b.is_default_main) {
+        return Ok(default_bin);
+    }
+    if pkg.targets.bins.len() == 1
+        && let Some(only) = pkg.targets.bins.first()
+    {
+        return Ok(only);
+    }
+    if pkg.targets.bins.is_empty() {
+        return Err(WorkspaceError::NoBinaryTarget {
+            package: pkg.name.clone(),
+        });
+    }
+
+    Err(WorkspaceError::AmbiguousBinary {
+        available: pkg.targets.bins.iter().map(|b| b.name.clone()).collect(),
+    })
+}
+
+struct GraphLoader<'a> {
+    workspace_root: Option<PathBuf>,
+    workspace_deps: &'a BTreeMap<String, PathBuf>,
+    packages: BTreeMap<String, PackageInfo>,
+    dir_to_name: BTreeMap<PathBuf, String>,
+    visiting_stack: Vec<(PathBuf, String)>,
+    loaded_dirs: BTreeSet<PathBuf>,
+}
+
+impl<'a> GraphLoader<'a> {
+    fn load_package_recursive(
+        &mut self,
+        dir: &Path,
+        is_workspace_member: bool,
+    ) -> Result<String, WorkspaceError> {
+        let canonical = canonicalize_best_effort(dir);
+        if let Some(existing_name) = self.dir_to_name.get(&canonical) {
+            if is_workspace_member && let Some(info) = self.packages.get_mut(existing_name) {
+                info.is_workspace_member = true;
+            }
+            return Ok(existing_name.clone());
+        }
+
+        let manifest_path = canonical.join(MANIFEST_FILE_NAME);
+        let raw = RawManifest::from_path(&manifest_path)?;
+        let pkg_sec = raw
+            .package
+            .ok_or_else(|| WorkspaceError::MemberMissingPackage {
+                manifest_path: manifest_path.clone(),
+            })?;
+
+        if let Some(pos) = self
+            .visiting_stack
+            .iter()
+            .position(|(d, _)| d == &canonical)
+        {
+            let mut chain: Vec<String> = self.visiting_stack[pos..]
+                .iter()
+                .map(|(_, n)| n.clone())
+                .collect();
+            chain.push(pkg_sec.name.clone());
+            return Err(WorkspaceError::CyclicDependency { chain });
+        }
+
+        if let Some(existing) = self.packages.get(&pkg_sec.name)
+            && existing.manifest_dir != canonical
+        {
+            return Err(WorkspaceError::DuplicatePackageName {
+                name: pkg_sec.name,
+                first_dir: existing.manifest_dir.clone(),
+                second_dir: canonical,
+            });
+        }
+
+        self.visiting_stack
+            .push((canonical.clone(), pkg_sec.name.clone()));
+
+        let mut resolved_deps = BTreeMap::new();
+        for (alias, spec) in &raw.dependencies {
+            let dep_dir = self.resolve_dep_path(&pkg_sec.name, &canonical, alias, spec)?;
+            let dep_pkg_name = self.load_package_recursive(&dep_dir, false)?;
+            resolved_deps.insert(
+                alias.clone(),
+                ResolvedDepEdge {
+                    alias: alias.clone(),
+                    dir: dep_dir,
+                    package_name: dep_pkg_name,
+                },
+            );
+        }
+
+        let mut resolved_dev_deps = BTreeMap::new();
+        for (alias, spec) in &raw.dev_dependencies {
+            let dep_dir = self.resolve_dep_path(&pkg_sec.name, &canonical, alias, spec)?;
+            let dep_pkg_name = self.load_package_recursive(&dep_dir, false)?;
+            resolved_dev_deps.insert(
+                alias.clone(),
+                ResolvedDepEdge {
+                    alias: alias.clone(),
+                    dir: dep_dir,
+                    package_name: dep_pkg_name,
+                },
+            );
+        }
+
+        self.visiting_stack.pop();
+
+        let targets = discover_package_targets(&canonical, &pkg_sec.name)?;
+        let info = PackageInfo {
+            name: pkg_sec.name.clone(),
+            version: pkg_sec.version,
+            manifest_dir: canonical.clone(),
+            manifest_path,
+            target_override: pkg_sec.target,
+            is_workspace_member,
+            targets,
+            dependencies: resolved_deps,
+            dev_dependencies: resolved_dev_deps,
+            rust_deps: raw.rust,
+        };
+
+        self.loaded_dirs.insert(canonical.clone());
+        self.dir_to_name.insert(canonical, pkg_sec.name.clone());
+        self.packages.insert(pkg_sec.name.clone(), info);
+
+        Ok(pkg_sec.name)
+    }
+
+    fn resolve_dep_path(
+        &self,
+        pkg_name: &str,
+        pkg_dir: &Path,
+        dep_alias: &str,
+        spec: &PkgDependencySpec,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let candidate = match spec {
+            PkgDependencySpec::Version(ver) => {
+                return Err(WorkspaceError::Manifest(
+                    ManifestError::UnsupportedRegistryDependency {
+                        manifest_path: pkg_dir.join(MANIFEST_FILE_NAME),
+                        package: pkg_name.to_string(),
+                        dependency: dep_alias.to_string(),
+                        version: ver.clone(),
+                    },
+                ));
+            }
+            PkgDependencySpec::Detailed(d) => {
+                if d.workspace == Some(true) {
+                    if self.workspace_root.is_none() {
+                        return Err(WorkspaceError::WorkspaceDependencyOutsideWorkspace {
+                            package: pkg_name.to_string(),
+                            dependency: dep_alias.to_string(),
+                        });
+                    }
+                    self.workspace_deps.get(dep_alias).cloned().ok_or_else(|| {
+                        WorkspaceError::UnknownWorkspaceDependency {
+                            package: pkg_name.to_string(),
+                            dependency: dep_alias.to_string(),
+                        }
+                    })?
+                } else if let Some(rel) = &d.path {
+                    if rel.is_absolute() {
+                        rel.clone()
+                    } else {
+                        pkg_dir.join(rel)
+                    }
+                } else {
+                    return Err(WorkspaceError::Manifest(
+                        ManifestError::UnsupportedRegistryDependency {
+                            manifest_path: pkg_dir.join(MANIFEST_FILE_NAME),
+                            package: pkg_name.to_string(),
+                            dependency: dep_alias.to_string(),
+                            version: d.version.clone().unwrap_or_else(|| "*".to_string()),
+                        },
+                    ));
+                }
+            }
+        };
+
+        let dep_manifest = candidate.join(MANIFEST_FILE_NAME);
+        if !candidate.is_dir() || !dep_manifest.is_file() {
+            return Err(WorkspaceError::DependencyNotFound {
+                package: pkg_name.to_string(),
+                dependency: dep_alias.to_string(),
+                path: candidate,
+            });
+        }
+
+        Ok(canonicalize_best_effort(&candidate))
+    }
+}
+
+fn compute_topo_order(
+    packages: &BTreeMap<String, PackageInfo>,
+    root_pkg: &str,
+    include_root_dev_deps: bool,
+) -> Result<Vec<String>, WorkspaceError> {
+    // 0 = unvisited, 1 = visiting, 2 = done
+    let mut state: BTreeMap<String, u8> = BTreeMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+
+    struct DfsCtx<'a> {
+        packages: &'a BTreeMap<String, PackageInfo>,
+        root_pkg: &'a str,
+        include_root_dev_deps: bool,
+        state: BTreeMap<String, u8>,
+        stack: Vec<String>,
+        order: Vec<String>,
+    }
+
+    impl DfsCtx<'_> {
+        fn visit(&mut self, name: &str) -> Result<(), WorkspaceError> {
+            match self.state.get(name).copied().unwrap_or(0) {
+                2 => return Ok(()),
+                1 => {
+                    let pos = self.stack.iter().position(|s| s == name).unwrap_or(0);
+                    let mut chain = self.stack[pos..].to_vec();
+                    chain.push(name.to_string());
+                    return Err(WorkspaceError::CyclicDependency { chain });
+                }
+                _ => {}
+            }
+
+            self.state.insert(name.to_string(), 1);
+            self.stack.push(name.to_string());
+
+            if let Some(pkg) = self.packages.get(name) {
+                for edge in pkg.dependencies.values() {
+                    self.visit(&edge.package_name)?;
+                }
+                if self.include_root_dev_deps && name == self.root_pkg {
+                    for edge in pkg.dev_dependencies.values() {
+                        self.visit(&edge.package_name)?;
+                    }
+                }
+            }
+
+            self.stack.pop();
+            self.state.insert(name.to_string(), 2);
+            self.order.push(name.to_string());
+            Ok(())
+        }
+    }
+
+    let mut ctx = DfsCtx {
+        packages,
+        root_pkg,
+        include_root_dev_deps,
+        state: std::mem::take(&mut state),
+        stack: std::mem::take(&mut stack),
+        order: std::mem::take(&mut order),
+    };
+    ctx.visit(root_pkg)?;
+    Ok(ctx.order)
+}
+
+/// Discovers Cargo-style `lib`, `bin`, and `tests/*.finch` targets for a package.
+pub fn discover_package_targets(
+    manifest_dir: &Path,
+    package_name: &str,
+) -> Result<PackageTargets, WorkspaceError> {
+    let src_dir = manifest_dir.join("src");
+    let source_root = if src_dir.is_dir() {
+        src_dir
+    } else {
+        manifest_dir.to_path_buf()
+    };
+
+    let lib_file = source_root.join("lib.finch");
+    let main_file = source_root.join("main.finch");
+    let has_lib_file = lib_file.is_file();
+    let has_main_file = main_file.is_file();
+
+    let main_has_entry_fn = if has_main_file {
+        let src = fs::read_to_string(&main_file).map_err(|source| WorkspaceError::Io {
+            path: main_file.clone(),
+            source,
+        })?;
+        source_defines_top_level_main(&src)
+    } else {
+        false
+    };
+
+    let mut bins = Vec::new();
+    if has_main_file && main_has_entry_fn {
+        bins.push(BinTarget {
+            name: package_name.to_string(),
+            path: main_file.clone(),
+            is_default_main: true,
+        });
+    }
+
+    // Discover `src/bin/*.finch`.
+    let bin_dir = source_root.join("bin");
+    if bin_dir.is_dir() {
+        let mut entries = read_sorted_dir(&bin_dir)?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().and_then(|s| s.to_str()) == Some("finch")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !stem.is_empty()
+            {
+                bins.push(BinTarget {
+                    name: stem.to_string(),
+                    path,
+                    is_default_main: false,
+                });
+            }
+        }
+    }
+
+    // Discover library target:
+    // - Explicit `src/lib.finch`, OR
+    // - Any package without `func main()` in `src/` that contains `.finch` files outside `src/bin/`.
+    let lib = if has_lib_file {
+        Some(LibTarget {
+            entry_path: lib_file,
+            source_root: source_root.clone(),
+            has_lib_file: true,
+        })
+    } else if !main_has_entry_fn {
+        let non_bin_files = collect_non_bin_finch_files(&source_root)?;
+        non_bin_files.first().map(|first| LibTarget {
+            entry_path: first.clone(),
+            source_root: source_root.clone(),
+            has_lib_file: false,
+        })
+    } else {
+        None
+    };
+
+    // Discover integration tests under `tests/*.finch`.
+    let mut integration_tests = Vec::new();
+    let tests_dir = manifest_dir.join("tests");
+    if tests_dir.is_dir() {
+        let mut entries = read_sorted_dir(&tests_dir)?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().and_then(|s| s.to_str()) == Some("finch")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !stem.is_empty()
+            {
+                integration_tests.push(IntegrationTestTarget {
+                    name: stem.to_string(),
+                    path,
+                });
+            }
+        }
+    }
+
+    Ok(PackageTargets {
+        lib,
+        bins,
+        integration_tests,
+    })
+}
+
+/// Checks whether a Finch source string declares a top-level `func main(`.
+pub fn source_defines_top_level_main(source: &str) -> bool {
+    let mut bag = DiagnosticBag::new();
+    let tokens = lex(FileId::new(0), source, &mut bag);
+    let mut brace_depth: usize = 0;
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        match &tok.kind {
+            TokenKind::LBrace => {
+                brace_depth = brace_depth.saturating_add(1);
+            }
+            TokenKind::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            TokenKind::Kw(Keyword::Func) if brace_depth == 0 => {
+                if let Some(next) = tokens.get(idx + 1)
+                    && matches!(&next.kind, TokenKind::Ident(name) if name == "main")
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Loads all library `ModuleInput`s for `pkg` under root module name `root_mod_name`,
+/// excluding `src/bin/` and excluding `src/main.finch` when it is a separate binary entry.
+pub fn load_library_modules(
+    pkg: &PackageInfo,
+    root_mod_name: &str,
+) -> Result<Vec<ModuleInput>, WorkspaceError> {
+    let Some(lib) = &pkg.targets.lib else {
+        return Err(WorkspaceError::NoLibraryTarget {
+            package: pkg.name.clone(),
+        });
+    };
+    let exclude_main = pkg.targets.bins.iter().any(|b| b.is_default_main);
+    let mut modules = Vec::new();
+    collect_module_tree(
+        &lib.source_root,
+        root_mod_name,
+        &pkg.name,
+        true,
+        exclude_main,
+        &mut modules,
+    )?;
+    if modules.is_empty() {
+        return Err(WorkspaceError::NoSourceFiles {
+            package: pkg.name.clone(),
+            source_root: lib.source_root.clone(),
+        });
+    }
+    Ok(modules)
+}
+
+/// Loads all `ModuleInput`s for a pure-binary package's default `src/main.finch`
+/// (when there is no separate `src/lib.finch`), including sibling `.finch` files
+/// and non-`bin` subdirectories under `src/`.
+pub fn load_pure_main_modules(pkg: &PackageInfo) -> Result<Vec<ModuleInput>, WorkspaceError> {
+    let source_root = pkg.source_root();
+    let mut modules = Vec::new();
+    collect_module_tree(
+        &source_root,
+        &pkg.name,
+        &pkg.name,
+        true,
+        false,
+        &mut modules,
+    )?;
+    if modules.is_empty() {
+        return Err(WorkspaceError::NoSourceFiles {
+            package: pkg.name.clone(),
+            source_root,
+        });
+    }
+    Ok(modules)
+}
+
+fn collect_module_tree(
+    dir: &Path,
+    mod_name: &str,
+    pkg_name: &str,
+    is_src_root: bool,
+    exclude_root_main: bool,
+    out: &mut Vec<ModuleInput>,
+) -> Result<(), WorkspaceError> {
+    let entries = read_sorted_dir(dir)?;
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+
+    for entry in entries {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+        if path.is_dir() {
+            if name.starts_with('.') || name == "target" || (is_src_root && name == "bin") {
+                continue;
+            }
+            subdirs.push((path, name));
+        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+            if is_src_root && exclude_root_main && name == "main.finch" {
+                continue;
+            }
+            let content = fs::read_to_string(&path).map_err(|source| WorkspaceError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            files.push((path.display().to_string(), content));
+        }
+    }
+
+    if !files.is_empty() {
+        out.push(ModuleInput {
+            name: mod_name.to_string(),
+            package_name: Some(pkg_name.to_string()),
+            files,
+        });
+    }
+
+    for (sub_path, sub_name) in subdirs {
+        let child_mod = if mod_name.is_empty() {
+            sub_name
+        } else {
+            format!("{mod_name}.{sub_name}")
+        };
+        collect_module_tree(&sub_path, &child_mod, pkg_name, false, false, out)?;
+    }
+
+    Ok(())
+}
+
+fn collect_non_bin_finch_files(source_root: &Path) -> Result<Vec<PathBuf>, WorkspaceError> {
+    let mut out = Vec::new();
+    collect_non_bin_inner(source_root, true, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn collect_non_bin_inner(
+    dir: &Path,
+    is_src_root: bool,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), WorkspaceError> {
+    let entries = read_sorted_dir(dir)?;
+    for entry in entries {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            if name.starts_with('.') || name == "target" || (is_src_root && name == "bin") {
+                continue;
+            }
+            collect_non_bin_inner(&path, false, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn collect_finch_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), WorkspaceError> {
+    let entries = read_sorted_dir(dir)?;
+    for entry in entries {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            if name.starts_with('.') || name == "target" {
+                continue;
+            }
+            collect_finch_files_recursive(&path, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn read_sorted_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, WorkspaceError> {
+    let rd = fs::read_dir(dir).map_err(|source| WorkspaceError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut entries = Vec::new();
+    for item in rd {
+        let entry = item.map_err(|source| WorkspaceError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}

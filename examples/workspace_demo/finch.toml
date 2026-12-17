@@ -1,0 +1,10 @@
+[workspace]
+members = [
+    "crates/finch_metrics",
+    "crates/finch_wire",
+    "apps/pulse_hub",
+]
+
+[workspace.dependencies]
+finch_metrics = { path = "crates/finch_metrics" }
+finch_wire = { path = "crates/finch_wire" }
