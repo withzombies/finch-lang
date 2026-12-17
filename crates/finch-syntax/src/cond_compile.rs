@@ -1,0 +1,465 @@
+//! Compile-time conditional compilation (`#if`, `#elseif`, `#else`, `#endif`).
+//!
+//! Evaluates target conditions over [`TargetEnv`] supporting `os(macOS)`,
+//! `os(Linux)`, `arch(arm64)`, `arch(x86_64)`, boolean `!`, `&&`, `||`, and
+//! parenthesized grouping, emitting diagnostics on unknown predicates, unknown
+//! target values, malformed conditions, or unclosed `#if` blocks.
+
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+
+use crate::lexer::token::{Keyword, Token, TokenKind};
+
+/// Target operating system and CPU architecture used to evaluate `#if` directives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetEnv<'a> {
+    pub os: &'a str,
+    pub arch: &'a str,
+}
+
+impl<'a> TargetEnv<'a> {
+    /// Creates a new target environment.
+    pub const fn new(os: &'a str, arch: &'a str) -> Self {
+        Self { os, arch }
+    }
+
+    /// Returns the host target environment using Finch's canonical OS and architecture names.
+    pub const fn host() -> Self {
+        let os = if cfg!(target_os = "macos") {
+            "macOS"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else {
+            "unknown"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else if cfg!(target_arch = "x86_64") {
+            "x86_64"
+        } else {
+            "unknown"
+        };
+        Self { os, arch }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CondFrame {
+    if_span: Span,
+    parent_active: bool,
+    branch_taken: bool,
+    currently_active: bool,
+    seen_else: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Directive {
+    If,
+    ElseIf,
+    Else,
+    EndIf,
+}
+
+/// Evaluates `#if` / `#elseif` / `#else` / `#endif` directives on a lexed token stream,
+/// stripping inactive branches while preserving `Eof` and diagnostic spans.
+pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBag) -> Vec<Token> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut stack: Vec<CondFrame> = Vec::new();
+    let mut i = 0;
+    let mut force_leading_newline = false;
+
+    while i < tokens.len() {
+        if matches!(tokens[i].kind, TokenKind::Eof) {
+            out.push(tokens[i].clone());
+            break;
+        }
+
+        if let Some(dir) = match_directive(&tokens, i) {
+            let dir_span = tokens[i].span.merge_or_self(tokens[i + 1].span);
+            let dir_had_nl = tokens[i].has_leading_newline;
+            i += 2; // consume `#` and directive name
+
+            // Collect tokens belonging to this directive's condition line (same line until newline or EOF)
+            let line_start = i;
+            while i < tokens.len()
+                && !matches!(tokens[i].kind, TokenKind::Eof)
+                && !tokens[i].has_leading_newline
+            {
+                i += 1;
+            }
+            let cond_slice = &tokens[line_start..i];
+
+            match dir {
+                Directive::If => {
+                    let parent_active = stack.last().is_none_or(|f| f.currently_active);
+                    let cond_val = eval_condition_line(cond_slice, dir_span, env, bag);
+                    let active = parent_active && cond_val;
+                    stack.push(CondFrame {
+                        if_span: dir_span,
+                        parent_active,
+                        branch_taken: active,
+                        currently_active: active,
+                        seen_else: false,
+                    });
+                }
+                Directive::ElseIf => {
+                    let cond_val = eval_condition_line(cond_slice, dir_span, env, bag);
+                    match stack.last_mut() {
+                        None => {
+                            bag.emit(
+                                Diagnostic::error("`#elseif` without matching `#if`")
+                                    .with_code("E0010")
+                                    .with_primary_label(dir_span, "unexpected `#elseif`"),
+                            );
+                        }
+                        Some(frame) => {
+                            if frame.seen_else {
+                                bag.emit(
+                                    Diagnostic::error("`#elseif` cannot appear after `#else`")
+                                        .with_code("E0010")
+                                        .with_primary_label(dir_span, "`#elseif` after `#else`"),
+                                );
+                                frame.currently_active = false;
+                            } else if frame.parent_active && !frame.branch_taken && cond_val {
+                                frame.branch_taken = true;
+                                frame.currently_active = true;
+                            } else {
+                                frame.currently_active = false;
+                            }
+                        }
+                    }
+                }
+                Directive::Else => {
+                    if !cond_slice.is_empty() {
+                        let extra_span = cond_slice[0]
+                            .span
+                            .merge_or_self(cond_slice.last().expect("non-empty").span);
+                        bag.emit(
+                            Diagnostic::error("unexpected tokens after `#else`")
+                                .with_code("E0011")
+                                .with_primary_label(
+                                    extra_span,
+                                    "`#else` does not accept a condition; use `#elseif`",
+                                ),
+                        );
+                    }
+                    match stack.last_mut() {
+                        None => {
+                            bag.emit(
+                                Diagnostic::error("`#else` without matching `#if`")
+                                    .with_code("E0010")
+                                    .with_primary_label(dir_span, "unexpected `#else`"),
+                            );
+                        }
+                        Some(frame) => {
+                            if frame.seen_else {
+                                bag.emit(
+                                    Diagnostic::error("duplicate `#else` in `#if` block")
+                                        .with_code("E0010")
+                                        .with_primary_label(dir_span, "duplicate `#else`"),
+                                );
+                                frame.currently_active = false;
+                            } else {
+                                frame.seen_else = true;
+                                frame.currently_active = frame.parent_active && !frame.branch_taken;
+                                if frame.currently_active {
+                                    frame.branch_taken = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                Directive::EndIf => {
+                    if !cond_slice.is_empty() {
+                        let extra_span = cond_slice[0]
+                            .span
+                            .merge_or_self(cond_slice.last().expect("non-empty").span);
+                        bag.emit(
+                            Diagnostic::error("unexpected tokens after `#endif`")
+                                .with_code("E0011")
+                                .with_primary_label(extra_span, "unexpected tokens after `#endif`"),
+                        );
+                    }
+                    if stack.pop().is_none() {
+                        bag.emit(
+                            Diagnostic::error("`#endif` without matching `#if`")
+                                .with_code("E0010")
+                                .with_primary_label(dir_span, "unexpected `#endif`"),
+                        );
+                    }
+                }
+            }
+
+            if dir_had_nl {
+                force_leading_newline = true;
+            }
+            continue;
+        }
+
+        let is_active = stack.last().is_none_or(|f| f.currently_active);
+        if is_active {
+            let mut tok = tokens[i].clone();
+            if force_leading_newline {
+                tok.has_leading_newline = true;
+                tok.has_leading_whitespace = true;
+                force_leading_newline = false;
+            }
+            out.push(tok);
+        }
+        i += 1;
+    }
+
+    for frame in stack {
+        bag.emit(
+            Diagnostic::error("unterminated `#if` conditional compilation block")
+                .with_code("E0012")
+                .with_primary_label(frame.if_span, "missing matching `#endif`"),
+        );
+    }
+
+    out
+}
+
+fn match_directive(tokens: &[Token], idx: usize) -> Option<Directive> {
+    if tokens.get(idx)?.kind != TokenKind::Hash {
+        return None;
+    }
+    let next = tokens.get(idx + 1)?;
+    if next.has_leading_whitespace || next.has_leading_newline {
+        return None;
+    }
+    match &next.kind {
+        TokenKind::Kw(Keyword::If) => Some(Directive::If),
+        TokenKind::Kw(Keyword::Else) => Some(Directive::Else),
+        TokenKind::Ident(s) if s == "elseif" => Some(Directive::ElseIf),
+        TokenKind::Ident(s) if s == "endif" => Some(Directive::EndIf),
+        _ => None,
+    }
+}
+
+struct CondParser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    dir_span: Span,
+    env: TargetEnv<'a>,
+}
+
+fn eval_condition_line(
+    tokens: &[Token],
+    dir_span: Span,
+    env: TargetEnv<'_>,
+    bag: &mut DiagnosticBag,
+) -> bool {
+    if tokens.is_empty() {
+        bag.emit(
+            Diagnostic::error("expected condition after `#if` / `#elseif`")
+                .with_code("E0011")
+                .with_primary_label(dir_span, "missing compilation condition"),
+        );
+        return false;
+    }
+
+    let mut parser = CondParser {
+        tokens,
+        pos: 0,
+        dir_span,
+        env,
+    };
+    let result = parser.parse_or(bag);
+
+    if parser.pos < parser.tokens.len() {
+        let extra = parser.tokens[parser.pos]
+            .span
+            .merge_or_self(parser.tokens.last().expect("non-empty").span);
+        bag.emit(
+            Diagnostic::error("unexpected tokens in conditional compilation expression")
+                .with_code("E0011")
+                .with_primary_label(extra, "unexpected trailing tokens"),
+        );
+    }
+
+    result
+}
+
+impl<'a> CondParser<'a> {
+    fn peek(&self) -> Option<&'a Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn bump(&mut self) -> Option<&'a Token> {
+        let tok = self.tokens.get(self.pos)?;
+        self.pos += 1;
+        Some(tok)
+    }
+
+    fn parse_or(&mut self, bag: &mut DiagnosticBag) -> bool {
+        let mut lhs = self.parse_and(bag);
+        while self.peek().is_some_and(|t| t.kind == TokenKind::PipePipe) {
+            self.bump();
+            let rhs = self.parse_and(bag);
+            lhs = lhs || rhs;
+        }
+        lhs
+    }
+
+    fn parse_and(&mut self, bag: &mut DiagnosticBag) -> bool {
+        let mut lhs = self.parse_unary(bag);
+        while self.peek().is_some_and(|t| t.kind == TokenKind::AmpAmp) {
+            self.bump();
+            let rhs = self.parse_unary(bag);
+            lhs = lhs && rhs;
+        }
+        lhs
+    }
+
+    fn parse_unary(&mut self, bag: &mut DiagnosticBag) -> bool {
+        if self.peek().is_some_and(|t| t.kind == TokenKind::Bang) {
+            self.bump();
+            return !self.parse_unary(bag);
+        }
+        self.parse_primary(bag)
+    }
+
+    fn parse_primary(&mut self, bag: &mut DiagnosticBag) -> bool {
+        let Some(tok) = self.bump() else {
+            bag.emit(
+                Diagnostic::error("expected compilation condition")
+                    .with_code("E0011")
+                    .with_primary_label(self.dir_span, "incomplete condition"),
+            );
+            return false;
+        };
+
+        match &tok.kind {
+            TokenKind::LParen => {
+                let val = self.parse_or(bag);
+                if self.peek().is_some_and(|t| t.kind == TokenKind::RParen) {
+                    self.bump();
+                } else {
+                    bag.emit(
+                        Diagnostic::error("expected `)` to close grouped `#if` condition")
+                            .with_code("E0011")
+                            .with_primary_label(tok.span, "unclosed `(`"),
+                    );
+                }
+                val
+            }
+            TokenKind::Ident(name) => self.parse_predicate(name, tok.span, bag),
+            other => {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "unexpected {} in `#if` condition",
+                        other.describe()
+                    ))
+                    .with_code("E0011")
+                    .with_primary_label(tok.span, "expected `os(...)`, `arch(...)`, `!`, or `(`"),
+                );
+                false
+            }
+        }
+    }
+
+    fn parse_predicate(&mut self, name: &str, name_span: Span, bag: &mut DiagnosticBag) -> bool {
+        if name != "os" && name != "arch" {
+            // Consume optional `(arg)` so we don't emit cascading trailing-token errors
+            let mut full_span = name_span;
+            if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                self.bump();
+                while let Some(t) = self.bump() {
+                    full_span = full_span.merge_or_self(t.span);
+                    if t.kind == TokenKind::RParen {
+                        break;
+                    }
+                }
+            }
+            bag.emit(
+                Diagnostic::error(format!("unknown compilation condition `{name}`"))
+                    .with_code("E0013")
+                    .with_primary_label(full_span, "unknown `#if` predicate")
+                    .with_help("supported conditions are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`"),
+            );
+            return false;
+        }
+
+        if !self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+            bag.emit(
+                Diagnostic::error(format!("expected `(` after `{name}` in `#if` condition"))
+                    .with_code("E0011")
+                    .with_primary_label(name_span, "expected argument in parentheses"),
+            );
+            return false;
+        }
+        self.bump(); // '('
+
+        let Some(arg_tok) = self.bump() else {
+            bag.emit(
+                Diagnostic::error(format!("expected target name inside `{name}(...)`"))
+                    .with_code("E0011")
+                    .with_primary_label(name_span, "missing target name"),
+            );
+            return false;
+        };
+
+        let arg_name = match &arg_tok.kind {
+            TokenKind::Ident(s) => s.as_str(),
+            other => {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "expected target identifier inside `{name}(...)`, found {}",
+                        other.describe()
+                    ))
+                    .with_code("E0011")
+                    .with_primary_label(arg_tok.span, "expected identifier"),
+                );
+                if self.peek().is_some_and(|t| t.kind == TokenKind::RParen) {
+                    self.bump();
+                }
+                return false;
+            }
+        };
+
+        let end_span = if let Some(rparen) = self.peek().filter(|t| t.kind == TokenKind::RParen) {
+            let s = rparen.span;
+            self.bump();
+            s
+        } else {
+            bag.emit(
+                Diagnostic::error(format!("expected `)` after `{name}({arg_name}`"))
+                    .with_code("E0011")
+                    .with_primary_label(arg_tok.span, "missing closing `)`"),
+            );
+            arg_tok.span
+        };
+
+        let full_span = name_span.merge_or_self(end_span);
+
+        match name {
+            "os" => match arg_name {
+                "macOS" | "Linux" => self.env.os == arg_name,
+                _ => {
+                    bag.emit(
+                        Diagnostic::error(format!("unknown target OS `{arg_name}` in `os(...)`"))
+                            .with_code("E0013")
+                            .with_primary_label(full_span, "unsupported OS condition")
+                            .with_help("supported OS values are `macOS` and `Linux`"),
+                    );
+                    false
+                }
+            },
+            "arch" => match arg_name {
+                "arm64" | "x86_64" => self.env.arch == arg_name,
+                _ => {
+                    bag.emit(
+                        Diagnostic::error(format!(
+                            "unknown target architecture `{arg_name}` in `arch(...)`"
+                        ))
+                        .with_code("E0013")
+                        .with_primary_label(full_span, "unsupported architecture condition")
+                        .with_help("supported architecture values are `arm64` and `x86_64`"),
+                    );
+                    false
+                }
+            },
+            _ => unreachable!(),
+        }
+    }
+}

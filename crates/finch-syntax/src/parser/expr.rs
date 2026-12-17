@@ -1,0 +1,1107 @@
+//! Pratt operator-precedence expression parser, calls, method selectors,
+//! optional chaining vs grouped propagation, `if`, `match`, and `#expect`.
+
+use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span};
+
+use crate::ast::{
+    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, SelectorLabel,
+    StringPart, TupleElem, TypeExpr, UnaryOp,
+};
+use crate::lexer::token::{Keyword, TokenKind};
+
+use super::Parser;
+
+impl<'src> Parser<'src> {
+    /// Parses a full expression with trailing closures enabled.
+    pub fn parse_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        self.parse_expr_bp(0, bag)
+    }
+
+    /// Parses an expression with trailing closures disabled (outer `if`/`while`/`for`/`match` headers).
+    pub(crate) fn parse_expr_no_trailing_closure(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let prev = self.allow_trailing_closure;
+        self.allow_trailing_closure = false;
+        let expr = self.parse_expr_bp(0, bag);
+        self.allow_trailing_closure = prev;
+        expr
+    }
+
+    /// Core Pratt precedence-climbing expression parser.
+    pub(crate) fn parse_expr_bp(&mut self, min_bp: u8, bag: &mut DiagnosticBag) -> Expr {
+        self.skip_stray_doc_comments();
+        let mut lhs = self.parse_prefix(bag);
+
+        loop {
+            self.skip_stray_doc_comments();
+
+            // Stop infix continuation if a newline terminates the statement at block level.
+            if self.newline_breaks_expr() {
+                break;
+            }
+
+            let Some((op, l_bp, r_bp)) = infix_binding_power(self.cur_kind()) else {
+                break;
+            };
+
+            if l_bp < min_bp {
+                break;
+            }
+
+            self.bump(); // consume operator
+            let rhs = self.parse_expr_bp(r_bp, bag);
+            let span = lhs.span.merge_or_self(rhs.span);
+            lhs = Expr {
+                id: self.next_id(),
+                kind: ExprKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                span,
+            };
+        }
+
+        lhs
+    }
+
+    fn parse_prefix(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.cur_span();
+        match self.cur_kind() {
+            TokenKind::Minus => {
+                self.bump();
+                let operand = self.parse_expr_bp(80, bag);
+                let span = start.merge_or_self(operand.span);
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Bang => {
+                self.bump();
+                let operand = self.parse_expr_bp(80, bag);
+                let span = start.merge_or_self(operand.span);
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Tilde => {
+                self.bump();
+                let operand = self.parse_expr_bp(80, bag);
+                let span = start.merge_or_self(operand.span);
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            _ => {
+                let primary = self.parse_primary(bag);
+                self.parse_postfix(primary, bag)
+            }
+        }
+    }
+
+    fn parse_primary(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.cur_span();
+        match self.cur_kind().clone() {
+            TokenKind::IntLit { raw, value, base } => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::IntLit { raw, value, base },
+                    span,
+                }
+            }
+            TokenKind::FloatLit { raw } => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::FloatLit { raw },
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::True) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::BoolLit(true),
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::False) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::BoolLit(false),
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::Nil) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::NilLit,
+                    span,
+                }
+            }
+            TokenKind::StringLit(s) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::StringLit(s),
+                    span,
+                }
+            }
+            TokenKind::StringStart => self.parse_interpolated_string(bag),
+            TokenKind::Ident(name) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Ident(Ident::new(name, span)),
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::SelfLower) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::SelfVal,
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::SelfUpper) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::SelfType,
+                    span,
+                }
+            }
+            TokenKind::Kw(Keyword::Underscore) => {
+                let span = self.bump().span;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Wildcard,
+                    span,
+                }
+            }
+            TokenKind::Dot => {
+                self.bump();
+                match self.expect_ident(bag) {
+                    Some(member) => {
+                        let span = start.merge_or_self(member.span);
+                        Expr {
+                            id: self.next_id(),
+                            kind: ExprKind::ImplicitMember(member),
+                            span,
+                        }
+                    }
+                    None => Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::Error,
+                        span: start,
+                    },
+                }
+            }
+            TokenKind::LParen => self.parse_paren_or_tuple_expr(bag),
+            TokenKind::LBracket => self.parse_array_or_dict_expr(bag),
+            TokenKind::LBrace => self.parse_closure_expr(bag),
+            TokenKind::Kw(Keyword::If) => self.parse_if_expr(bag),
+            TokenKind::Kw(Keyword::Match) => self.parse_match_expr(bag),
+            TokenKind::Hash => self.parse_hash_expr(bag),
+            other => {
+                bag.emit(
+                    Diagnostic::error(format!("expected expression, found {}", other.describe()))
+                        .with_code("E0106")
+                        .with_primary_label(start, "expected expression"),
+                );
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Error,
+                    span: start,
+                }
+            }
+        }
+    }
+
+    fn parse_interpolated_string(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // StringStart
+        let mut parts = Vec::new();
+        let prev_allow = self.allow_trailing_closure;
+        self.allow_trailing_closure = true;
+
+        while !self.at(&TokenKind::StringEnd) && !self.at_eof() {
+            match self.cur_kind().clone() {
+                TokenKind::StringSegment(s) => {
+                    self.bump();
+                    parts.push(StringPart::Literal(s));
+                }
+                TokenKind::InterpStart => {
+                    self.bump();
+                    self.grouping_depth += 1;
+                    let expr = self.parse_expr(bag);
+                    parts.push(StringPart::Expr(expr));
+                    self.expect(&TokenKind::InterpEnd, bag);
+                    self.grouping_depth = self.grouping_depth.saturating_sub(1);
+                }
+                _ => {
+                    let span = self.cur_span();
+                    bag.emit(
+                        Diagnostic::error("malformed string interpolation")
+                            .with_code("E0106")
+                            .with_primary_label(span, "unexpected token in interpolated string"),
+                    );
+                    self.bump();
+                }
+            }
+        }
+
+        self.allow_trailing_closure = prev_allow;
+        let end = self
+            .eat(&TokenKind::StringEnd)
+            .unwrap_or_else(|| self.cur_span());
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::InterpolatedString(parts),
+            span: start.merge_or_self(end),
+        }
+    }
+
+    /// Parses `()`, `(expr)` (as `Grouped`), `(a, b)`, or `(low: a, high: b)`.
+    fn parse_paren_or_tuple_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // '('
+        self.grouping_depth += 1;
+        let prev_allow = self.allow_trailing_closure;
+        self.allow_trailing_closure = true;
+
+        if let Some(end) = self.eat(&TokenKind::RParen) {
+            self.grouping_depth = self.grouping_depth.saturating_sub(1);
+            self.allow_trailing_closure = prev_allow;
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::Tuple(Vec::new()),
+                span: start.merge_or_self(end),
+            };
+        }
+
+        let mut elems = Vec::new();
+        let mut has_comma = false;
+        let mut has_label = false;
+
+        loop {
+            let elem_start = self.cur_span();
+            let label = if Self::is_label_name(self.cur_kind())
+                && self.peek_nth(1).kind == TokenKind::Colon
+            {
+                let lbl = self.eat_label_ident().expect("checked label");
+                self.bump(); // ':'
+                has_label = true;
+                Some(lbl)
+            } else {
+                None
+            };
+
+            let value = self.parse_expr(bag);
+            let elem_span = elem_start.merge_or_self(value.span);
+            elems.push(TupleElem {
+                label,
+                value,
+                span: elem_span,
+            });
+
+            if self.eat(&TokenKind::Comma).is_some() {
+                has_comma = true;
+                if self.at(&TokenKind::RParen) {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        let end = self
+            .expect(&TokenKind::RParen, bag)
+            .unwrap_or_else(|| self.cur_span());
+        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        self.allow_trailing_closure = prev_allow;
+
+        if elems.len() == 1 && !has_comma && !has_label {
+            let inner = elems.pop().expect("len == 1").value;
+            Expr {
+                id: self.next_id(),
+                kind: ExprKind::Grouped(Box::new(inner)),
+                span: start.merge_or_self(end),
+            }
+        } else {
+            Expr {
+                id: self.next_id(),
+                kind: ExprKind::Tuple(elems),
+                span: start.merge_or_self(end),
+            }
+        }
+    }
+
+    /// Parses `[]`, `[:]`, `[a, b, c]`, or `["a": 1, "b": 2]`.
+    fn parse_array_or_dict_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // '['
+        self.grouping_depth += 1;
+        let prev_allow = self.allow_trailing_closure;
+        self.allow_trailing_closure = true;
+
+        // Empty array `[]`
+        if let Some(end) = self.eat(&TokenKind::RBracket) {
+            self.grouping_depth = self.grouping_depth.saturating_sub(1);
+            self.allow_trailing_closure = prev_allow;
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::ArrayLit(Vec::new()),
+                span: start.merge_or_self(end),
+            };
+        }
+
+        // Empty dictionary `[:]`
+        if self.eat(&TokenKind::Colon).is_some() {
+            let end = self
+                .expect(&TokenKind::RBracket, bag)
+                .unwrap_or_else(|| self.cur_span());
+            self.grouping_depth = self.grouping_depth.saturating_sub(1);
+            self.allow_trailing_closure = prev_allow;
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::DictLit(Vec::new()),
+                span: start.merge_or_self(end),
+            };
+        }
+
+        let first = self.parse_expr(bag);
+
+        // Dictionary literal `[k: v, ...]`
+        if self.eat(&TokenKind::Colon).is_some() {
+            let first_val = self.parse_expr(bag);
+            let mut entries = vec![(first, first_val)];
+
+            while self.eat(&TokenKind::Comma).is_some() {
+                if self.at(&TokenKind::RBracket) {
+                    break;
+                }
+                let k = self.parse_expr(bag);
+                self.expect(&TokenKind::Colon, bag);
+                let v = self.parse_expr(bag);
+                entries.push((k, v));
+            }
+
+            let end = self
+                .expect(&TokenKind::RBracket, bag)
+                .unwrap_or_else(|| self.cur_span());
+            self.grouping_depth = self.grouping_depth.saturating_sub(1);
+            self.allow_trailing_closure = prev_allow;
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::DictLit(entries),
+                span: start.merge_or_self(end),
+            };
+        }
+
+        // Array literal `[e1, e2, ...]`
+        let mut elems = vec![first];
+        while self.eat(&TokenKind::Comma).is_some() {
+            if self.at(&TokenKind::RBracket) {
+                break;
+            }
+            elems.push(self.parse_expr(bag));
+        }
+
+        let end = self
+            .expect(&TokenKind::RBracket, bag)
+            .unwrap_or_else(|| self.cur_span());
+        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        self.allow_trailing_closure = prev_allow;
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::ArrayLit(elems),
+            span: start.merge_or_self(end),
+        }
+    }
+
+    /// Parses postfix chains: `.field`, `.0`, `?.field`, `<T>(args)`, `(args)`,
+    /// selectors `(for:)`, `[index]`, `{ ... } label: { ... }`, `?`, `!`.
+    fn parse_postfix(&mut self, mut expr: Expr, bag: &mut DiagnosticBag) -> Expr {
+        loop {
+            self.skip_stray_doc_comments();
+
+            // Member access `.field` or tuple index `.0` (allowed across newlines!)
+            if self.at(&TokenKind::Dot) {
+                // Enforce `book/errors.md`: parentheses required around `expr?` before `.member`
+                if matches!(expr.kind, ExprKind::Propagate(_)) {
+                    let dot_span = self.cur_span();
+                    bag.emit(
+                        Diagnostic::error(
+                            "parentheses are required around a propagated expression before member access",
+                        )
+                        .with_code("E0112")
+                        .with_primary_label(
+                            dot_span,
+                            "cannot access member directly on `?` without parentheses",
+                        )
+                        .with_help(
+                            "write `(expr?).member` for member access after error propagation, or `expr?.member` for optional chaining",
+                        ),
+                    );
+                }
+
+                self.bump(); // '.'
+                expr = self.parse_dot_member(expr, bag);
+                continue;
+            }
+
+            // Optional chaining `?.member` (allowed across newlines!)
+            if self.at(&TokenKind::QuestionDot) {
+                self.bump(); // '?.'
+                expr = self.parse_optional_chain_member(expr, bag);
+                continue;
+            }
+
+            // Remaining postfix operators do NOT cross statement-terminating newlines
+            if self.cur_has_leading_newline() && self.grouping_depth == 0 {
+                break;
+            }
+
+            // Speculative generic call arguments `foo<T, U>(...)` or `Result<Int, Never>.ok`
+            if self.at(&TokenKind::Lt)
+                && matches!(
+                    expr.kind,
+                    ExprKind::Ident(_)
+                        | ExprKind::FieldAccess { .. }
+                        | ExprKind::OptionalChain { .. }
+                )
+                && let Some((type_args, gt_span)) = self.try_parse_expr_type_args(bag)
+            {
+                if self.at(&TokenKind::LParen) {
+                    let (args, end) = self.parse_call_arg_list(bag);
+                    let span = expr.span.merge_or_self(end);
+                    expr = Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::Call {
+                            callee: Box::new(expr),
+                            type_args,
+                            args,
+                        },
+                        span,
+                    };
+                    continue;
+                }
+                if self.allow_trailing_closure && self.at(&TokenKind::LBrace) {
+                    let span = expr.span.merge_or_self(gt_span);
+                    let call = Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::Call {
+                            callee: Box::new(expr),
+                            type_args,
+                            args: Vec::new(),
+                        },
+                        span,
+                    };
+                    expr = self.parse_trailing_closures(call, bag);
+                    continue;
+                }
+                // Followed by `.` (e.g. `Result<Int, Never>.ok(42)`) — represent as Call with empty args?
+                // Even cleaner: store as Call { callee, type_args, args: [] } or attach directly if `.` follows.
+                let span = expr.span.merge_or_self(gt_span);
+                expr = Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Call {
+                        callee: Box::new(expr),
+                        type_args,
+                        args: Vec::new(),
+                    },
+                    span,
+                };
+                continue;
+            }
+
+            // Call `(args)` OR bound/unbound method selector `cache.lookup(for:)` / `scoped(_:onExit:)`
+            if self.at(&TokenKind::LParen) {
+                if let Some(selector) = self.try_parse_method_selector(&expr) {
+                    expr = selector;
+                    continue;
+                }
+                let (args, end) = self.parse_call_arg_list(bag);
+                let span = expr.span.merge_or_self(end);
+                expr = Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Call {
+                        callee: Box::new(expr),
+                        type_args: Vec::new(),
+                        args,
+                    },
+                    span,
+                };
+                continue;
+            }
+
+            // Trailing closure(s): `items.map { ... }` or `retry(attempts: 3) { ... } when: { ... }`
+            if self.allow_trailing_closure
+                && self.at(&TokenKind::LBrace)
+                && Self::can_attach_trailing_closure(&expr.kind)
+            {
+                expr = self.parse_trailing_closures(expr, bag);
+                continue;
+            }
+
+            // Subscript `receiver[index]`
+            if self.at(&TokenKind::LBracket) {
+                self.bump(); // '['
+                self.grouping_depth += 1;
+                let prev_allow = self.allow_trailing_closure;
+                self.allow_trailing_closure = true;
+                let index = self.parse_expr(bag);
+                let end = self
+                    .expect(&TokenKind::RBracket, bag)
+                    .unwrap_or_else(|| self.cur_span());
+                self.grouping_depth = self.grouping_depth.saturating_sub(1);
+                self.allow_trailing_closure = prev_allow;
+                let span = expr.span.merge_or_self(end);
+                expr = Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Index {
+                        receiver: Box::new(expr),
+                        index: Box::new(index),
+                    },
+                    span,
+                };
+                continue;
+            }
+
+            // Postfix error propagation `expr?`
+            if self.at(&TokenKind::Question) {
+                let q_span = self.bump().span;
+                let span = expr.span.merge_or_self(q_span);
+                expr = Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Propagate(Box::new(expr)),
+                    span,
+                };
+                continue;
+            }
+
+            // Postfix force-unwrap `expr!` (must NOT have leading whitespace!)
+            if self.at(&TokenKind::Bang) && !self.cur_has_leading_whitespace() {
+                let b_span = self.bump().span;
+                let span = expr.span.merge_or_self(b_span);
+                expr = Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::ForceUnwrap(Box::new(expr)),
+                    span,
+                };
+                continue;
+            }
+
+            break;
+        }
+
+        expr
+    }
+
+    fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
+        match self.cur_kind().clone() {
+            TokenKind::IntLit { value, .. } => {
+                let idx_span = self.bump().span;
+                let span = receiver.span.merge_or_self(idx_span);
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::TupleIndex {
+                        receiver: Box::new(receiver),
+                        index: value as u32,
+                        index_span: idx_span,
+                    },
+                    span,
+                }
+            }
+            // Support chained tuple indexing like `nested.0.1` where `0.1` lexed as a float
+            TokenKind::FloatLit { raw } if raw.chars().all(|c| c.is_ascii_digit() || c == '.') => {
+                let tok_span = self.bump().span;
+                let mut cur_expr = receiver;
+                let mut offset = tok_span.start.0;
+                for part in raw.split('.') {
+                    let part_len = part.len() as u32;
+                    let part_span =
+                        Span::new(tok_span.file, BytePos(offset), BytePos(offset + part_len));
+                    let idx = part.parse::<u32>().unwrap_or(0);
+                    let span = cur_expr.span.merge_or_self(part_span);
+                    cur_expr = Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::TupleIndex {
+                            receiver: Box::new(cur_expr),
+                            index: idx,
+                            index_span: part_span,
+                        },
+                        span,
+                    };
+                    offset += part_len + 1; // skip '.'
+                }
+                cur_expr
+            }
+            _ => match self.expect_ident(bag) {
+                Some(field) => {
+                    let span = receiver.span.merge_or_self(field.span);
+                    Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::FieldAccess {
+                            receiver: Box::new(receiver),
+                            field,
+                        },
+                        span,
+                    }
+                }
+                None => receiver,
+            },
+        }
+    }
+
+    fn parse_optional_chain_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
+        match self.cur_kind().clone() {
+            TokenKind::IntLit { value, .. } => {
+                let idx_span = self.bump().span;
+                let span = receiver.span.merge_or_self(idx_span);
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::OptionalChain {
+                        receiver: Box::new(receiver),
+                        member: OptionalMember::TupleIndex {
+                            index: value as u32,
+                            span: idx_span,
+                        },
+                    },
+                    span,
+                }
+            }
+            _ => match self.expect_ident(bag) {
+                Some(field) => {
+                    let span = receiver.span.merge_or_self(field.span);
+                    Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::OptionalChain {
+                            receiver: Box::new(receiver),
+                            member: OptionalMember::Field(field),
+                        },
+                        span,
+                    }
+                }
+                None => receiver,
+            },
+        }
+    }
+
+    /// Speculatively tries to parse `<Type1, Type2>` followed immediately by `(`, `{`, or `.`.
+    fn try_parse_expr_type_args(
+        &mut self,
+        bag: &mut DiagnosticBag,
+    ) -> Option<(Vec<TypeExpr>, Span)> {
+        let cp = self.checkpoint(bag);
+        let (args, gt_span) = self.parse_type_arg_list(bag);
+        if bag.len() > cp.diag_len || args.is_empty() {
+            self.restore(cp, bag);
+            return None;
+        }
+        let valid_follower = self.at(&TokenKind::LParen)
+            || self.at(&TokenKind::Dot)
+            || (self.allow_trailing_closure && self.at(&TokenKind::LBrace));
+        if valid_follower {
+            Some((args, gt_span))
+        } else {
+            self.restore(cp, bag);
+            None
+        }
+    }
+
+    /// Detects bound or unbound method selectors (`cache.lookup(for:)`, `scoped(_:onExit:)`,
+    /// `self.render(_:)`). Returns `Some(MethodSelector)` if matched, leaving parser
+    /// untouched if this is an ordinary call.
+    fn try_parse_method_selector(&mut self, callee: &Expr) -> Option<Expr> {
+        // Must have a named callee (Ident or FieldAccess)
+        let (receiver, name) = match &callee.kind {
+            ExprKind::Ident(id) => (None, id.clone()),
+            ExprKind::FieldAccess { receiver, field } => (Some(receiver.clone()), field.clone()),
+            _ => return None,
+        };
+
+        // Scan ahead inside `(...)`: must be one or more `(_ | label):` immediately followed by `)`.
+        let mut idx = 1; // skip '('
+        let mut labels = Vec::new();
+        loop {
+            let tok = self.peek_nth(idx);
+            let next = self.peek_nth(idx + 1);
+            if next.kind != TokenKind::Colon {
+                return None;
+            }
+            match &tok.kind {
+                TokenKind::Kw(Keyword::Underscore) => {
+                    labels.push(SelectorLabel::Unnamed(tok.span));
+                }
+                _ if Self::is_label_name(&tok.kind) => {
+                    let label_str = match &tok.kind {
+                        TokenKind::Ident(s) => s.clone(),
+                        TokenKind::Kw(kw) => kw.as_str().to_string(),
+                        _ => unreachable!(),
+                    };
+                    labels.push(SelectorLabel::Named(Ident::new(label_str, tok.span)));
+                }
+                _ => return None,
+            }
+            idx += 2; // consume label + ':'
+            if self.peek_nth(idx).kind == TokenKind::RParen {
+                break;
+            }
+        }
+
+        if labels.is_empty() {
+            return None;
+        }
+
+        // Commit: consume `(` + `labels*` + `)`
+        for _ in 0..idx {
+            self.bump();
+        }
+        let end = self.bump().span; // ')'
+        let span = callee.span.merge_or_self(end);
+
+        Some(Expr {
+            id: self.next_id(),
+            kind: ExprKind::MethodSelector {
+                receiver,
+                name,
+                labels,
+            },
+            span,
+        })
+    }
+
+    fn parse_call_arg_list(&mut self, bag: &mut DiagnosticBag) -> (Vec<CallArg>, Span) {
+        self.bump(); // '('
+        self.grouping_depth += 1;
+        let prev_allow = self.allow_trailing_closure;
+        self.allow_trailing_closure = true;
+
+        let mut args = Vec::new();
+        if !self.at(&TokenKind::RParen) && !self.at_eof() {
+            loop {
+                let arg_start = self.cur_span();
+                let label = if Self::is_label_name(self.cur_kind())
+                    && self.peek_nth(1).kind == TokenKind::Colon
+                {
+                    let lbl = self.eat_label_ident().expect("checked label");
+                    self.bump(); // ':'
+                    Some(lbl)
+                } else {
+                    None
+                };
+
+                let value = self.parse_expr(bag);
+                let arg_span = arg_start.merge_or_self(value.span);
+                args.push(CallArg {
+                    label,
+                    value,
+                    is_trailing_closure: false,
+                    span: arg_span,
+                });
+
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                if self.at(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+
+        let end = self
+            .expect(&TokenKind::RParen, bag)
+            .unwrap_or_else(|| self.cur_span());
+        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        self.allow_trailing_closure = prev_allow;
+        (args, end)
+    }
+
+    /// Parses `if <conditions> { ... } [else if ... | else { ... }]`.
+    pub(crate) fn parse_if_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // 'if'
+        let conditions = self.parse_condition_list(bag);
+        let then_branch = self.parse_control_flow_block("if", bag);
+
+        let else_branch = if self.eat_kw(Keyword::Else).is_some() {
+            if self.at_kw(Keyword::If) {
+                Some(Box::new(self.parse_if_expr(bag)))
+            } else {
+                let b = self.parse_block(bag);
+                let span = b.span;
+                Some(Box::new(Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Block(b),
+                    span,
+                }))
+            }
+        } else {
+            None
+        };
+
+        let end = else_branch
+            .as_ref()
+            .map(|e| e.span)
+            .unwrap_or(then_branch.span);
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::If {
+                conditions,
+                then_branch,
+                else_branch,
+            },
+            span: start.merge_or_self(end),
+        }
+    }
+
+    /// Parses comma-separated conditions for `if`, `guard`, and `while`,
+    /// supporting `let x = expr`, shorthand `let x`, `case pat = expr`, and boolean `expr`.
+    pub(crate) fn parse_condition_list(&mut self, bag: &mut DiagnosticBag) -> Vec<IfCondition> {
+        let mut conds = Vec::new();
+        loop {
+            let cond_start = self.cur_span();
+            if self.eat_kw(Keyword::Let).is_some() {
+                let Some(name) = self.expect_ident(bag) else {
+                    break;
+                };
+                let ty = if self.eat(&TokenKind::Colon).is_some() {
+                    Some(self.parse_type(bag))
+                } else {
+                    None
+                };
+                let value = if self.eat(&TokenKind::Eq).is_some() {
+                    Some(self.parse_expr_no_trailing_closure(bag))
+                } else {
+                    None
+                };
+                let end = value
+                    .as_ref()
+                    .map(|v| v.span)
+                    .or_else(|| ty.as_ref().map(|t| t.span))
+                    .unwrap_or(name.span);
+                conds.push(IfCondition::Let {
+                    name,
+                    ty,
+                    value,
+                    span: cond_start.merge_or_self(end),
+                });
+            } else if self.eat_kw(Keyword::Case).is_some() {
+                let pattern = self.parse_pattern(bag);
+                self.expect(&TokenKind::Eq, bag);
+                let value = self.parse_expr_no_trailing_closure(bag);
+                let span = cond_start.merge_or_self(value.span);
+                conds.push(IfCondition::Case {
+                    pattern,
+                    value,
+                    span,
+                });
+            } else {
+                let expr = self.parse_expr_no_trailing_closure(bag);
+                conds.push(IfCondition::Expr(expr));
+            }
+
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        conds
+    }
+
+    /// Parses `match <subject> { case <pat> [if <guard>] => <body> ... }`.
+    pub(crate) fn parse_match_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // 'match'
+        let subject = self.parse_expr_no_trailing_closure(bag);
+
+        // Detect accidental trailing closure `{ ident in ... }` before `{ case ... }`
+        if self.looks_like_closure_brace(bag) {
+            let brace_span = self.cur_span();
+            self.emit_control_flow_trailing_closure_error("match", brace_span, bag);
+            let _ = self.parse_closure_expr(bag);
+        }
+
+        if self.expect(&TokenKind::LBrace, bag).is_none() {
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::Match {
+                    subject: Box::new(subject),
+                    arms: Vec::new(),
+                },
+                span: start,
+            };
+        }
+
+        let prev_depth = self.grouping_depth;
+        let prev_allow = self.allow_trailing_closure;
+        self.grouping_depth = 0;
+        self.allow_trailing_closure = true;
+
+        let mut arms = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            self.eat_separators();
+            self.skip_stray_doc_comments();
+            if self.at(&TokenKind::RBrace) || self.at_eof() {
+                break;
+            }
+
+            let arm_start = self.cur_span();
+            if self.expect_kw(Keyword::Case, bag).is_none() {
+                self.sync_to_next_stmt();
+                continue;
+            }
+
+            let pattern = self.parse_pattern(bag);
+            let guard = if self.eat_kw(Keyword::If).is_some() {
+                Some(self.parse_expr(bag))
+            } else {
+                None
+            };
+
+            self.expect(&TokenKind::FatArrow, bag);
+            let body = self.parse_expr(bag);
+            let arm_span = arm_start.merge_or_self(body.span);
+
+            arms.push(MatchArm {
+                id: self.next_id(),
+                pattern,
+                guard,
+                body,
+                span: arm_span,
+            });
+
+            // Optional `,` or `;` between arms
+            self.eat(&TokenKind::Comma);
+            self.eat_separators();
+        }
+
+        let end = self
+            .expect(&TokenKind::RBrace, bag)
+            .unwrap_or_else(|| self.cur_span());
+        self.grouping_depth = prev_depth;
+        self.allow_trailing_closure = prev_allow;
+
+        // Detect accidental second `{` right after a misparsed 0-param trailing closure
+        if self.at(&TokenKind::LBrace) && !self.cur_has_leading_newline() {
+            let brace_span = self.cur_span();
+            self.emit_control_flow_trailing_closure_error("match", brace_span, bag);
+            let _ = self.parse_block(bag);
+        }
+
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::Match {
+                subject: Box::new(subject),
+                arms,
+            },
+            span: start.merge_or_self(end),
+        }
+    }
+
+    /// Parses `#expect(expr)` capturing the raw source text of `expr`.
+    fn parse_hash_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.bump().span; // '#'
+        match self.cur_kind() {
+            TokenKind::Ident(name) if name == "expect" => {
+                self.bump();
+                if self.expect(&TokenKind::LParen, bag).is_none() {
+                    return Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::Error,
+                        span: start,
+                    };
+                }
+                self.grouping_depth += 1;
+                let prev_allow = self.allow_trailing_closure;
+                self.allow_trailing_closure = true;
+                let inner = self.parse_expr(bag);
+                let source_text = self.source_slice(inner.span).to_string();
+                let end = self
+                    .expect(&TokenKind::RParen, bag)
+                    .unwrap_or_else(|| self.cur_span());
+                self.grouping_depth = self.grouping_depth.saturating_sub(1);
+                self.allow_trailing_closure = prev_allow;
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Expect {
+                        expr: Box::new(inner),
+                        source_text,
+                    },
+                    span: start.merge_or_self(end),
+                }
+            }
+            _ => {
+                let span = self.cur_span();
+                bag.emit(
+                    Diagnostic::error("expected `#expect(...)` expression")
+                        .with_code("E0106")
+                        .with_primary_label(start.merge_or_self(span), "unknown `#` expression"),
+                );
+                Expr {
+                    id: self.next_id(),
+                    kind: ExprKind::Error,
+                    span: start.merge_or_self(span),
+                }
+            }
+        }
+    }
+}
+
+/// Returns `(BinaryOp, left_bp, right_bp)` for Pratt precedence climbing.
+/// Right-associative operators (`??`) have `r_bp == l_bp`; left-associative have `r_bp == l_bp + 1`.
+fn infix_binding_power(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
+    Some(match kind {
+        TokenKind::PipePipe => (BinaryOp::Or, 10, 11),
+        TokenKind::AmpAmp => (BinaryOp::And, 20, 21),
+
+        TokenKind::EqEq => (BinaryOp::Eq, 30, 31),
+        TokenKind::BangEq => (BinaryOp::Ne, 30, 31),
+        TokenKind::Lt => (BinaryOp::Lt, 30, 31),
+        TokenKind::LtEq => (BinaryOp::Le, 30, 31),
+        TokenKind::Gt => (BinaryOp::Gt, 30, 31),
+        TokenKind::GtEq => (BinaryOp::Ge, 30, 31),
+
+        // Right-associative nil-coalescing (`a ?? b ?? c` == `a ?? (b ?? c)`)
+        TokenKind::QuestionQuestion => (BinaryOp::Coalesce, 35, 35),
+
+        // Range formation (`0..<limit + 1` == `0..<(limit + 1)`)
+        TokenKind::DotDotLt => (BinaryOp::RangeHalfOpen, 40, 41),
+        TokenKind::DotDotDot => (BinaryOp::RangeClosed, 40, 41),
+
+        // Additive & bitwise OR/XOR
+        TokenKind::Plus => (BinaryOp::Add, 50, 51),
+        TokenKind::Minus => (BinaryOp::Sub, 50, 51),
+        TokenKind::AmpPlus => (BinaryOp::WrapAdd, 50, 51),
+        TokenKind::AmpMinus => (BinaryOp::WrapSub, 50, 51),
+        TokenKind::Pipe => (BinaryOp::BitOr, 50, 51),
+        TokenKind::Caret => (BinaryOp::BitXor, 50, 51),
+
+        // Multiplicative & bitwise AND
+        TokenKind::Star => (BinaryOp::Mul, 60, 61),
+        TokenKind::Slash => (BinaryOp::Div, 60, 61),
+        TokenKind::Percent => (BinaryOp::Rem, 60, 61),
+        TokenKind::AmpStar => (BinaryOp::WrapMul, 60, 61),
+        TokenKind::Amp => (BinaryOp::BitAnd, 60, 61),
+
+        // Bitwise shifts
+        TokenKind::LtLt => (BinaryOp::Shl, 70, 71),
+        TokenKind::GtGt => (BinaryOp::Shr, 70, 71),
+
+        _ => return None,
+    })
+}
