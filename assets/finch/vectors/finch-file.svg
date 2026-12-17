@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Finch source file">
+<title>Finch source file</title>
+
+
+<path fill="#11182a" d="M54 7H150L211 68V234Q211 249 196 249H54Q39 249 39 234V22Q39 7 54 7Z"/><path fill="#384561" d="M150 7V54Q150 68 164 68H211Z"/><g transform="translate(125 153) scale(0.628319) translate(-120 -119)"><defs><linearGradient id="small" gradientUnits="userSpaceOnUse" x1="105" y1="36" x2="134" y2="198"><stop stop-color="#ff6635"/><stop offset="0.48" stop-color="#ef4143"/><stop offset="1" stop-color="#d82168"/></linearGradient></defs><g fill="url(#small)"><path d="M91 6 C104 38 129 56 145 73 C153 82 152 92 158 101 L151 107 C131 85 120 79 87 66 Q81 54 83 39 L99 53 Q82 23 91 6Z"/><path d="M18 22 C44 44 77 61 107 73 C134 85 131 111 162 118 L155 111 C168 101 172 89 190 89 Q204 89 212 100 L225 108 Q201 114 197 134 C189 173 165 182 123 188 Q93 190 70 232 Q64 215 68 205 Q44 217 15 216 Q72 181 94 154 Q110 156 122 147 Q91 155 68 137 L84 131 Q53 131 37 106 L61 108 Q29 97 18 67 L49 78 Q17 57 18 22Z"/><path fill="#0cab79" d="M61 50 C132 86 109 137 159 128 C119 153 113 111 75 89 L98 96 Q91 74 61 50Z"/><path fill="#0ba777" d="M68 205 C105 161 141 188 170 138 Q162 180 123 188 Q93 190 70 232 Q64 215 68 205Z"/></g></g>
+</svg>

@@ -1,0 +1,171 @@
+# Values, optionals, and guard
+
+## Start with a value
+
+```finch
+struct Batch {
+    let id: Int
+    var samples: [Int]
+}
+
+let original = Batch(id: 7, samples: [10, 20])
+var edited = original
+edited.samples = edited.samples.appending(30)
+```
+
+Reading `original.samples` still yields [10, 20]. A struct copy copies its
+fields according to their types. Arrays and strings behave like values even
+when the implementation shares backing storage. A class field copies an
+identity reference. Two copies of a struct containing the same class can
+therefore observe changes to that object.
+
+`let` fixes a binding and prevents mutation through a value path. It does
+not freeze a referenced object. A `var` must be initialized on every path
+before a read. Parameters are immutable bindings. Write parameter and result
+types on named functions. An omitted result means `Void`. Infer locals from
+their initializers. Evaluate arguments left to right. Use the declared
+[argument labels](calls.md) and name fields at record construction.
+
+**Reject** `original.samples = edited.samples` because the path starts at an
+immutable value. Also reject `edited.id = 8` because that field is immutable.
+
+Use `let next = edited.copy(id: 8)` to construct a new batch with the
+edited samples and a different ID. Struct methods receive an immutable
+`self`. The caller can [assign a replacement](construction.md) explicitly.
+
+## Class copies preserve identity
+
+```finch
+class Counter {
+    var count: Int
+}
+
+let first = Counter(count: 0)
+let second = first
+second.count = 1
+print(first.count)
+```
+
+This prints 1. Classes have no inheritance. An instance can have aliases
+in its owning task but cannot be shared across tasks.
+Both bindings refer to the same object. **Reject** rebinding
+`second` because it is a `let`. With a struct, the assignment to the field
+would itself require a `var` binding and would change only that copy.
+A struct containing a counter copies the reference when the struct is
+copied. Value semantics apply field by field.
+
+## Make absence a case
+
+`T?` abbreviates `Optional<T>` with cases `.none` and `.some(T)`.
+`nil` means `.none` where an optional type is expected. There is no implicit
+null for classes, collections, or trait values. A missing key and a key
+whose value is zero must be distinguishable.
+
+```finch
+enum Lookup<T> {
+    case found(T)
+    case absent
+    case stale(T, Int)
+}
+
+func usable(item: Lookup<Int>) -> Int? {
+    return match item {
+        case let .found(value) => .some(value)
+        case .absent => .none
+        case .stale(_, _) => .none
+    }
+}
+```
+
+`match` evaluates its subject once. The first matching arm produces the
+result. Arms must agree on a type. Initially support case constructors,
+nested payload patterns, boolean literals, bindings, and `_`. Check coverage
+recursively. For open domains such as integers require a binding or wildcard.
+Reject unreachable arms. Avoid wildcards for closed enums when a new case
+should prompt a review.
+
+**Reject** a match on `Lookup<Int>` with only `.found` and `.absent`.
+Report the missing pattern `.stale(_, _)`. A later addition of
+`.forbidden` should make `usable` fail to compile until it handles that case.
+
+## Never has no cases
+
+**Decision.** The standard library declares `Never` as an empty enum.
+
+```finch
+pub enum Never {}
+```
+
+`Void` has one value, `()`. A function returning `Void` can finish
+normally. A function returning `Never` cannot finish normally because
+there is no value it could return.
+
+```finch
+let answer: Result<Int, Never> = .ok(42)
+let missing: Result<Int, Void> = .err(())
+```
+
+`answer` can only hold a success. `missing` can report a failure
+without explaining why. **Reject** `Never()` because the enum has no
+constructor. Also reject `.err(())` for `Result<Int, Never>` because
+`()` has type `Void`.
+
+The ordinary [sharing rules](markers.md) derive `Send` for `Never`.
+This lets an [infallible service factory](state.md#when-the-factory-cannot-fail)
+use the same generic signature as a fallible one.
+
+## Keep the name after unwrapping
+
+```finch
+func display(_ score: Int?) -> String {
+    guard let score else { return "No score" }
+    return format(score)
+}
+```
+
+The guard evaluates its input once. In the failure block the original
+`score: Int?` is still in scope. The block must exit the enclosing
+scope, for example by returning from the function or continuing a loop.
+**Reject** a failure block that only logs and falls through.
+
+On success, `score` now names an immutable `Int`. The original optional
+cannot be named through `score` for the rest of this scope. The checker
+uses distinct local IDs for the two bindings. Preexisting aliases retain
+their original types and isolation restrictions. Shadowing a name
+cannot undo a transfer or invalidate an existing capture.
+
+Use `guard let score = lookup(for: id) else { return "No score" }` when
+introducing a binding from an expression. Prefer the short form when
+the optional is already bound under the desired name. `??` supplies a
+fallback expression only when the optional is empty. An absent score
+and a failed query are different cases in the [error design](errors.md).
+
+## Bind only inside a branch
+
+```finch
+func showScore(_ score: Int?) {
+    if let score {
+        print(score)
+    }
+}
+```
+
+Inside the branch, `score` is an `Int`. After the branch, the original
+`Int?` is visible again. Use `guard let` when the remaining code needs
+the unwrapped binding. Use `case let` in a `match` when the shape of an
+enum matters, as in `case let .found(value)` above. The binding belongs
+to the matching arm and never leaks into the next arm.
+
+When accessing an optional member, `row?.score` can preserve absence
+and `row?.score ?? 0` can supply a default. `row!` force-unwraps the optional and
+traps on absence. Neither operation handles a failed query. See the
+[punctuation rules](errors.md#where-question-marks-collide) for a
+fallible query returning an optional.
+
+For the prototype, `Int` is a signed 64-bit integer. Ordinary arithmetic
+overflow and out-of-range array indexing trap consistently across build
+modes. Use [wrapping operators](everyday.md) to request modular arithmetic.
+A fatal trap terminates the process without a cleanup guarantee.
+Ordinary errors and cancellation have
+[specified cleanup](parallel.md). This distinction keeps arithmetic behavior
+testable while we decide which checked library operations to offer.

@@ -1,0 +1,102 @@
+/* Keep mdBook's alternate themes and print colors available. */
+@media screen {
+    .light {
+        --fg: var(--finch-ink);
+        --sidebar-bg: #f7f7f4;
+        --sidebar-fg: #384156;
+        --sidebar-active: color-mix(in srgb, var(--finch-berry) 85%, var(--finch-ink));
+        --links: color-mix(in srgb, var(--finch-pine) 80%, var(--finch-ink));
+        --inline-code-color: var(--finch-ink);
+        --table-header-bg: #e8eeec;
+    }
+
+    .navy {
+        --bg: var(--finch-ink);
+        --fg: #e4e8f0;
+        --sidebar-bg: #192238;
+        --sidebar-fg: #c9d2e3;
+        --sidebar-active: var(--finch-tangerine);
+        --links: color-mix(in srgb, var(--finch-jade) 60%, var(--finch-white));
+        --icons: #9da9bf;
+    }
+
+    :is(.light, .navy) {
+        --sidebar-header-border-color: color-mix(in srgb, var(--sidebar-active) 30%, var(--sidebar-bg));
+    }
+
+    .navy code.hljs {
+        background: #202b42;
+    }
+}
+
+.left-buttons, .right-buttons {
+    flex: 1;
+    margin-inline: 0.5rem;
+}
+
+.right-buttons {
+    text-align: end;
+}
+
+.menu-title {
+    flex: 0 1 auto;
+    color: var(--fg);
+    font-size: 1.7rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+@media (min-width: 360px) {
+    .menu-title::before {
+        content: "";
+        display: inline-block;
+        width: 26px;
+        height: 26px;
+        margin-inline-end: 0.5em;
+        vertical-align: middle;
+        background: url('{{ resource "favicon.svg" }}') center / contain no-repeat;
+    }
+}
+
+.sidebar .sidebar-scrollbox {
+    padding: 1rem 2rem;
+}
+
+.chapter li.part-title {
+    margin-block: 2.4rem 1rem;
+    font-size: 1.15rem;
+    letter-spacing: 0.08em;
+    line-height: 1.5;
+    text-transform: uppercase;
+}
+
+.chapter li a.active {
+    font-weight: 700;
+    border-inline-start: 0.3rem solid;
+    padding-inline-start: 1rem;
+    margin-inline-start: -1.3rem;
+}
+
+.content main :is(h1, h2, h3) {
+    letter-spacing: -0.025em;
+}
+
+.content main :is(p, ul, ol) {
+    line-height: 1.65;
+}
+
+.content main a:not(.header) {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+}
+
+.content main img {
+    display: block;
+    border-radius: 0.8rem;
+}
+
+.content pre > code {
+    padding: 1em;
+    border-radius: 0.6rem;
+    line-height: 1.5;
+}

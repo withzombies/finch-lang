@@ -1,0 +1,26 @@
+{
+  "images": [
+    {
+      "filename": "FinchMark.png",
+      "idiom": "universal",
+      "scale": "1x"
+    },
+    {
+      "filename": "FinchMark@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
+      "filename": "FinchMark@3x.png",
+      "idiom": "universal",
+      "scale": "3x"
+    }
+  ],
+  "properties": {
+    "template-rendering-intent": "original"
+  },
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

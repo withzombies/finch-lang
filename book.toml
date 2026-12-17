@@ -1,0 +1,12 @@
+[book]
+title = "Designing Finch"
+description = "A proposed language for native applications with lightweight tasks, value types, and compile-time checks for data races."
+language = "en"
+src = "book"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+additional-css = ["assets/finch/palette/finch.css", "theme/finch.css"]
