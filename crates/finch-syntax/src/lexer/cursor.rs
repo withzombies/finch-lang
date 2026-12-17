@@ -1,0 +1,132 @@
+//! Low-level UTF-8 byte cursor for the Finch lexer.
+
+use finch_diagnostics::{BytePos, FileId, Span};
+
+/// UTF-8 character cursor over a single source file's text.
+#[derive(Debug, Clone)]
+pub struct Cursor<'a> {
+    file_id: FileId,
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    /// Creates a new cursor positioned at byte offset 0.
+    pub fn new(file_id: FileId, src: &'a str) -> Self {
+        Self {
+            file_id,
+            src,
+            pos: 0,
+        }
+    }
+
+    /// Returns the owning file identifier.
+    pub fn file_id(&self) -> FileId {
+        self.file_id
+    }
+
+    /// Returns the full source string.
+    pub fn source(&self) -> &'a str {
+        self.src
+    }
+
+    /// Returns the current byte offset.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Returns the remaining unread source slice.
+    pub fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    /// Returns `true` if the cursor has reached the end of input.
+    pub fn is_eof(&self) -> bool {
+        self.pos >= self.src.len()
+    }
+
+    /// Peeks the next UTF-8 character without advancing.
+    pub fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    /// Peeks the second UTF-8 character ahead without advancing.
+    pub fn peek_second(&self) -> Option<char> {
+        let mut chars = self.rest().chars();
+        chars.next()?;
+        chars.next()
+    }
+
+    /// Peeks the `n`-th character ahead (`0` = current char).
+    pub fn peek_nth(&self, n: usize) -> Option<char> {
+        self.rest().chars().nth(n)
+    }
+
+    /// Peeks the next raw byte without advancing.
+    pub fn peek_byte(&self) -> Option<u8> {
+        self.src.as_bytes().get(self.pos).copied()
+    }
+
+    /// Peeks the byte at `pos + offset` without advancing.
+    pub fn peek_byte_at(&self, offset: usize) -> Option<u8> {
+        self.src.as_bytes().get(self.pos + offset).copied()
+    }
+
+    /// Returns `true` if the unread input starts with `prefix`.
+    pub fn starts_with(&self, prefix: &str) -> bool {
+        self.rest().starts_with(prefix)
+    }
+
+    /// Advances by one UTF-8 character and returns it.
+    pub fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += ch.len_utf8();
+        Some(ch)
+    }
+
+    /// Consumes `expected` if it is the next character.
+    pub fn eat(&mut self, expected: char) -> bool {
+        if self.peek() == Some(expected) {
+            self.pos += expected.len_utf8();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes `prefix` if the unread input starts with it.
+    pub fn eat_str(&mut self, prefix: &str) -> bool {
+        if self.starts_with(prefix) {
+            self.pos += prefix.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes characters while `predicate` returns `true`.
+    pub fn eat_while(&mut self, mut predicate: impl FnMut(char) -> bool) {
+        while let Some(ch) = self.peek() {
+            if predicate(ch) {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Returns the slice from `start` up to the current cursor position.
+    pub fn slice_from(&self, start: usize) -> &'a str {
+        &self.src[start..self.pos]
+    }
+
+    /// Builds a [`Span`] from `start` to `end` in this file.
+    pub fn span(&self, start: usize, end: usize) -> Span {
+        Span::new(self.file_id, BytePos(start as u32), BytePos(end as u32))
+    }
+
+    /// Builds a [`Span`] from `start` to the current position.
+    pub fn span_from(&self, start: usize) -> Span {
+        self.span(start, self.pos)
+    }
+}
