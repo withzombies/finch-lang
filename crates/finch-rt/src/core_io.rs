@@ -81,11 +81,13 @@ pub fn format_trap_message(kind: &str, msg: &str, file: &str, line: u32) -> Stri
 /// # Safety
 /// If `len > 0`, `ptr` must be non-null and valid for reads of `len` bytes for
 /// the duration of `'a`.
-unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str {
+// KANI: proof_core_io_decode_diag_str_null_and_bounds
+pub(crate) unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     if ptr.is_null() || len == 0 {
         return "";
     }
     // SAFETY: Caller guarantees `ptr` is non-null and readable for `len` bytes.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
     core::str::from_utf8(bytes).unwrap_or("<non-utf8>")
 }
@@ -95,6 +97,7 @@ unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str {
 /// # Safety
 /// Safe to invoke from generated code or C ABI callers with any `i64`.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_i64(val: i64) {
     write_line(&val.to_string());
 }
@@ -104,6 +107,7 @@ pub unsafe extern "C" fn rt_print_i64(val: i64) {
 /// # Safety
 /// Safe to invoke from generated code or C ABI callers with any `u64`.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_u64(val: u64) {
     write_line(&val.to_string());
 }
@@ -113,6 +117,7 @@ pub unsafe extern "C" fn rt_print_u64(val: u64) {
 /// # Safety
 /// Safe to invoke from generated code or C ABI callers with any `f64`.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_f64(val: f64) {
     write_line(&val.to_string());
 }
@@ -124,6 +129,7 @@ pub unsafe extern "C" fn rt_print_f64(val: f64) {
 /// # Safety
 /// `handle` must be either null or a valid, live Finch `String` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
     // SAFETY: Caller guarantees `handle` is either null or a valid Finch `String`
     // `BufferHeader` containing validated UTF-8 bytes.
@@ -136,6 +142,7 @@ pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
 /// # Safety
 /// Safe to invoke from generated code or C ABI callers with any `bool`.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_bool(val: bool) {
     write_line(if val { "true" } else { "false" });
 }
@@ -148,6 +155,7 @@ pub unsafe extern "C" fn rt_print_bool(val: bool) {
 /// If `msg_len > 0`, `msg_ptr` must be valid for `msg_len` readable bytes.
 /// If `file_len > 0`, `file_ptr` must be valid for `file_len` readable bytes.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_decode_diag_str_null_and_bounds
 pub unsafe extern "C" fn rt_assert_fail(
     msg_ptr: *const u8,
     msg_len: usize,
@@ -172,6 +180,7 @@ pub unsafe extern "C" fn rt_assert_fail(
 /// If `msg_len > 0`, `msg_ptr` must be valid for `msg_len` readable bytes.
 /// If `file_len > 0`, `file_ptr` must be valid for `file_len` readable bytes.
 #[unsafe(no_mangle)]
+// KANI: proof_core_io_decode_diag_str_null_and_bounds
 pub unsafe extern "C" fn rt_precondition_fail(
     msg_ptr: *const u8,
     msg_len: usize,

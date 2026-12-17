@@ -562,4 +562,47 @@ mod tests {
         let unaligned: *const TypeDesc = core::ptr::without_provenance(0x1003);
         let _ = pack_tagged_desc(unaligned, CycleColor::Black, false);
     }
+
+    #[test]
+    fn miri_buffer_header_trailing_slices_across_alignments() {
+        use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+        // Test trailing byte slice (align 1) and u128 slice (align 16) via `buffer_data_ptr`.
+        for (elem_size, elem_align, count) in [(1usize, 1usize, 5usize), (16, 16, 3)] {
+            let data_off = BufferHeader::data_offset(elem_align);
+            let total = data_off + elem_size * count;
+            let alloc_align = align_of::<BufferHeader>().max(elem_align);
+            let Ok(layout) = Layout::from_size_align(total, alloc_align) else {
+                continue;
+            };
+            // SAFETY: Allocates `BufferHeader` + aligned trailing slice, writes/reads through
+            // `buffer_data_ptr`, verifies slice contents, and deallocates cleanly.
+            unsafe {
+                let raw = alloc_zeroed(layout);
+                assert!(!raw.is_null());
+                let hdr = raw.cast::<BufferHeader>();
+                hdr.write(BufferHeader::new_local(&SAMPLE_DESC, count, count));
+                let data = buffer_data_ptr(hdr, elem_align);
+                assert_eq!(data.addr() % elem_align, 0);
+                assert_eq!(data.addr() - raw.addr(), data_off);
+
+                if elem_align == 1 {
+                    let slice = core::slice::from_raw_parts_mut(data, count);
+                    slice.copy_from_slice(b"finch");
+                    assert_eq!(core::slice::from_raw_parts(data, count), b"finch");
+                } else {
+                    let slice = core::slice::from_raw_parts_mut(data.cast::<u128>(), count);
+                    slice[0] = 11;
+                    slice[1] = 22;
+                    slice[2] = 33;
+                    assert_eq!(
+                        core::slice::from_raw_parts(data.cast::<u128>(), count),
+                        &[11, 22, 33]
+                    );
+                }
+
+                dealloc(raw, layout);
+            }
+        }
+    }
 }

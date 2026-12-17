@@ -77,6 +77,7 @@ pub const fn array_elem_ops_copy<T: Copy>() -> ElemOps {
 
 /// # Safety
 /// `elem_ptr` must point to a readable `*mut ObjHeader` (null or live ARC handle).
+// KANI: proof_array_layout_and_cow_operations
 unsafe extern "C" fn rc_handle_retain(elem_ptr: *const u8) {
     // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
     let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
@@ -90,6 +91,7 @@ unsafe extern "C" fn rc_handle_retain(elem_ptr: *const u8) {
 
 /// # Safety
 /// `elem_ptr` must point to an owned `*mut ObjHeader` (null or live ARC handle).
+// KANI: proof_array_layout_and_cow_operations
 unsafe extern "C" fn rc_handle_release(elem_ptr: *mut u8) {
     // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
     let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
@@ -103,6 +105,7 @@ unsafe extern "C" fn rc_handle_release(elem_ptr: *mut u8) {
 
 /// # Safety
 /// `elem_ptr` must point to a readable `*mut ObjHeader` (null or live ARC handle).
+// KANI: proof_array_layout_and_cow_operations
 unsafe extern "C" fn rc_handle_visit(elem_ptr: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
     // SAFETY: Caller guarantees `elem_ptr` points to a readable `*mut ObjHeader`.
     let handle = unsafe { core::ptr::read(elem_ptr.cast::<*mut ObjHeader>()) };
@@ -125,17 +128,17 @@ pub const fn array_elem_ops_rc() -> ElemOps {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-struct ArrayMeta {
-    ops: ElemOps,
-    data_offset: usize,
-    total_alloc_size: usize,
-    alloc_align: usize,
+pub(crate) struct ArrayMeta {
+    pub(crate) ops: ElemOps,
+    pub(crate) data_offset: usize,
+    pub(crate) total_alloc_size: usize,
+    pub(crate) alloc_align: usize,
 }
 
 const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
 const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
 
-fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
+pub(crate) fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
     assert!(
         ops.elem_align != 0 && ops.elem_align.is_power_of_two(),
         "array element alignment must be a non-zero power of two"
@@ -151,7 +154,8 @@ fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
 /// # Safety
 /// `buf` must point to a valid non-null `Array` buffer allocation.
 #[inline]
-unsafe fn array_meta_ptr(buf: *mut BufferHeader) -> *mut ArrayMeta {
+// KANI: proof_array_layout_and_cow_operations
+pub(crate) unsafe fn array_meta_ptr(buf: *mut BufferHeader) -> *mut ArrayMeta {
     // SAFETY: `ArrayMeta` is placed immediately after `BufferHeader` at 8-byte alignment.
     unsafe { buf.cast::<u8>().add(ARRAY_META_OFFSET).cast::<ArrayMeta>() }
 }
@@ -159,7 +163,12 @@ unsafe fn array_meta_ptr(buf: *mut BufferHeader) -> *mut ArrayMeta {
 /// # Safety
 /// `buf` must be a valid `Array` buffer with matching `meta` and `index <= (*buf).cap`.
 #[inline]
-unsafe fn array_elem_ptr(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) -> *mut u8 {
+// KANI: proof_array_layout_and_cow_operations
+pub(crate) unsafe fn array_elem_ptr(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    index: usize,
+) -> *mut u8 {
     // SAFETY: `index <= cap`, and `data_offset + index * elem_size` is within allocation.
     unsafe {
         buf.cast::<u8>()
@@ -174,11 +183,13 @@ unsafe fn array_elem_ptr(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize)
 /// # Safety
 /// `buf` must be null or a valid, live Finch `Array` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_data_ptr(buf: *const BufferHeader) -> *const u8 {
     if buf.is_null() {
         return core::ptr::null();
     }
     // SAFETY: Caller guarantees `buf` is a live `Array` buffer allocation.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { &*array_meta_ptr(buf.cast_mut()) };
     // SAFETY: `meta.data_offset` lies within the array buffer allocation.
     unsafe { buf.cast::<u8>().add(meta.data_offset) }
@@ -191,12 +202,14 @@ pub unsafe extern "C" fn rt_array_data_ptr(buf: *const BufferHeader) -> *const u
 /// # Safety
 /// `buf` must be a valid array buffer whose elements have already been moved or
 /// handled by the cycle collector.
+// KANI: proof_array_layout_and_cow_operations
 pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     if buf.is_null() {
         return;
     }
     let bh = buf.cast::<BufferHeader>();
     // SAFETY: `bh` points to a valid `Array` buffer with initialized `ArrayMeta`.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(bh) };
     let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
         eprintln!("finch runtime trap: corrupted array layout metadata");
@@ -215,6 +228,7 @@ extern "C" fn array_destroy_and_dealloc(payload: *mut u8) {
     }
     let bh = payload.cast::<BufferHeader>();
     // SAFETY: `payload_offset == 0`, so `bh` is the valid `BufferHeader` base.
+    // KANI: proof_array_layout_and_cow_operations
     let (len, meta) = unsafe { ((*bh).len, *array_meta_ptr(bh)) };
     if let Some(release) = meta.ops.release {
         for i in 0..len {
@@ -227,6 +241,7 @@ extern "C" fn array_destroy_and_dealloc(payload: *mut u8) {
         }
     }
     // SAFETY: All initialized elements have been released; free raw storage.
+    // KANI: proof_array_layout_and_cow_operations
     unsafe {
         array_free_storage_only(payload.cast::<ObjHeader>());
     }
@@ -238,6 +253,7 @@ extern "C" fn array_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mu
     }
     let bh = payload.cast::<BufferHeader>();
     // SAFETY: `payload_offset == 0`, so `bh` is a valid live `Array` buffer.
+    // KANI: proof_array_layout_and_cow_operations
     let (len, meta) = unsafe { ((*bh).len, *array_meta_ptr(bh)) };
     if let Some(visit) = meta.ops.visit_strong {
         for i in 0..len {
@@ -292,6 +308,7 @@ fn ensure_array_free_hooks_registered() {
 ///
 /// # Safety
 /// `align` must be a non-zero power of two, and `size` must not overflow `Layout`.
+// KANI: proof_array_layout_and_cow_operations
 pub(crate) unsafe fn with_aligned_temp<R>(
     size: usize,
     align: usize,
@@ -311,6 +328,7 @@ pub(crate) unsafe fn with_aligned_temp<R>(
             std::process::abort();
         };
         // SAFETY: `size > 0` and `align` is a valid power of two.
+        // KANI: proof_array_layout_and_cow_operations
         let raw = unsafe { alloc(layout) };
         if raw.is_null() {
             handle_alloc_error(layout);
@@ -322,6 +340,7 @@ pub(crate) unsafe fn with_aligned_temp<R>(
         impl Drop for HeapTempGuard {
             fn drop(&mut self) {
                 // SAFETY: `ptr` was allocated with `self.layout`.
+                // KANI: proof_array_layout_and_cow_operations
                 unsafe {
                     dealloc(self.ptr, self.layout);
                 }
@@ -332,23 +351,28 @@ pub(crate) unsafe fn with_aligned_temp<R>(
     }
 }
 
-/// Allocates a new `Local(1)` array buffer with capacity `cap` and `len = 0`.
-fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut BufferHeader {
+/// Pure `Once`-free raw allocation kernel for a `Local(1)` array buffer.
+pub(crate) fn alloc_array_buffer_raw(
+    cap: usize,
+    ops: ElemOps,
+    desc: &'static TypeDesc,
+) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
-    ensure_array_free_hooks_registered();
     let Some((data_offset, layout)) = compute_array_layout(cap, ops) else {
         eprintln!("finch runtime trap: array allocation size overflow");
         std::process::abort();
     };
     // SAFETY: `layout.size() >= ARRAY_PREFIX_SIZE > 0`.
+    // KANI: proof_array_layout_and_cow_operations
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         handle_alloc_error(layout);
     }
     let bh = raw.cast::<BufferHeader>();
     // SAFETY: `bh` is aligned to `layout.align() >= 8` and has room for header + meta.
+    // KANI: proof_array_layout_and_cow_operations
     unsafe {
         bh.write(BufferHeader::new_local(desc, 0, cap));
         array_meta_ptr(bh).write(ArrayMeta {
@@ -360,6 +384,15 @@ fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut
     }
     record_allocation();
     bh
+}
+
+/// Allocates a new `Local(1)` array buffer with capacity `cap` and `len = 0`.
+fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut BufferHeader {
+    if cap == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    ensure_array_free_hooks_registered();
+    alloc_array_buffer_raw(cap, ops, desc)
 }
 
 /// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with
@@ -374,9 +407,22 @@ pub(crate) fn next_growth_cap(current_cap: usize, required: usize) -> usize {
     doubled.max(required)
 }
 
+/// Computes the target capacity for a shared/pinned CoW `rt_array_push`:
+/// preserves `cap` whenever `len < cap` to rule out exponential capacity blowup
+/// under repeated aliased CoW pushes, growing only when full (`len >= cap`).
+#[inline]
+pub(crate) fn shared_cow_push_cap(len: usize, cap: usize) -> usize {
+    if len < cap {
+        cap
+    } else {
+        next_growth_cap(cap, len.saturating_add(1))
+    }
+}
+
 /// # Safety
 /// If `buf` is non-null, it must carry a valid `'static` `TypeDesc` pointer.
 #[inline]
+// KANI: proof_array_layout_and_cow_operations
 unsafe fn desc_for_existing_or_default(buf: *const BufferHeader) -> &'static TypeDesc {
     if buf.is_null() {
         &ARRAY_ACYCLIC_DESC
@@ -397,6 +443,7 @@ unsafe fn desc_for_existing_or_default(buf: *const BufferHeader) -> &'static Typ
 /// # Safety
 /// `ops` must be a valid non-null pointer to an [`ElemOps`] table.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_new(cap: usize, ops: *const ElemOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
@@ -406,6 +453,7 @@ pub unsafe extern "C" fn rt_array_new(cap: usize, ops: *const ElemOps) -> *mut B
         std::process::abort();
     }
     // SAFETY: Caller guarantees `ops` is non-null and valid.
+    // KANI: proof_array_layout_and_cow_operations
     let ops_val = unsafe { *ops };
     alloc_array_buffer(cap, ops_val, &ARRAY_ACYCLIC_DESC)
 }
@@ -415,9 +463,41 @@ pub unsafe extern "C" fn rt_array_new(cap: usize, ops: *const ElemOps) -> *mut B
 /// # Safety
 /// `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_len(buf: *const BufferHeader) -> usize {
     // SAFETY: `buffer_len` safely handles null and reads `(*buf).len`.
     unsafe { buffer_len(buf) }
+}
+
+/// Pure `ArrayMeta`-parameterized element read kernel (allows callers and Kani
+/// proofs with statically known [`ElemOps`] to avoid dynamic function-pointer
+/// over-approximation while sharing the exact production copy + retain code).
+///
+/// # Safety
+/// - `buf` must be a live non-null `Array` buffer matching `meta`.
+/// - `index < (*buf).len` and `out_elem` must be writable for `meta.ops.elem_size` bytes.
+// KANI: proof_array_layout_and_cow_operations
+pub(crate) unsafe fn array_get_with_meta(
+    buf: *const BufferHeader,
+    meta: &ArrayMeta,
+    index: usize,
+    out_elem: *mut u8,
+) {
+    // SAFETY: `index < len <= cap`.
+    let src = unsafe { array_elem_ptr(buf.cast_mut(), meta, index) };
+    if meta.ops.elem_size > 0 {
+        // SAFETY: Caller guarantees `out_elem` is writable for `elem_size` bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, out_elem, meta.ops.elem_size);
+        }
+    }
+    if let Some(retain) = meta.ops.retain {
+        // SAFETY: `out_elem` now holds a copy of element `index`; acquire caller's claim.
+        // KANI: proof_array_layout_and_cow_operations
+        unsafe {
+            retain(out_elem);
+        }
+    }
 }
 
 /// Reads the element at `index` into `out_elem`, retaining it if `ElemOps::retain`
@@ -430,6 +510,7 @@ pub unsafe extern "C" fn rt_array_len(buf: *const BufferHeader) -> usize {
 /// - `out_elem` must be a valid writable buffer of at least `elem_size` bytes
 ///   aligned to `elem_align`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, out_elem: *mut u8) {
     // SAFETY: `buffer_len` safely handles null.
     let len = unsafe { buffer_len(buf) };
@@ -438,20 +519,44 @@ pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, ou
         std::process::abort();
     }
     // SAFETY: `index < len` implies `buf` is non-null and live.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(buf.cast_mut()) };
-    // SAFETY: `index < len <= cap`.
-    let src = unsafe { array_elem_ptr(buf.cast_mut(), &meta, index) };
-    if meta.ops.elem_size > 0 {
-        // SAFETY: Caller guarantees `out_elem` is writable for `elem_size` bytes.
-        unsafe {
-            core::ptr::copy_nonoverlapping(src, out_elem, meta.ops.elem_size);
-        }
+    // SAFETY: `buf` matches `meta`, `index < len`, and `out_elem` is writable.
+    unsafe {
+        array_get_with_meta(buf, &meta, index, out_elem);
     }
-    if let Some(retain) = meta.ops.retain {
-        // SAFETY: `out_elem` now holds a copy of element `index`; acquire caller's claim.
-        unsafe {
-            retain(out_elem);
-        }
+}
+
+/// Pure unique-in-place replacement-order swap kernel: saves the displaced
+/// element into a temporary slot, writes `new_tmp` completely into `buf[index]`,
+/// and only then runs `ops.release` on the displaced old value.
+///
+/// # Safety
+/// - `buf` must be a uniquely owned, live `Array` buffer with matching `meta`.
+/// - `index < (*buf).len` and `new_tmp` must point to an owned element of `meta.ops`.
+// KANI: proof_array_layout_and_cow_operations
+pub(crate) unsafe fn array_set_in_place_kernel(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    index: usize,
+    new_tmp: *const u8,
+) {
+    let ops = meta.ops;
+    // SAFETY: Caller guarantees `buf` is unique and `index < len`.
+    // KANI: proof_array_layout_and_cow_operations
+    unsafe {
+        let slot = array_elem_ptr(buf, meta, index);
+        with_aligned_temp(ops.elem_size, ops.elem_align, |old_tmp| {
+            if ops.elem_size > 0 {
+                // Save displaced element, install new element completely first.
+                core::ptr::copy_nonoverlapping(slot, old_tmp, ops.elem_size);
+                core::ptr::copy_nonoverlapping(new_tmp, slot, ops.elem_size);
+            }
+            // Release displaced element ONLY AFTER replacement is visible.
+            if let Some(release) = ops.release {
+                release(old_tmp);
+            }
+        });
     }
 }
 
@@ -466,24 +571,28 @@ pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, ou
 /// - `buf` must be a live owned `Array` handle (1 claim transferred to this call).
 /// - `elem_ptr` must point to a valid readable element of the array's element type.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_set(
     buf: *mut BufferHeader,
     index: usize,
     elem_ptr: *const u8,
 ) -> *mut BufferHeader {
     // SAFETY: `buffer_len` safely handles null.
+    // KANI: proof_array_layout_and_cow_operations
     let len = unsafe { buffer_len(buf) };
     if index >= len {
         eprintln!("finch runtime trap: array index {index} out of bounds for length {len}");
         std::process::abort();
     }
     // SAFETY: `index < len` implies `buf` is non-null and live.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(buf) };
     let ops = meta.ops;
 
     // Step 1: copy & retain incoming element into a temporary slot BEFORE mutating
     // (protects against self-aliasing `arr[i] = arr[j]` and ensures strict replacement order).
     // SAFETY: `ops.elem_size` and `ops.elem_align` are valid layout parameters.
+    // KANI: proof_array_layout_and_cow_operations
     unsafe {
         with_aligned_temp(ops.elem_size, ops.elem_align, |new_tmp| {
             if ops.elem_size > 0 {
@@ -495,18 +604,7 @@ pub unsafe extern "C" fn rt_array_set(
 
             // Step 2: attempt exclusive in-place update (with lazy CoW demotion).
             if try_demote_unique_cow_buffer(buf) {
-                let slot = array_elem_ptr(buf, &meta, index);
-                with_aligned_temp(ops.elem_size, ops.elem_align, |old_tmp| {
-                    if ops.elem_size > 0 {
-                        // Save displaced element, install new element completely first.
-                        core::ptr::copy_nonoverlapping(slot, old_tmp, ops.elem_size);
-                        core::ptr::copy_nonoverlapping(new_tmp, slot, ops.elem_size);
-                    }
-                    // Release displaced element ONLY AFTER replacement is visible.
-                    if let Some(release) = ops.release {
-                        release(old_tmp);
-                    }
-                });
+                array_set_in_place_kernel(buf, &meta, index, new_tmp);
                 buf
             } else {
                 // Shared or pinned: copy-on-write snapshot allocation.
@@ -554,6 +652,7 @@ pub unsafe extern "C" fn rt_array_set(
 /// - `elem_ptr` must point to a valid readable element of the array's type.
 /// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_push(
     buf: *mut BufferHeader,
     elem_ptr: *const u8,
@@ -564,6 +663,7 @@ pub unsafe extern "C" fn rt_array_push(
         std::process::abort();
     }
     // SAFETY: Caller guarantees `ops` is valid.
+    // KANI: proof_array_layout_and_cow_operations
     let ops_val = unsafe { *ops };
 
     // Step 1: evaluate, copy, and own the incoming element BEFORE modifying or
@@ -628,11 +728,7 @@ pub unsafe extern "C" fn rt_array_push(
                 // (e.g. `self.items = self.items.appending(x)`) only double capacity
                 // when actually full, avoiding O(2^n) capacity blowup.
                 let desc = desc_for_existing_or_default(buf);
-                let new_cap = if len < cap {
-                    cap
-                } else {
-                    next_growth_cap(cap, len + 1)
-                };
+                let new_cap = shared_cow_push_cap(len, cap);
                 let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
                 let new_meta = *array_meta_ptr(new_buf);
                 for i in 0..len {
@@ -668,6 +764,7 @@ pub unsafe extern "C" fn rt_array_push(
 /// - If the array is non-empty, `out_elem` must be valid and writable for
 ///   `elem_size` bytes aligned to `elem_align`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_pop(
     buf_inout: *mut *mut BufferHeader,
     out_elem: *mut u8,
@@ -676,6 +773,7 @@ pub unsafe extern "C" fn rt_array_pop(
         return false;
     }
     // SAFETY: Caller guarantees `buf_inout` is valid and readable.
+    // KANI: proof_array_layout_and_cow_operations
     let buf = unsafe { *buf_inout };
     // SAFETY: `buffer_len` safely handles null.
     let len = unsafe { buffer_len(buf) };
@@ -684,6 +782,7 @@ pub unsafe extern "C" fn rt_array_pop(
     }
 
     // SAFETY: `len > 0` implies `buf` is non-null and live.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(buf) };
     let ops = meta.ops;
     let last_idx = len - 1;
@@ -700,6 +799,7 @@ pub unsafe extern "C" fn rt_array_pop(
             }
         }
         // SAFETY: `buf` is uniquely owned.
+        // KANI: proof_array_layout_and_cow_operations
         unsafe {
             (*buf).len = last_idx;
         }
@@ -707,6 +807,7 @@ pub unsafe extern "C" fn rt_array_pop(
     } else {
         // Shared or pinned: copy & retain popped element, then CoW copy prefix.
         // SAFETY: `last_idx < len`.
+        // KANI: proof_array_layout_and_cow_operations
         let src = unsafe { array_elem_ptr(buf, &meta, last_idx) };
         if ops.elem_size > 0 {
             // SAFETY: Caller guarantees `out_elem` is writable.
@@ -716,6 +817,7 @@ pub unsafe extern "C" fn rt_array_pop(
         }
         if let Some(retain) = ops.retain {
             // SAFETY: Acquire caller's claim on popped element.
+            // KANI: proof_array_layout_and_cow_operations
             unsafe {
                 retain(out_elem);
             }
@@ -725,6 +827,7 @@ pub unsafe extern "C" fn rt_array_pop(
             EMPTY_BUFFER_HANDLE
         } else {
             // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
+            // KANI: proof_array_layout_and_cow_operations
             let desc = unsafe { desc_for_existing_or_default(buf) };
             let new_buf = alloc_array_buffer(last_idx, ops, desc);
             // SAFETY: `new_buf` is newly allocated with capacity `last_idx`.
@@ -743,6 +846,7 @@ pub unsafe extern "C" fn rt_array_pop(
                 }
             }
             // SAFETY: All `last_idx` elements are initialized.
+            // KANI: proof_array_layout_and_cow_operations
             unsafe {
                 (*new_buf).len = last_idx;
             }
@@ -750,6 +854,7 @@ pub unsafe extern "C" fn rt_array_pop(
         };
 
         // SAFETY: Update caller's slot first, then release old shared claim.
+        // KANI: proof_array_layout_and_cow_operations
         unsafe {
             *buf_inout = replacement;
             rt_rc_dec(buf.cast::<ObjHeader>());
@@ -766,6 +871,7 @@ pub unsafe extern "C" fn rt_array_pop(
 /// # Safety
 /// `buf` must be null or a valid, live CoW `Array` `BufferHeader`.
 #[unsafe(no_mangle)]
+// KANI: proof_array_layout_and_cow_operations
 pub unsafe extern "C" fn rt_array_slice(
     buf: *const BufferHeader,
     start: usize,
@@ -783,6 +889,7 @@ pub unsafe extern "C" fn rt_array_slice(
     }
 
     // SAFETY: `slice_len > 0` implies `buf` is non-null and live.
+    // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(buf.cast_mut()) };
     let ops = meta.ops;
     // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
@@ -805,6 +912,7 @@ pub unsafe extern "C" fn rt_array_slice(
         }
     }
     // SAFETY: All `slice_len` elements are initialized.
+    // KANI: proof_array_layout_and_cow_operations
     unsafe {
         (*new_buf).len = slice_len;
     }

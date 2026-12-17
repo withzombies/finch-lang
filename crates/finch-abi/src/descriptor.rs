@@ -339,4 +339,100 @@ mod tests {
             2 * core::mem::size_of::<usize>()
         );
     }
+
+    #[test]
+    fn miri_existential_box_heap_and_inline_dispatch_and_drop() {
+        use std::alloc::{Layout, alloc, dealloc};
+
+        #[repr(C)]
+        struct BoxedPair {
+            header: ObjHeader,
+            a: i64,
+            b: i64,
+        }
+
+        extern "C" fn sum_pair(payload: *const u8) -> i64 {
+            // SAFETY: `payload` points to two consecutive `i64`s after `ObjHeader`.
+            unsafe {
+                let p = payload.cast::<i64>();
+                *p + *p.add(1)
+            }
+        }
+
+        static PAIR_DESC: TypeDesc = TypeDesc {
+            type_id: 0xDEAD_BEEF_0001,
+            size: core::mem::size_of::<BoxedPair>(),
+            align: core::mem::align_of::<BoxedPair>(),
+            payload_offset: crate::header::OBJ_HEADER_SIZE,
+            flags: TypeFlags::SHAREABLE,
+            drop_hook: None,
+            destroy_fields: None,
+            visit_strong: None,
+            promote_children: None,
+        };
+        static PAIR_METHODS: [MethodPtr; 1] = [MethodPtr(sum_pair as *const ())];
+        static PAIR_WITNESS: WitnessTable =
+            WitnessTable::from_static(&PAIR_DESC, 101, &PAIR_METHODS);
+
+        // 1. Inline/stack `ExistentialBox` payload read/write & dispatch.
+        let mut stack_box = BoxedPair {
+            header: ObjHeader::new_local(&PAIR_DESC),
+            a: 17,
+            b: 25,
+        };
+        let stack_ex = ExistentialBox::from_parts(
+            core::ptr::addr_of_mut!(stack_box).cast::<ObjHeader>(),
+            &PAIR_WITNESS,
+        );
+        assert!(!stack_ex.is_null());
+        // SAFETY: `stack_ex` points to live `stack_box` and static `PAIR_WITNESS`.
+        unsafe {
+            let fn_ptr = (*stack_ex.witness)
+                .method_ptr(0)
+                .unwrap_or(core::ptr::null());
+            assert!(!fn_ptr.is_null());
+            let dispatch: extern "C" fn(*const u8) -> i64 = core::mem::transmute(fn_ptr);
+            let payload_ptr = stack_ex
+                .payload
+                .cast::<u8>()
+                .add((*stack_ex.payload).desc().payload_offset);
+            assert_eq!(dispatch(payload_ptr), 42);
+        }
+
+        // 2. Heap-allocated `ExistentialBox` read/write/dispatch/dealloc (zero leaks under Miri).
+        let layout = Layout::new::<BoxedPair>();
+        // SAFETY: Allocates, initializes, dispatches, drops in place, and frees `BoxedPair`.
+        unsafe {
+            let raw = alloc(layout).cast::<BoxedPair>();
+            assert!(!raw.is_null());
+            raw.write(BoxedPair {
+                header: ObjHeader::new_shared(&PAIR_DESC),
+                a: 100,
+                b: -58,
+            });
+            let heap_ex = ExistentialBox::from_parts(raw.cast::<ObjHeader>(), &PAIR_WITNESS);
+            let fn_ptr = (*heap_ex.witness)
+                .method_ptr(0)
+                .unwrap_or(core::ptr::null());
+            let dispatch: extern "C" fn(*const u8) -> i64 = core::mem::transmute(fn_ptr);
+            let payload_ptr = heap_ex
+                .payload
+                .cast::<u8>()
+                .add((*heap_ex.payload).desc().payload_offset);
+            assert_eq!(dispatch(payload_ptr), 42);
+            assert_eq!((*heap_ex.witness).method_ptr(1), None);
+            core::ptr::drop_in_place(raw);
+            dealloc(raw.cast::<u8>(), layout);
+        }
+
+        // 3. Null `methods` witness table returns `None` without dereferencing.
+        let null_wt = WitnessTable {
+            type_desc: &PAIR_DESC,
+            trait_id: 102,
+            method_count: 4,
+            methods: core::ptr::null(),
+        };
+        // SAFETY: `null_wt.methods` is null, which `method_ptr` explicitly guards.
+        assert_eq!(unsafe { null_wt.method_ptr(0) }, None);
+    }
 }

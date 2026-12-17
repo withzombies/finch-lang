@@ -225,14 +225,42 @@ with a location and a useful reason. Add a regression test for each bug and
 run generated programs to verify observable behavior. Keep examples and build
 instructions in sync with the implemented subset.
 
-Document the safety argument for each unsafe runtime operation. Test success,
-failure, cancellation, and cleanup. Never expose mutable sharing across tasks
-while isolation checks are incomplete.
+- Keep non-test library, compiler, and runtime code panic-free under the
+  workspace Clippy lints (`unwrap_used`, `expect_used`, `panic`, `todo`,
+  `unimplemented`, `unreachable` = `"deny"`). Isolate only language-specified
+  fatal traps (such as checked arithmetic overflow or out-of-bounds traps) in
+  dedicated modules with explicit documentation.
+- Document the `// SAFETY:` invariant on every `unsafe` block, `unsafe fn`,
+  and `unsafe impl`. In `crates/finch-rt/src/**`, pair every non-test `unsafe`
+  site with a `// KANI: proof_<name>` traceability tag naming the corresponding
+  bounded `#[cfg_attr(kani, kani::proof)]` harness in
+  `crates/finch-rt/src/kani_proofs/` (enforced mechanically by
+  `crates/finch-rt/tests/unsafe_kani_coverage.rs`). Factor `unsafe` memory,
+  pointer, tag, layout, and state-transition logic into small, OS-independent
+  `pub(crate) unsafe fn` kernels so Kani and Miri verify the actual production
+  `unsafe` functions directly rather than duplicated models.
+- Verify any assembly or context-switch changes via the ARMv8-A machine-code
+  decoder and symbolic proofs (`sched::asm_verify`), the 20-register hardware
+  callee-saved clobber test (`sched::context_aarch64`), and the `nm` +
+  `otool -tv` object disassembly gate in `./scripts/verify-unsafe.sh`.
+- Whenever adding or modifying anything involving `unsafe` code, pointer
+  tagging, memory or ABI layout, ARC/collection/codec internals,
+  scheduler/sync state machines, or FFI shims, you **MUST** run
+  `./scripts/verify-unsafe.sh` (which executes Miri under both **Stacked
+  Borrows** and **Tree Borrows** with
+  `-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-preemption-rate=0.05`
+  and leak detection, `--features kani-check` type-checking, Clippy, and smoke
+  runs, and real `cargo kani` bounded model-checking proofs when `cargo-kani`
+  is installed). Expand Miri tests and `#[cfg_attr(kani, kani::proof)]`
+  harnesses whenever new `unsafe` operations or invariants are introduced.
+- Test success, failure, cancellation, and cleanup. Never expose mutable
+  sharing across tasks while isolation checks are incomplete.
 
-Once a Cargo workspace exists, run these checks from its root.
+Run these checks from the Cargo workspace root before landing changes:
 
 ```sh
 cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+./scripts/verify-unsafe.sh
 ```

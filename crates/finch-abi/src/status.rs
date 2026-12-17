@@ -200,4 +200,48 @@ mod tests {
         assert!(cancel.is_targeted_cancel());
         assert_eq!(cancel.scope_id, 42);
     }
+
+    #[test]
+    fn miri_outcome_header_trailing_16b_aligned_payload_pointers() {
+        use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+        let payload_bytes = 32usize;
+        let Ok(layout) =
+            Layout::from_size_align(OUTCOME_HEADER_SIZE + payload_bytes, STACK_ALIGNMENT_BYTES)
+        else {
+            return;
+        };
+
+        // SAFETY: Allocates `OutcomeHeader` + 32B trailing payload with 16B alignment,
+        // verifies pointer provenance and read/write, and frees cleanly.
+        unsafe {
+            let raw = alloc_zeroed(layout);
+            assert!(!raw.is_null());
+            let hdr = raw.cast::<OutcomeHeader>();
+            hdr.write(OutcomeHeader {
+                status: CallStatus::Ok.as_u8(),
+                flags: OUTCOME_FLAG_PAYLOAD_INITIALIZED,
+                reserved: 0,
+                payload_size: payload_bytes as u32,
+                scope_id: 0,
+            });
+            assert!((*hdr).is_payload_initialized());
+            assert_eq!((*hdr).call_status(), Some(CallStatus::Ok));
+
+            let payload = raw.add(OUTCOME_HEADER_SIZE);
+            assert_eq!(payload.addr() % STACK_ALIGNMENT_BYTES, 0);
+            let words = payload.cast::<u128>();
+            words.write(0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+            words
+                .add(1)
+                .write(0xCAFE_BABE_DEAD_BEEF_1111_2222_3333_4444);
+            assert_eq!(words.read(), 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+            assert_eq!(
+                words.add(1).read(),
+                0xCAFE_BABE_DEAD_BEEF_1111_2222_3333_4444
+            );
+
+            dealloc(raw, layout);
+        }
+    }
 }

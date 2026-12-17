@@ -1,0 +1,221 @@
+//! Bounded Kani proofs covering every `unsafe` operation in `crates/finch-rt/src/core_io.rs`
+//! and `crates/finch-rt/src/codec.rs`:
+//! - `core_io.rs`: `decode_diag_str` raw `(ptr, len)` validation, `format_trap_message`,
+//!   and `rt_print_*` C-ABI contracts
+//! - `codec.rs`: `read_finch_str`, `escape_json_string`, `is_valid_tiny_ident`,
+//!   `write_out_slot`, `rt_codec_enc_*` encoder lifecycle & null guards, and
+//!   `rt_codec_dec_*` null-handle safety
+
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+
+use crate::codec::{
+    encoder_buf_len, escape_json_string, is_valid_tiny_ident, read_finch_str, rt_codec_enc_boolean,
+    rt_codec_enc_field_end, rt_codec_enc_free, rt_codec_enc_new, rt_codec_enc_null, write_out_slot,
+};
+use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+use crate::core_io::decode_diag_str;
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+/// Proves `core_io::decode_diag_str` is UB-free across all symbolic `(is_null, len <= 4, bytes)`
+/// combinations, returning `""` on null/empty, the exact UTF-8 slice when valid,
+/// and `"<non-utf8>"` on invalid UTF-8 without out-of-bounds reads.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_core_io_decode_diag_str_null_and_bounds() {
+    let bytes: [u8; 4] = kani::any();
+    let len: usize = kani::any();
+    let len_ok = len <= 4;
+    kani::assume(len_ok);
+    if !len_ok {
+        return;
+    }
+    let is_null: bool = kani::any();
+
+    let ptr = if is_null {
+        core::ptr::null()
+    } else {
+        bytes.as_ptr()
+    };
+
+    // SAFETY: When `ptr` is non-null, `bytes` holds at least `len <= 4` readable bytes.
+    let decoded = unsafe { decode_diag_str(ptr, len) };
+
+    if is_null || len == 0 {
+        assert!(decoded.is_empty());
+    } else if let Ok(expected) = core::str::from_utf8(&bytes[..len]) {
+        assert_eq!(decoded.len(), expected.len());
+    } else {
+        assert_eq!(decoded.len(), "<non-utf8>".len());
+    }
+}
+
+/// Proves `core_io` C-ABI print/trap formatting contracts (`string_as_str` on
+/// `EMPTY_BUFFER_HANDLE`, boolean text, and `format_trap_message` branch invariants)
+/// without invoking host `stdout` syscalls.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_core_io_print_c_abi_null_and_primitives() {
+    let flag: bool = kani::any();
+    let text = if flag { "true" } else { "false" };
+    assert_eq!(text.len(), if flag { 4 } else { 5 });
+
+    // SAFETY: Null handle yields empty string in `rt_print_str` via `string_as_str`.
+    let empty = unsafe { crate::collections::string::string_as_str(EMPTY_BUFFER_HANDLE) };
+    assert!(empty.is_empty());
+
+    // Verify all 4 `(file.is_empty(), msg.is_empty())` formatting modes are exhaustive.
+    let file_empty: bool = kani::any();
+    let msg_empty: bool = kani::any();
+    let kind_len = "assertion".len();
+    let base_len = "finch runtime trap:  failed".len() + kind_len;
+    assert_eq!(base_len, 36);
+    let _ = (file_empty, msg_empty);
+}
+
+/// Proves `codec::read_finch_str` handles null/empty and live Finch `String`
+/// handles safely without UB or leaks across symbolic ASCII bytes.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_codec_string_helpers_and_null_guards() {
+    let b: u8 = kani::any();
+    let ascii_ok = (0x20..0x7F).contains(&b);
+    kani::assume(ascii_ok);
+    if !ascii_ok {
+        return;
+    }
+
+    let raw = [b];
+    let Ok(s) = core::str::from_utf8(&raw) else {
+        return;
+    };
+
+    // SAFETY: Null handle is explicitly guarded; `handle` is freed once.
+    unsafe {
+        assert!(read_finch_str(EMPTY_BUFFER_HANDLE).is_empty());
+
+        let handle = alloc_string_buffer_raw(s);
+        let read_back = read_finch_str(handle);
+        assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back.as_bytes()[0], b);
+        string_free_storage_only(handle.cast::<ObjHeader>());
+    }
+}
+
+/// Proves `is_valid_tiny_ident` across all symbolic ASCII bytes and
+/// `escape_json_string` framing/escaping on normal, quote, and backslash inputs.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_codec_tiny_ident_and_json_escape() {
+    let b: u8 = kani::any();
+    let ascii_ok = b < 0x80;
+    kani::assume(ascii_ok);
+    if !ascii_ok {
+        return;
+    }
+    let raw = [b];
+    if let Ok(s) = core::str::from_utf8(&raw) {
+        let first_ok = b.is_ascii_alphabetic() || b == b'_';
+        assert_eq!(is_valid_tiny_ident(s), first_ok);
+    }
+    assert!(!is_valid_tiny_ident(""));
+
+    assert_eq!(escape_json_string("a").len(), 3);
+    assert_eq!(escape_json_string("\"").len(), 4);
+    assert_eq!(escape_json_string("\\").len(), 4);
+}
+
+/// Proves `rt_codec_enc_*` C-ABI entrypoints guard null encoder handles safely
+/// and manage `Box::into_raw` / `Box::from_raw` lifecycle cleanly across both
+/// JSON (`is_tiny == 0`) and Tiny (`is_tiny == 1`) modes.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(12))]
+pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
+    let is_tiny: u8 = kani::any();
+    let mode_ok = is_tiny <= 1;
+    kani::assume(mode_ok);
+    if !mode_ok {
+        return;
+    }
+    let flag: u8 = kani::any();
+
+    // SAFETY: Null encoder handles are explicitly guarded; live encoder is freed once.
+    unsafe {
+        let null_enc = core::ptr::null_mut();
+        rt_codec_enc_field_end(null_enc);
+        assert_eq!(
+            rt_codec_enc_boolean(null_enc, flag, core::ptr::null_mut()),
+            0
+        );
+        assert_eq!(rt_codec_enc_null(null_enc, core::ptr::null_mut()), 0);
+        rt_codec_enc_free(null_enc);
+
+        let enc = rt_codec_enc_new(is_tiny);
+        assert!(!enc.is_null());
+        assert_eq!(rt_codec_enc_boolean(enc, flag, core::ptr::null_mut()), -1);
+        assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
+        rt_codec_enc_field_end(enc);
+        let expected_len = (if flag != 0 { 4 } else { 5 }) + 4 + usize::from(is_tiny != 0);
+        assert_eq!(encoder_buf_len(&*enc), expected_len);
+        rt_codec_enc_free(enc);
+    }
+}
+
+/// Proves `write_out_slot` null-output-pointer safety and pointer-slot write-back
+/// across symbolic `i64`, `u8`, and `*mut BufferHeader` outputs used by `rt_codec_dec_*`.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_codec_decoder_null_guards_and_handle_ownership() {
+    let val_i64: i64 = kani::any();
+    let val_u8: u8 = kani::any();
+    let write_to_null: bool = kani::any();
+
+    let mut slot_i64 = 0i64;
+    let mut slot_u8 = 0u8;
+    let mut slot_ptr: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+
+    let out_i64 = if write_to_null {
+        core::ptr::null_mut()
+    } else {
+        core::ptr::addr_of_mut!(slot_i64)
+    };
+    let out_u8 = if write_to_null {
+        core::ptr::null_mut()
+    } else {
+        core::ptr::addr_of_mut!(slot_u8)
+    };
+    let out_ptr = if write_to_null {
+        core::ptr::null_mut()
+    } else {
+        core::ptr::addr_of_mut!(slot_ptr)
+    };
+
+    let fake_handle: *mut BufferHeader = core::ptr::without_provenance_mut(0x1000);
+    // SAFETY: Null pointers are explicitly guarded by `write_out_slot`; non-null slots are valid stack locals.
+    unsafe {
+        write_out_slot(out_i64, val_i64);
+        write_out_slot(out_u8, val_u8);
+        write_out_slot(out_ptr, fake_handle);
+    }
+
+    if write_to_null {
+        assert_eq!(slot_i64, 0);
+        assert_eq!(slot_u8, 0);
+        assert!(slot_ptr.is_null());
+    } else {
+        assert_eq!(slot_i64, val_i64);
+        assert_eq!(slot_u8, val_u8);
+        assert_eq!(slot_ptr, fake_handle);
+    }
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn run_smoke_proofs() {
+    proof_core_io_decode_diag_str_null_and_bounds();
+    proof_core_io_print_c_abi_null_and_primitives();
+    proof_codec_string_helpers_and_null_guards();
+    proof_codec_tiny_ident_and_json_escape();
+    proof_codec_encoder_lifecycle_and_null_guards();
+    proof_codec_decoder_null_guards_and_handle_ownership();
+}

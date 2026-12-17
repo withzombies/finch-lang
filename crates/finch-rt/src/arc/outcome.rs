@@ -15,7 +15,7 @@ pub fn live_outcomes() -> usize {
 }
 
 /// Computes the exact allocation layout for an outcome record with `payload_size` bytes.
-fn outcome_layout(payload_size: u32) -> Option<Layout> {
+pub(crate) fn outcome_layout(payload_size: u32) -> Option<Layout> {
     let total = OUTCOME_HEADER_SIZE.checked_add(payload_size as usize)?;
     Layout::from_size_align(total, STACK_ALIGNMENT_BYTES).ok()
 }
@@ -24,6 +24,7 @@ fn outcome_layout(payload_size: u32) -> Option<Layout> {
 ///
 /// # Safety
 /// `header` must be a valid non-null pointer allocated by [`rt_outcome_new`].
+// KANI: proof_arc_outcome_layout_and_lifecycle
 pub unsafe fn outcome_payload_ptr(header: *mut OutcomeHeader) -> *mut u8 {
     debug_assert!(!header.is_null(), "outcome_payload_ptr called with null");
     // SAFETY: `rt_outcome_new` allocates `OUTCOME_HEADER_SIZE + payload_size`
@@ -38,6 +39,7 @@ pub unsafe fn outcome_payload_ptr(header: *mut OutcomeHeader) -> *mut u8 {
 /// Caller owns the returned pointer and must release it exactly once via
 /// [`rt_outcome_free`].
 #[unsafe(no_mangle)]
+// KANI: proof_arc_outcome_layout_and_lifecycle
 pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader {
     let Some(layout) = outcome_layout(payload_size) else {
         eprintln!("finch runtime trap: outcome allocation size overflow");
@@ -51,6 +53,7 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
     let header_ptr = raw.cast::<OutcomeHeader>();
     // SAFETY: `header_ptr` is non-null, 16-byte aligned (>= align_of::<OutcomeHeader>()),
     // and valid for writes of `OUTCOME_HEADER_SIZE` bytes.
+    // KANI: proof_arc_outcome_layout_and_lifecycle
     unsafe {
         header_ptr.write(OutcomeHeader::new(payload_size));
     }
@@ -67,11 +70,13 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
 /// and must not have been freed previously. Any initialized payload fields must
 /// have already been consumed or released by the caller.
 #[unsafe(no_mangle)]
+// KANI: proof_arc_outcome_layout_and_lifecycle
 pub unsafe extern "C" fn rt_outcome_free(outcome: *mut OutcomeHeader) {
     if outcome.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `outcome` is a live allocation from `rt_outcome_new`.
+    // KANI: proof_arc_outcome_layout_and_lifecycle
     let payload_size = unsafe { (*outcome).payload_size };
     let Some(layout) = outcome_layout(payload_size) else {
         eprintln!("finch runtime trap: outcome allocation size overflow");
