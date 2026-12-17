@@ -1,0 +1,616 @@
+/// General-purpose codec helpers (`RoundTripError`, `roundTripJson`, `roundTripTiny`,
+/// `applyField`, `isMissingKeyError`, `isUnknownKeyError`), reference pure-Finch
+/// `Encoder` / `Decoder` / `RecordDecoder` implementations, and comprehensive
+/// `@Test` suite (`book/encoding.md`, `book/decoding.md`, `book/reflection.md`).
+
+import Json
+import Tiny
+
+/// Unified error returned by `roundTripTiny(_:)`.
+pub enum TinyRoundTripError {
+    /// Serialization failed during `Tiny.encode(_:)`.
+    case encode(EncodeError)
+    /// Deserialization failed during `Tiny.decode(_:)`.
+    case decode(DecodeError)
+}
+
+/// Encodes `value` to JSON text and immediately decodes it back into `T`.
+pub func roundTripJson<T: Encode & Decode>(_ value: T) -> Result<T, JsonError> {
+    let encoded = Json.encode(value)?
+    return Json.decode(encoded)
+}
+
+/// Encodes `value` to Tiny format text and immediately decodes it back into `T`.
+pub func roundTripTiny<T: Encode & Decode>(_ value: T) -> Result<T, TinyRoundTripError> {
+    let encoded = Tiny.encode(value).mapError { err in TinyRoundTripError.encode(err) }?
+    let decoded: Result<T, DecodeError> = Tiny.decode(encoded)
+    return decoded.mapError { err in TinyRoundTripError.decode(err) }
+}
+
+/// Applies a tri-state decoded `Field<T>` patch to `current`, preserving `current` on `.missing`.
+pub func applyField<T>(_ current: T, _ patch: Field<T>) -> T {
+    return match patch {
+        case .missing => current
+        case let .present(next) => next
+    }
+}
+
+/// Returns `true` when `error` indicates a required JSON key was absent (`.missingKey(_)`).
+pub func isMissingKeyError(_ error: JsonError) -> Bool {
+    return match error {
+        case .missingKey(_) => true
+        case _ => false
+    }
+}
+
+/// Returns `true` when `error` indicates an unrecognized JSON key was rejected (`.unknownKey(_)`).
+pub func isUnknownKeyError(_ error: JsonError) -> Bool {
+    return match error {
+        case .unknownKey(_) => true
+        case _ => false
+    }
+}
+
+// ---- Reference pure-Finch `Encoder` / `Decoder` / `RecordDecoder` ----
+
+func isValidTinyIdentifier(_ name: String) -> Bool {
+    !name.isEmpty && !name.contains("-") && !name.contains(" ")
+}
+
+class TinyFormatWriter {
+    var text: String
+}
+
+impl Encoder for TinyFormatWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        if !isValidTinyIdentifier(name) {
+            return .err(.unsupportedName(name))
+        }
+        self.text = self.text + name + "{"
+        return .ok(())
+    }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        if !isValidTinyIdentifier(name) {
+            return .err(.unsupportedName(name))
+        }
+        self.text = self.text + name + "="
+        value.encode(to: self)?
+        self.text = self.text + ";"
+        return .ok(())
+    }
+
+    func endRecord() -> Result<Void, EncodeError> {
+        self.text = self.text + "}"
+        return .ok(())
+    }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        self.text = self.text + "\(value)"
+        return .ok(())
+    }
+}
+
+/// Encodes any `Encode` value using the pure-Finch reference `Tiny` `Encoder`.
+pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
+    let writer = TinyFormatWriter(text: "")
+    value.encode(to: writer)?
+    return .ok(writer.text)
+}
+
+class JsonFormatWriter {
+    var text: String
+    var firstField: Bool
+}
+
+impl Encoder for JsonFormatWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        let _ = name
+        self.text = self.text + "{"
+        self.firstField = true
+        return .ok(())
+    }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        if !self.firstField {
+            self.text = self.text + ","
+        }
+        self.firstField = false
+        self.text = self.text + Json.quote(name) + ":"
+        return value.encode(to: self)
+    }
+
+    func endRecord() -> Result<Void, EncodeError> {
+        self.text = self.text + "}"
+        return .ok(())
+    }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        self.text = self.text + "\(value)"
+        return .ok(())
+    }
+
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        self.text = self.text + Json.quote(value)
+        return .ok(())
+    }
+
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
+        if value {
+            self.text = self.text + "true"
+        } else {
+            self.text = self.text + "false"
+        }
+        return .ok(())
+    }
+
+    func null() -> Result<Void, EncodeError> {
+        self.text = self.text + "null"
+        return .ok(())
+    }
+}
+
+/// Encodes any `Encode` value using the pure-Finch reference JSON `Encoder`.
+pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
+    let writer = JsonFormatWriter(text: "", firstField: true)
+    value.encode(to: writer)?
+    return .ok(writer.text)
+}
+
+/// In-memory structured value tree for testing custom `Decoder` and `RecordDecoder` pipelines.
+pub enum CodecValue {
+    /// JSON / codec null value.
+    case null
+    /// Boolean value.
+    case boolean(Bool)
+    /// Signed integer value.
+    case integer(Int)
+    /// UTF-8 string value.
+    case string(String)
+    /// Key-value record object.
+    case record([String: CodecValue])
+}
+
+class MemoryRecordReader {
+    let fields: [String: CodecValue]
+}
+
+impl RecordDecoder for MemoryRecordReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let raw = self.fields[name] else {
+            return .ok(.missing)
+        }
+        let child = MemoryReader(value: raw)
+        let decoded: T = T.decode(from: child)?
+        return .ok(.present(decoded))
+    }
+}
+
+class MemoryReader {
+    let value: CodecValue
+}
+
+impl Decoder for MemoryReader {
+    func record(_ name: String) -> Result<MemoryRecordReader, DecodeError> {
+        return match self.value {
+            case let .record(fields) => .ok(MemoryRecordReader(fields: fields))
+            case _ => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        return match self.value {
+            case let .integer(n) => .ok(n)
+            case _ => .err(.invalidValue("Int"))
+        }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        return match self.value {
+            case let .string(s) => .ok(s)
+            case _ => .err(.invalidValue("String"))
+        }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        return match self.value {
+            case let .boolean(b) => .ok(b)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        let isNull = match self.value {
+            case .null => true
+            case _ => false
+        }
+        if isNull {
+            return .ok(nil)
+        }
+        let decoded: T = T.decode(from: self)?
+        return .ok(.some(decoded))
+    }
+}
+
+// ---- Private test fixtures ----
+
+struct CodecPoint: Encode, Decode, Debug, Equatable {
+    let x: Int
+    let y: Int
+}
+
+enum CodecStatus: Encode, Decode, Debug, Equatable {
+    case idle
+    case active(Int)
+    case failed(String)
+}
+
+struct CodecSettings: Encode, Decode, Debug, Equatable {
+    let port: Int
+    let label: String?
+    let retries: Int = 3
+    let enabled: Bool = true
+}
+
+struct CodecSecretAccount {
+    let name: String
+    let secretToken: String
+}
+
+impl Encode for CodecSecretAccount {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecSecretAccount")?
+        encoder.field("name", value: self.name)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecHyphenRecord {
+    let userId: Int
+}
+
+impl Encode for CodecHyphenRecord {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecHyphenRecord")?
+        encoder.field("user-id", value: self.userId)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecValidatedPort: Equatable, Debug {
+    let raw: Int
+}
+
+impl Encode for CodecValidatedPort {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.raw.encode(to: encoder)
+    }
+}
+
+impl Decode for CodecValidatedPort {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CodecValidatedPort, DecodeError> {
+        let value = decoder.integer()?
+        if value < 1 || value > 65535 {
+            return .err(.invalidValue("Port"))
+        }
+        return .ok(CodecValidatedPort(raw: value))
+    }
+}
+
+struct CodecProfile: Equatable, Debug {
+    let name: String?
+    let active: Bool
+}
+
+struct CodecProfilePatch {
+    let name: Field<String?>
+    let active: Field<Bool>
+}
+
+impl Decode for CodecProfilePatch {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CodecProfilePatch, DecodeError> {
+        let rec = decoder.record("CodecProfilePatch")?
+        let name: Field<String?> = rec.field("name")?
+        let active: Field<Bool> = rec.field("active")?
+        return .ok(CodecProfilePatch(name: name, active: active))
+    }
+}
+
+struct CodecPayload: Encode, Decode, Debug, Equatable {
+    let title: String
+    let origin: CodecPoint
+    let count: Int
+    let ok: Bool
+}
+
+// ---- Tests ----
+
+@Test
+func codecsSynthesizedStructJsonAndTinyRoundTrip() {
+    let p = CodecPoint(x: 3, y: -4)
+    #expect(!p.debugDescription().isEmpty)
+
+    match roundTripJson(p) {
+        case let .ok(back) => #expect(back == p)
+        case .err(_) => #expect(false)
+    }
+    match roundTripTiny(p) {
+        case let .ok(back) => #expect(back == p)
+        case .err(_) => #expect(false)
+    }
+
+    match Json.encode(p) {
+        case let .ok(raw) => #expect(raw == "{\"x\":3,\"y\":-4}")
+        case .err(_) => #expect(false)
+    }
+    match Tiny.encode(p) {
+        case let .ok(raw) => #expect(raw == "CodecPoint{x=3;y=-4;}")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsSynthesizedEnumEncodeDecodeAndDebug() {
+    let idle = CodecStatus.idle
+    let active = CodecStatus.active(7)
+    let failed = CodecStatus.failed("timeout")
+
+    #expect(!idle.debugDescription().isEmpty)
+    #expect(!active.debugDescription().isEmpty)
+    #expect(!failed.debugDescription().isEmpty)
+
+    #expect(Json.encode(idle).isOk)
+    #expect(Json.encode(active).isOk)
+    #expect(Json.encode(failed).isOk)
+}
+
+@Test
+func codecsPureFinchTinyAndJsonWriters() {
+    let p = CodecPoint(x: 11, y: 22)
+    #expect(encodeWithTinyWriter(p) == .ok("CodecPoint{x=11;y=22;}"))
+    #expect(encodeWithJsonWriter(p) == .ok("{\"x\":11,\"y\":22}"))
+}
+
+@Test
+func codecsCustomEncoderRedactsPrivateSecrets() {
+    let acct = CodecSecretAccount(name: "Ada", secretToken: "super-secret-xyz")
+    match Json.encode(acct) {
+        case let .ok(raw) => {
+            #expect(raw == "{\"name\":\"Ada\"}")
+            #expect(!raw.contains("super-secret-xyz"))
+        }
+        case .err(_) => #expect(false)
+    }
+    match encodeWithJsonWriter(acct) {
+        case let .ok(raw) => #expect(raw == "{\"name\":\"Ada\"}")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsTinyRejectsInvalidIdentifiersWithUnsupportedName() {
+    let bad = CodecHyphenRecord(userId: 9)
+    let fromStd = Tiny.encode(bad)
+    let matchedStd = match fromStd {
+        case .ok(_) => false
+        case let .err(.unsupportedName(name)) => name == "user-id"
+        case .err(_) => false
+    }
+    #expect(matchedStd)
+
+    let fromWriter = encodeWithTinyWriter(bad)
+    let matchedWriter = match fromWriter {
+        case .ok(_) => false
+        case let .err(.unsupportedName(name)) => name == "user-id"
+        case .err(_) => false
+    }
+    #expect(matchedWriter)
+}
+
+@Test
+func codecsFieldDefaultsAndExplicitNullForOptionals() {
+    let withNull: Result<CodecSettings, JsonError> =
+        Json.decode("{\"port\":8080,\"label\":null}")
+    #expect(withNull == .ok(CodecSettings(port: 8080, label: nil, retries: 3, enabled: true)))
+
+    let overridden: Result<CodecSettings, JsonError> =
+        Json.decode("{\"port\":443,\"label\":\"prod\",\"retries\":5,\"enabled\":false}")
+    #expect(overridden == .ok(CodecSettings(port: 443, label: .some("prod"), retries: 5, enabled: false)))
+}
+
+@Test
+func codecsRejectsMissingRequiredKeys() {
+    let missingLabel: Result<CodecSettings, JsonError> = Json.decode("{\"port\":8080}")
+    match missingLabel {
+        case .ok(_) => #expect(false)
+        case let .err(err) => {
+            #expect(isMissingKeyError(err))
+            #expect(!isUnknownKeyError(err))
+            let isLabel = match err {
+                case let .missingKey(k) => k == "label"
+                case _ => false
+            }
+            #expect(isLabel)
+        }
+    }
+}
+
+@Test
+func codecsRejectsUnknownKeys() {
+    let extraKey: Result<CodecSettings, JsonError> =
+        Json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
+    match extraKey {
+        case .ok(_) => #expect(false)
+        case let .err(err) => {
+            #expect(isUnknownKeyError(err))
+            #expect(!isMissingKeyError(err))
+            let isExtra = match err {
+                case let .unknownKey(k) => k == "extra"
+                case _ => false
+            }
+            #expect(isExtra)
+        }
+    }
+}
+
+@Test
+func codecsRejectsUnicodeEscapedDuplicateKeys() {
+    // `"p\u006frt"` decodes to `"port"` -> duplicate key!
+    let dup: Result<CodecSettings, JsonError> =
+        Json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
+    let isDup = match dup {
+        case .ok(_) => false
+        case let .err(.duplicateKey(k)) => k == "port"
+        case .err(_) => false
+    }
+    #expect(isDup)
+}
+
+@Test
+func codecsRejectsTrailingBytesAndInvalidSyntax() {
+    let trailing: Result<CodecSettings, JsonError> =
+        Json.decode("{\"port\":8080,\"label\":null} trailing")
+    let isSyntax = match trailing {
+        case .ok(_) => false
+        case .err(.invalidSyntax(_)) => true
+        case .err(_) => false
+    }
+    #expect(isSyntax)
+
+    let malformed: Result<CodecPoint, JsonError> = Json.decode("{not-json}")
+    #expect(malformed.isErr)
+}
+
+@Test
+func codecsValidatedWrapperPreservesFactoryConstraints() {
+    let goodMem = MemoryReader(value: .integer(443))
+    let decodedGood: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: goodMem)
+    #expect(decodedGood == .ok(CodecValidatedPort(raw: 443)))
+
+    let badMem = MemoryReader(value: .integer(70000))
+    let decodedBad: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: badMem)
+    let isInvalid = match decodedBad {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isInvalid)
+
+    let badJson: Result<CodecValidatedPort, JsonError> = Json.decode("0")
+    let isJsonInvalid = match badJson {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isJsonInvalid)
+}
+
+@Test
+func codecsApplyFieldAndTriStateProfilePatch() {
+    let base = CodecProfile(name: .some("Sam"), active: true)
+
+    // 1. Missing fields preserve existing values
+    let emptyPatch: Result<CodecProfilePatch, JsonError> = Json.decode("{}")
+    match emptyPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == base)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 2. Explicit null clears optional field while leaving omitted bool untouched
+    let clearPatch: Result<CodecProfilePatch, JsonError> = Json.decode("{\"name\":null}")
+    match clearPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == CodecProfile(name: nil, active: true))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 3. MemoryReader decodes `.present(.some("Ada"))` and `.present(false)`
+    let memPatchReader = MemoryReader(
+        value: .record(["name": .string("Ada"), "active": .boolean(false)])
+    )
+    let memPatch: Result<CodecProfilePatch, DecodeError> = CodecProfilePatch.decode(from: memPatchReader)
+    match memPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == CodecProfile(name: .some("Ada"), active: false))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsNestedOptionalAmbiguousNullRejection() {
+    let absent: String?? = .none
+    let cleared: String?? = .some(nil)
+    let present: String?? = .some(.some("Ada"))
+
+    #expect(Json.encode(absent).isOk)
+    #expect(Json.encode(present).isOk)
+
+    let clearedRes = Json.encode(cleared)
+    let isAmbiguous = match clearedRes {
+        case .ok(_) => false
+        case .err(.ambiguousNull) => true
+        case .err(_) => false
+    }
+    #expect(isAmbiguous)
+}
+
+@Test
+func codecsJsonNestedRecordsNumbersBooleansAndDecodeInt() {
+    let payload = CodecPayload(
+        title: "release",
+        origin: CodecPoint(x: -7, y: 42),
+        count: 3,
+        ok: true
+    )
+    match roundTripJson(payload) {
+        case let .ok(back) => {
+            #expect(back == payload)
+            #expect(back.origin == CodecPoint(x: -7, y: 42))
+            #expect(back.ok)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(Json.encode(0) == .ok("0"))
+    #expect(Json.encode(-19) == .ok("-19"))
+    #expect(Json.encode(true) == .ok("true"))
+    #expect(Json.encode(false) == .ok("false"))
+    #expect(Json.decodeInt("42") == .ok(42))
+    #expect(Json.decodeInt("-19") == .ok(-19))
+    #expect(Json.decodeInt("abc").isErr)
+    #expect(Json.quote("a\"b") == "\"a\\\"b\"")
+}
+
+@Test
+func codecsJsonUtf8AndEscapedStringRoundTrip() {
+    let sample = CodecPayload(
+        title: "caf\u{E9} \"quoted\"\nline2\t\\slash 👩🏽‍💻",
+        origin: CodecPoint(x: 1, y: 2),
+        count: 0,
+        ok: false
+    )
+    match roundTripJson(sample) {
+        case let .ok(back) => {
+            #expect(back.title == sample.title)
+            #expect(back.origin == sample.origin)
+            #expect(!back.ok)
+        }
+        case .err(_) => #expect(false)
+    }
+}

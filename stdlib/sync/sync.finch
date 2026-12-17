@@ -1,145 +1,327 @@
-/// Synchronization primitives: `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2..=10),
-/// `Semaphore`, and `Service<State>` actor wrapper (`book/state.md`, `book/sync.md`).
+/// General-purpose synchronization primitives (`OnceFlag`, `TokenBucket`,
+/// `BoundedQueue<T: Send>`, `ActorCell<T: Send>`) and `@Test` suite covering
+/// `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2..=10), `Semaphore`, and
+/// `Service<State>` (`book/state.md`, `book/sync.md`).
 
 import sync
+import tasks
 
-let moduleRequestCount = Atomic(0)
-let moduleCacheService = Service<LocalProfileStore>()
-
-pub struct SyncProfile: Equatable, Debug {
-    pub let id: Int
-    pub let name: String
+/// Lock-free one-shot latch guaranteeing at most one caller claims execution.
+pub struct OnceFlag {
+    let claims: Atomic<Int>
 }
 
-class LocalProfileStore {
-    var entries: [Int: SyncProfile]
-}
-
-impl LocalProfileStore {
-    func lookup(for id: Int) -> SyncProfile? {
-        self.entries[id]
+impl OnceFlag {
+    /// Creates a fresh unclaimed `OnceFlag`.
+    pub static func create() -> OnceFlag {
+        OnceFlag(claims: Atomic(0))
     }
 
-    func update(_ profile: SyncProfile) {
-        self.entries[profile.id] = profile
+    /// Returns `true` if the flag has already been claimed by any task.
+    pub func isSet() -> Bool {
+        self.claims.read() > 0
     }
 
-    func invalidate(_ id: Int) -> Bool {
-        if self.entries.containsKey(id) {
-            self.entries = self.entries.removing(id)
+    /// Atomically attempts to claim this flag, returning `true` for the sole winner.
+    pub func tryClaim() -> Bool {
+        self.claims.fetchAdd(1) == 0
+    }
+
+    /// Executes `action` if this call wins the one-shot claim, returning whether it ran.
+    pub func callOnce(_ action: () -> Void) -> Bool {
+        if self.tryClaim() {
+            action()
             return true
         }
         return false
     }
 }
 
-func makeProfileStore() -> Result<LocalProfileStore, Never> {
-    .ok(LocalProfileStore(entries: [:]))
+/// Thread-safe bounded token bucket for non-blocking admission control.
+pub struct TokenBucket {
+    let maxTokens: Int
+    let tokens: Mutex<Int>
 }
 
-pub struct ProfileService {
-    let owner: Service<LocalProfileStore>
-}
-
-impl ProfileService {
-    pub static func start(in scope: Scope) -> Result<ProfileService, StartupError<Never>> {
-        let owner = Service<LocalProfileStore>()
-        scope.serve(owner, makeProfileStore)?
-        return .ok(ProfileService(owner: owner))
-    }
-
-    pub func lookup(for id: Int) -> Result<SyncProfile?, ServiceError> {
-        self.owner.call { store in store.lookup(for: id) }
-    }
-
-    pub func update(_ profile: SyncProfile) -> Result<Void, ServiceError> {
-        self.owner.call { store in store.update(profile) }
-    }
-
-    pub func invalidate(_ id: Int) -> Result<Bool, ServiceError> {
-        self.owner.call { store in store.invalidate(id) }
-    }
-}
-
-pub enum TransferDecision: Equatable, Debug {
-    case moved
-    case empty
-}
-
-pub func moveOne(_ source: Mutex<Int>, to destination: Mutex<Int>) -> TransferDecision {
-    return sync.withLocks(source, destination) { from, to in
-        if from == 0 {
-            return ((from, to), .empty)
+impl TokenBucket {
+    /// Creates a token bucket with `capacity` (`>= 0`) and `initial` tokens clamped to `0...capacity`.
+    pub static func create(capacity: Int, initial: Int) -> TokenBucket {
+        let cap = if capacity < 0 { 0 } else { capacity }
+        var start = initial
+        if start < 0 {
+            start = 0
         }
-        return ((from - 1, to + 1), .moved)
-    }
-}
-
-pub func moveAndLog(
-    _ source: Mutex<Int>,
-    to destination: Mutex<Int>,
-    log: Mutex<[String]>
-) -> TransferDecision {
-    return sync.withLocks(source, destination, log) { from, to, entries in
-        if from == 0 {
-            return ((from, to, entries), .empty)
+        if start > cap {
+            start = cap
         }
-        return ((from - 1, to + 1, entries.appending("moved")), .moved)
+        return TokenBucket(maxTokens: cap, tokens: Mutex(start))
+    }
+
+    /// Returns the maximum capacity of this token bucket.
+    pub func capacity() -> Int {
+        self.maxTokens
+    }
+
+    /// Returns a point-in-time snapshot of currently available tokens.
+    pub func available() -> Int {
+        self.tokens.read()
+    }
+
+    /// Atomically consumes `count` tokens if available, returning `true` on success.
+    pub func tryAcquire(_ count: Int) -> Bool {
+        if count <= 0 {
+            return true
+        }
+        return self.tokens.withLock { current in
+            if current >= count {
+                return (current - count, true)
+            }
+            return (current, false)
+        }
+    }
+
+    /// Adds up to `count` tokens without exceeding `capacity()`, returning the new token count.
+    pub func refill(_ count: Int) -> Int {
+        if count <= 0 {
+            return self.tokens.read()
+        }
+        let cap = self.maxTokens
+        return self.tokens.withLock { current in
+            var next = current + count
+            if next > cap {
+                next = cap
+            }
+            return (next, next)
+        }
     }
 }
 
-pub enum AdmissionStatus {
-    case busy
+/// Thread-safe bounded FIFO queue backed by a `Mutex<[T]>`.
+pub struct BoundedQueue<T: Send> {
+    let maxCapacity: Int
+    let storage: Mutex<[T]>
 }
 
-pub func tryGuardedWork(_ gate: Semaphore) -> Result<Int, AdmissionStatus> {
-    let outcome = gate.tryWithPermit { 42 }
-    guard let count = outcome else {
-        return .err(.busy)
+impl<T: Send> BoundedQueue<T> {
+    /// Returns the maximum number of items the queue can hold.
+    pub func capacity() -> Int {
+        self.maxCapacity
     }
-    return .ok(count)
+
+    /// Returns a snapshot of the current number of queued items.
+    pub func count() -> Int {
+        self.storage.read().count
+    }
+
+    /// Returns `true` when the queue currently holds no items.
+    pub func isEmpty() -> Bool {
+        self.storage.read().isEmpty
+    }
+
+    /// Returns `true` when the queue has reached its capacity limit.
+    pub func isFull() -> Bool {
+        self.storage.read().count >= self.maxCapacity
+    }
 }
+
+/// Creates a new `BoundedQueue<T>` with capacity clamped to at least `0`.
+pub func makeBoundedQueue<T: Send>(capacity: Int) -> BoundedQueue<T> {
+    let cap = if capacity < 0 { 0 } else { capacity }
+    let empty: [T] = []
+    return BoundedQueue(maxCapacity: cap, storage: Mutex(empty))
+}
+
+/// Attempts to enqueue `item`, returning `false` when the queue is at capacity.
+pub func boundedQueueTryPush<T: Send>(_ queue: BoundedQueue<T>, _ item: T) -> Bool {
+    let cap = queue.maxCapacity
+    return queue.storage.withLock { items in
+        if items.count >= cap {
+            return (items, false)
+        }
+        return (items.appending(item), true)
+    }
+}
+
+/// Attempts to dequeue the oldest item, returning `nil` when the queue is empty.
+pub func boundedQueueTryPop<T: Send>(_ queue: BoundedQueue<T>) -> T? {
+    return queue.storage.withLock { items in
+        if items.isEmpty {
+            return (items, nil)
+        }
+        let first = items.first
+        return (items.removingFirst(), first)
+    }
+}
+
+/// Returns a point-in-time array snapshot of all items in FIFO order.
+pub func boundedQueueSnapshot<T: Send>(_ queue: BoundedQueue<T>) -> [T] {
+    queue.storage.read()
+}
+
+class ActorCellState<T: Send> {
+    var value: T
+}
+
+/// Scoped actor wrapper around `Service` owning a single mutable value of type `T: Send`.
+pub struct ActorCell<T: Send> {
+    let owner: Service<ActorCellState<T>>
+}
+
+/// Spawns a scoped `ActorCell<T>` initialized with `initial` inside `scope`.
+pub func startActorCell<T: Send>(
+    in scope: Scope,
+    initial: T
+) -> Result<ActorCell<T>, StartupError<Never>> {
+    let owner = Service<ActorCellState<T>>()
+    let initRes: Result<Void, StartupError<Never>> = scope.serve(owner) {
+        .ok(ActorCellState(value: initial))
+    }
+    initRes?
+    return .ok(ActorCell(owner: owner))
+}
+
+/// Reads the current value held by `cell`.
+pub func actorCellGet<T: Send>(_ cell: ActorCell<T>) -> Result<T, ServiceError> {
+    cell.owner.call { state in state.value }
+}
+
+/// Replaces the value held by `cell` with `next` and returns the previous value.
+pub func actorCellReplace<T: Send>(_ cell: ActorCell<T>, with next: T) -> Result<T, ServiceError> {
+    cell.owner.call { state in
+        let previous = state.value
+        state.value = next
+        return previous
+    }
+}
+
+// ---- Private test fixtures ----
+
+enum SyncServiceBootError: Equatable, Debug {
+    case badConfig
+}
+
+class SyncCounterActor {
+    var total: Int
+    var calls: Int
+}
+
+impl SyncCounterActor {
+    func increment(_ delta: Int) -> Int {
+        self.total += delta
+        self.calls += 1
+        return self.total
+    }
+
+    func snapshot() -> (Int, Int) {
+        (self.total, self.calls)
+    }
+}
+
+// ---- Tests ----
 
 @Test
-func atomicCounterSemantics() {
+func syncAtomicAddFetchAddAndReadSingleThread() {
     let counter = Atomic(10)
-    let delta = 4
-    let after = counter.add(delta)
-    let before = after - delta
-    #expect(before == 10 && after == 14)
+    let after = counter.add(4)
+    #expect(after == 14)
 
     let prev = counter.fetchAdd(6)
     #expect(prev == 14)
     #expect(counter.read() == 20)
-
-    let globalCount = moduleRequestCount.add(1)
-    #expect(globalCount >= 1)
 }
 
 @Test
-func mutexAndMultiLockOrdering() {
-    let count = Mutex(10)
-    let alias = count
-    let before = count.read()
-    let previous = alias.update { value in value + 1 }
-    let after = count.read()
-    #expect(before == 10 && previous == 10 && after == 11)
-
-    let extracted = count.withLock { value in
-        (0, value)
+func syncAtomic32ConcurrentGreenThreads() {
+    let counter = Atomic(0)
+    let fetchedSum = Atomic(0)
+    withScope { scope in
+        var t = 0
+        while t < 32 {
+            scope.spawn {
+                var i = 0
+                while i < 10 {
+                    let prev = counter.fetchAdd(1)
+                    _ = fetchedSum.add(prev)
+                    i += 1
+                }
+            }
+            t += 1
+        }
     }
-    #expect(extracted == 11 && count.read() == 0)
+    // 32 * 10 == 320 increments; sum of 0..319 == 319 * 320 / 2 == 51040
+    #expect(counter.read() == 320)
+    #expect(fetchedSum.read() == 51040)
+}
 
-    let src = Mutex(1)
-    let dst = Mutex(4)
-    let log = Mutex<[String]>([])
-    #expect(moveOne(src, to: dst) == .moved)
-    #expect(moveOne(src, to: dst) == .empty)
-    #expect(src.read() == 0 && dst.read() == 5)
-    #expect(moveAndLog(dst, to: src, log: log) == .moved)
-    #expect(log.read().count == 1)
+@Test
+func syncMutexReadUpdateAndWithLock() {
+    let shared = Mutex(10)
+    let alias = shared
+    #expect(shared.read() == 10)
 
-    // Verify 4-mutex and 10-mutex fixed signatures
+    let previous = alias.update { v in v + 5 }
+    #expect(previous == 10)
+    #expect(shared.read() == 15)
+
+    let extracted = shared.withLock { v in (0, v) }
+    #expect(extracted == 15)
+    #expect(shared.read() == 0)
+}
+
+@Test
+func syncMutexConcurrentUpdatesAcrossGreenThreads() {
+    let total = Mutex(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            let amount = i + 1
+            scope.spawn {
+                _ = total.update { v in v + amount }
+            }
+            i += 1
+        }
+    }
+    #expect(total.read() == 136)
+}
+
+@Test
+func syncWithLocks2And3AndOpposingOrderDeadlockFree() {
+    let a = Mutex(100)
+    let b = Mutex(100)
+    let log = Mutex<[Int]>([])
+
+    withScope { scope in
+        var i = 0
+        while i < 12 {
+            let step = i
+            if step % 2 == 0 {
+                scope.spawn {
+                    _ = sync.withLocks(a, b) { va, vb in
+                        ((va - 1, vb + 1), true)
+                    }
+                }
+            } else {
+                scope.spawn {
+                    _ = sync.withLocks(b, a) { vb, va in
+                        ((vb - 1, va + 1), true)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(a.read() + b.read() == 200)
+    #expect(a.read() == 100 && b.read() == 100)
+
+    let moved = sync.withLocks(a, b, log) { va, vb, entries in
+        ((va - 10, vb + 10, entries.appending(10)), true)
+    }
+    #expect(moved)
+    #expect(a.read() == 90 && b.read() == 110 && log.read().count == 1)
+}
+
+@Test
+func syncWithLocks4And10OpposingOrderConcurrent() {
     let m1 = Mutex(1)
     let m2 = Mutex(2)
     let m3 = Mutex(3)
@@ -150,39 +332,241 @@ func mutexAndMultiLockOrdering() {
     let m8 = Mutex(8)
     let m9 = Mutex(9)
     let m10 = Mutex(10)
-    let sum4 = sync.withLocks(m1, m2, m3, m4) { a, b, c, d in
-        ((a, b, c, d), a + b + c + d)
+
+    withScope { scope in
+        scope.spawn {
+            _ = sync.withLocks(m1, m2, m3, m4) { v1, v2, v3, v4 in
+                ((v1 + 1, v2 + 1, v3 + 1, v4 + 1), 0)
+            }
+        }
+        scope.spawn {
+            _ = sync.withLocks(m4, m3, m2, m1) { v4, v3, v2, v1 in
+                ((v4 + 1, v3 + 1, v2 + 1, v1 + 1), 0)
+            }
+        }
     }
-    #expect(sum4 == 10)
+    #expect(m1.read() == 3 && m2.read() == 4 && m3.read() == 5 && m4.read() == 6)
+
     let sum10 = sync.withLocks(m1, m2, m3, m4, m5, m6, m7, m8, m9, m10) {
         a, b, c, d, e, f, g, h, i, j in
         ((a, b, c, d, e, f, g, h, i, j), a + b + c + d + e + f + g + h + i + j)
     }
-    #expect(sum10 == 55)
+    // (3+4+5+6) + (5+6+7+8+9+10) == 18 + 45 == 63
+    #expect(sum10 == 63)
 }
 
 @Test
-func semaphoreAndServiceActorLifecycle() {
+func syncSemaphoreWithPermitAndTryWithPermit() {
     let gate = Semaphore(2)
-    let value = gate.withPermit { 7 }
-    #expect(value == 7)
-    #expect(tryGuardedWork(gate).unwrapOr(0) == 42)
+    let immediate = gate.withPermit { 42 }
+    #expect(immediate == 42)
 
-    let startup: Result<Void, StartupError<Never>> = withScope { scope in
-        scope.serve(moduleCacheService) { .ok(LocalProfileStore(entries: [:])) }?
-        let profiles = ProfileService.start(in: scope)?
-        let p = SyncProfile(id: 1, name: "Ada")
-        let _ = profiles.update(p)
-        let reply = profiles.lookup(for: 1)
-        let ok = match reply {
-            case let .ok(.some(found)) => found.name == "Ada"
-            case .ok(.none) => false
-            case .err(.unavailable) => false
-            case .err(.closed) => false
-            case .err(.outcomeUnknown) => false
+    let tried = gate.tryWithPermit { 99 }
+    #expect(tried.unwrapOr(0) == 99)
+
+    let active = Atomic(0)
+    let maxSeen = Mutex(0)
+    withScope { scope in
+        var i = 0
+        while i < 8 {
+            scope.spawn {
+                gate.withPermit {
+                    let cur = active.add(1)
+                    _ = maxSeen.update { prev in if cur > prev { cur } else { prev } }
+                    tasks.yieldNow()
+                    _ = active.add(-1)
+                }
+            }
+            i += 1
         }
-        #expect(ok)
+    }
+    #expect(active.read() == 0)
+    #expect(maxSeen.read() >= 1 && maxSeen.read() <= 2)
+}
+
+@Test
+func syncServiceStartupOkConcurrentCallsAndPostScopeClosed() {
+    let handle = Service<SyncCounterActor>()
+
+    let boot: Result<Void, StartupError<Never>> = withScope { scope in
+        scope.serve(handle) {
+            .ok(SyncCounterActor(total: 0, calls: 0))
+        }?
+        withScope { workers in
+            var i = 0
+            while i < 12 {
+                let delta = i + 1
+                workers.spawn {
+                    let _ = handle.call { actor in actor.increment(delta) }
+                }
+                i += 1
+            }
+        }
+        let snap = handle.call { actor in actor.snapshot() }
+        match snap {
+            case let .ok(pair) => {
+                #expect(pair.0 == 78)
+                #expect(pair.1 == 12)
+            }
+            case .err(_) => #expect(false)
+        }
         return .ok(())
     }
-    #expect(startup.isOk)
+    #expect(boot.isOk)
+
+    // After the serving scope exits, calls fail with `.closed`
+    let afterExit = handle.call { actor in actor.snapshot() }
+    let isClosed = match afterExit {
+        case .ok(_) => false
+        case .err(.closed) => true
+        case .err(.unavailable) => false
+        case .err(.outcomeUnknown) => false
+    }
+    #expect(isClosed)
+}
+
+@Test
+func syncServiceStartupFactoryError() {
+    let handle = Service<SyncCounterActor>()
+    let boot: Result<Void, StartupError<SyncServiceBootError>> = withScope { scope in
+        scope.serve(handle) {
+            .err(.badConfig)
+        }?
+        return .ok(())
+    }
+    #expect(boot.isErr)
+    #expect(!boot.isOk)
+
+    let initSample: Result<Void, StartupError<SyncServiceBootError>> = .err(.initialization(.badConfig))
+    let matchedInit = match initSample {
+        case .ok(_) => false
+        case .err(.initialization(.badConfig)) => true
+        case .err(.service(_)) => false
+    }
+    #expect(matchedInit)
+}
+
+@Test
+func syncOnceFlagSingleWinnerUnderContention() {
+    let flag = OnceFlag.create()
+    #expect(!flag.isSet())
+
+    let winners = Atomic(0)
+    let runs = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            scope.spawn {
+                if flag.callOnce({ _ = runs.add(1) }) {
+                    _ = winners.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(flag.isSet())
+    #expect(winners.read() == 1)
+    #expect(runs.read() == 1)
+}
+
+@Test
+func syncTokenBucketAcquireExhaustAndRefill() {
+    let bucket = TokenBucket.create(capacity: 5, initial: 3)
+    #expect(bucket.capacity() == 5)
+    #expect(bucket.available() == 3)
+
+    #expect(bucket.tryAcquire(2))
+    #expect(bucket.available() == 1)
+    #expect(!bucket.tryAcquire(2))
+    #expect(bucket.available() == 1)
+
+    #expect(bucket.refill(10) == 5)
+    #expect(bucket.available() == 5)
+    #expect(bucket.tryAcquire(5))
+    #expect(bucket.available() == 0)
+}
+
+@Test
+func syncTokenBucketConcurrentAdmissionControl() {
+    let bucket = TokenBucket.create(capacity: 6, initial: 6)
+    let granted = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 20 {
+            scope.spawn {
+                if bucket.tryAcquire(1) {
+                    _ = granted.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(granted.read() == 6)
+    #expect(bucket.available() == 0)
+}
+
+@Test
+func syncBoundedQueueFifoCapacityAndConcurrency() {
+    let q: BoundedQueue<Int> = makeBoundedQueue(capacity: 3)
+    #expect(q.capacity() == 3 && q.isEmpty() && !q.isFull())
+    #expect(boundedQueueTryPop(q).isNone)
+
+    #expect(boundedQueueTryPush(q, 10))
+    #expect(boundedQueueTryPush(q, 20))
+    #expect(boundedQueueTryPush(q, 30))
+    #expect(q.isFull() && q.count() == 3)
+    #expect(!boundedQueueTryPush(q, 40))
+
+    let snap = boundedQueueSnapshot(q)
+    #expect(snap.count == 3 && snap[0] == 10 && snap[2] == 30)
+
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 10)
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 20)
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 30)
+    #expect(q.isEmpty())
+
+    let concurrent: BoundedQueue<Int> = makeBoundedQueue(capacity: 24)
+    withScope { scope in
+        var i = 0
+        while i < 24 {
+            let v = i + 1
+            scope.spawn {
+                let ok = boundedQueueTryPush(concurrent, v)
+                #expect(ok)
+            }
+            i += 1
+        }
+    }
+    #expect(concurrent.count() == 24)
+    var sum = 0
+    while let item = boundedQueueTryPop(concurrent) {
+        sum += item
+    }
+    #expect(sum == 300)
+}
+
+@Test
+func syncActorCellLifecycleAndPostScopeClosed() {
+    var escaped: ActorCell<Int>? = nil
+    let boot: Result<Void, StartupError<Never>> = withScope { scope in
+        let cell = startActorCell(in: scope, initial: 10)?
+        escaped = .some(cell)
+        #expect(actorCellGet(cell).unwrapOr(0) == 10)
+
+        let prev = actorCellReplace(cell, with: 42)
+        #expect(prev.unwrapOr(0) == 10)
+        #expect(actorCellGet(cell).unwrapOr(0) == 42)
+        return .ok(())
+    }
+    #expect(boot.isOk)
+
+    if let cell = escaped {
+        let after = actorCellGet(cell)
+        let isClosed = match after {
+            case .ok(_) => false
+            case .err(.closed) => true
+            case .err(_) => false
+        }
+        #expect(isClosed)
+    }
 }

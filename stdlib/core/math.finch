@@ -1,0 +1,457 @@
+/// Pure-Finch integer and floating-point arithmetic utilities and error types
+/// (`book/everyday.md#integer-arithmetic`).
+
+/// Errors returned by checked numeric operations.
+pub enum MathError: Equatable, Debug {
+    /// Attempted division or remainder by zero.
+    case divisionByZero
+    /// Attempted integer exponentiation with a negative exponent.
+    case negativeExponent(Int)
+    /// Provided range bounds were inverted (`min > max`).
+    case invalidRange
+    /// Arithmetic result could not be represented without overflow.
+    case overflow
+}
+
+/// Returns the absolute value of `value`.
+pub func abs(_ value: Int) -> Int {
+    if value < 0 {
+        return -value
+    }
+    return value
+}
+
+/// Returns `-1` for negative values, `0` for zero, and `1` for positive values.
+pub func signum(_ value: Int) -> Int {
+    if value < 0 {
+        return -1
+    }
+    if value > 0 {
+        return 1
+    }
+    return 0
+}
+
+/// Returns the lesser of `lhs` and `rhs`.
+pub func min(_ lhs: Int, _ rhs: Int) -> Int {
+    if lhs < rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Returns the greater of `lhs` and `rhs`.
+pub func max(_ lhs: Int, _ rhs: Int) -> Int {
+    if lhs > rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Clamps `value` to the inclusive range `low...high`.
+pub func clamp(_ value: Int, min low: Int, max high: Int) -> Int {
+    precondition(low <= high)
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    return value
+}
+
+/// Clamps `value` to `low...high`, returning `.err(.invalidRange)` when `low > high`.
+pub func checkedClamp(_ value: Int, min low: Int, max high: Int) -> Result<Int, MathError> {
+    if low > high {
+        return .err(.invalidRange)
+    }
+    if value < low {
+        return .ok(low)
+    }
+    if value > high {
+        return .ok(high)
+    }
+    return .ok(value)
+}
+
+/// Computes the non-negative greatest common divisor of `lhs` and `rhs`.
+pub func gcd(_ lhs: Int, _ rhs: Int) -> Int {
+    var a = abs(lhs)
+    var b = abs(rhs)
+    while b != 0 {
+        let next = a % b
+        a = b
+        b = next
+    }
+    return a
+}
+
+/// Computes the non-negative least common multiple of `lhs` and `rhs`, returning `0` if either is zero.
+pub func lcm(_ lhs: Int, _ rhs: Int) -> Int {
+    if lhs == 0 || rhs == 0 {
+        return 0
+    }
+    let divisor = gcd(lhs, rhs)
+    return abs(lhs / divisor) * abs(rhs)
+}
+
+/// Raises `base` to the non-negative integer power `exp` with overflow checking.
+pub func checkedPow(_ base: Int, exp: Int) -> Result<Int, MathError> {
+    if exp < 0 {
+        return .err(.negativeExponent(exp))
+    }
+    var result = 1
+    var factor = base
+    var remaining = exp
+    while remaining > 0 {
+        if remaining % 2 == 1 {
+            guard let next = result.checkedMultiply(factor) else {
+                return .err(.overflow)
+            }
+            result = next
+        }
+        remaining = remaining / 2
+        if remaining > 0 {
+            guard let squared = factor.checkedMultiply(factor) else {
+                return .err(.overflow)
+            }
+            factor = squared
+        }
+    }
+    return .ok(result)
+}
+
+/// Performs Euclidean integer division where the remainder is always non-negative.
+pub func divEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
+    if rhs == 0 {
+        return .err(.divisionByZero)
+    }
+    guard let q = lhs.checkedDivide(rhs) else {
+        return .err(.overflow)
+    }
+    let r = lhs % rhs
+    if r < 0 {
+        if rhs > 0 {
+            guard let adjusted = q.checkedSubtract(1) else {
+                return .err(.overflow)
+            }
+            return .ok(adjusted)
+        }
+        guard let adjusted = q.checkedAdd(1) else {
+            return .err(.overflow)
+        }
+        return .ok(adjusted)
+    }
+    return .ok(q)
+}
+
+/// Computes the non-negative Euclidean remainder (`0 <= r < abs(rhs)`).
+pub func remEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
+    if rhs == 0 {
+        return .err(.divisionByZero)
+    }
+    let r = lhs % rhs
+    if r < 0 {
+        return .ok(r + abs(rhs))
+    }
+    return .ok(r)
+}
+
+/// Returns `true` when `value` is evenly divisible by `2`.
+pub func isEven(_ value: Int) -> Bool {
+    value % 2 == 0
+}
+
+/// Returns `true` when `value` is not evenly divisible by `2`.
+pub func isOdd(_ value: Int) -> Bool {
+    value % 2 != 0
+}
+
+/// Returns `true` when `value` is a strictly positive power of two (`1, 2, 4, 8, ...`).
+pub func isPowerOfTwo(_ value: Int) -> Bool {
+    if value <= 0 {
+        return false
+    }
+    var current = value
+    while current > 1 {
+        if current % 2 != 0 {
+            return false
+        }
+        current = current / 2
+    }
+    return true
+}
+
+/// Returns the smallest power of two greater than or equal to `value` (at least `1`).
+pub func nextPowerOfTwo(_ value: Int) -> Int {
+    if value <= 1 {
+        return 1
+    }
+    var current = 1
+    while current < value {
+        current = current * 2
+    }
+    return current
+}
+
+/// Computes the arithmetic midpoint of `lhs` and `rhs` without intermediate addition overflow.
+pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int {
+    let halfL = lhs / 2
+    let halfR = rhs / 2
+    let remSum = (lhs % 2) + (rhs % 2)
+    return halfL + halfR + (remSum / 2)
+}
+
+/// Returns the sum of all integers in `values`, or `0` for an empty array.
+pub func sumInts(_ values: [Int]) -> Int {
+    var total = 0
+    for value in values {
+        total += value
+    }
+    return total
+}
+
+/// Returns the product of all integers in `values`, or `1` for an empty array.
+pub func productInts(_ values: [Int]) -> Int {
+    var total = 1
+    for value in values {
+        total = total * value
+    }
+    return total
+}
+
+/// Returns the absolute value of a `Float64`.
+pub func absFloat(_ value: Float64) -> Float64 {
+    if value < 0.0 {
+        return -value
+    }
+    return value
+}
+
+/// Returns the lesser of two `Float64` values.
+pub func minFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
+    if lhs < rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Returns the greater of two `Float64` values.
+pub func maxFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
+    if lhs > rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Clamps a `Float64` value to the inclusive range `low...high`.
+pub func clampFloat(_ value: Float64, min low: Float64, max high: Float64) -> Float64 {
+    precondition(low <= high)
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    return value
+}
+
+/// Returns `true` when `lhs` and `rhs` differ by at most `epsilon`.
+pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool {
+    absFloat(lhs - rhs) <= epsilon
+}
+
+// ---- Tests ----
+
+@Test
+func mathAbsAndSignum() {
+    #expect(abs(0) == 0)
+    #expect(abs(42) == 42)
+    #expect(abs(-42) == 42)
+    #expect(signum(-99) == -1)
+    #expect(signum(0) == 0)
+    #expect(signum(99) == 1)
+}
+
+@Test
+func mathMinMaxAndClamp() {
+    #expect(min(3, 9) == 3)
+    #expect(min(-5, -2) == -5)
+    #expect(max(3, 9) == 9)
+    #expect(max(-5, -2) == -2)
+
+    #expect(clamp(50, min: 0, max: 100) == 50)
+    #expect(clamp(-10, min: 0, max: 100) == 0)
+    #expect(clamp(150, min: 0, max: 100) == 100)
+    #expect(clamp(5, min: 5, max: 5) == 5)
+}
+
+@Test
+func mathCheckedClampValidAndInvalidRange() {
+    #expect(checkedClamp(10, min: 0, max: 20).unwrapOr(-1) == 10)
+    #expect(checkedClamp(-5, min: 0, max: 20).unwrapOr(-1) == 0)
+    #expect(checkedClamp(99, min: 0, max: 20).unwrapOr(-1) == 20)
+    #expect(checkedClamp(5, min: 10, max: 2) == .err(.invalidRange))
+}
+
+@Test
+func mathGcdAndLcmWithZeroNegativesAndPrimes() {
+    #expect(gcd(48, 18) == 6)
+    #expect(gcd(-48, 18) == 6)
+    #expect(gcd(17, 31) == 1)
+    #expect(gcd(0, 12) == 12)
+    #expect(gcd(0, 0) == 0)
+
+    #expect(lcm(12, 18) == 36)
+    #expect(lcm(-6, 8) == 24)
+    #expect(lcm(7, 13) == 91)
+    #expect(lcm(0, 15) == 0)
+}
+
+@Test
+func mathCheckedPowNormalCases() {
+    #expect(checkedPow(2, exp: 0) == .ok(1))
+    #expect(checkedPow(0, exp: 0) == .ok(1))
+    #expect(checkedPow(0, exp: 5) == .ok(0))
+    #expect(checkedPow(2, exp: 10) == .ok(1024))
+    #expect(checkedPow(-3, exp: 3) == .ok(-27))
+    #expect(checkedPow(-3, exp: 4) == .ok(81))
+}
+
+@Test
+func mathCheckedPowErrors() {
+    #expect(checkedPow(2, exp: -1) == .err(.negativeExponent(-1)))
+    #expect(checkedPow(10, exp: 30) == .err(.overflow))
+}
+
+@Test
+func mathDivEuclidAndRemEuclidPositiveAndNegative() {
+    #expect(divEuclid(7, by: 3) == .ok(2))
+    #expect(remEuclid(7, by: 3) == .ok(1))
+
+    #expect(divEuclid(-7, by: 3) == .ok(-3))
+    #expect(remEuclid(-7, by: 3) == .ok(2))
+
+    #expect(divEuclid(7, by: -3) == .ok(-2))
+    #expect(remEuclid(7, by: -3) == .ok(1))
+
+    #expect(divEuclid(-7, by: -3) == .ok(3))
+    #expect(remEuclid(-7, by: -3) == .ok(2))
+
+    #expect(divEuclid(-6, by: 3) == .ok(-2))
+    #expect(remEuclid(-6, by: 3) == .ok(0))
+}
+
+@Test
+func mathDivEuclidAndRemEuclidDivisionByZero() {
+    #expect(divEuclid(10, by: 0) == .err(.divisionByZero))
+    #expect(remEuclid(10, by: 0) == .err(.divisionByZero))
+}
+
+@Test
+func mathParityEvenAndOdd() {
+    #expect(isEven(0))
+    #expect(isEven(2))
+    #expect(isEven(-4))
+    #expect(!isEven(3))
+    #expect(!isEven(-3))
+
+    #expect(isOdd(1))
+    #expect(isOdd(-1))
+    #expect(isOdd(7))
+    #expect(!isOdd(0))
+    #expect(!isOdd(-8))
+}
+
+@Test
+func mathPowerOfTwoQueries() {
+    #expect(!isPowerOfTwo(-4))
+    #expect(!isPowerOfTwo(0))
+    #expect(isPowerOfTwo(1))
+    #expect(isPowerOfTwo(2))
+    #expect(!isPowerOfTwo(3))
+    #expect(isPowerOfTwo(16))
+    #expect(!isPowerOfTwo(18))
+    #expect(isPowerOfTwo(1024))
+}
+
+@Test
+func mathNextPowerOfTwo() {
+    #expect(nextPowerOfTwo(-5) == 1)
+    #expect(nextPowerOfTwo(0) == 1)
+    #expect(nextPowerOfTwo(1) == 1)
+    #expect(nextPowerOfTwo(2) == 2)
+    #expect(nextPowerOfTwo(3) == 4)
+    #expect(nextPowerOfTwo(5) == 8)
+    #expect(nextPowerOfTwo(16) == 16)
+    #expect(nextPowerOfTwo(17) == 32)
+}
+
+@Test
+func mathMidpointAndAggregations() {
+    #expect(midpoint(0, 10) == 5)
+    #expect(midpoint(1, 4) == 2)
+    #expect(midpoint(-10, 10) == 0)
+    #expect(midpoint(-5, -1) == -3)
+    #expect(midpoint(1_000_000_000, 1_000_000_004) == 1_000_000_002)
+
+    #expect(sumInts([]) == 0)
+    #expect(sumInts([1, 2, 3, 4, 5]) == 15)
+    #expect(sumInts([-3, 3, 7]) == 7)
+
+    #expect(productInts([]) == 1)
+    #expect(productInts([2, 3, 4]) == 24)
+    #expect(productInts([5, 0, 9]) == 0)
+}
+
+@Test
+func mathFloatOperationsAndApproxEqual() {
+    #expect(absFloat(-3.5) == 3.5)
+    #expect(absFloat(0.0) == 0.0)
+    #expect(minFloat(1.25, 2.5) == 1.25)
+    #expect(maxFloat(1.25, 2.5) == 2.5)
+    #expect(clampFloat(-1.0, min: 0.0, max: 1.0) == 0.0)
+    #expect(clampFloat(0.5, min: 0.0, max: 1.0) == 0.5)
+    #expect(clampFloat(2.5, min: 0.0, max: 1.0) == 1.0)
+
+    #expect(approxEqual(0.1 + 0.2, 0.3, epsilon: 0.0001))
+    #expect(!approxEqual(1.0, 1.5, epsilon: 0.01))
+}
+
+@Test
+func mathWrappingAndSaturatingArithmetic() {
+    let maxByte: UInt8 = 255
+    #expect((maxByte &+ 1) == 0)
+    #expect(((maxByte &+ 1) &- 1) == 255)
+    #expect((maxByte &* 2) == 254)
+
+    let level: UInt8 = 240
+    #expect(level.saturatingAdd(30) == 255)
+    #expect(level.saturatingSubtract(250) == 0)
+    #expect(level.saturatingMultiply(2) == 255)
+
+    #expect(10.checkedAdd(32).unwrapOr(0) == 42)
+    #expect(84.checkedDivide(2).unwrapOr(0) == 42)
+    #expect(84.checkedDivide(0).isNone)
+}
+
+@Test
+func mathFixedWidthLiteralsAndConversions() {
+    let byte: UInt8 = 42
+    #expect(Int(byte) == 42)
+    #expect(UInt8(exactly: 42).isSome)
+    #expect(UInt8(exactly: 300).isNone)
+    #expect(UInt8(exactly: -1).isNone)
+
+    let f = Float64(42)
+    #expect(approxEqual(f, 42.0, epsilon: 0.0001))
+
+    let i16: Int16 = 1_000
+    let i64: Int64 = 1_000_000
+    let u32: UInt32 = 0xFF
+    let u64: UInt64 = 0b1010_0101
+    #expect(i16 == 1000)
+    #expect(i64 == 1000000)
+    #expect(u32 == 255)
+    #expect(u64 == 165)
+}
