@@ -6,6 +6,7 @@ pub mod atomic;
 pub mod bridge;
 pub mod channel;
 pub mod diagnostics;
+pub(crate) mod monitor;
 pub mod mutex;
 pub mod semaphore;
 pub mod service;

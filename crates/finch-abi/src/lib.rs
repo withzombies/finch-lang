@@ -8,6 +8,7 @@ pub mod kani_proofs;
 pub mod status;
 pub mod symbols;
 pub mod target;
+pub mod tbb;
 
 pub use descriptor::{
     DestroyFieldsFn, DropHookFn, ExistentialBox, MethodPtr, PromoteChildrenFn, TypeDesc, TypeFlags,
@@ -30,3 +31,7 @@ pub use status::{
 };
 pub use symbols::{ALL_RUNTIME_SYMBOLS, RuntimeSymbol, SymbolCategory, lookup_runtime_symbol};
 pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
+pub use tbb::{
+    CANCELLATION_TYPE_ID, FEEDER_TYPE_ID, POOL_TYPE_ID, RtAcceptThunk, RtBinaryThunk, RtBodyThunk,
+    RtNullaryThunk, RtUnaryThunk, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TBB_HANDLE_TYPE_IDS,
+};

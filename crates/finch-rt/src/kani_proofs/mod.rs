@@ -29,6 +29,7 @@ pub mod mega_sync_protocols;
 pub mod mega_utf8_codec;
 pub mod sched;
 pub mod scope_and_sync;
+pub mod tbb_engine;
 pub mod uring;
 
 /// Executes all `finch-rt` Kani harnesses on default inputs for compile-time
@@ -43,6 +44,7 @@ pub fn run_all_kani_smoke_proofs() {
     ffi_and_io::run_smoke_proofs();
     sched::run_smoke_proofs();
     scope_and_sync::run_smoke_proofs();
+    tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
 }
 

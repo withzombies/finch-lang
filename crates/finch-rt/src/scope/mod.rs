@@ -2,6 +2,8 @@
 //! timeout boundaries.
 
 pub mod cancellation;
+pub mod pool;
+pub mod race;
 #[allow(clippy::module_inception)]
 pub mod scope;
 pub mod timeout;

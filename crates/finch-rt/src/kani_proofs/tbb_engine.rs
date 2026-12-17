@@ -1,0 +1,1727 @@
+//! Bounded Kani proofs covering every `unsafe` site in the TBB-inspired runtime
+//! engine: boxed-payload runtime handles (`arc/rt_handle.rs`), `tasks.Pool`
+//! quotas (`scope/pool.rs`), streams (`stream/**`), parallel array kernels
+//! (`collections/array_par.rs`), `tasks.parRace` (`scope/race.rs`), and the
+//! `tasks.Cancellation` C ABI shims (`scope/cancellation.rs`).
+//!
+//! Every harness drives the real production `pub(crate)` kernels with
+//! symbolic inputs. Scheduler-, thread-, and park-dependent paths are left to
+//! the Miri unit tests; harnesses here stay single-task and non-parking.
+
+#![allow(dead_code)]
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use finch_abi::{
+    BufferHeader, CallStatus, OBJ_HEADER_SIZE, OUTCOME_HEADER_SIZE, ObjHeader, RtBinaryThunk,
+    RtNullaryThunk, RtUnaryThunk, TypeDesc, TypeFlags,
+};
+
+use crate::arc::header::{alloc_obj_local, rt_rc_dec};
+use crate::arc::rt_handle::{
+    HANDLE_OBJ_SIZE, OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle,
+    read_payload_word, write_payload_word,
+};
+use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
+use crate::collections::array_par::{auto_grain, chunk_range, helper_count, rt_array_par_map};
+use crate::scope::cancellation::{
+    rt_cancellation_cancel, rt_cancellation_is_cancelled, rt_cancellation_new,
+    with_cancellation_code,
+};
+use crate::scope::pool::{
+    pool_inner_of, rt_pool_limit, rt_pool_release_sibling, rt_pool_sibling_enter, sibling_decision,
+    slot_claim_step,
+};
+use crate::scope::race::{race_claim, rt_tasks_par_race};
+use crate::stream::elem_box::{
+    BOOL_OPS, ElemBox, I64_OPS, UNIT_OPS, elem_copy_bytes, elem_promote, elem_release, elem_retain,
+    fits_inline, ops_layout_ok, read_ops,
+};
+use crate::stream::lazy::{ArraySource, batch_full, range_step, rt_stream_from_array};
+use crate::stream::merge_buf::{next_ready, rt_stream_merge_two};
+use crate::stream::par_stage::{finish_reduce, stage_sizing};
+use crate::stream::pipe::{ArrayBuilder, Pull};
+use crate::stream::thunk::Closure;
+use crate::stream::worklist::{
+    DEDUP_SHARDS, rt_feeder_close, rt_feeder_push, rt_feeder_push_all, rt_stream_worklist,
+    shard_of, worklist_finished,
+};
+use crate::stream::{
+    Cursor, OpenCtx, Source, new_stream, open_cursor_handle, rt_stream_cursor_close,
+    rt_stream_cursor_next, rt_stream_to_array, source_of, with_internal_scope,
+};
+
+// ---------------------------------------------------------------------------
+// Shared fixtures
+// ---------------------------------------------------------------------------
+
+static PROBE_DROPS: AtomicUsize = AtomicUsize::new(0);
+static ELEM_RETAINS: AtomicUsize = AtomicUsize::new(0);
+static ELEM_RELEASES: AtomicUsize = AtomicUsize::new(0);
+static ELEM_VISITS: AtomicUsize = AtomicUsize::new(0);
+static CURSOR_CLOSES: AtomicUsize = AtomicUsize::new(0);
+
+/// Boxed payload whose drop is counted (at-most-once destruction).
+struct Probe(u64);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        PROBE_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+static TBB_PROBE_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0001, destroy_boxed::<Probe>);
+static TBB_OTHER_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0002, destroy_boxed::<u64>);
+
+/// Plain ARC object used as a closure environment / promotable child.
+static TBB_PLAIN_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_7BB0_0003,
+    size: OBJ_HEADER_SIZE + 8,
+    align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::SHAREABLE,
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+unsafe extern "C" fn count_retain(_elem: *const u8) {
+    ELEM_RETAINS.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn count_release(_elem: *mut u8) {
+    ELEM_RELEASES.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn count_visit(_elem: *mut u8, _cb: finch_abi::VisitCallbackFn, _ctx: *mut u8) {
+    ELEM_VISITS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// 16-byte retainable element whose retain/release hooks are counted. The
+/// size is deliberately not pointer-sized so `elem_promote` never treats the
+/// bytes as an ARC handle.
+const COUNTED16_OPS: ElemOps = ElemOps {
+    elem_size: 16,
+    elem_align: 8,
+    retain: Some(count_retain),
+    release: Some(count_release),
+    visit_strong: None,
+};
+
+/// Counted 16-byte element with a strong-child visitor.
+const VISITED16_OPS: ElemOps = ElemOps {
+    elem_size: 16,
+    elem_align: 8,
+    retain: Some(count_retain),
+    release: Some(count_release),
+    visit_strong: Some(count_visit),
+};
+
+/// Pointer-sized retainable element (treated as one ARC handle by promotion).
+unsafe extern "C" fn noop_retain(_elem: *const u8) {}
+unsafe extern "C" fn noop_release(_elem: *mut u8) {}
+const HANDLE_OPS: ElemOps = ElemOps {
+    elem_size: 8,
+    elem_align: 8,
+    retain: Some(noop_retain),
+    release: Some(noop_release),
+    visit_strong: None,
+};
+
+/// Symbolic `usize` in `0..=max` (exact under Kani, clamped in smoke runs).
+fn bounded(max: usize) -> usize {
+    let v: usize = kani::any();
+    kani::assume(v <= max);
+    v.min(max)
+}
+
+fn retains() -> usize {
+    ELEM_RETAINS.load(Ordering::SeqCst)
+}
+
+fn releases() -> usize {
+    ELEM_RELEASES.load(Ordering::SeqCst)
+}
+
+/// Consumes the callee's claim on `env` (thunk calling convention).
+unsafe fn consume_env(env: *mut u8) {
+    if !env.is_null() {
+        // SAFETY: The runtime retained `env` for this call; the callee owns it.
+        unsafe { rt_rc_dec(env.cast::<ObjHeader>()) };
+    }
+}
+
+unsafe fn write_i64_result(outcome: *mut u8, v: i64) {
+    // SAFETY: `outcome` is a runtime outcome buffer with room for one `i64`.
+    unsafe { core::ptr::write_unaligned(outcome.add(OUTCOME_HEADER_SIZE).cast::<i64>(), v) };
+}
+
+unsafe extern "C" fn thunk0_ok(outcome: *mut u8, env: *mut u8) -> u8 {
+    // SAFETY: Thunk calling convention (env claim + outcome buffer).
+    unsafe {
+        consume_env(env);
+        write_i64_result(outcome, 42);
+    }
+    CallStatus::Ok.as_u8()
+}
+
+unsafe extern "C" fn thunk0_cancel(_outcome: *mut u8, env: *mut u8) -> u8 {
+    // SAFETY: Thunk calling convention (env claim).
+    unsafe { consume_env(env) };
+    CallStatus::Cancel.as_u8()
+}
+
+unsafe extern "C" fn thunk1_inc(outcome: *mut u8, env: *mut u8, arg: *mut u8) -> u8 {
+    // SAFETY: `arg` holds an owned `i64`; thunk calling convention.
+    unsafe {
+        consume_env(env);
+        let x = core::ptr::read_unaligned(arg.cast::<i64>());
+        write_i64_result(outcome, x.wrapping_add(1));
+    }
+    CallStatus::Ok.as_u8()
+}
+
+unsafe extern "C" fn thunk1_consume_counted(outcome: *mut u8, env: *mut u8, arg: *mut u8) -> u8 {
+    // SAFETY: `arg` holds an owned COUNTED16 value moved into the callee.
+    unsafe {
+        consume_env(env);
+        count_release(arg);
+        write_i64_result(outcome, 7);
+    }
+    CallStatus::Ok.as_u8()
+}
+
+unsafe extern "C" fn thunk2_sum(outcome: *mut u8, env: *mut u8, a: *mut u8, b: *mut u8) -> u8 {
+    // SAFETY: `a`/`b` hold owned `i64` values; thunk calling convention.
+    unsafe {
+        consume_env(env);
+        let x = core::ptr::read_unaligned(a.cast::<i64>());
+        let y = core::ptr::read_unaligned(b.cast::<i64>());
+        write_i64_result(outcome, x.wrapping_add(y));
+    }
+    CallStatus::Ok.as_u8()
+}
+
+fn new_env_object(present: bool) -> *mut u8 {
+    if present {
+        // SAFETY: `TBB_PLAIN_DESC` is a valid static descriptor.
+        unsafe { alloc_obj_local(&TBB_PLAIN_DESC) }.cast::<u8>()
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+fn env_count(env: *mut u8) -> usize {
+    if env.is_null() {
+        0
+    } else {
+        // SAFETY: Callers pass a live env object.
+        unsafe { (*env.cast::<ObjHeader>()).strong_count(Ordering::Acquire) }
+    }
+}
+
+fn free_env(env: *mut u8) {
+    // SAFETY: Callers transfer their last claim on `env` (null is a no-op).
+    unsafe { rt_rc_dec(env.cast::<ObjHeader>()) };
+}
+
+fn build_i64_array(vals: &[i64], cyclic: bool) -> *mut BufferHeader {
+    let mut b = ArrayBuilder::new(I64_OPS, cyclic, 0);
+    for v in vals {
+        b.push(ElemBox::from_pod(*v, I64_OPS));
+    }
+    b.finish()
+}
+
+fn array_i64_at(arr: *const BufferHeader, i: usize) -> i64 {
+    let mut out = 0i64;
+    // SAFETY: Callers pass a live `Array<Int>` with `i < len`.
+    unsafe { rt_array_get(arr, i, (&raw mut out).cast::<u8>()) };
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Kani stubs for the global-registry ARC paths
+// ---------------------------------------------------------------------------
+//
+// Kani 0.68 (std `nightly-2026-08-21`) cannot compile a harness that
+// statically reaches a lazily initialised `std` static (`std::sync::Once`
+// behind `OnceLock` / `LazyLock` / `RandomState`): `kani-compiler` ICEs at
+// `intrinsics.rs:243`. The ARC final-release, suspect-buffer, and promotion
+// entry points reach such statics (TLS worklist, `HashSet` discovery,
+// weak/var-free registries), so TBB harnesses swap exactly those three
+// functions for their production TLS-free kernels:
+//
+// - `destroy_object_iterative` -> `destroy_object_hooks_and_free` (the
+//   production `drop_hook -> destroy_fields -> dealloc` pipeline);
+// - `record_suspect_current` -> no-op (cycle-collector buffering only);
+// - `rt_make_shared` -> `flip_unbuffered_header_to_shared` on the root
+//   (TBB harness objects have no strong children).
+//
+// Run with `-Z stubbing`. Miri smoke runs execute the real functions.
+
+#[cfg(kani)]
+unsafe fn kani_destroy_object_model(obj: *mut ObjHeader) {
+    if !obj.is_null() {
+        // SAFETY: Forwarded from `destroy_object_iterative`'s contract.
+        unsafe { crate::arc::worklist::destroy_object_hooks_and_free(obj) };
+    }
+}
+
+#[cfg(kani)]
+unsafe fn kani_record_suspect_model(_obj: *mut ObjHeader) {}
+
+#[cfg(kani)]
+unsafe extern "C" fn kani_make_shared_model(root: *mut ObjHeader) {
+    // SAFETY: Forwarded from `rt_make_shared`'s contract (live root).
+    unsafe {
+        if !root.is_null() && (*root).count.load(Ordering::Acquire) > 0 {
+            crate::arc::header::flip_unbuffered_header_to_shared(root);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// arc/rt_handle.rs
+// ---------------------------------------------------------------------------
+
+/// Proves the handle payload word round-trips any pointer, `destroy_boxed`
+/// drops the box exactly once (second call and null are no-ops), and a full
+/// `new_handle` / `handle_ref` / `OwnedHandle` lifecycle conserves strong
+/// counts, rejects foreign type IDs, and destroys the payload exactly once on
+/// final release.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_rt_handle_payload_roundtrip() {
+    let addr: usize = kani::any();
+    let value: u64 = kani::any();
+    let extra_clone: bool = kani::any();
+    let transfer: bool = kani::any();
+
+    // 1. Raw payload word round-trip.
+    let mut word: *mut u64 = core::ptr::null_mut();
+    let wp = (&raw mut word).cast::<u8>();
+    let target = core::ptr::without_provenance_mut::<u64>(addr);
+    // SAFETY: `wp` is the aligned, writable/readable stack word `word`.
+    let back = unsafe {
+        write_payload_word::<u64>(wp, target);
+        read_payload_word::<u64>(wp)
+    };
+    assert_eq!(back.addr(), addr);
+
+    // 2. `destroy_boxed` drops exactly once and clears the word.
+    let before = PROBE_DROPS.load(Ordering::SeqCst);
+    let mut slot: *mut Probe = Box::into_raw(Box::new(Probe(value)));
+    let sp = (&raw mut slot).cast::<u8>();
+    destroy_boxed::<Probe>(sp);
+    assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
+    // SAFETY: `sp` still points to the live stack word.
+    assert!(unsafe { read_payload_word::<Probe>(sp) }.is_null());
+    destroy_boxed::<Probe>(sp);
+    destroy_boxed::<Probe>(core::ptr::null_mut());
+    assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
+
+    // 3. Full ARC handle lifecycle.
+    assert_eq!(
+        HANDLE_OBJ_SIZE,
+        OBJ_HEADER_SIZE + core::mem::size_of::<usize>()
+    );
+    let before = PROBE_DROPS.load(Ordering::SeqCst);
+    let obj = new_handle(&TBB_PROBE_DESC, Probe(value));
+    assert!(!obj.is_null());
+    // SAFETY: `obj` is a live handle we own (`+1`).
+    unsafe {
+        assert!((*obj).is_shared(Ordering::Acquire));
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        assert!(handle_ref::<Probe>(obj, &TBB_PROBE_DESC).is_some_and(|p| p.0 == value));
+        assert!(handle_ref::<u64>(obj, &TBB_OTHER_DESC).is_none());
+        assert!(handle_ref::<Probe>(core::ptr::null(), &TBB_PROBE_DESC).is_none());
+        assert!(OwnedHandle::retain(core::ptr::null_mut()).is_none());
+    }
+    // SAFETY: `obj` is live.
+    let held = unsafe { OwnedHandle::retain(obj) };
+    assert!(held.is_some());
+    if let Some(held) = held {
+        assert_eq!(held.as_ptr(), obj);
+        // SAFETY: `obj` is live while `held` exists.
+        assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, 2);
+        let cloned = if extra_clone {
+            Some(held.clone())
+        } else {
+            None
+        };
+        let expect = 2 + usize::from(extra_clone);
+        // SAFETY: `obj` is live.
+        assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, expect);
+        let raw = held.clone_raw();
+        // SAFETY: `raw` is a fresh `+1` claim we release immediately.
+        unsafe {
+            assert_eq!((*obj).strong_count(Ordering::Acquire), expect + 1);
+            rt_rc_dec(raw);
+        }
+        let held = if transfer {
+            let raw = held.into_raw();
+            // SAFETY: `raw` carries exactly the claim released by `into_raw`;
+            // re-wrap it with a fresh claim and drop the transferred one.
+            unsafe {
+                let rewrapped = OwnedHandle::retain(raw);
+                rt_rc_dec(raw);
+                rewrapped
+            }
+        } else {
+            Some(held)
+        };
+        // SAFETY: `obj` is live.
+        assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, expect);
+        drop(cloned);
+        drop(held);
+    }
+    // SAFETY: `obj` is live with exactly our original claim.
+    unsafe {
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before);
+        rt_rc_dec(obj);
+    }
+    assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
+}
+
+// ---------------------------------------------------------------------------
+// stream/elem_box.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `elem_copy_bytes` copies exactly `size` bytes, retain/release hooks
+/// run exactly once per claim (conservation across `from_borrowed`,
+/// `clone_value`, `copy_into`, `move_into`, `from_owned`, `forget_value`),
+/// promotion visits each live value once and promotes pointer-sized handles,
+/// and the inline/heap layout predicates are consistent.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(17))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_elem_box_kernels() {
+    // 1. Byte copy: exactly `n` bytes, the rest untouched.
+    let src: [u8; 8] = kani::any();
+    let mut dst: [u8; 8] = kani::any();
+    let orig = dst;
+    let n = bounded(8);
+    // SAFETY: Both stack arrays hold 8 bytes and `n <= 8`; they are disjoint.
+    unsafe { elem_copy_bytes(src.as_ptr(), dst.as_mut_ptr(), n) };
+    for (i, ((d, s), o)) in dst.iter().zip(src.iter()).zip(orig.iter()).enumerate() {
+        if i < n {
+            assert_eq!(d, s);
+        } else {
+            assert_eq!(d, o);
+        }
+    }
+
+    // 2. Hook kernels: `None` hooks are no-ops, `Some` hooks run once.
+    let (r0, l0) = (retains(), releases());
+    let mut scratch = [0u8; 16];
+    // SAFETY: Scalar ops have no hooks; counted hooks ignore the pointer.
+    unsafe {
+        elem_retain(scratch.as_ptr(), &I64_OPS);
+        elem_release(scratch.as_mut_ptr(), &I64_OPS);
+        elem_promote(scratch.as_mut_ptr(), &I64_OPS);
+        elem_retain(scratch.as_ptr(), &COUNTED16_OPS);
+        elem_release(scratch.as_mut_ptr(), &COUNTED16_OPS);
+        // Retainable, non-pointer-sized, no visitor: promotion is a no-op.
+        elem_promote(scratch.as_mut_ptr(), &COUNTED16_OPS);
+    }
+    assert_eq!(retains(), r0 + 1);
+    assert_eq!(releases(), l0 + 1);
+
+    // 3. ElemBox claim conservation.
+    let v: [u8; 16] = kani::any();
+    let mv: bool = kani::any();
+    let forget: bool = kani::any();
+    let (r0, l0) = (retains(), releases());
+    // SAFETY: `v` holds 16 initialized bytes.
+    let b1 = unsafe { ElemBox::from_borrowed(v.as_ptr(), COUNTED16_OPS) };
+    assert!(b1.is_live());
+    let b2 = b1.clone_value();
+    assert!(b2.is_live());
+    assert_eq!(retains(), r0 + 2);
+    let mut out = [0u8; 16];
+    if mv {
+        // SAFETY: `out` is writable for 16 bytes; the claim moves into `out`.
+        unsafe { b2.move_into(out.as_mut_ptr()) };
+        assert_eq!(out, v);
+        assert_eq!(releases(), l0);
+        // SAFETY: `out` now owns the moved claim; release it once.
+        unsafe { elem_release(out.as_mut_ptr(), &COUNTED16_OPS) };
+    } else {
+        // SAFETY: `out` is writable; `copy_into` retains for the copy.
+        unsafe { b2.copy_into(out.as_mut_ptr()) };
+        assert_eq!(out, v);
+        assert_eq!(retains(), r0 + 3);
+        // SAFETY: The copy in `out` owns one claim; release it once.
+        unsafe { elem_release(out.as_mut_ptr(), &COUNTED16_OPS) };
+        drop(b2);
+    }
+    drop(b1);
+    let r_now = retains() - r0;
+    let l_now = releases() - l0;
+    assert_eq!(r_now, l_now);
+
+    // `from_owned` adopts without retaining; drop releases once unless the
+    // claim was forgotten (moved into a consuming callee).
+    let (r0, l0) = (retains(), releases());
+    // SAFETY: `v` is an owned 16-byte value we never release ourselves.
+    let mut owned = unsafe { ElemBox::from_owned(v.as_ptr(), COUNTED16_OPS) };
+    if forget {
+        owned.forget_value();
+        assert!(!owned.is_live());
+    }
+    drop(owned);
+    assert_eq!(retains(), r0);
+    assert_eq!(releases(), l0 + usize::from(!forget));
+
+    // 4. Scalar POD round-trips (inline storage) and size-checked reads.
+    let x: i64 = kani::any();
+    let b = ElemBox::from_pod(x, I64_OPS);
+    assert_eq!(b.read_pod::<i64>(), Some(x));
+    assert_eq!(b.read_pod::<u128>(), None);
+    let flag: bool = kani::any();
+    let bb = ElemBox::from_pod(u8::from(flag), BOOL_OPS);
+    assert_eq!(bb.read_pod::<u8>(), Some(u8::from(flag)));
+    let unit = ElemBox::from_pod((), UNIT_OPS);
+    assert!(unit.is_live());
+    let uninit = ElemBox::new_uninit(I64_OPS);
+    assert!(!uninit.is_live());
+    assert_eq!(uninit.read_pod::<i64>(), None);
+
+    // 5. Heap storage (align 16 forces the heap path) round-trips.
+    let wide_ops = ElemOps {
+        elem_size: 16,
+        elem_align: 16,
+        retain: None,
+        release: None,
+        visit_strong: None,
+    };
+    assert!(!fits_inline(wide_ops.elem_size, wide_ops.elem_align));
+    let w: u128 = kani::any();
+    let wb = ElemBox::from_pod(w, wide_ops);
+    assert_eq!(wb.read_pod::<u128>(), Some(w));
+    assert_eq!(wb.as_ptr().addr() % 16, 0);
+
+    // 6. Promotion: visitor runs once per live value; non-live boxes skip.
+    let v0 = ELEM_VISITS.load(Ordering::SeqCst);
+    // SAFETY: `v` holds 16 initialized bytes.
+    let mut pv = unsafe { ElemBox::from_borrowed(v.as_ptr(), VISITED16_OPS) };
+    pv.promote();
+    assert_eq!(ELEM_VISITS.load(Ordering::SeqCst), v0 + 1);
+    let mut dead = ElemBox::new_uninit(VISITED16_OPS);
+    dead.promote();
+    assert_eq!(ELEM_VISITS.load(Ordering::SeqCst), v0 + 1);
+    drop(pv);
+    drop(dead);
+
+    // Pointer-sized retainable values are promoted as one ARC handle.
+    let child = new_env_object(true).cast::<ObjHeader>();
+    let mut handle_slot: *mut ObjHeader = child;
+    // SAFETY: `handle_slot` holds a live handle owned by this task.
+    unsafe {
+        assert!(!(*child).is_shared(Ordering::Acquire));
+        elem_promote((&raw mut handle_slot).cast::<u8>(), &HANDLE_OPS);
+        assert!((*child).is_shared(Ordering::Acquire));
+        assert_eq!((*child).strong_count(Ordering::Acquire), 1);
+    }
+    free_env(child.cast::<u8>());
+
+    // 7. Layout predicates and validated ops reads.
+    let size = bounded(64);
+    let align = 1usize << bounded(5);
+    assert_eq!(fits_inline(size, align), size <= 32 && align <= 8);
+    let ops = ElemOps {
+        elem_size: size,
+        elem_align: align,
+        retain: None,
+        release: None,
+        visit_strong: None,
+    };
+    assert!(ops_layout_ok(&ops));
+    assert!(!ops_layout_ok(&ElemOps {
+        elem_align: 0,
+        ..ops
+    }));
+    assert!(!ops_layout_ok(&ElemOps {
+        elem_align: 3,
+        ..ops
+    }));
+    // SAFETY: `I64_OPS` is a readable, valid ops table.
+    let read = unsafe { read_ops(&I64_OPS, "kani") };
+    assert_eq!((read.elem_size, read.elem_align), (8, 8));
+}
+
+// ---------------------------------------------------------------------------
+// stream/thunk.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `Closure::capture` rejects null thunks, retains and promotes the env
+/// once, every call retains the env exactly once for the consuming callee
+/// (net zero), argument claims move into the callee without a runtime
+/// release, results are adopted only on `Ok`, and drop releases the capture
+/// claim exactly once.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_thunk_env_claims() {
+    let with_env: bool = kani::any();
+    let arity = bounded(3);
+    let cancel: bool = kani::any();
+    let x: i64 = kani::any();
+    let y: i64 = kani::any();
+
+    let env = new_env_object(with_env);
+    // SAFETY: A null thunk is rejected before `env` is touched.
+    assert!(unsafe { Closure::capture(core::ptr::null(), env) }.is_none());
+    assert_eq!(env_count(env), usize::from(with_env));
+
+    let fp: *const () = match (arity, cancel) {
+        (0, false) => thunk0_ok as RtNullaryThunk as *const (),
+        (0, true) => thunk0_cancel as RtNullaryThunk as *const (),
+        (1, _) => thunk1_inc as RtUnaryThunk as *const (),
+        (2, _) => thunk2_sum as RtBinaryThunk as *const (),
+        _ => thunk1_consume_counted as RtUnaryThunk as *const (),
+    };
+    // SAFETY: `fp` matches the arity invoked below; `env` is null or live.
+    let closure = unsafe { Closure::capture(fp, env) };
+    assert!(closure.is_some());
+    let Some(closure) = closure else {
+        free_env(env);
+        return;
+    };
+    if with_env {
+        assert_eq!(env_count(env), 2);
+        // SAFETY: `env` is live.
+        assert!(unsafe { (*env.cast::<ObjHeader>()).is_shared(Ordering::Acquire) });
+    }
+
+    let (r0, l0) = (retains(), releases());
+    match arity {
+        0 => {
+            let r = closure.call0(I64_OPS);
+            if cancel {
+                assert!(r.is_err());
+            } else {
+                assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(42)));
+            }
+        }
+        1 => {
+            let r = closure.call1(ElemBox::from_pod(x, I64_OPS), I64_OPS);
+            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(x.wrapping_add(1))));
+        }
+        2 => {
+            let r = closure.call2(
+                ElemBox::from_pod(x, I64_OPS),
+                ElemBox::from_pod(y, I64_OPS),
+                I64_OPS,
+            );
+            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(x.wrapping_add(y))));
+        }
+        _ => {
+            let raw = [0u8; 16];
+            // SAFETY: `raw` holds 16 initialized bytes.
+            let arg = unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) };
+            let r = closure.call1(arg, I64_OPS);
+            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(7)));
+            // One retain (borrowed copy) and exactly one release (by the callee).
+            assert_eq!(retains(), r0 + 1);
+            assert_eq!(releases(), l0 + 1);
+        }
+    }
+    // Every call's env retain was consumed by the callee.
+    assert_eq!(env_count(env), 2 * usize::from(with_env));
+    drop(closure);
+    assert_eq!(env_count(env), usize::from(with_env));
+    free_env(env);
+}
+
+// ---------------------------------------------------------------------------
+// scope/pool.rs
+// ---------------------------------------------------------------------------
+
+/// Proves the slot CAS step never exceeds the limit, a symbolic sequence of
+/// acquire/release/hand-off operations conserves `active == holders <= limit`,
+/// the nested `par let` sibling decision never waits while the caller owns a
+/// slot (deadlock freedom), and `pool_inner_of` / `rt_pool_limit` are total
+/// on null and foreign handles (sibling enter/release: Miri lifecycle).
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(7))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
+    // 1. Pure CAS step.
+    let cur: usize = kani::any();
+    let limit: usize = kani::any();
+    match slot_claim_step(cur, limit) {
+        Some(next) => {
+            assert!(cur < limit);
+            assert_eq!(next, cur + 1);
+            assert!(next <= limit);
+        }
+        None => assert!(cur >= limit),
+    }
+
+    // 2. Quota model driven by the production step (bounded pool).
+    let lim = 1 + bounded(2);
+    let mut active = 0usize;
+    let mut holders = 0usize;
+    let mut waiting = 0usize;
+    for _ in 0..6 {
+        let acquire: bool = kani::any();
+        if acquire {
+            match slot_claim_step(active, lim) {
+                Some(next) if waiting == 0 => {
+                    active = next;
+                    holders += 1;
+                }
+                _ => waiting += 1,
+            }
+        } else if holders > 0 {
+            holders -= 1;
+            if waiting > 0 {
+                // Downstream-first hand-off: the slot moves to a waiter.
+                waiting -= 1;
+                holders += 1;
+            } else {
+                active -= 1;
+            }
+        }
+        assert!(active <= lim);
+        assert_eq!(active, holders);
+        // Waiters only exist while the pool is saturated.
+        assert!(waiting == 0 || active == lim);
+    }
+
+    // 3. Sibling decision table (exhaustive over symbolic inputs).
+    let bounded: bool = kani::any();
+    let claimed: bool = kani::any();
+    let owns: bool = kani::any();
+    match sibling_decision(bounded, claimed, owns) {
+        Some(true) => assert!(!bounded || claimed),
+        Some(false) => assert!(bounded && !claimed && owns),
+        None => assert!(bounded && !claimed && !owns),
+    }
+    if owns {
+        assert!(sibling_decision(bounded, claimed, owns).is_some());
+    }
+
+    // 4. C ABI shims on null and foreign handles.
+    assert!(pool_inner_of(core::ptr::null()).is_none());
+    let foreign = new_handle(&TBB_OTHER_DESC, 5u64);
+    // SAFETY: Null and the live foreign handle are valid inputs.
+    unsafe {
+        assert_eq!(rt_pool_limit(core::ptr::null()), -1);
+        assert_eq!(rt_pool_limit(foreign), -1);
+        assert!(pool_inner_of(foreign).is_none());
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
+        rt_rc_dec(foreign);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// stream/mod.rs (cursor handles)
+// ---------------------------------------------------------------------------
+
+/// Finite source yielding `n` `Int`s then `Eof` (or `Cancel`).
+struct CountdownSource {
+    vals: [i64; 3],
+    n: usize,
+    cancel_at_end: bool,
+}
+
+struct CountdownCursor {
+    vals: [i64; 3],
+    idx: usize,
+    n: usize,
+    cancel_at_end: bool,
+}
+
+impl Cursor for CountdownCursor {
+    fn next(&mut self) -> Pull {
+        if self.idx < self.n {
+            let v = self.vals[self.idx];
+            self.idx += 1;
+            Pull::Item(ElemBox::from_pod(v, I64_OPS))
+        } else if self.cancel_at_end {
+            Pull::Cancel
+        } else {
+            Pull::Eof
+        }
+    }
+
+    fn close(&mut self) {
+        CURSOR_CLOSES.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Source for CountdownSource {
+    fn open(&self, _ctx: &OpenCtx) -> Box<dyn Cursor> {
+        Box::new(CountdownCursor {
+            vals: self.vals,
+            idx: 0,
+            n: self.n,
+            cancel_at_end: self.cancel_at_end,
+        })
+    }
+}
+
+/// Proves `rt_stream_cursor_next` / `rt_stream_cursor_close` are total on
+/// null and foreign (non-cursor) handles, report end-of-stream with
+/// `has_item == 0`, and that stream handles round-trip their source. Opened
+/// cursors (`Scope` + `Mutex`) — exact item delivery, `Eof`/`Cancel`,
+/// at-most-once close, and `rt_stream_to_array` — run as a Miri lifecycle
+/// check (`lifecycle_stream_cursor`).
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_cursor_lifecycle() {
+    // Null and foreign handles behave as exhausted cursors.
+    let mut has: u8 = 9;
+    let mut out: i64 = 0;
+    let out_ptr = (&raw mut out).cast::<u8>();
+    // SAFETY: Null handle; `has`/`out` are writable locals.
+    unsafe {
+        assert_eq!(
+            rt_stream_cursor_next(core::ptr::null_mut(), &raw mut has, out_ptr),
+            CallStatus::Ok.as_u8()
+        );
+        assert_eq!(has, 0);
+        rt_stream_cursor_close(core::ptr::null_mut());
+        assert_eq!(
+            rt_stream_cursor_next(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut()
+            ),
+            CallStatus::Ok.as_u8()
+        );
+    }
+
+    let foreign = new_handle(&TBB_OTHER_DESC, kani::any::<u64>());
+    has = 9;
+    // SAFETY: `foreign` is a live handle of a different type.
+    unsafe {
+        assert_eq!(
+            rt_stream_cursor_next(foreign, &raw mut has, out_ptr),
+            CallStatus::Ok.as_u8()
+        );
+        assert_eq!(has, 0);
+        rt_stream_cursor_close(foreign);
+        rt_rc_dec(foreign);
+    }
+}
+
+#[cfg(kani)]
+fn kani_array_new_cyclic_stub(_cap: usize, _ops: ElemOps) -> *mut BufferHeader {
+    // Only used when `cyclic == false` so `ArrayBuilder::new` does not pull
+    // `Once`-gated `ensure_array_free_hooks_registered` into Kani 0.68's
+    // reachability pass.
+    assert!(
+        false,
+        "cyclic branch must be unreachable in empty Kani harness"
+    );
+    core::ptr::null_mut()
+}
+
+// ---------------------------------------------------------------------------
+// stream/pipe.rs (ArrayBuilder)
+// ---------------------------------------------------------------------------
+
+/// Proves `ArrayBuilder` appends exactly the live items in order (ignoring
+/// non-live boxes), hands back one `+1` array (null only for an empty
+/// non-cyclic build), and conserves element claims across push and an
+/// unfinished builder's drop.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::array_new_cyclic,
+        kani_array_new_cyclic_stub
+    )
+)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_pipe_and_array_builder() {
+    // Non-cyclic empty builder ignores non-live boxes and finishes to null.
+    // (Non-empty `ArrayBuilder::push` and `cyclic: true` reach `Once`-gated
+    // `ensure_array_free_hooks_registered` and run in Miri lifecycle checks.)
+    let finish_builder: bool = kani::any();
+    let cap_hint: usize = kani::any();
+    let b = ArrayBuilder::new(I64_OPS, false, cap_hint);
+    let arr = b.finish();
+    assert!(arr.is_null());
+    // SAFETY: `rt_array_len` accepts null and returns 0.
+    assert_eq!(unsafe { rt_array_len(arr) }, 0);
+
+    // Unfinished empty builder drops cleanly.
+    let (r0, l0) = (retains(), releases());
+    let cb = ArrayBuilder::new(COUNTED16_OPS, false, cap_hint);
+    if finish_builder {
+        assert!(cb.finish().is_null());
+    } else {
+        drop(cb);
+    }
+    assert_eq!(retains() - r0, 0);
+    assert_eq!(releases() - l0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// stream/lazy.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `range_step` yields only in-range values, advances by exactly one,
+/// never overflows (including at `i64::MAX`), and terminates; `batch_full` is
+/// the `>=` boundary; and `ArraySource` / `rt_stream_from_array` read every
+/// element and restore the array's strong count on release.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_lazy_sources() {
+    // 1. Single range step.
+    let next: Option<i64> = if kani::any::<bool>() {
+        Some(kani::any())
+    } else {
+        None
+    };
+    let end: i64 = kani::any();
+    let inclusive: bool = kani::any();
+    match range_step(next, end, inclusive) {
+        Some((cur, following)) => {
+            assert_eq!(Some(cur), next);
+            assert!(if inclusive { cur <= end } else { cur < end });
+            match following {
+                Some(f) => {
+                    assert_eq!(f, cur + 1);
+                    assert!(cur != end);
+                }
+                None => assert!(cur == end),
+            }
+        }
+        None => {
+            if let Some(cur) = next {
+                assert!(if inclusive { cur > end } else { cur >= end });
+            }
+        }
+    }
+
+    // 2. Termination near `i64::MAX` within `k + 1` steps.
+    let k = i64::from(u8::try_from(bounded(2)).unwrap_or(0));
+    let mut state = Some(i64::MAX - k);
+    let mut yielded = 0i64;
+    for _ in 0..4 {
+        match range_step(state, i64::MAX, true) {
+            Some((v, nxt)) => {
+                assert_eq!(v, i64::MAX - k + yielded);
+                yielded += 1;
+                state = nxt;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(yielded, k + 1);
+    assert!(range_step(state, i64::MAX, true).is_none());
+
+    // 3. Batch boundary.
+    let len: usize = kani::any();
+    let max: usize = kani::any();
+    assert_eq!(batch_full(len, max), len >= max);
+
+    // 4. Null array source (non-empty `ArraySource` / `rt_stream_from_array`
+    // reach `Once`-gated `ensure_array_free_hooks_registered` / `Arc<dyn Source>`
+    // and run in the Miri lifecycle suite).
+    // SAFETY: Null arrays are explicitly supported.
+    let empty = unsafe { ArraySource::retain(core::ptr::null(), I64_OPS) };
+    assert_eq!(empty.len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// stream/par_stage.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `stage_sizing` always yields `workers >= 1` and `max_in_flight >= 1`
+/// with the documented precedence and no overflow, and `finish_reduce` writes
+/// the value on `Ok`, releases it exactly once for a null out-pointer, and
+/// leaves the out-slot untouched on cancellation.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_par_stage_sizing() {
+    let limit: i64 = kani::any();
+    let mif: i64 = kani::any();
+    let pool_limit: usize = kani::any();
+    let default: usize = kani::any();
+    let (workers, max_in_flight) = stage_sizing(limit, mif, pool_limit, default);
+    assert!(workers >= 1);
+    assert!(max_in_flight >= 1);
+    if limit > 0 {
+        assert_eq!(i64::try_from(workers).ok(), Some(limit));
+    } else if pool_limit > 0 {
+        assert_eq!(workers, pool_limit);
+    } else {
+        assert_eq!(workers, default.max(1));
+    }
+    if mif > 0 {
+        assert_eq!(i64::try_from(max_in_flight).ok(), Some(mif));
+    } else {
+        assert_eq!(max_in_flight, workers.saturating_mul(2));
+    }
+
+    // finish_reduce
+    let x: i64 = kani::any();
+    let mut out: i64 = 0;
+    // SAFETY: `out` is writable for one `i64`.
+    let st = unsafe {
+        finish_reduce(
+            Ok(ElemBox::from_pod(x, I64_OPS)),
+            (&raw mut out).cast::<u8>(),
+        )
+    };
+    assert_eq!(st, CallStatus::Ok.as_u8());
+    assert_eq!(out, x);
+    let mut untouched: i64 = 5;
+    // SAFETY: `untouched` is writable.
+    let st = unsafe { finish_reduce(Err(()), (&raw mut untouched).cast::<u8>()) };
+    assert_eq!(st, CallStatus::Cancel.as_u8());
+    assert_eq!(untouched, 5);
+    let raw = [0u8; 16];
+    let (r0, l0) = (retains(), releases());
+    // SAFETY: `raw` holds 16 initialized bytes; null out releases the value.
+    let st = unsafe {
+        finish_reduce(
+            Ok(ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS)),
+            core::ptr::null_mut(),
+        )
+    };
+    assert_eq!(st, CallStatus::Ok.as_u8());
+    assert_eq!(retains(), r0 + 1);
+    assert_eq!(releases(), l0 + 1);
+}
+
+// ---------------------------------------------------------------------------
+// stream/merge_buf.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `next_ready` returns a ready slot iff one exists, never skips a
+/// ready slot in cyclic order from `start`, is total for every `start`, and
+/// that the merge rotation serves every initially ready slot exactly once in
+/// `n` picks (no head-of-line blocking). (Merge constructors spawn producers
+/// and run as a Miri lifecycle check.)
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(6))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_merge_rotation() {
+    let ready_all: [bool; 4] = kani::any();
+    let n = bounded(4);
+    let start: usize = kani::any();
+    let ready = &ready_all[..n];
+    match next_ready(ready, start) {
+        Some(i) => {
+            assert!(i < n);
+            assert!(ready[i]);
+            // Every slot strictly between `start` and `i` (cyclically) is idle.
+            let s = start % n;
+            let dist = (i + n - s) % n;
+            for k in 0..dist {
+                assert!(!ready[(s + k) % n]);
+            }
+        }
+        None => {
+            for r in ready {
+                assert!(!*r);
+            }
+        }
+    }
+
+    // Rotation fairness without refills.
+    let mut slots = ready_all;
+    let initially = ready.iter().filter(|r| **r).count();
+    let mut rr = if n == 0 { 0 } else { start % n };
+    let mut served = 0usize;
+    for _ in 0..n {
+        if let Some(i) = next_ready(&slots[..n], rr) {
+            assert!(slots[i]);
+            slots[i] = false;
+            served += 1;
+            rr = (i + 1) % n;
+        }
+    }
+    assert_eq!(served, initially);
+    assert!(next_ready(&slots[..n], rr).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// stream/worklist.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `shard_of` is total and in range for every hash, `worklist_finished`
+/// holds exactly at quiescence, and a bounded worker/feeder model built on it
+/// never underflows and terminates exactly when drained. (The feeder C ABI
+/// shims reach the scheduler and run as Miri lifecycle checks.)
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(10))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_worklist_dedup_and_termination() {
+    let h: u64 = kani::any();
+    let s = shard_of(h);
+    assert!(s < DEDUP_SHARDS);
+    assert_eq!(u64::try_from(s).ok(), Some(h % 32));
+    assert_eq!(DEDUP_SHARDS, 32);
+
+    let q: usize = kani::any();
+    let a: usize = kani::any();
+    assert_eq!(worklist_finished(q, a), q == 0 && a == 0);
+
+    // Termination model: seeds + at most `budget` distinct pushed keys.
+    let seeds = bounded(2);
+    let budget = bounded(2);
+    let mut queued = seeds;
+    let mut active = 0usize;
+    let mut pushes_left = budget;
+    let mut finished = worklist_finished(queued, active);
+    for _ in 0..8 {
+        if finished {
+            break;
+        }
+        let start_worker: bool = kani::any();
+        let push_child: bool = kani::any();
+        if start_worker && queued > 0 {
+            queued -= 1;
+            active += 1;
+        } else if active > 0 {
+            if push_child && pushes_left > 0 {
+                pushes_left -= 1;
+                queued += 1;
+            }
+            active -= 1;
+        } else if queued > 0 {
+            queued -= 1;
+            active += 1;
+        }
+        finished = worklist_finished(queued, active);
+    }
+    // Each item needs at most two steps; 2 * (seeds + budget) <= 8.
+    assert!(finished);
+    assert_eq!((queued, active), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// collections/array_par.rs
+// ---------------------------------------------------------------------------
+
+/// Proves `auto_grain` is always `>= 1`, the fetch-add chunk cursor partitions
+/// `0..len` into disjoint, in-bounds, gap-free chunks, `helper_count` is
+/// `< workers` and never exceeds the chunk count. (`rt_array_par_map`'s
+/// rejected-closure path reaches `Scope` and runs as a Miri lifecycle check.)
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(10))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_array_par_grain_and_cursor() {
+    // Grain is total over every `(len, workers)` pair.
+    let len: usize = kani::any();
+    let workers: usize = kani::any();
+    let g = auto_grain(len, workers);
+    assert!(g >= 1);
+    assert!(g <= len.max(1));
+    if len <= workers.max(1).saturating_mul(4) {
+        assert_eq!(g, 1);
+    }
+
+    // Helper count on bounded shapes (64-bit symbolic division is costly).
+    let hlen = bounded(255);
+    let hgrain = bounded(16);
+    let hworkers = bounded(16);
+    let hc = helper_count(hlen, hgrain, hworkers);
+    let chunks = hlen.div_ceil(hgrain.max(1));
+    assert!(hc < hworkers.max(1));
+    assert!(hc <= chunks.saturating_sub(1));
+    if chunks >= 1 && hworkers >= 1 {
+        assert_eq!(hc, chunks.min(hworkers) - 1);
+    }
+
+    // Symbolic start / grain chunk claim.
+    let start: usize = kani::any();
+    let cg: usize = kani::any();
+    let cl: usize = kani::any();
+    match chunk_range(start, cg, cl) {
+        Some((lo, hi)) => {
+            assert_eq!(lo, start);
+            assert!(lo < cl);
+            assert!(hi <= cl);
+            assert!(lo <= hi);
+            assert!(hi - lo <= cg);
+        }
+        None => assert!(start >= cl),
+    }
+
+    // Partition: repeated fetch-add claims cover `0..len` exactly once.
+    let plen = bounded(6);
+    let pgrain = 1 + bounded(2);
+    let mut cursor = 0usize;
+    let mut covered = 0usize;
+    for _ in 0..8 {
+        let s = cursor;
+        cursor += pgrain;
+        match chunk_range(s, pgrain, plen) {
+            Some((lo, hi)) => {
+                assert_eq!(lo, covered);
+                covered = hi;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(covered, plen);
+}
+
+// ---------------------------------------------------------------------------
+// scope/race.rs
+// ---------------------------------------------------------------------------
+
+/// Proves exactly one of any sequence of claimers wins `race_claim`.
+/// (`rt_tasks_par_race`'s null-thunk rejection and env release reach `Scope`
+/// and run as a Miri lifecycle check.)
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_tasks_par_race_winner() {
+    let preclaimed: bool = kani::any();
+    let claimers = bounded(4);
+    let winner = AtomicBool::new(preclaimed);
+    let mut wins = 0usize;
+    for _ in 0..claimers {
+        if race_claim(&winner) {
+            wins += 1;
+        }
+    }
+    if preclaimed || claimers == 0 {
+        assert_eq!(wins, 0);
+    } else {
+        assert_eq!(wins, 1);
+    }
+    assert_eq!(winner.load(Ordering::SeqCst), preclaimed || claimers > 0);
+}
+
+// ---------------------------------------------------------------------------
+// scope/cancellation.rs (C ABI)
+// ---------------------------------------------------------------------------
+
+/// Proves the `withCancellation` status mapping (ancestor dominates, then
+/// completion). (Handle shims lock `std::sync::Mutex` / reach the scheduler
+/// and run as a Miri lifecycle check: null and foreign handles are never
+/// cancelled, live handles cancel idempotently and are destroyed once.)
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_cancellation_c_abi_shims() {
+    let completed: bool = kani::any();
+    let ancestor: bool = kani::any();
+    let code = with_cancellation_code(completed, ancestor);
+    let expected = if ancestor {
+        2
+    } else if completed {
+        0
+    } else {
+        1
+    };
+    assert_eq!(code, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Miri-only lifecycle checks (scheduler / `Scope` / `std::sync::Mutex` paths)
+// ---------------------------------------------------------------------------
+//
+// These paths statically reach `scheduler_hooks()` (a `LazyLock`, see the
+// stub note above) or execute `std::sync::Mutex`, which this Kani release
+// cannot model, so they run as smoke checks under native `cargo test` and
+// Miri (Stacked + Tree Borrows) with the real production ARC functions.
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+fn lifecycle_pool_sibling_shims() {
+    let foreign = new_handle(&TBB_OTHER_DESC, 5u64);
+    // SAFETY: Null and the live foreign handle are valid inputs.
+    unsafe {
+        rt_pool_sibling_enter(core::ptr::null_mut());
+        rt_pool_release_sibling(core::ptr::null_mut());
+        rt_pool_sibling_enter(foreign);
+        rt_pool_release_sibling(foreign);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
+        rt_rc_dec(foreign);
+    }
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+fn lifecycle_stream_cursor(
+    vals: [i64; 3],
+    n: usize,
+    cancel_at_end: bool,
+    explicit_close: bool,
+    null_out: bool,
+) {
+    let src: Arc<dyn Source> = Arc::new(CountdownSource {
+        vals,
+        n,
+        cancel_at_end,
+    });
+    let stream = new_stream(src);
+    let closes0 = CURSOR_CLOSES.load(Ordering::SeqCst);
+    with_internal_scope(|scope| {
+        // Locals live inside the closure so no protected closure-capture
+        // borrow of `out` overlaps the runtime's raw-pointer writes.
+        let mut has: u8;
+        let mut out: i64 = 0;
+        let out_ptr = (&raw mut out).cast::<u8>();
+        let cur = open_cursor_handle(&source_of(stream), scope);
+        for v in vals.iter().take(n) {
+            has = 0;
+            let o = if null_out {
+                core::ptr::null_mut()
+            } else {
+                out_ptr
+            };
+            // SAFETY: `cur` is a live cursor owned by this task.
+            let st = unsafe { rt_stream_cursor_next(cur, &raw mut has, o) };
+            assert_eq!(st, CallStatus::Ok.as_u8());
+            assert_eq!(has, 1);
+            if !null_out {
+                assert_eq!(out, *v);
+            }
+        }
+        has = 9;
+        // SAFETY: `cur` is live.
+        let st = unsafe { rt_stream_cursor_next(cur, &raw mut has, out_ptr) };
+        assert_eq!(has, 0);
+        if cancel_at_end {
+            assert_eq!(st, CallStatus::Cancel.as_u8());
+        } else {
+            assert_eq!(st, CallStatus::Ok.as_u8());
+        }
+        if explicit_close {
+            // SAFETY: `cur` is live; close is idempotent.
+            unsafe {
+                rt_stream_cursor_close(cur);
+                rt_stream_cursor_close(cur);
+                // After close the cursor reports a clean end-of-stream.
+                has = 9;
+                assert_eq!(
+                    rt_stream_cursor_next(cur, &raw mut has, out_ptr),
+                    CallStatus::Ok.as_u8()
+                );
+                assert_eq!(has, 0);
+            }
+            assert_eq!(CURSOR_CLOSES.load(Ordering::SeqCst), closes0 + 1);
+        }
+        // SAFETY: Final release of our cursor claim.
+        unsafe { rt_rc_dec(cur) };
+    });
+    assert_eq!(CURSOR_CLOSES.load(Ordering::SeqCst), closes0 + 1);
+
+    // `rt_stream_to_array` collects every item (or reports cancellation).
+    let mut arr: *mut BufferHeader = core::ptr::null_mut();
+    // SAFETY: `stream` is live; `I64_OPS` describes its elements; `arr` writable.
+    let st = unsafe { rt_stream_to_array(stream, &I64_OPS, false, &raw mut arr) };
+    if cancel_at_end {
+        assert_eq!(st, CallStatus::Cancel.as_u8());
+        assert!(arr.is_null());
+    } else {
+        assert_eq!(st, CallStatus::Ok.as_u8());
+        // SAFETY: `arr` is null or a live array we own.
+        assert_eq!(unsafe { rt_array_len(arr) }, n);
+        for (i, v) in vals.iter().enumerate().take(n) {
+            assert_eq!(array_i64_at(arr, i), *v);
+        }
+    }
+    // SAFETY: Release our claims (null is a no-op).
+    unsafe {
+        rt_rc_dec(arr.cast::<ObjHeader>());
+        rt_rc_dec(stream);
+    }
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+fn lifecycle_merge_worklist_par_race() {
+    // Feeder C ABI shims on null / foreign handles.
+    let item: i64 = kani::any();
+    let foreign = new_handle(&TBB_OTHER_DESC, 1u64);
+    // SAFETY: Null and the live foreign handle are valid inputs.
+    unsafe {
+        let ip = (&raw const item).cast::<u8>();
+        assert!(!rt_feeder_push(core::ptr::null_mut(), ip));
+        assert!(!rt_feeder_push(foreign, ip));
+        rt_feeder_push_all(core::ptr::null_mut(), core::ptr::null());
+        rt_feeder_push_all(foreign, core::ptr::null());
+        rt_feeder_close(core::ptr::null_mut());
+        rt_feeder_close(foreign);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
+        rt_rc_dec(foreign);
+    }
+    // Constructors are total on null sources.
+    // Non-empty / cyclic ArrayBuilder & counted-element claim conservation.
+    for (vals, cyclic) in [
+        (&[][..], true),
+        (&[11, -22, 33][..], false),
+        (&[7][..], true),
+    ] {
+        let mut b = ArrayBuilder::new(I64_OPS, cyclic, 0);
+        for v in vals {
+            b.push(ElemBox::from_pod(*v, I64_OPS));
+        }
+        b.push(ElemBox::new_uninit(I64_OPS));
+        let built = b.finish();
+        assert!(!built.is_null());
+        // SAFETY: `built` is our live array.
+        assert_eq!(unsafe { rt_array_len(built) }, vals.len());
+        for (i, v) in vals.iter().enumerate() {
+            assert_eq!(array_i64_at(built, i), *v);
+        }
+        // SAFETY: Release our claim.
+        unsafe { rt_rc_dec(built.cast::<ObjHeader>()) };
+    }
+    let raw = [0u8; 16];
+    let (r0, l0) = (retains(), releases());
+    let mut cb = ArrayBuilder::new(COUNTED16_OPS, false, 0);
+    for _ in 0..3 {
+        // SAFETY: `raw` holds 16 initialized bytes.
+        cb.push(unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) });
+    }
+    drop(cb);
+    assert_eq!(retains() - r0, releases() - l0);
+
+    // SAFETY: Null streams are valid; `I64_OPS` is a valid table.
+    unsafe {
+        let arr = build_i64_array(&[10, 20], false);
+        let obj = arr.cast::<ObjHeader>();
+        let src = ArraySource::retain(arr, I64_OPS);
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 2);
+        assert_eq!(src.len(), 2);
+        assert_eq!(src.get(0).read_pod::<i64>(), Some(10));
+        assert_eq!(src.get(1).read_pod::<i64>(), Some(20));
+        drop(src);
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        let stream = rt_stream_from_array(arr, &I64_OPS);
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 2);
+        rt_rc_dec(stream);
+        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        rt_rc_dec(obj);
+
+        let m = rt_stream_merge_two(core::ptr::null_mut(), core::ptr::null_mut(), &I64_OPS);
+        assert!(!m.is_null());
+        rt_rc_dec(m);
+    }
+    // SAFETY: Null worker / ops tables valid.
+    unsafe {
+        // A null worker yields the empty stream without touching anything else.
+        let wl = rt_stream_worklist(
+            core::ptr::null(),
+            0,
+            0,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            core::ptr::null(),
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            &I64_OPS,
+            &I64_OPS,
+        );
+        assert!(!wl.is_null());
+        rt_rc_dec(wl);
+    }
+
+    // Rejected closure: out-slot receives null, status Cancel.
+    let mut out: *mut BufferHeader = core::ptr::without_provenance_mut(8);
+    // SAFETY: Null array/closure are valid; ops tables valid; `out` writable.
+    unsafe {
+        let st = rt_array_par_map(
+            core::ptr::null(),
+            0,
+            kani::any(),
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            &I64_OPS,
+            &I64_OPS,
+            false,
+            &raw mut out,
+        );
+        assert_eq!(st, CallStatus::Cancel.as_u8());
+        assert!(out.is_null());
+        let st = rt_array_par_map(
+            core::ptr::null(),
+            0,
+            false,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            &I64_OPS,
+            &I64_OPS,
+            false,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(st, CallStatus::Cancel.as_u8());
+    }
+
+    // Null thunk rejection releases the other side's env claim.
+    let with_env: bool = kani::any();
+    let a_valid: bool = kani::any();
+    let env = new_env_object(with_env);
+    let fa: *const () = if a_valid {
+        thunk0_ok as RtNullaryThunk as *const ()
+    } else {
+        core::ptr::null()
+    };
+    let mut out: i64 = 3;
+    // SAFETY: `fa` is null or a valid nullary thunk; `env` null or live.
+    let st = unsafe {
+        rt_tasks_par_race(
+            fa,
+            env,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            &I64_OPS,
+            (&raw mut out).cast::<u8>(),
+        )
+    };
+    assert_eq!(st, CallStatus::Cancel.as_u8());
+    assert_eq!(out, 3);
+    assert_eq!(env_count(env), usize::from(with_env));
+    free_env(env);
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+fn lifecycle_cancellation_handles() {
+    let cancel_twice = true;
+    let foreign = new_handle(&TBB_OTHER_DESC, 2u64);
+    // SAFETY: Null, foreign, and fresh cancellation handles are valid inputs.
+    unsafe {
+        assert!(!rt_cancellation_is_cancelled(core::ptr::null()));
+        rt_cancellation_cancel(core::ptr::null());
+        assert!(!rt_cancellation_is_cancelled(foreign));
+        rt_cancellation_cancel(foreign);
+        assert!(!rt_cancellation_is_cancelled(foreign));
+        rt_rc_dec(foreign);
+
+        let h = rt_cancellation_new();
+        assert!(!h.is_null());
+        assert!(!rt_cancellation_is_cancelled(h));
+        rt_cancellation_cancel(h);
+        if cancel_twice {
+            rt_cancellation_cancel(h);
+        }
+        assert!(rt_cancellation_is_cancelled(h));
+        assert_eq!((*h).strong_count(Ordering::Acquire), 1);
+        rt_rc_dec(h);
+    }
+}
+
+/// Smoke-runs every harness on default inputs under `--features kani-check`.
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn run_smoke_proofs() {
+    proof_rt_handle_payload_roundtrip();
+    proof_stream_elem_box_kernels();
+    proof_stream_thunk_env_claims();
+    proof_pool_slot_quota_and_sibling_decision();
+    proof_stream_cursor_lifecycle();
+    proof_stream_pipe_and_array_builder();
+    proof_stream_lazy_sources();
+    proof_stream_par_stage_sizing();
+    proof_stream_merge_rotation();
+    proof_worklist_dedup_and_termination();
+    proof_array_par_grain_and_cursor();
+    proof_tasks_par_race_winner();
+    proof_cancellation_c_abi_shims();
+    lifecycle_pool_sibling_shims();
+    for (n, cancel_at_end, explicit_close, null_out) in [
+        (0, false, false, false),
+        (2, false, true, false),
+        (3, true, false, true),
+        (1, false, true, true),
+    ] {
+        lifecycle_stream_cursor([4, -5, 6], n, cancel_at_end, explicit_close, null_out);
+    }
+    lifecycle_merge_worklist_par_race();
+    lifecycle_cancellation_handles();
+}

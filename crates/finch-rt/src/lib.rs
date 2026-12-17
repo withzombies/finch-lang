@@ -13,6 +13,7 @@ pub mod io;
 pub mod sched;
 pub mod sched_bridge;
 pub mod scope;
+pub mod stream;
 pub mod sync;
 mod trap;
 

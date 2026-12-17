@@ -205,3 +205,116 @@ where
         None => WithCancellationOutcome::Result(Err(CancellationError::Cancelled)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// C ABI: `tasks.Cancellation` handles and `tasks.withCancellation`
+// ---------------------------------------------------------------------------
+
+use finch_abi::tbb::with_cancellation_status;
+use finch_abi::{CANCELLATION_TYPE_ID, CallStatus, ObjHeader, RtBodyThunk, TypeDesc};
+
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
+
+/// Boxed payload of a `tasks.Cancellation` handle.
+pub(crate) struct CancellationData {
+    handle: Cancellation,
+}
+
+/// Static descriptor of `tasks.Cancellation` handles.
+pub(crate) static CANCELLATION_DESC: TypeDesc =
+    handle_desc(CANCELLATION_TYPE_ID, destroy_boxed::<CancellationData>);
+
+fn cancellation_of(obj: *const ObjHeader) -> Option<Cancellation> {
+    // SAFETY: Callers pass null or a live handle they hold a claim on.
+    // KANI: proof_cancellation_c_abi_shims
+    unsafe { handle_ref::<CancellationData>(obj, &CANCELLATION_DESC) }.map(|d| d.handle.clone())
+}
+
+/// Pure mapping from a [`with_cancellation`] outcome to the
+/// `rt_tasks_with_cancellation_run` return code.
+pub(crate) const fn with_cancellation_code(completed: bool, ancestor: bool) -> u8 {
+    if ancestor {
+        with_cancellation_status::ANCESTOR_INTERRUPTED
+    } else if completed {
+        with_cancellation_status::COMPLETED
+    } else {
+        with_cancellation_status::CANCELLED_BY_HANDLE
+    }
+}
+
+/// `tasks.Cancellation()`: creates a fresh shareable handle (`+1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_cancellation_new() -> *mut ObjHeader {
+    new_handle(
+        &CANCELLATION_DESC,
+        CancellationData {
+            handle: Cancellation::new(),
+        },
+    )
+}
+
+/// `token.cancel()`: permanently and idempotently cancels every operation
+/// registered with the handle (borrowed `+0`), interrupting parked tasks.
+/// Never parks.
+///
+/// # Safety
+/// `handle` must be null or a live `Cancellation` handle.
+// KANI: proof_cancellation_c_abi_shims
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_cancellation_cancel(handle: *const ObjHeader) {
+    if let Some(c) = cancellation_of(handle) {
+        c.cancel();
+    }
+}
+
+/// `token.isCancelled`: `true` once `cancel()` was called.
+///
+/// # Safety
+/// `handle` must be null or a live `Cancellation` handle.
+// KANI: proof_cancellation_c_abi_shims
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_cancellation_is_cancelled(handle: *const ObjHeader) -> bool {
+    cancellation_of(handle).is_some_and(|c| c.is_cancelled())
+}
+
+/// `tasks.withCancellation(token) { ... }`: runs `body_thunk(ctx)` on the
+/// calling task inside a cancellation boundary bound to `handle`.
+///
+/// Returns `0` when the body completed (its result lives in `ctx`; a body
+/// `Err` status also counts as completed), `1` when this handle cancelled the
+/// body (skipped if already cancelled on entry, or interrupted mid-flight —
+/// parked waits wake immediately), and `2` when an ancestor interrupted the
+/// boundary (propagate `CallStatus::Cancel`).
+///
+/// # Safety
+/// `handle` must be null or a live `Cancellation` handle (null behaves like a
+/// never-cancelled handle); `body_thunk` must be valid for `ctx`.
+// KANI: proof_cancellation_c_abi_shims
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_tasks_with_cancellation_run(
+    handle: *const ObjHeader,
+    body_thunk: RtBodyThunk,
+    ctx: *mut u8,
+) -> u8 {
+    let stop = cancellation_of(handle).unwrap_or_default();
+    let outcome = with_cancellation::<(), (), _>(&stop, None, |boundary| {
+        // SAFETY: Caller guarantees `body_thunk` is valid for `ctx`.
+        // KANI: proof_cancellation_c_abi_shims
+        let status = unsafe { body_thunk(ctx) };
+        if status == CallStatus::Cancel.as_u8() {
+            BodyOutcome::Interrupted(Interruption::Targeted(boundary.id()))
+        } else {
+            BodyOutcome::Result(Ok(()))
+        }
+    });
+    match outcome {
+        WithCancellationOutcome::Result(Ok(())) => with_cancellation_code(true, false),
+        WithCancellationOutcome::Result(Err(CancellationError::Operation(()))) => {
+            with_cancellation_code(true, false)
+        }
+        WithCancellationOutcome::Result(Err(CancellationError::Cancelled)) => {
+            with_cancellation_code(false, false)
+        }
+        WithCancellationOutcome::AncestorInterrupted(_) => with_cancellation_code(false, true),
+    }
+}

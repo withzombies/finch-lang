@@ -2,6 +2,7 @@
 //! and FFI buffer borrow pinning (`rt_buffer_borrow_pin`, `rt_buffer_borrow_unpin`).
 
 pub mod array;
+pub mod array_par;
 pub mod dict;
 pub mod set;
 pub mod string;

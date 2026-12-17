@@ -1,0 +1,176 @@
+//! Closure thunk invocation for the TBB-inspired engine.
+//!
+//! See `finch_abi::tbb` for the thunk calling convention: argument slots hold
+//! `+1` owned values that move into the callee, the callee consumes one claim
+//! on `env` (so the runtime retains `env` before every call), and results are
+//! written `+1` at `outcome + OUTCOME_HEADER_SIZE`.
+
+use finch_abi::{
+    CallStatus, OUTCOME_HEADER_SIZE, ObjHeader, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk,
+};
+
+use crate::collections::array::ElemOps;
+use crate::stream::elem_box::ElemBox;
+
+/// Marker error: the thunk reported cancellation (or an unsupported status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cancelled;
+
+/// Stack outcome buffer large enough for results up to 112 bytes.
+#[repr(C, align(16))]
+struct StackOutcome([u8; 128]);
+
+/// Runs `f(outcome_ptr)` with a zeroed, 16-byte-aligned outcome buffer sized
+/// for a result of `out_size` bytes.
+fn with_outcome<R>(out_size: usize, f: impl FnOnce(*mut u8) -> R) -> R {
+    let total = OUTCOME_HEADER_SIZE + out_size.max(16);
+    if total <= 128 {
+        let mut buf = StackOutcome([0u8; 128]);
+        f(buf.0.as_mut_ptr())
+    } else {
+        // Heap fallback for large aggregates; `u128` storage is 16-byte aligned.
+        let words = total.div_ceil(16);
+        let mut v: Vec<u128> = vec![0; words];
+        f(v.as_mut_ptr().cast::<u8>())
+    }
+}
+
+/// Retained closure (`fn_ptr`, `env`) owned by a runtime stage.
+pub(crate) struct Closure {
+    fn_ptr: *const (),
+    env: *mut u8,
+}
+
+// SAFETY: `env` is promoted to `Shared` (atomic counts) when the closure is
+// captured, and compiled closure code is reentrant, so the closure may be
+// invoked and released from any task.
+// KANI: proof_stream_thunk_env_claims
+unsafe impl Send for Closure {}
+// SAFETY: See `Send`; invocation only reads `fn_ptr`/`env` and retains `env`.
+// KANI: proof_stream_thunk_env_claims
+unsafe impl Sync for Closure {}
+
+impl Closure {
+    /// Captures a borrowed (`+0`) closure: retains `env` and promotes it to
+    /// `Shared` for cross-task use. Returns `None` if `fn_ptr` is null.
+    ///
+    /// # Safety
+    /// `fn_ptr` must be null or a valid thunk of the arity later invoked;
+    /// `env` must be null or a live ARC closure environment owned by the
+    /// calling task.
+    // KANI: proof_stream_thunk_env_claims
+    pub(crate) unsafe fn capture(fn_ptr: *const (), env: *mut u8) -> Option<Self> {
+        if fn_ptr.is_null() {
+            return None;
+        }
+        if !env.is_null() {
+            // SAFETY: Caller guarantees `env` is a live ARC object.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe {
+                crate::arc::header::rt_rc_inc(env.cast::<ObjHeader>());
+                crate::arc::header::rt_make_shared(env.cast::<ObjHeader>());
+            }
+        }
+        Some(Self { fn_ptr, env })
+    }
+
+    fn retain_env_for_call(&self) {
+        if !self.env.is_null() {
+            // SAFETY: `self` holds a live claim on `env`; the callee consumes one.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe { crate::arc::header::rt_rc_inc(self.env.cast::<ObjHeader>()) };
+        }
+    }
+
+    /// Adopts a `+1` result written at `outcome + OUTCOME_HEADER_SIZE`.
+    ///
+    /// # Safety
+    /// `outcome` must hold an initialized owned result of `out_ops` on `Ok`.
+    // KANI: proof_stream_thunk_env_claims
+    unsafe fn finish(status: u8, outcome: *mut u8, out_ops: ElemOps) -> Result<ElemBox, Cancelled> {
+        if status == CallStatus::Ok.as_u8() {
+            // SAFETY: On `Ok` the thunk wrote one owned result at the payload offset.
+            // KANI: proof_stream_thunk_env_claims
+            Ok(unsafe { ElemBox::from_owned(outcome.add(OUTCOME_HEADER_SIZE), out_ops) })
+        } else {
+            Err(Cancelled)
+        }
+    }
+
+    /// Invokes a zero-argument thunk producing one `out_ops` value.
+    pub(crate) fn call0(&self, out_ops: ElemOps) -> Result<ElemBox, Cancelled> {
+        self.retain_env_for_call();
+        // SAFETY: `fn_ptr` is a valid `RtNullaryThunk` per `capture` contract.
+        // KANI: proof_stream_thunk_env_claims
+        let f: RtNullaryThunk =
+            unsafe { core::mem::transmute::<*const (), RtNullaryThunk>(self.fn_ptr) };
+        with_outcome(out_ops.elem_size, |outcome| {
+            // SAFETY: Valid outcome buffer; env claim retained for the callee.
+            // KANI: proof_stream_thunk_env_claims
+            let status = unsafe { f(outcome, self.env) };
+            // SAFETY: Result layout is `out_ops` by the stage's type contract.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe { Self::finish(status, outcome, out_ops) }
+        })
+    }
+
+    /// Invokes a one-argument thunk, moving `arg`'s claim into the callee.
+    pub(crate) fn call1(&self, mut arg: ElemBox, out_ops: ElemOps) -> Result<ElemBox, Cancelled> {
+        self.retain_env_for_call();
+        // SAFETY: `fn_ptr` is a valid `RtUnaryThunk` per `capture` contract.
+        // KANI: proof_stream_thunk_env_claims
+        let f: RtUnaryThunk =
+            unsafe { core::mem::transmute::<*const (), RtUnaryThunk>(self.fn_ptr) };
+        let arg_ptr = arg.as_mut_ptr();
+        arg.forget_value();
+        let r = with_outcome(out_ops.elem_size, |outcome| {
+            // SAFETY: `arg_ptr` holds an owned value that moves into the callee.
+            // KANI: proof_stream_thunk_env_claims
+            let status = unsafe { f(outcome, self.env, arg_ptr) };
+            // SAFETY: Result layout is `out_ops` by the stage's type contract.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe { Self::finish(status, outcome, out_ops) }
+        });
+        drop(arg);
+        r
+    }
+
+    /// Invokes a two-argument thunk, moving both claims into the callee.
+    pub(crate) fn call2(
+        &self,
+        mut a: ElemBox,
+        mut b: ElemBox,
+        out_ops: ElemOps,
+    ) -> Result<ElemBox, Cancelled> {
+        self.retain_env_for_call();
+        // SAFETY: `fn_ptr` is a valid `RtBinaryThunk` per `capture` contract.
+        // KANI: proof_stream_thunk_env_claims
+        let f: RtBinaryThunk =
+            unsafe { core::mem::transmute::<*const (), RtBinaryThunk>(self.fn_ptr) };
+        let a_ptr = a.as_mut_ptr();
+        let b_ptr = b.as_mut_ptr();
+        a.forget_value();
+        b.forget_value();
+        let r = with_outcome(out_ops.elem_size, |outcome| {
+            // SAFETY: Both slots hold owned values that move into the callee.
+            // KANI: proof_stream_thunk_env_claims
+            let status = unsafe { f(outcome, self.env, a_ptr, b_ptr) };
+            // SAFETY: Result layout is `out_ops` by the stage's type contract.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe { Self::finish(status, outcome, out_ops) }
+        });
+        drop(a);
+        drop(b);
+        r
+    }
+}
+
+impl Drop for Closure {
+    fn drop(&mut self) {
+        if !self.env.is_null() {
+            // SAFETY: `capture` acquired exactly one claim on `env`.
+            // KANI: proof_stream_thunk_env_claims
+            unsafe { crate::arc::header::rt_rc_dec(self.env.cast::<ObjHeader>()) };
+        }
+    }
+}

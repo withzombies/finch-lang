@@ -5,6 +5,7 @@
 pub mod cycles;
 pub mod header;
 pub mod outcome;
+pub mod rt_handle;
 pub mod weak;
 pub mod worklist;
 
