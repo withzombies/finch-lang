@@ -1,0 +1,205 @@
+import json
+import sql
+
+/// A single archived page or asset recorded in both `manifest.sqlite` and `manifest.json`.
+pub struct ArchivedEntry: Equatable, Debug, Encode, Decode {
+    pub let url: String
+    pub let localPath: String
+    pub let status: Int
+    pub let httpVersion: String
+    pub let contentType: String
+    pub let depth: Int
+    pub let bytes: Int
+    pub let sha256: String
+    pub let latencyMs: Int
+    pub let archivedAt: String
+    pub let gzipped: Bool
+    pub let ok: Bool
+}
+
+/// Encodes `manifest` as valid RFC 8259 JSON by serializing each flat `ArchivedEntry`
+/// with synthesized `json.encode` and joining them into the `entries` array.
+pub func encodeManifestJson(_ manifest: ArchiveManifest) -> Result<String, JsonError> {
+    var encodedEntries: [String] = []
+    var i = 0
+    while i < manifest.entries.count {
+        let itemJson = json.encode(manifest.entries[i])?
+        encodedEntries = encodedEntries.appending(itemJson)
+        i += 1
+    }
+    let parts = [
+        "{",
+        "\"seedUrl\":",
+        json.quote(manifest.seedUrl),
+        ",\"createdAt\":",
+        json.quote(manifest.createdAt),
+        ",\"totalEntries\":\(manifest.totalEntries)",
+        ",\"pagesSaved\":\(manifest.pagesSaved)",
+        ",\"assetsSaved\":\(manifest.assetsSaved)",
+        ",\"uniqueDigests\":\(manifest.uniqueDigests)",
+        ",\"totalBytes\":\(manifest.totalBytes)",
+        ",\"entries\":[",
+        encodedEntries.join(","),
+        "]}",
+    ]
+    return .ok(parts.join(""))
+}
+
+/// Top-level JSON manifest written to `<out>/manifest.json`.
+pub struct ArchiveManifest: Equatable, Debug, Encode, Decode {
+    pub let seedUrl: String
+    pub let createdAt: String
+    pub let totalEntries: Int
+    pub let pagesSaved: Int
+    pub let assetsSaved: Int
+    pub let uniqueDigests: Int
+    pub let totalBytes: Int
+    pub let entries: [ArchivedEntry]
+}
+
+/// Aggregated statistics computed via SQL over the `archived_entries` table.
+pub struct ManifestSummary: Equatable, Debug {
+    pub let totalEntries: Int
+    pub let okCount: Int
+    pub let http2Count: Int
+    pub let totalBytes: Int
+    pub let uniqueDigests: Int
+    pub let avgLatencyMs: Int
+    pub let minLatencyMs: Int
+    pub let maxLatencyMs: Int
+}
+
+func decodeManifestSummary(_ row: sql.SqlRow) -> Result<ManifestSummary, sql.SqlError> {
+    let total = row.int("total_entries")?
+    let okCount = row.int("ok_count")?
+    let http2Count = row.int("http2_count")?
+    let totalBytes = row.int("total_bytes")?
+    let uniqueDigests = row.int("unique_digests")?
+    let avgMs = row.int("avg_latency_ms")?
+    let minMs = row.int("min_latency_ms")?
+    let maxMs = row.int("max_latency_ms")?
+    return .ok(ManifestSummary(
+        totalEntries: total,
+        okCount: okCount,
+        http2Count: http2Count,
+        totalBytes: totalBytes,
+        uniqueDigests: uniqueDigests,
+        avgLatencyMs: avgMs,
+        minLatencyMs: minMs,
+        maxLatencyMs: maxMs
+    ))
+}
+
+func decodeArchivedEntry(_ row: sql.SqlRow) -> Result<ArchivedEntry, sql.SqlError> {
+    let url = row.text("url")?
+    let localPath = row.text("local_path")?
+    let status = row.int("status")?
+    let httpVersion = row.text("http_version")?
+    let contentType = row.text("content_type")?
+    let depth = row.int("depth")?
+    let bytes = row.int("bytes")?
+    let sha256 = row.text("sha256")?
+    let latencyMs = row.int("latency_ms")?
+    let archivedAt = row.text("archived_at")?
+    let gzInt = row.int("gzipped")?
+    let okInt = row.int("ok")?
+    return .ok(ArchivedEntry(
+        url: url,
+        localPath: localPath,
+        status: status,
+        httpVersion: httpVersion,
+        contentType: contentType,
+        depth: depth,
+        bytes: bytes,
+        sha256: sha256,
+        latencyMs: latencyMs,
+        archivedAt: archivedAt,
+        gzipped: gzInt != 0,
+        ok: okInt != 0
+    ))
+}
+
+/// Database-agnostic repository backing `manifest.sqlite` (and `sql.MockSqlDb` in tests).
+pub struct ManifestStore<DB: sql.SqlExecutor> {
+    pub let db: DB
+}
+
+impl < DB: sql.SqlExecutor > ManifestStore<DB> {
+    pub func initSchema() -> Result<Void, sql.SqlError> {
+        let ddl = [
+            "CREATE TABLE IF NOT EXISTS archived_entries (",
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, ",
+            "url TEXT NOT NULL, ",
+            "local_path TEXT NOT NULL, ",
+            "status INTEGER NOT NULL, ",
+            "http_version TEXT NOT NULL, ",
+            "content_type TEXT NOT NULL, ",
+            "depth INTEGER NOT NULL, ",
+            "bytes INTEGER NOT NULL, ",
+            "sha256 TEXT NOT NULL, ",
+            "latency_ms INTEGER NOT NULL, ",
+            "archived_at TEXT NOT NULL, ",
+            "gzipped INTEGER NOT NULL, ",
+            "ok INTEGER NOT NULL)",
+        ].join("")
+        let _ = sql.exec(self.db, ddl)?
+        return .ok(())
+    }
+
+    pub func insert(_ entry: ArchivedEntry) -> Result<Void, sql.SqlError> {
+        let stmt = [
+            "INSERT INTO archived_entries (",
+            "url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, archived_at, gzipped, ok",
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        ].join("")
+        let gzFlag = if entry.gzipped { 1 } else { 0 }
+        let okFlag = if entry.ok { 1 } else { 0 }
+        let params: [sql.SqlValue] = [
+            .text(entry.url),
+            .text(entry.localPath),
+            .int(entry.status),
+            .text(entry.httpVersion),
+            .text(entry.contentType),
+            .int(entry.depth),
+            .int(entry.bytes),
+            .text(entry.sha256),
+            .int(entry.latencyMs),
+            .text(entry.archivedAt),
+            .int(gzFlag),
+            .int(okFlag),
+        ]
+        let _ = sql.exec(self.db, stmt, params: params)?
+        return .ok(())
+    }
+
+    pub func insertAll(_ entries: [ArchivedEntry]) -> Result<Void, sql.SqlError> {
+        for entry in entries {
+            self.insert(entry)?
+        }
+        return .ok(())
+    }
+
+    pub func summary() -> Result<ManifestSummary, sql.SqlError> {
+        let query = [
+            "SELECT ",
+            "COUNT(*) AS total_entries, ",
+            "COALESCE(SUM(ok), 0) AS ok_count, ",
+            "COALESCE(SUM(CASE WHEN http_version = 'HTTP/2' THEN 1 ELSE 0 END), 0) AS http2_count, ",
+            "COALESCE(SUM(bytes), 0) AS total_bytes, ",
+            "COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 END) AS unique_digests, ",
+            "COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0) AS avg_latency_ms, ",
+            "COALESCE(MIN(latency_ms), 0) AS min_latency_ms, ",
+            "COALESCE(MAX(latency_ms), 0) AS max_latency_ms ",
+            "FROM archived_entries",
+        ].join("")
+        return sql.queryOne(self.db, query, decodeRow: decodeManifestSummary)
+    }
+
+    pub func all() -> Result<[ArchivedEntry], sql.SqlError> {
+        let query = [
+            "SELECT url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, archived_at, gzipped, ok ",
+            "FROM archived_entries ORDER BY id ASC",
+        ].join("")
+        return sql.queryAll(self.db, query, decodeRow: decodeArchivedEntry)
+    }
+}

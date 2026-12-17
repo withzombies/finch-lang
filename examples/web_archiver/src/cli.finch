@@ -1,0 +1,179 @@
+import http
+import process
+import strings
+
+/// Parsed command-line configuration for the concurrent website archiver.
+pub struct ArchiveConfig: Equatable, Debug {
+    pub let seedUrl: String
+    pub let outDir: String
+    pub let maxPages: Int
+    pub let maxDepth: Int
+    pub let concurrency: Int
+    pub let gzip: Bool
+    pub let showHelp: Bool
+}
+
+/// Errors produced when parsing CLI arguments.
+pub enum CliError: Equatable, Debug {
+    case unknownFlag(String)
+    case missingValue(String)
+    case invalidNumber(String, String)
+    case invalidUrl(String)
+    case unexpectedArg(String)
+}
+
+impl CliError {
+    pub func message() -> String {
+        match self {
+            case let .unknownFlag(flag) => "unknown option: \(flag)"
+            case let .missingValue(flag) => "option \(flag) requires a value"
+            case let .invalidNumber(flag, raw) => "option \(flag) expects a positive integer, got '\(raw)'"
+            case let .invalidUrl(raw) => "seed URL must be a valid http:// or https:// URL, got '\(raw)'"
+            case let .unexpectedArg(arg) => "unexpected positional argument: \(arg)"
+        }
+    }
+}
+
+/// Returns the default configuration used when running `finch run` with no flags.
+pub func defaultConfig() -> ArchiveConfig {
+    ArchiveConfig(
+        seedUrl: "https://www.iana.org/domains/reserved",
+        outDir: "",
+        maxPages: 6,
+        maxDepth: 1,
+        concurrency: 4,
+        gzip: false,
+        showHelp: false
+    )
+}
+
+/// Returns formatted CLI usage text.
+pub func usageText() -> String {
+    let lines = [
+        "web_archiver — Concurrent Website Archiver CLI (Finch)",
+        "",
+        "USAGE:",
+        "    web_archiver [seed_url] [OPTIONS]",
+        "",
+        "ARGS:",
+        "    [seed_url]            Starting http:// or https:// URL",
+        "                          (default: https://www.iana.org/domains/reserved)",
+        "",
+        "OPTIONS:",
+        "    --out <dir>           Output directory (default: fresh folder in system temp dir)",
+        "    --max-pages <n>       Maximum same-origin URLs to fetch (default: 6)",
+        "    --max-depth <d>       Maximum link traversal depth from seed (default: 1)",
+        "    --concurrency <k>     Maximum in-flight concurrent fetches (default: 4)",
+        "    --gzip                Also save a .gz copy of every archived file",
+        "    --help, -h            Print this help message and exit",
+    ]
+    return lines.join("\n")
+}
+
+func parsePositiveInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
+    let n = strings.parseInt(raw).mapError { _ in CliError.invalidNumber(flag, raw) }?
+    if n < 1 {
+        return .err(.invalidNumber(flag, raw))
+    }
+    return .ok(n)
+}
+
+func parseNonNegativeInt(_ flag: String, _ raw: String) -> Result<Int, CliError> {
+    let n = strings.parseInt(raw).mapError { _ in CliError.invalidNumber(flag, raw) }?
+    if n < 0 {
+        return .err(.invalidNumber(flag, raw))
+    }
+    return .ok(n)
+}
+
+/// Parses CLI arguments *excluding* `argv[0]` (the program name).
+pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
+    let defaults = defaultConfig()
+    var seedUrl = defaults.seedUrl
+    var sawSeed = false
+    var outDir = defaults.outDir
+    var maxPages = defaults.maxPages
+    var maxDepth = defaults.maxDepth
+    var concurrency = defaults.concurrency
+    var gzip = defaults.gzip
+    var showHelp = false
+
+    var i = 0
+    while i < args.count {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            showHelp = true
+            i += 1
+        } else if arg == "--gzip" {
+            gzip = true
+            i += 1
+        } else if arg == "--out" {
+            if i + 1 >= args.count {
+                return .err(.missingValue(arg))
+            }
+            outDir = args[i + 1]
+            i += 2
+        } else if arg == "--max-pages" {
+            if i + 1 >= args.count {
+                return .err(.missingValue(arg))
+            }
+            maxPages = parsePositiveInt(arg, args[i + 1])?
+            i += 2
+        } else if arg == "--max-depth" {
+            if i + 1 >= args.count {
+                return .err(.missingValue(arg))
+            }
+            maxDepth = parseNonNegativeInt(arg, args[i + 1])?
+            i += 2
+        } else if arg == "--concurrency" {
+            if i + 1 >= args.count {
+                return .err(.missingValue(arg))
+            }
+            concurrency = parsePositiveInt(arg, args[i + 1])?
+            i += 2
+        } else if arg.hasPrefix("-") {
+            return .err(.unknownFlag(arg))
+        } else if !sawSeed {
+            seedUrl = arg
+            sawSeed = true
+            i += 1
+        } else {
+            return .err(.unexpectedArg(arg))
+        }
+    }
+
+    if !showHelp {
+        match http.Url.parse(seedUrl) {
+            case .ok(_) => {}
+            case .err(_) => {
+                return .err(.invalidUrl(seedUrl))
+            }
+        }
+    }
+
+    return .ok(ArchiveConfig(
+        seedUrl: seedUrl,
+        outDir: outDir,
+        maxPages: maxPages,
+        maxDepth: maxDepth,
+        concurrency: concurrency,
+        gzip: gzip,
+        showHelp: showHelp
+    ))
+}
+
+/// Reads `process.args()`, drops `argv[0]`, and parses the remaining flags.
+pub func parseProcessArgs() -> Result<ArchiveConfig, CliError> {
+    let raw = process.args()
+    if raw.count <= 1 {
+        let empty: [String] = []
+        return parseCliArgs(empty)
+    }
+    var userArgs: [String] = []
+    var i = 1
+    while i < raw.count {
+        userArgs = userArgs.appending(raw[i])
+        i += 1
+    }
+    return parseCliArgs(userArgs)
+}
