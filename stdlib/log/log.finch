@@ -683,6 +683,61 @@ pub struct Logger<S: LogSink> {
     let activeOps: Atomic<Int>
 }
 
+/// Console logger formatting records with `TextFormatter`.
+pub typealias TextLogger = Logger<ConsoleSink<TextFormatter>>
+
+/// Console logger formatting records as strict JSON lines with `JsonLogFormatter`.
+pub typealias JsonLogger = Logger<ConsoleSink<JsonLogFormatter>>
+
+/// In-memory logger backed by a `MemorySink`.
+pub typealias MemoryLogger = Logger<MemorySink>
+
+/// Logger that tees records to a formatted console sink and a redacted in-memory audit sink.
+pub typealias AuditedConsoleLogger<F: LogFormatter> = Logger<FanoutSink<ConsoleSink<F>, RedactingSink<MemorySink>>>
+
+/// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.
+pub func consoleLogger(target: String) -> TextLogger {
+    makeLogger(sink: textConsoleSink(), target: target, minLevel: .info)
+}
+
+/// Creates a `TextLogger` writing to stdout with an explicit `minLevel`.
+pub func consoleLogger(target: String, minLevel: Level) -> TextLogger {
+    makeLogger(sink: textConsoleSink(), target: target, minLevel: minLevel)
+}
+
+/// Creates a `JsonLogger` writing to stdout with default `minLevel: .info`.
+pub func jsonLogger(target: String) -> JsonLogger {
+    makeLogger(sink: jsonConsoleSink(), target: target, minLevel: .info)
+}
+
+/// Creates a `JsonLogger` writing to stdout with an explicit `minLevel`.
+pub func jsonLogger(target: String, minLevel: Level) -> JsonLogger {
+    makeLogger(sink: jsonConsoleSink(), target: target, minLevel: minLevel)
+}
+
+/// Creates a `MemoryLogger` and its backing `MemorySink` with default `minLevel: .info`.
+pub func memoryLogger(target: String) -> (MemoryLogger, MemorySink) {
+    memoryLogger(target: target, minLevel: .info)
+}
+
+/// Creates a `MemoryLogger` and its backing `MemorySink` with an explicit `minLevel`.
+pub func memoryLogger(target: String, minLevel: Level) -> (MemoryLogger, MemorySink) {
+    let sink = MemorySink.create()
+    return (makeLogger(sink: sink, target: target, minLevel: minLevel), sink)
+}
+
+/// Creates an `AuditedConsoleLogger` fanning out to `ConsoleSink(formatter:)` and a redacted `MemorySink`,
+/// returning both the logger and the underlying audit sink.
+pub func auditedLogger<F: LogFormatter>(
+    formatter: F,
+    target: String,
+    minLevel: Level
+) -> (AuditedConsoleLogger<F>, MemorySink) {
+    let audit = MemorySink.create()
+    let sink = FanoutSink(first: ConsoleSink(formatter: formatter), second: makeRedactingSink(audit))
+    return (makeLogger(sink: sink, target: target, minLevel: minLevel), audit)
+}
+
 /// Creates a root `Logger<S>` defaulting to `minLevel: .info`.
 pub func makeLogger<S: LogSink>(sink: S, target: String) -> Logger<S> {
     makeLogger(sink: sink, target: target, minLevel: .info)
@@ -735,6 +790,11 @@ impl < S: LogSink > Logger<S> {
     pub func with(attrs: [Attr]) -> Self {
         let merged = mergeAttrs(self.baseAttrs, attrs)
         return self.copy(baseAttrs: merged)
+    }
+
+    /// Returns a derived logger with `attrs` appended to its inherited base attributes.
+    pub func withAttrs(_ attrs: [Attr]) -> Self {
+        self.with(attrs: attrs)
     }
 
     /// Returns a derived logger with a single additional inherited attribute.
@@ -1340,4 +1400,42 @@ func logInstantClampingAndElapsedCalculations() {
     #expect(t2.elapsedMicros(since: t1) == 2500)
     #expect(t1.elapsedMicros(since: t2) == 0)
     #expect(t2.elapsedMillis(since: t1) == 2)
+}
+
+@Test
+func logErgonomicTypealiasesFactoriesAndWithAttrs() {
+    let t1: TextLogger = consoleLogger(target: "app")
+    #expect(t1.target == "app" && t1.minLevel == .info)
+    let t2: TextLogger = consoleLogger(target: "app.dbg", minLevel: .debug)
+    #expect(t2.minLevel == .debug)
+
+    let j1: JsonLogger = jsonLogger(target: "svc")
+    #expect(j1.target == "svc" && j1.minLevel == .info)
+    let j2: JsonLogger = jsonLogger(target: "svc.err", minLevel: .error)
+    #expect(j2.minLevel == .error)
+
+    let memPair = memoryLogger(target: "mem")
+    let memLog: MemoryLogger = memPair.0
+    let memSink = memPair.1
+    memLog.debug("dropped")
+    memLog.info("kept")
+    #expect(memSink.count() == 1)
+
+    let dbgPair = memoryLogger(target: "mem.dbg", minLevel: .debug)
+    let c1: MemoryLogger = dbgPair.0.withTarget("mem.child")
+    let c2: MemoryLogger = c1.withAttrs([Attr.str("a", "1"), Attr.int("b", 2)])
+    let c3: MemoryLogger = c2.withAttr(Attr.bool("c", true))
+    let child: MemoryLogger = c3.withMinLevel(.trace)
+    child.trace("hi")
+    #expect(dbgPair.1.count() == 1)
+    let rec = dbgPair.1.records()[0]
+    #expect(rec.target == "mem.child")
+    #expect(rec.attrs == [Attr.str("a", "1"), Attr.int("b", 2), Attr.bool("c", true)])
+
+    let auditedPair = auditedLogger(formatter: TextFormatter.compact(), target: "audit", minLevel: .info)
+    let audited: AuditedConsoleLogger<TextFormatter> = auditedPair.0
+    let auditSink = auditedPair.1
+    audited.info("login", attrs: [Attr.str("user", "ada"), Attr.str("token", "secret")])
+    #expect(auditSink.count() == 1)
+    #expect(auditSink.records()[0].attrs == [Attr.str("user", "ada"), Attr.str("token", "[REDACTED]")])
 }

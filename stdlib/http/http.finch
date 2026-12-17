@@ -186,6 +186,16 @@ impl Headers {
         return Headers(entries: fields)
     }
 
+    /// Creates a `Headers` collection from `(name, value)` pairs (shorthand for `fromPairs`).
+    pub static func of(_ pairs: [(String, String)]) -> Headers {
+        Headers.fromPairs(pairs)
+    }
+
+    /// Creates a `Headers` collection containing a single `User-Agent` header.
+    pub static func userAgent(_ ua: String) -> Headers {
+        Headers(entries: [HeaderField(name: "User-Agent", value: ua)])
+    }
+
     /// Returns the number of header entries.
     pub func count() -> Int {
         self.entries.count
@@ -1223,9 +1233,71 @@ pub struct Client<T: HttpTransport> {
     pub let baseUrl: String = ""
 }
 
+/// HTTP client backed directly by `NativeHttpTransport` (`libcurl`).
+pub typealias NativeClient = Client<NativeHttpTransport>
+
+/// HTTP client with automatic retries, default headers, and `NativeHttpTransport`.
+pub typealias ResilientClient = Client<RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>>>
+
+/// HTTP client with bearer authentication, automatic retries, default headers, and `NativeHttpTransport`.
+pub typealias AuthenticatedClient = Client<BearerAuthTransport<RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>>>>
+
+/// HTTP client backed by an in-memory `MockHttpTransport` for deterministic tests.
+pub typealias MockClient = Client<MockHttpTransport>
+
 /// Creates the default HTTP client backed by `NativeHttpTransport` (`libcurl`).
 pub func defaultClient() -> Client<NativeHttpTransport> {
     Client(transport: NativeHttpTransport(), baseUrl: "")
+}
+
+/// Creates a `ResilientClient` with `User-Agent: finch-http/0.1`, 3 max attempts, and 150ms retry delay.
+pub func resilientClient() -> ResilientClient {
+    resilientClient(userAgent: "finch-http/0.1", maxAttempts: 3, delayMs: 150)
+}
+
+/// Creates a `ResilientClient` with a custom `User-Agent`, 3 max attempts, and 150ms retry delay.
+pub func resilientClient(userAgent: String) -> ResilientClient {
+    resilientClient(userAgent: userAgent, maxAttempts: 3, delayMs: 150)
+}
+
+/// Creates a `ResilientClient` with a custom `User-Agent` and retry configuration.
+pub func resilientClient(userAgent: String, maxAttempts: Int, delayMs: Int) -> ResilientClient {
+    Client(
+        transport: RetryingTransport(
+            inner: DefaultHeadersTransport(
+                inner: NativeHttpTransport(userAgent: userAgent),
+                defaults: Headers.userAgent(userAgent)
+            ),
+            maxAttempts: maxAttempts,
+            delayMs: delayMs
+        ),
+        baseUrl: ""
+    )
+}
+
+/// Creates an `AuthenticatedClient` sending `Authorization: Bearer <token>` over a default `ResilientClient`.
+pub func bearerClient(token: String) -> AuthenticatedClient {
+    bearerClient(token: token, userAgent: "finch-http/0.1")
+}
+
+/// Creates an `AuthenticatedClient` sending `Authorization: Bearer <token>` with a custom `User-Agent`.
+pub func bearerClient(token: String, userAgent: String) -> AuthenticatedClient {
+    let base = resilientClient(userAgent: userAgent)
+    return Client(transport: BearerAuthTransport(inner: base.transport, token: token), baseUrl: base.baseUrl)
+}
+
+/// Creates an empty `MockClient` returning `404` for unmatched requests.
+pub func mockClient() -> MockClient {
+    Client(transport: MockHttpTransport.create(), baseUrl: "")
+}
+
+/// Creates a `MockClient` pre-populated with reusable `GET` `(pattern, response)` routes.
+pub func mockClient(_ routes: [(String, Response)]) -> MockClient {
+    let mock = MockHttpTransport.create()
+    for route in routes {
+        mock.onGet(route.0, respond: route.1)
+    }
+    return Client(transport: mock, baseUrl: "")
 }
 
 /// Creates a `Client` wrapping any `HttpTransport`.
@@ -1252,6 +1324,44 @@ func httpJoinBaseUrl(_ baseUrl: String, _ target: String) -> String {
 }
 
 impl < T: HttpTransport > Client<T> {
+    /// Returns a copy of this client with `baseUrl` prepended to relative request URLs.
+    pub func withBaseUrl(_ baseUrl: String) -> Client<T> {
+        Client(transport: self.transport, baseUrl: baseUrl)
+    }
+
+    /// Wraps this client's transport with `DefaultHeadersTransport` applying `headers` when absent.
+    pub func withDefaultHeaders(_ headers: Headers) -> Client<DefaultHeadersTransport<T>> {
+        Client(transport: DefaultHeadersTransport(inner: self.transport, defaults: headers), baseUrl: self.baseUrl)
+    }
+
+    /// Wraps this client's transport with a single default header `name: value`.
+    pub func withDefaultHeader(_ name: String, _ value: String) -> Client<DefaultHeadersTransport<T>> {
+        self.withDefaultHeaders(Headers.fromPairs([(name, value)]))
+    }
+
+    /// Wraps this client's transport with a default `User-Agent` header.
+    pub func withUserAgent(_ userAgent: String) -> Client<DefaultHeadersTransport<T>> {
+        self.withDefaultHeaders(Headers.userAgent(userAgent))
+    }
+
+    /// Wraps this client's transport with `BearerAuthTransport` injecting `Authorization: Bearer <token>`.
+    pub func withBearerAuth(_ token: String) -> Client<BearerAuthTransport<T>> {
+        Client(transport: BearerAuthTransport(inner: self.transport, token: token), baseUrl: self.baseUrl)
+    }
+
+    /// Wraps this client's transport with `RetryingTransport` (`maxAttempts: 3, delayMs: 150`).
+    pub func withRetries() -> Client<RetryingTransport<T>> {
+        self.withRetries(maxAttempts: 3, delayMs: 150)
+    }
+
+    /// Wraps this client's transport with `RetryingTransport` using explicit retry settings.
+    pub func withRetries(maxAttempts: Int, delayMs: Int) -> Client<RetryingTransport<T>> {
+        Client(
+            transport: RetryingTransport(inner: self.transport, maxAttempts: maxAttempts, delayMs: delayMs),
+            baseUrl: self.baseUrl
+        )
+    }
+
     /// Sends `request` through this client's transport, prepending `baseUrl` if `request.url` is relative.
     pub func send(_ request: Request) -> Result<Response, HttpError> {
         let resolvedUrl = httpJoinBaseUrl(self.baseUrl, request.url)
@@ -4364,4 +4474,85 @@ func qpackRejectsDynamicAndInvalidAndDecodesHuffman() {
     ]))
     // Invalid QPACK Huffman padding rejected identically to HPACK
     #expect(qpackDecode(h2FromHex("00005081ff")).isErr)
+}
+
+@Test
+func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
+    // Headers convenience constructors
+    let uaHeaders = Headers.userAgent("finch-bot/1.0")
+    #expect(uaHeaders.get("User-Agent") == .some("finch-bot/1.0"))
+    let pairHeaders = Headers.of([("Accept", "application/json"), ("X-Env", "test")])
+    #expect(pairHeaders.count() == 2)
+    #expect(pairHeaders.get("x-env") == .some("test"))
+
+    // Typealiases & native factory functions
+    let native: NativeClient = defaultClient()
+    #expect(native.baseUrl == "")
+    let r1: ResilientClient = resilientClient()
+    #expect(r1.transport.maxAttempts == 3)
+    #expect(r1.transport.delayMs == 150)
+    #expect(r1.transport.inner.defaults.get("User-Agent") == .some("finch-http/0.1"))
+    let r2: ResilientClient = resilientClient(userAgent: "custom/2.0")
+    #expect(r2.transport.maxAttempts == 3)
+    #expect(r2.transport.inner.defaults.get("User-Agent") == .some("custom/2.0"))
+    let r3: ResilientClient = resilientClient(userAgent: "custom/3.0", maxAttempts: 5, delayMs: 25)
+    #expect(r3.transport.maxAttempts == 5)
+    #expect(r3.transport.delayMs == 25)
+
+    let a1: AuthenticatedClient = bearerClient(token: "tok-1")
+    #expect(a1.transport.token == "tok-1")
+    #expect(a1.transport.inner.inner.defaults.get("User-Agent") == .some("finch-http/0.1"))
+    let a2: AuthenticatedClient = bearerClient(token: "tok-2", userAgent: "auth/1.0")
+    #expect(a2.transport.token == "tok-2")
+    #expect(a2.transport.inner.inner.defaults.get("User-Agent") == .some("auth/1.0"))
+
+    // Empty mockClient and pre-populated mockClient(_:)
+    let emptyMock: MockClient = mockClient()
+    match emptyMock.get("https://example.com/missing") {
+        case let .ok(resp) => #expect(resp.status == 404)
+        case .err(_) => #expect(false)
+    }
+
+    let canned: MockClient = mockClient([
+        ("/ping", Response.ok("pong")),
+        ("/items", Response.ok("[]")),
+    ])
+    match canned.get("https://api.example.com/items") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("[]"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Fluent builder chain (enqueue transient 503 before reusable 200 route)
+    let retryMock: MockClient = mockClient()
+    retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
+    retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
+    let built = retryMock
+        .withBaseUrl("https://api.example.com")
+        .withUserAgent("fluent/1.0")
+        .withDefaultHeader("X-Trace", "abc")
+        .withDefaultHeaders(Headers.of([("X-Extra", "1")]))
+        .withBearerAuth("secret-token")
+        .withRetries(maxAttempts: 2, delayMs: 0)
+    match built.get("/retry") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("pong"))
+        }
+        case .err(_) => #expect(false)
+    }
+    let recorded = retryMock.transport.recordedRequests()
+    #expect(recorded.count == 2)
+    #expect(recorded[0].url == "https://api.example.com/retry")
+    #expect(recorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
+    #expect(recorded[0].headers.get("X-Trace") == .some("abc"))
+    #expect(recorded[0].headers.get("X-Extra") == .some("1"))
+    #expect(recorded[0].headers.get("Authorization") == .some("Bearer secret-token"))
+
+    // Default withRetries() parameters
+    let defaultRetried = mockClient().withRetries()
+    #expect(defaultRetried.transport.maxAttempts == 3)
+    #expect(defaultRetried.transport.delayMs == 150)
 }

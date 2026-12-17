@@ -1029,6 +1029,32 @@ pub func httpConnectReply<T: ByteTransport>(_ client: T, status: Int, reason: St
     client.writeAll("HTTP/1.1 \(status) \(reason)\r\n\r\n".utf8.toArray())
 }
 
+/// SOCKS5 proxy connector dialing the proxy over plain TCP.
+pub typealias TcpSocks5Connector = Socks5Connector<TcpConnector>
+
+/// HTTP `CONNECT` proxy connector dialing the proxy over plain TCP.
+pub typealias TcpHttpConnectConnector = HttpConnectConnector<TcpConnector>
+
+/// Creates a `TcpSocks5Connector` without authentication for `proxyAddress`.
+pub func socks5Connector(_ proxyAddress: String) -> TcpSocks5Connector {
+    Socks5Connector(inner: TcpConnector(), proxyAddress: proxyAddress, username: nil, password: nil)
+}
+
+/// Creates a `TcpSocks5Connector` with RFC 1929 username/password authentication for `proxyAddress`.
+pub func socks5Connector(_ proxyAddress: String, username: String, password: String) -> TcpSocks5Connector {
+    Socks5Connector(
+        inner: TcpConnector(),
+        proxyAddress: proxyAddress,
+        username: .some(username),
+        password: .some(password)
+    )
+}
+
+/// Creates a `TcpHttpConnectConnector` for `proxyAddress`.
+pub func httpConnectConnector(_ proxyAddress: String) -> TcpHttpConnectConnector {
+    HttpConnectConnector(inner: TcpConnector(), proxyAddress: proxyAddress, proxyAuthorization: nil)
+}
+
 /// Copies bytes from `source` to `sink` until `source` ends, returning the byte count.
 pub func pumpBytes<A: ByteTransport, B: ByteTransport>(from source: A, to sink: B) -> Result<Int, IOError> {
     var total = 0
@@ -1624,4 +1650,22 @@ func transportGenericHelperRunsOverAnyTransport() {
         return .ok(copied)
     }
     #expect(res == .ok(7))
+}
+
+@Test
+func transportErgonomicProxyTypealiasesAndFactories() {
+    let s1: TcpSocks5Connector = socks5Connector("127.0.0.1:1080")
+    #expect(s1.proxyAddress == "127.0.0.1:1080")
+    #expect(s1.username == nil)
+    #expect(s1.password == nil)
+    #expect(s1.inner.readChunkSize == 16384)
+
+    let s2: TcpSocks5Connector = socks5Connector("127.0.0.1:1080", username: "u", password: "p")
+    #expect(s2.proxyAddress == "127.0.0.1:1080")
+    #expect(s2.username == .some("u"))
+    #expect(s2.password == .some("p"))
+
+    let h: TcpHttpConnectConnector = httpConnectConnector("127.0.0.1:3128")
+    #expect(h.proxyAddress == "127.0.0.1:3128")
+    #expect(h.proxyAuthorization == nil)
 }

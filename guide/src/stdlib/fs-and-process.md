@@ -17,6 +17,7 @@ Finch models host OS interaction through **injectable `Send` traits** (`FileSyst
 | :--- | :--- |
 | `FileSystem: Send` | 22-method trait covering reads, writes, atomic writes, directories, metadata, symlinks, rename, copy, and removal. |
 | `OsFs` & `MemFs` | Real POSIX filesystem backend (`OsFs`) and thread-safe `Mutex`-backed in-memory filesystem (`MemFs.empty()` / `MemFs.withFiles(...)`). |
+| Top-level `fs.*` helpers | Delegate directly to `OsFs.default()`: `readString`, `readBytes`, `writeString`, `writeBytes`, `atomicWriteString`, `atomicWriteBytes`, `createDirAll`, `exists`, `removeAll`, `listDir`, `tempDir`, `walk`, `glob`. |
 | `globMatch(pattern:path:)`, `globIn`, `walkIn` | O(P×S) DP glob matcher supporting `*`, `?`, `**`, and `[a-z]`/`[!abc]` classes, plus recursive directory traversal. |
 | `FsError`, `EntryKind`, `Metadata`, `DirEntry` | Typed filesystem errors and entry metadata (`isFile()`, `isDir()`, `isSymlink()`, `isReadonly()`). |
 

@@ -52,7 +52,7 @@ func findUser<DB: sql.SqlExecutor>(_ db: DB, id: Int) -> Result<User?, sql.SqlEr
 
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
-| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, WAL mode, busy timeout, `execBatch`, nested `withSavepoint`, and concurrent green-thread pool. |
+| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, WAL mode, busy timeout, `execBatch`, nested `withSavepoint`, concurrent green-thread pool, plus top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
 | `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
 | `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
 
@@ -61,7 +61,7 @@ import sql
 import sqlite
 
 func openInMemoryAndSelect() -> Result<Int, sql.SqlError> {
-    let db = sqlite.SqliteDb.openInMemory()?
+    let db = sqlite.inMemory()?
     return sql.queryOne(db, "SELECT 42 AS answer", decodeRow: { row in
         row.int("answer")
     })

@@ -20,12 +20,17 @@ Alongside [`io.Listener` and `io.Socket`](io.md) (which support binary `socket.w
 | `StreamConnector: Send` | Composable dialer trait (`associatedtype Transport: ByteTransport`, `connect(_ address: String)`). |
 | `SocketTransport` / `MemoryDuplexTransport` / `RecordingTransport<Inner>` | Buffered `io.Socket` transport, `Send` in-memory duplex pipe (`pair()`), and traffic recorder. |
 | `TcpConnector` / `Socks5Connector<Inner>` / `HttpConnectConnector<Inner>` | Direct TCP, RFC 1928/1929 SOCKS5 (IPv4 + domain, no-auth & username/password), and HTTP `CONNECT` tunnel connectors (freely nestable!). |
+| `TcpSocks5Connector` / `TcpHttpConnectConnector` | Convenience aliases plus `socks5Connector(_:)`, `socks5Connector(_:username:password:)`, and `httpConnectConnector(_:)` factories over `TcpConnector`. |
 
 ```finch
 import io
 
 func makeMemoryPair() -> (io.MemoryDuplexTransport, io.MemoryDuplexTransport) {
     return io.MemoryDuplexTransport.pair()
+}
+
+func makeProxyConnector() -> io.TcpSocks5Connector {
+    return io.socks5Connector("127.0.0.1:1080")
 }
 ```
 
@@ -41,6 +46,7 @@ func makeMemoryPair() -> (io.MemoryDuplexTransport, io.MemoryDuplexTransport) {
 | `TlsClientConfig` | `.defaultWebpki()`, `.withRootCaPem(_:)`, `.withoutWebpkiRoots()`, `.withAlpn(_:)`, `.withClientIdentity(certPem:keyPem:)`, `.insecureSkipVerify()`. |
 | `TlsServerConfig` | `.fromPem(certPem:keyPem:)`, `.fromIdentity(_:)`, `.withAlpn(_:)`. |
 | `TlsConnector` / `TlsAcceptor` / `TlsStream` | Direct TLS connect/accept, `upgradeClient` / `acceptServer` / `upgradeTransportClient<T>` for STARTTLS, `.negotiatedVersion()`, `.negotiatedAlpn()`. |
+| `tls.connect(_:port:)` / `tls.connectHttps(_:)` | One-liner TCP+TLS client helpers using Mozilla `webpki-roots` (`connectHttps` connects to port 443 with ALPN `["h2", "http/1.1"]`). |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
 
 ```finch
@@ -61,7 +67,8 @@ func buildClientConfig() -> tls.TlsClientConfig {
 | :--- | :--- |
 | `Method`, `Url`, `Headers`, `Request`, `Response`, `HttpError` | Value-type HTTP primitives with case-insensitive headers and JSON helpers (`Response.json`, `Request.json`). |
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
-| `Client<T>` & top-level helpers | `defaultClient()`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
+| `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
+| Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
 | Server | `serveOnce`, `serveN`, `serveConcurrent<H: HttpHandler>`. |
 | HTTP/2 & HTTP/3 Codecs | `H2Frame`, `h2DecodeFrame`, `hpackEncode`, `HpackDecoder`, `quicVarintEncode`/`Decode`, `H3Frame`, `qpackEncode`/`Decode`. |
 
@@ -71,5 +78,12 @@ import http
 func buildRequest() -> http.Request {
     return http.Request.get("https://api.example.com/v1/health")
         .withHeader("Accept", "application/json")
+}
+
+func buildClients() -> (http.ResilientClient, http.AuthenticatedClient, http.MockClient) {
+    let resilient = http.resilientClient(userAgent: "my-app/1.0")
+    let authed = http.bearerClient(token: "tok_123")
+    let mock = http.mockClient([("/health", http.Response.ok("ok"))])
+    return (resilient, authed, mock)
 }
 ```

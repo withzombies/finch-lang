@@ -1118,6 +1118,26 @@ impl TlsAcceptor {
     }
 }
 
+/// Connects over TCP to `host:port` using Mozilla `webpki-roots` and completes a TLS handshake for `host`.
+pub func connect(_ host: String, port: Int) -> Result<TlsStream, TlsError> {
+    if host.isEmpty {
+        return .err(.invalidConfig("host must not be empty"))
+    }
+    return TlsStream.connect("\(host):\(port)", serverName: host, config: TlsClientConfig.defaultWebpki())
+}
+
+/// Connects over TCP to `host:443` using Mozilla `webpki-roots` with ALPN `["h2", "http/1.1"]`.
+pub func connectHttps(_ host: String) -> Result<TlsStream, TlsError> {
+    if host.isEmpty {
+        return .err(.invalidConfig("host must not be empty"))
+    }
+    return TlsStream.connect(
+        "\(host):443",
+        serverName: host,
+        config: TlsClientConfig.defaultWebpki().withAlpn(["h2", "http/1.1"])
+    )
+}
+
 // ---- Test helpers ----
 
 func tlsPumpHandshakeInMemory(
@@ -1565,4 +1585,38 @@ func tlsLoopbackMidStreamStartTlsUpgradeAfterPlaintextGreeting() {
 @Test
 func tlsLoopbackLargeMultiRecordPayload() {
     #expect(tlsTestLoopbackLargePayload() == .ok(true))
+}
+
+@Test
+func tlsTopLevelConnectHelpersRejectEmptyHostAndClosedPort() {
+    let emptyConn = match connect("", port: 443) {
+        case .err(.invalidConfig(_)) => true
+        case _ => false
+    }
+    #expect(emptyConn)
+
+    let emptyHttps = match connectHttps("") {
+        case .err(.invalidConfig(_)) => true
+        case _ => false
+    }
+    #expect(emptyHttps)
+
+    let portRes: Result<Int, IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        .ok(listener.localPort())
+    })
+    match portRes {
+        case let .ok(port) => {
+            var refused = false
+            match connect("127.0.0.1", port: port) {
+                case .err(_) => {
+                    refused = true
+                }
+                case let .ok(s) => {
+                    s.close()
+                }
+            }
+            #expect(refused)
+        }
+        case .err(_) => #expect(false)
+    }
 }
