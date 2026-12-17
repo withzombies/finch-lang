@@ -1,0 +1,19 @@
+[package]
+name = "finch-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Native M:N green-thread scheduler, ARC memory manager, CoW collections, sync, and I/O runtime for Finch."
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+finch-abi.workspace = true
+libc.workspace = true
+unicode-segmentation.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

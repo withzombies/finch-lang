@@ -1,0 +1,10 @@
+[package]
+name = "finch-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Byte-span source map, diagnostics model, and deterministic plain/ANSI renderers for Finch."
+
+[lints]
+workspace = true

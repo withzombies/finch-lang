@@ -1,0 +1,13 @@
+[package]
+name = "finch-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Lexer, conditional compilation, AST, and recursive-descent parser for Finch."
+
+[dependencies]
+finch-diagnostics.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "finch-sema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Semantic analysis, type and trait checking, synthesis, isolation, and .meta summaries for Finch."
+
+[dependencies]
+finch-abi.workspace = true
+finch-diagnostics.workspace = true
+finch-syntax.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

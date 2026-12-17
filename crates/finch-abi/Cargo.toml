@@ -1,0 +1,10 @@
+[package]
+name = "finch-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared ABI layouts, target contracts, object headers, descriptors, and runtime symbols for Finch."
+
+[lints]
+workspace = true

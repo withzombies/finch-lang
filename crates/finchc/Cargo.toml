@@ -1,0 +1,25 @@
+[package]
+name = "finchc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Finch native compiler CLI and package driver."
+
+[dependencies]
+finch-abi.workspace = true
+finch-diagnostics.workspace = true
+finch-syntax.workspace = true
+finch-sema.workspace = true
+finch-mir.workspace = true
+finch-codegen.workspace = true
+finch-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,203 @@
+//! Calling-convention status tags, outcome record layout, and ABI constants.
+//!
+//! Finch functions use a 3-status cancellable calling convention
+//! (`book/mir.md`, `book/cranelift.md`):
+//! - `0` (`CallStatus::Ok`): normal return
+//! - `1` (`CallStatus::Err`): propagated `Result` error
+//! - `2` (`CallStatus::Cancel`): cancellation or targeted `par let ...?` interruption
+//!
+//! Rust panics never unwind across Finch frames (`panic = "abort"` at FFI boundaries).
+
+use core::mem::{align_of, offset_of, size_of};
+
+/// Current Finch compiler/runtime ABI version.
+pub const ABI_VERSION: u32 = 1;
+
+/// Maximum payload size (in bytes) returned directly in registers alongside
+/// `CallStatus` before spilling to a heap/caller outcome record.
+pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;
+
+/// Required stack pointer alignment at native call boundaries on all supported
+/// 64-bit targets (AArch64 and x86-64 System V).
+pub const STACK_ALIGNMENT_BYTES: usize = 16;
+
+/// Default fixed green-thread stack size (64 KiB, `book/workers.md`).
+pub const DEFAULT_TASK_STACK_BYTES: usize = 64 * 1024;
+
+/// Default guard-page size on macOS arm64 (Apple Silicon 16 KiB hardware page).
+pub const GUARD_PAGE_BYTES_MACOS_ARM64: usize = 16 * 1024;
+
+/// Default guard-page size on Linux arm64 and x86-64 (4 KiB page).
+pub const GUARD_PAGE_BYTES_LINUX: usize = 4 * 1024;
+
+/// Three-way return status for cancellable Finch functions.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallStatus {
+    /// Normal completion; success payload is initialized.
+    Ok = 0,
+    /// Propagated `Result` error; error payload is initialized.
+    Err = 1,
+    /// Task cancellation or targeted parent-scope interruption.
+    Cancel = 2,
+}
+
+impl CallStatus {
+    /// Decodes a raw `u8` ABI status byte, returning `None` for invalid values
+    /// (which generated code traps on).
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Ok),
+            1 => Some(Self::Err),
+            2 => Some(Self::Cancel),
+            _ => None,
+        }
+    }
+
+    /// Returns the raw `u8` ABI discriminant.
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Returns `true` when `self` is `CallStatus::Ok`.
+    pub const fn is_ok(self) -> bool {
+        matches!(self, Self::Ok)
+    }
+
+    /// Returns `true` when `self` is `CallStatus::Err`.
+    pub const fn is_err(self) -> bool {
+        matches!(self, Self::Err)
+    }
+
+    /// Returns `true` when `self` is `CallStatus::Cancel`.
+    pub const fn is_cancel(self) -> bool {
+        matches!(self, Self::Cancel)
+    }
+}
+
+/// Flag bit in `OutcomeHeader::flags`: cancellation carries a targeted
+/// `scope_id` from a failed `par let ...?` child (`book/mir.md`).
+pub const OUTCOME_FLAG_TARGETED_CANCEL: u8 = 1 << 0;
+
+/// Flag bit in `OutcomeHeader::flags`: the payload slot following this header
+/// currently owns an initialized value awaiting caller consumption.
+pub const OUTCOME_FLAG_PAYLOAD_INITIALIZED: u8 = 1 << 1;
+
+/// Fixed 16-byte header preceding out-of-line return payloads in heap outcome
+/// records (`book/cranelift.md#a-later-call-with-three-exits`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutcomeHeader {
+    /// Raw [`CallStatus`] discriminant (`0 = Ok`, `1 = Err`, `2 = Cancel`).
+    pub status: u8,
+    /// Bitflags (`OUTCOME_FLAG_*`).
+    pub flags: u8,
+    /// Reserved alignment padding (must be zero).
+    pub reserved: u16,
+    /// Byte size of the payload area immediately following this header.
+    pub payload_size: u32,
+    /// Target scope identity for targeted `par let ...?` cancellation
+    /// interruptions (`0` when untargeted).
+    pub scope_id: u64,
+}
+
+impl OutcomeHeader {
+    /// Creates a fresh uninitialized outcome header sized for `payload_size` bytes.
+    pub const fn new(payload_size: u32) -> Self {
+        Self {
+            status: CallStatus::Ok.as_u8(),
+            flags: 0,
+            reserved: 0,
+            payload_size,
+            scope_id: 0,
+        }
+    }
+
+    /// Creates a targeted cancellation header directed at `scope_id`.
+    pub const fn targeted_cancel(scope_id: u64) -> Self {
+        Self {
+            status: CallStatus::Cancel.as_u8(),
+            flags: OUTCOME_FLAG_TARGETED_CANCEL,
+            reserved: 0,
+            payload_size: 0,
+            scope_id,
+        }
+    }
+
+    /// Decodes the [`CallStatus`] stored in this header.
+    pub const fn call_status(&self) -> Option<CallStatus> {
+        CallStatus::from_u8(self.status)
+    }
+
+    /// Returns `true` if this outcome represents a targeted scope interruption.
+    pub const fn is_targeted_cancel(&self) -> bool {
+        self.status == CallStatus::Cancel.as_u8()
+            && (self.flags & OUTCOME_FLAG_TARGETED_CANCEL) != 0
+    }
+
+    /// Returns `true` if the payload slot holds an initialized value.
+    pub const fn is_payload_initialized(&self) -> bool {
+        (self.flags & OUTCOME_FLAG_PAYLOAD_INITIALIZED) != 0
+    }
+}
+
+/// Byte size of `OutcomeHeader`.
+pub const OUTCOME_HEADER_SIZE: usize = size_of::<OutcomeHeader>();
+/// Byte offset of `OutcomeHeader::status`.
+pub const OUTCOME_STATUS_OFFSET: usize = offset_of!(OutcomeHeader, status);
+/// Byte offset of `OutcomeHeader::flags`.
+pub const OUTCOME_FLAGS_OFFSET: usize = offset_of!(OutcomeHeader, flags);
+/// Byte offset of `OutcomeHeader::payload_size`.
+pub const OUTCOME_PAYLOAD_SIZE_OFFSET: usize = offset_of!(OutcomeHeader, payload_size);
+/// Byte offset of `OutcomeHeader::scope_id`.
+pub const OUTCOME_SCOPE_ID_OFFSET: usize = offset_of!(OutcomeHeader, scope_id);
+
+const _: () = {
+    assert!(size_of::<CallStatus>() == 1);
+    assert!(OUTCOME_HEADER_SIZE == 16);
+    assert!(align_of::<OutcomeHeader>() == 8);
+    assert!(OUTCOME_STATUS_OFFSET == 0);
+    assert!(OUTCOME_FLAGS_OFFSET == 1);
+    assert!(OUTCOME_PAYLOAD_SIZE_OFFSET == 4);
+    assert!(OUTCOME_SCOPE_ID_OFFSET == 8);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_status_discriminants_and_decoding() {
+        assert_eq!(CallStatus::Ok as u8, 0);
+        assert_eq!(CallStatus::Err as u8, 1);
+        assert_eq!(CallStatus::Cancel as u8, 2);
+
+        assert_eq!(CallStatus::from_u8(0), Some(CallStatus::Ok));
+        assert_eq!(CallStatus::from_u8(1), Some(CallStatus::Err));
+        assert_eq!(CallStatus::from_u8(2), Some(CallStatus::Cancel));
+        assert_eq!(CallStatus::from_u8(3), None);
+        assert_eq!(CallStatus::from_u8(255), None);
+
+        assert!(CallStatus::Ok.is_ok());
+        assert!(CallStatus::Err.is_err());
+        assert!(CallStatus::Cancel.is_cancel());
+    }
+
+    #[test]
+    fn outcome_header_layout_and_helpers() {
+        assert_eq!(OUTCOME_HEADER_SIZE, 16);
+        assert_eq!(OUTCOME_STATUS_OFFSET, 0);
+        assert_eq!(OUTCOME_SCOPE_ID_OFFSET, 8);
+
+        let fresh = OutcomeHeader::new(24);
+        assert_eq!(fresh.call_status(), Some(CallStatus::Ok));
+        assert_eq!(fresh.payload_size, 24);
+        assert!(!fresh.is_targeted_cancel());
+        assert!(!fresh.is_payload_initialized());
+
+        let cancel = OutcomeHeader::targeted_cancel(42);
+        assert_eq!(cancel.call_status(), Some(CallStatus::Cancel));
+        assert!(cancel.is_targeted_cancel());
+        assert_eq!(cancel.scope_id, 42);
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "finch-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Cranelift native object code generator and platform linker driver for Finch."
+
+[dependencies]
+finch-abi.workspace = true
+finch-diagnostics.workspace = true
+finch-mir.workspace = true
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+cranelift-native.workspace = true
+target-lexicon.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

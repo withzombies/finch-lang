@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/finch-abi",
+    "crates/finch-diagnostics",
+    "crates/finch-syntax",
+    "crates/finch-sema",
+    "crates/finch-mir",
+    "crates/finch-codegen",
+    "crates/finch-bindgen",
+    "crates/finch-rt",
+    "crates/finchc",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.dependencies]
+# Internal workspace crates
+finch-abi = { path = "crates/finch-abi" }
+finch-diagnostics = { path = "crates/finch-diagnostics" }
+finch-syntax = { path = "crates/finch-syntax" }
+finch-sema = { path = "crates/finch-sema" }
+finch-mir = { path = "crates/finch-mir" }
+finch-codegen = { path = "crates/finch-codegen" }
+finch-bindgen = { path = "crates/finch-bindgen" }
+finch-rt = { path = "crates/finch-rt" }
+
+# Codegen / Cranelift
+cranelift-codegen = "0.135.11"
+cranelift-frontend = "0.135.11"
+cranelift-module = "0.135.11"
+cranelift-object = "0.135.11"
+cranelift-native = "0.135.11"
+target-lexicon = "0.13.6"
+
+# Unicode & OS bindings
+unicode-segmentation = "1.14.0"
+unicode-normalization = "0.1.26"
+libc = "0.2.191"
+
+# Serialization, config, and test utilities
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+tempfile = "3.27.0"

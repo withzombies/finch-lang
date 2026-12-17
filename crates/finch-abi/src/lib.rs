@@ -1,0 +1,30 @@
+//! Shared ABI contracts between the Finch compiler (`finch-codegen`, `finch-mir`,
+//! `finch-sema`, `finch-bindgen`) and the native runtime (`finch-rt`).
+
+pub mod descriptor;
+pub mod header;
+pub mod status;
+pub mod symbols;
+pub mod target;
+
+pub use descriptor::{
+    DestroyFieldsFn, DropHookFn, ExistentialBox, MethodPtr, PromoteChildrenFn, TypeDesc, TypeFlags,
+    VisitCallbackFn, VisitStrongFn, WitnessTable, noop_destroy_fields, noop_promote_children,
+    noop_visit_strong,
+};
+pub use header::{
+    BUFFER_HEADER_SIZE, BufferHeader, CycleColor, DESC_BUFFERED_BIT, DESC_COLOR_MASK,
+    DESC_TAG_MASK, EMPTY_BUFFER_HANDLE, EMPTY_OBJ_HANDLE, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN,
+    OBJ_HEADER_SIZE, ObjHeader, RcMode, aligned_payload_offset, buffer_cap, buffer_data_ptr,
+    buffer_len, is_empty_buffer_handle, pack_tagged_desc, unpack_buffered, unpack_cycle_color,
+    unpack_desc_ptr,
+};
+pub use status::{
+    ABI_VERSION, CallStatus, DEFAULT_TASK_STACK_BYTES, GUARD_PAGE_BYTES_LINUX,
+    GUARD_PAGE_BYTES_MACOS_ARM64, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAG_TARGETED_CANCEL,
+    OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET,
+    OUTCOME_SCOPE_ID_OFFSET, OUTCOME_STATUS_OFFSET, OutcomeHeader, REGISTER_PAYLOAD_MAX_BYTES,
+    STACK_ALIGNMENT_BYTES,
+};
+pub use symbols::{ALL_RUNTIME_SYMBOLS, RuntimeSymbol, SymbolCategory, lookup_runtime_symbol};
+pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
