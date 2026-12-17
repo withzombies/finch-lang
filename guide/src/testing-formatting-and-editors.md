@@ -80,6 +80,8 @@ finchc doctest README.md
 
 Fenced blocks support Rust-book-style modifiers (`finch`, `finch,no_run`, `finch,compile_fail`, `finch,ignore`) and `# `-prefixed hidden setup lines that are compiled during `finch doctest` while staying hidden in rendered mdBook pages (without affecting Finch `#if` or `#expect` directives).
 
+Both `book.toml` and `guide/book.toml` also wire `[preprocessor.finch-doctest]` (`finchc doctest --mdbook-preprocessor`), so every `mdbook build` and `mdbook serve` automatically parses, type-checks, and MIR-verifies every ` ```finch ` code block and aborts the build on any compiler diagnostic.
+
 ## Formatting code with `finch fmt`
 
 `finch fmt` formats `.finch` source files into canonical Finch style (4-space indentation, consistent operator/label/generic spacing, single trailing newline) while preserving comments (`//`, `///`, nested `/* ... */`), multiline and raw strings, and inactive `#if` conditional compilation branches verbatim.

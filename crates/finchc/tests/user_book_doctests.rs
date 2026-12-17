@@ -8,12 +8,14 @@
 //! block fails compilation as intended, and every runnable `func main()` snippet
 //! compiles and executes natively with exit code 0.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
 use finch_diagnostics::ColorMode;
 use finchc::doctest::{DoctestOptions, run_doctests};
+use tempfile::TempDir;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -84,5 +86,137 @@ fn user_book_doctests_check_and_run_all_guide_chapters() {
         report.passed >= 200,
         "expected at least 200 passing doctests across guide/src, got {}",
         report.passed
+    );
+}
+
+#[test]
+fn coming_from_chapter_compiles_every_finch_example() {
+    let root = workspace_root();
+    let chapter = root.join("guide").join("src").join("coming-from.md");
+    assert!(
+        chapter.is_file(),
+        "expected coming-from chapter at {}",
+        chapter.display()
+    );
+
+    let rt_lib = ensure_runtime_lib();
+    let report = run_doctests(
+        &DoctestOptions {
+            path: Some(chapter),
+            run: true,
+            release: false,
+            runtime_lib: Some(rt_lib),
+            target: None,
+            filter: None,
+        },
+        ColorMode::Plain,
+    )
+    .expect("run_doctests returned fatal driver error");
+
+    assert!(
+        report.all_passed(),
+        "coming-from.md doctests failed:\n{}",
+        report.render()
+    );
+    assert_eq!(report.files_scanned, 1);
+    assert_eq!(
+        report.passed, 4,
+        "expected all 4 Finch examples (Swift, Go, Ruby, Python) in coming-from.md to pass"
+    );
+    assert_eq!(
+        report.ignored, 0,
+        "expected 0 ignored blocks in coming-from.md"
+    );
+    assert_eq!(
+        report.failed, 0,
+        "expected 0 failed blocks in coming-from.md"
+    );
+}
+
+#[test]
+fn mdbook_build_fails_on_invalid_finch_block_and_succeeds_on_valid_book() {
+    // Ensure the `finchc` binary is built and up-to-date before invoking the wrapper script.
+    let finchc_bin = Path::new(env!("CARGO_BIN_EXE_finchc"));
+    assert!(
+        finchc_bin.is_file(),
+        "expected compiled finchc binary at {}",
+        finchc_bin.display()
+    );
+
+    let root = workspace_root();
+    let wrapper = root.join("scripts").join("mdbook-finch-doctest.sh");
+    assert!(
+        wrapper.is_file(),
+        "expected mdBook preprocessor wrapper at {}",
+        wrapper.display()
+    );
+
+    let tmp = TempDir::new().expect("tempdir");
+    let src_dir = tmp.path().join("src");
+    fs::create_dir_all(&src_dir).expect("create src dir");
+
+    let wrapper_toml_path = wrapper.to_string_lossy().replace('\\', "/");
+    fs::write(
+        tmp.path().join("book.toml"),
+        format!(
+            "[book]\ntitle = \"Finch Doctest Gate Test\"\nsrc = \"src\"\n\n[preprocessor.finch-doctest]\ncommand = \"{wrapper_toml_path}\"\n"
+        ),
+    )
+    .expect("write book.toml");
+
+    fs::write(
+        src_dir.join("SUMMARY.md"),
+        "# Summary\n\n- [Chapter One](chapter.md)\n",
+    )
+    .expect("write SUMMARY.md");
+
+    let chapter_path = src_dir.join("chapter.md");
+    fs::write(
+        &chapter_path,
+        "# Chapter One\n\n```finch\nlet answer: Int = 40 + 2\nassert(answer == 42)\n```\n\n```finch,compile_fail\nlet bad: Int = \"not an int\"\n```\n",
+    )
+    .expect("write valid chapter.md");
+
+    let ok_output = Command::new("mdbook")
+        .arg("build")
+        .current_dir(tmp.path())
+        .output()
+        .expect("failed to invoke mdbook build");
+    let ok_stderr = String::from_utf8_lossy(&ok_output.stderr);
+    assert!(
+        ok_output.status.success(),
+        "expected mdbook build to succeed on valid Finch blocks, got status {}:\nstderr:\n{ok_stderr}",
+        ok_output.status
+    );
+    assert!(
+        ok_stderr
+            .contains("[finch-doctest] Checked 2 Finch code blocks across 1 chapters (0 errors)"),
+        "expected preprocessor summary in stderr, got:\n{ok_stderr}"
+    );
+
+    // Now introduce a type error into the normal `finch` block and assert mdbook build aborts.
+    fs::write(
+        &chapter_path,
+        "# Chapter One\n\n```finch\nlet x: Int = \"oops\"\n```\n\n```finch,compile_fail\nlet bad: Int = \"not an int\"\n```\n",
+    )
+    .expect("write invalid chapter.md");
+
+    let fail_output = Command::new("mdbook")
+        .arg("build")
+        .current_dir(tmp.path())
+        .output()
+        .expect("failed to invoke mdbook build on invalid book");
+    let fail_stderr = String::from_utf8_lossy(&fail_output.stderr);
+    assert!(
+        !fail_output.status.success(),
+        "expected mdbook build to FAIL on invalid Finch block, but it succeeded!\nstderr:\n{fail_stderr}"
+    );
+    assert!(
+        fail_stderr.contains("chapter.md:3 (doctest #1)"),
+        "expected failing block location in stderr, got:\n{fail_stderr}"
+    );
+    assert!(
+        fail_stderr.contains("Int") && fail_stderr.contains("String"),
+        "expected Finch type-mismatch diagnostic (Int vs String) in stderr, got:\n{fail_stderr}"
     );
 }

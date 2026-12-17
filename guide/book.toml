@@ -8,6 +8,9 @@ src = "src"
 build-dir = "../target/guide"
 create-missing = false
 
+[preprocessor.finch-doctest]
+command = "../scripts/mdbook-finch-doctest.sh"
+
 [output.html]
 theme = "../theme"
 additional-css = ["../assets/finch/palette/finch.css", "../theme/finch.css"]

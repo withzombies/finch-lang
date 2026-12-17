@@ -89,6 +89,8 @@ pub struct DoctestArgs {
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
     pub filter: Option<String>,
+    pub mdbook_preprocessor: bool,
+    pub mdbook_supports_renderer: Option<String>,
 }
 
 /// Arguments for `finchc new`.
@@ -382,6 +384,11 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
             "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
             "--run" => out.run = true,
             "--release" => out.release = true,
+            "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
+            "supports" if out.mdbook_preprocessor => {
+                let renderer = take_value(args, &mut i, "supports")?;
+                out.mdbook_supports_renderer = Some(renderer);
+            }
             "--runtime-lib" => {
                 let val = take_value(args, &mut i, arg)?;
                 out.runtime_lib = Some(PathBuf::from(val));
@@ -409,7 +416,7 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
                 )));
             }
             _ => {
-                if out.path.is_some() {
+                if out.mdbook_preprocessor || out.path.is_some() {
                     return Err(CliError::new(format!(
                         "unexpected extra input path `{arg}` for `finchc doctest`"
                     )));
@@ -651,6 +658,7 @@ Options:
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <triple>         Target triple
   --filter <substr>         Run only doctests whose `<file>:<line> (doctest #<n>)` matches
+  --mdbook-preprocessor     Run as an mdBook custom preprocessor (supports `[supports <renderer>]`)
   -h, --help                Show this help"
             .to_string(),
         Some("new") => "\
@@ -831,6 +839,26 @@ mod tests {
             parse_args(["build", "--help"]).unwrap(),
             Command::Help(Some("build".to_string()))
         );
+    }
+
+    #[test]
+    fn parses_doctest_mdbook_preprocessor_flags() {
+        assert_eq!(
+            parse_args(["doctest", "--mdbook-preprocessor"]).unwrap(),
+            Command::Doctest(DoctestArgs {
+                mdbook_preprocessor: true,
+                ..DoctestArgs::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["doctest", "--mdbook-preprocessor", "supports", "html"]).unwrap(),
+            Command::Doctest(DoctestArgs {
+                mdbook_preprocessor: true,
+                mdbook_supports_renderer: Some("html".to_string()),
+                ..DoctestArgs::default()
+            })
+        );
+        assert!(parse_args(["doctest", "--mdbook-preprocessor", "supports"]).is_err());
     }
 
     #[test]

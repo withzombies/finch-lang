@@ -93,7 +93,7 @@ pub struct TestArgs {
     pub filter: Option<String>,
 }
 
-/// `finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>]`
+/// `finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DoctestArgs {
     pub path: Option<PathBuf>,
@@ -102,6 +102,8 @@ pub struct DoctestArgs {
     pub target: Option<String>,
     pub runtime_lib: Option<PathBuf>,
     pub filter: Option<String>,
+    pub mdbook_preprocessor: bool,
+    pub mdbook_supports_renderer: Option<String>,
 }
 
 /// `finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]`
@@ -239,7 +241,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites.\n".to_string(),
-        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`).\n".to_string(),
+        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
@@ -652,6 +654,11 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
             "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
             "--run" => out.run = true,
             "--release" => out.release = true,
+            "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
+            "supports" if out.mdbook_preprocessor => {
+                i += 1;
+                out.mdbook_supports_renderer = Some(take_value(args, i, "doctest", "supports")?);
+            }
             "--target" => {
                 i += 1;
                 out.target = Some(take_value(args, i, "doctest", "--target")?);
@@ -681,7 +688,7 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
                         subcommand: "doctest",
                         flag: arg.clone(),
                     });
-                } else if out.path.is_some() {
+                } else if out.mdbook_preprocessor || out.path.is_some() {
                     return Err(CliError::UnexpectedPositional {
                         subcommand: "doctest",
                         value: arg.clone(),
@@ -838,4 +845,30 @@ fn split_eq_flag<'a>(arg: &'a str, prefixes: &[&str]) -> Option<&'a str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_doctest_mdbook_preprocessor_flags() {
+        assert_eq!(
+            parse_args(["doctest", "--mdbook-preprocessor"]).unwrap(),
+            Command::Doctest(DoctestArgs {
+                mdbook_preprocessor: true,
+                ..DoctestArgs::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["doctest", "--mdbook-preprocessor", "supports", "html"]).unwrap(),
+            Command::Doctest(DoctestArgs {
+                mdbook_preprocessor: true,
+                mdbook_supports_renderer: Some("html".to_string()),
+                ..DoctestArgs::default()
+            })
+        );
+        assert!(parse_args(["doctest", "--mdbook-preprocessor", "supports"]).is_err());
+    }
 }
