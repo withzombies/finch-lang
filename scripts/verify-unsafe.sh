@@ -168,6 +168,7 @@ if cargo kani --version >/dev/null 2>&1; then
         --harness 'kani_proofs::ffi_and_io::' \
         --harness 'kani_proofs::sched::' \
         --harness 'kani_proofs::scope_and_sync::' \
+        --harness 'kani_proofs::uring::' \
         --output-format terse
     cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
     cargo kani -p finch-bindgen \
