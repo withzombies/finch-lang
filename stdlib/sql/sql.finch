@@ -1,0 +1,3067 @@
+/// Composable SQL core shared by the `sqlite`, `postgres`, and `mysql` drivers.
+///
+/// - Shared value and result types (`SqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError`).
+/// - A quote- and comment-aware placeholder rewriter (`rewritePlaceholders`) that turns
+///   portable `$1, $2` (or `?`) parameters into each `SqlDialect`'s native syntax.
+/// - The `SqlExecutor` trait plus generic helpers (`exec`, `queryAll`, `queryOne`,
+///   `queryOptional`, `withTransaction`) that run unchanged against any driver, and
+///   `MockSqlDb` for zero-database repository tests.
+/// - Pluggable `Send` wire transports (`WireStream`, `WireDialer`) with TCP, in-memory,
+///   RFC 1928 SOCKS5, HTTP `CONNECT`, and mid-connection upgrade (STARTTLS) support.
+/// - A `Send` green-thread connection pool (`SqlPool`) bounded by a `Semaphore`.
+
+import io
+import json
+import strings
+import sync
+import tasks
+
+// ---- Errors ----
+
+/// Failure categories reported by every SQL driver.
+pub enum SqlError: Equatable, Debug {
+    /// The connection could not be established or broke mid-request.
+    case connection(String)
+    /// The server rejected the supplied credentials.
+    case auth(String)
+    /// The statement could not be parsed or referenced unknown objects.
+    case syntax(String)
+    /// A unique, foreign-key, not-null, or check constraint was violated.
+    case constraint(String)
+    /// Column `name` held a value that is not convertible to `expected`.
+    case typeMismatch(String, String)
+    /// No column with the given name exists in the row.
+    case columnNotFound(String)
+    /// A single-row helper received a different number of rows.
+    case unexpectedRowCount(Int)
+    /// Transaction control (`BEGIN` / `COMMIT` / `ROLLBACK`) failed.
+    case transaction(String)
+    /// The server sent bytes that violate the wire protocol.
+    case protocolError(String)
+    /// The connection or pool has already been closed.
+    case closed
+}
+
+impl Display for SqlError {
+    func description() -> String {
+        match self {
+            case let .connection(msg) => "connection error: \(msg)"
+            case let .auth(msg) => "authentication failed: \(msg)"
+            case let .syntax(msg) => "syntax error: \(msg)"
+            case let .constraint(msg) => "constraint violation: \(msg)"
+            case let .typeMismatch(column, expected) => "column '\(column)' is not convertible to \(expected)"
+            case let .columnNotFound(column) => "column '\(column)' not found"
+            case let .unexpectedRowCount(count) => "expected exactly one row, got \(count)"
+            case let .transaction(msg) => "transaction error: \(msg)"
+            case let .protocolError(msg) => "protocol error: \(msg)"
+            case .closed => "connection closed"
+        }
+    }
+}
+
+/// Returns `true` when `error` means the underlying connection can no longer be reused.
+pub func isConnectionBroken(_ error: SqlError) -> Bool {
+    match error {
+        case .connection(_) => true
+        case .protocolError(_) => true
+        case .closed => true
+        case _ => false
+    }
+}
+
+/// Maps a transport `IOError` into `SqlError.connection`.
+pub func sqlErrorFromIO(_ error: IOError) -> SqlError {
+    match error {
+        case .closed => .connection("connection closed by peer")
+        case .unsupported => .connection("unsupported transport operation")
+        case .notFound => .connection("endpoint not found")
+        case let .other(msg) => .connection(msg)
+    }
+}
+
+// ---- Values ----
+
+/// A dynamically typed SQL parameter or result cell.
+pub enum SqlValue: Equatable, Debug {
+    case nullValue
+    case bool(Bool)
+    case int(Int)
+    case float(Float64)
+    case text(String)
+    case blob([UInt8])
+}
+
+impl SqlValue {
+    /// Returns `true` for `.nullValue`.
+    pub func isNull() -> Bool {
+        match self {
+            case .nullValue => true
+            case _ => false
+        }
+    }
+
+    /// Returns a short type name used in diagnostics (`"NULL"`, `"Int"`, ...).
+    pub func typeName() -> String {
+        match self {
+            case .nullValue => "NULL"
+            case .bool(_) => "Bool"
+            case .int(_) => "Int"
+            case .float(_) => "Float64"
+            case .text(_) => "String"
+            case .blob(_) => "[UInt8]"
+        }
+    }
+}
+
+impl Display for SqlValue {
+    func description() -> String {
+        match self {
+            case .nullValue => "NULL"
+            case let .bool(b) => if b { "true" } else { "false" }
+            case let .int(i) => "\(i)"
+            case let .float(f) => formatFloat64(f)
+            case let .text(s) => "'" + s.replacing("'", with: "''") + "'"
+            case let .blob(b) => "x'" + hexLower(b) + "'"
+        }
+    }
+}
+
+/// Converts a Swift-style native value into a `SqlValue` parameter.
+pub trait ToSqlValue {
+    func toSqlValue() -> SqlValue
+}
+
+impl ToSqlValue for SqlValue {
+    func toSqlValue() -> SqlValue {
+        self
+    }
+}
+
+impl ToSqlValue for Int {
+    func toSqlValue() -> SqlValue {
+        .int(self)
+    }
+}
+
+impl ToSqlValue for Float64 {
+    func toSqlValue() -> SqlValue {
+        .float(self)
+    }
+}
+
+impl ToSqlValue for Bool {
+    func toSqlValue() -> SqlValue {
+        .bool(self)
+    }
+}
+
+impl ToSqlValue for String {
+    func toSqlValue() -> SqlValue {
+        .text(self)
+    }
+}
+
+impl ToSqlValue for [UInt8] {
+    func toSqlValue() -> SqlValue {
+        .blob(self)
+    }
+}
+
+impl ToSqlValue for Int? {
+    func toSqlValue() -> SqlValue {
+        match self {
+            case let .some(v) => .int(v)
+            case nil => .nullValue
+        }
+    }
+}
+
+impl ToSqlValue for String? {
+    func toSqlValue() -> SqlValue {
+        match self {
+            case let .some(v) => .text(v)
+            case nil => .nullValue
+        }
+    }
+}
+
+/// Converts any `ToSqlValue` into a `SqlValue` (handy for building parameter arrays).
+pub func sqlValue<V: ToSqlValue>(_ value: V) -> SqlValue {
+    value.toSqlValue()
+}
+
+// ---- Rows and results ----
+
+/// Name and zero-based position of a result column.
+pub struct SqlColumn: Equatable, Debug {
+    pub let name: String
+    pub let index: Int
+}
+
+/// One result row with typed getters by column name and by zero-based index.
+pub struct SqlRow: Equatable, Debug {
+    pub let columns: [String]
+    pub let values: [SqlValue]
+}
+
+impl SqlRow {
+    /// Number of cells in this row.
+    pub func count() -> Int {
+        self.values.count
+    }
+
+    /// Zero-based index of column `name` (exact match first, then ASCII case-insensitive).
+    pub func indexOf(_ name: String) -> Int? {
+        var i = 0
+        while i < self.columns.count {
+            if self.columns[i] == name {
+                return .some(i)
+            }
+            i += 1
+        }
+        let lowered = name.lowercased()
+        i = 0
+        while i < self.columns.count {
+            if self.columns[i].lowercased() == lowered {
+                return .some(i)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// Returns the raw value of column `name`.
+    pub func get(_ name: String) -> Result<SqlValue, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.getAt(idx)
+    }
+
+    /// Returns the raw value at zero-based `index`.
+    pub func getAt(_ index: Int) -> Result<SqlValue, SqlError> {
+        if index < 0 || index >= self.values.count {
+            return .err(.columnNotFound("#\(index)"))
+        }
+        return .ok(self.values[index])
+    }
+
+    func columnLabel(_ index: Int) -> String {
+        if index >= 0 && index < self.columns.count {
+            return self.columns[index]
+        }
+        return "#\(index)"
+    }
+
+    /// Returns `true` when column `name` is SQL `NULL`.
+    pub func isNull(_ name: String) -> Result<Bool, SqlError> {
+        let v = self.get(name)?
+        return .ok(v.isNull())
+    }
+
+    /// Returns `true` when the cell at `index` is SQL `NULL`.
+    pub func isNullAt(_ index: Int) -> Result<Bool, SqlError> {
+        let v = self.getAt(index)?
+        return .ok(v.isNull())
+    }
+
+    /// Reads a non-null `Int` (accepting `Bool` as `0`/`1`) from column `name`.
+    pub func int(_ name: String) -> Result<Int, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.intAt(idx)
+    }
+
+    /// Reads a non-null `Int` from zero-based `index`.
+    pub func intAt(_ index: Int) -> Result<Int, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .int(i) => .ok(i)
+            case let .bool(b) => .ok(if b { 1 } else { 0 })
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Int"))
+        }
+    }
+
+    /// Reads an `Int?` (`nil` for SQL `NULL`) from column `name`.
+    pub func optionalInt(_ name: String) -> Result<Int?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalIntAt(idx)
+    }
+
+    /// Reads an `Int?` from zero-based `index`.
+    pub func optionalIntAt(_ index: Int) -> Result<Int?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let i = self.intAt(index)?
+        return .ok(.some(i))
+    }
+
+    /// Reads a non-null `Float64` (accepting integers) from column `name`.
+    pub func float(_ name: String) -> Result<Float64, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.floatAt(idx)
+    }
+
+    /// Reads a non-null `Float64` from zero-based `index`.
+    pub func floatAt(_ index: Int) -> Result<Float64, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .float(f) => .ok(f)
+            case let .int(i) => .ok(Float64(i))
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Float64"))
+        }
+    }
+
+    /// Reads a `Float64?` from column `name`.
+    pub func optionalFloat(_ name: String) -> Result<Float64?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalFloatAt(idx)
+    }
+
+    /// Reads a `Float64?` from zero-based `index`.
+    pub func optionalFloatAt(_ index: Int) -> Result<Float64?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let f = self.floatAt(index)?
+        return .ok(.some(f))
+    }
+
+    /// Reads a non-null `Bool` (accepting integer `0`/`1`) from column `name`.
+    pub func bool(_ name: String) -> Result<Bool, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.boolAt(idx)
+    }
+
+    /// Reads a non-null `Bool` from zero-based `index`.
+    pub func boolAt(_ index: Int) -> Result<Bool, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .bool(b) => .ok(b)
+            case let .int(i) => if i == 0 {
+                .ok(false)
+            } else if i == 1 {
+                .ok(true)
+            } else {
+                .err(.typeMismatch(self.columnLabel(index), "Bool"))
+            }
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Bool"))
+        }
+    }
+
+    /// Reads a `Bool?` from column `name`.
+    pub func optionalBool(_ name: String) -> Result<Bool?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalBoolAt(idx)
+    }
+
+    /// Reads a `Bool?` from zero-based `index`.
+    pub func optionalBoolAt(_ index: Int) -> Result<Bool?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let b = self.boolAt(index)?
+        return .ok(.some(b))
+    }
+
+    /// Reads a non-null `String` from column `name`.
+    pub func text(_ name: String) -> Result<String, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.textAt(idx)
+    }
+
+    /// Reads a non-null `String` from zero-based `index`.
+    pub func textAt(_ index: Int) -> Result<String, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .text(s) => .ok(s)
+            case _ => .err(.typeMismatch(self.columnLabel(index), "String"))
+        }
+    }
+
+    /// Reads a `String?` from column `name`.
+    pub func optionalText(_ name: String) -> Result<String?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalTextAt(idx)
+    }
+
+    /// Reads a `String?` from zero-based `index`.
+    pub func optionalTextAt(_ index: Int) -> Result<String?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let s = self.textAt(index)?
+        return .ok(.some(s))
+    }
+
+    /// Reads non-null bytes (accepting text as UTF-8) from column `name`.
+    pub func blob(_ name: String) -> Result<[UInt8], SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.blobAt(idx)
+    }
+
+    /// Reads non-null bytes from zero-based `index`.
+    pub func blobAt(_ index: Int) -> Result<[UInt8], SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .blob(b) => .ok(b)
+            case let .text(s) => .ok(s.utf8.toArray())
+            case _ => .err(.typeMismatch(self.columnLabel(index), "[UInt8]"))
+        }
+    }
+
+    /// Reads `[UInt8]?` from column `name`.
+    pub func optionalBlob(_ name: String) -> Result<[UInt8]?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalBlobAt(idx)
+    }
+
+    /// Reads `[UInt8]?` from zero-based `index`.
+    pub func optionalBlobAt(_ index: Int) -> Result<[UInt8]?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let b = self.blobAt(index)?
+        return .ok(.some(b))
+    }
+}
+
+/// Outcome of a statement that does not return rows.
+pub struct ExecOutcome: Equatable, Debug {
+    pub let rowsAffected: Int
+    pub let lastInsertId: Int?
+}
+
+/// Rows and metadata returned by a query.
+pub struct QueryResult: Equatable, Debug {
+    pub let columns: [SqlColumn]
+    pub let rows: [SqlRow]
+    pub let rowsAffected: Int
+    pub let lastInsertId: Int?
+}
+
+impl QueryResult {
+    /// Builds a result from column names and row cells.
+    pub static func fromRows(columns names: [String], rows cells: [[SqlValue]]) -> QueryResult {
+        var cols: [SqlColumn] = []
+        var i = 0
+        while i < names.count {
+            cols = cols.appending(SqlColumn(name: names[i], index: i))
+            i += 1
+        }
+        var rows: [SqlRow] = []
+        for values in cells {
+            rows = rows.appending(SqlRow(columns: names, values: values))
+        }
+        return QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil)
+    }
+
+    /// An empty result with no columns.
+    pub static func empty() -> QueryResult {
+        let cols: [SqlColumn] = []
+        let rows: [SqlRow] = []
+        return QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil)
+    }
+
+    /// `true` when no rows were returned.
+    pub func isEmpty() -> Bool {
+        self.rows.isEmpty
+    }
+
+    /// Number of returned rows.
+    pub func count() -> Int {
+        self.rows.count
+    }
+
+    /// The first row, if any.
+    pub func first() -> SqlRow? {
+        self.rows.first
+    }
+
+    /// Column names in result order.
+    pub func columnNames() -> [String] {
+        var out: [String] = []
+        for c in self.columns {
+            out = out.appending(c.name)
+        }
+        return out
+    }
+
+    /// Execution summary of this result.
+    pub func outcome() -> ExecOutcome {
+        ExecOutcome(rowsAffected: self.rowsAffected, lastInsertId: self.lastInsertId)
+    }
+}
+
+// ---- Dialects and placeholder rewriting ----
+
+/// SQL dialect conventions for placeholders, identifier quoting, and transactions.
+pub enum SqlDialect: Equatable, Hashable, Debug {
+    /// `$1, $2` placeholders and `"ident"` quoting.
+    case postgres
+    /// `?, ?` placeholders and `` `ident` `` quoting.
+    case mysql
+    /// `?1, ?2` (or `?`) placeholders and `"ident"` quoting.
+    case sqlite
+}
+
+impl Display for SqlDialect {
+    func description() -> String {
+        match self {
+            case .postgres => "postgres"
+            case .mysql => "mysql"
+            case .sqlite => "sqlite"
+        }
+    }
+}
+
+impl SqlDialect {
+    /// Native placeholder for 1-based parameter `n`.
+    pub func placeholder(_ n: Int) -> String {
+        match self {
+            case .postgres => "$\(n)"
+            case .mysql => "?"
+            case .sqlite => "?\(n)"
+        }
+    }
+
+    /// Quotes `name` as an identifier, doubling embedded quote characters.
+    pub func quoteIdentifier(_ name: String) -> String {
+        match self {
+            case .mysql => "`" + name.replacing("`", with: "``") + "`"
+            case _ => "\"" + name.replacing("\"", with: "\"\"") + "\""
+        }
+    }
+
+    /// Statement that opens a transaction.
+    pub func beginStatement() -> String {
+        match self {
+            case .mysql => "START TRANSACTION"
+            case _ => "BEGIN"
+        }
+    }
+}
+
+func isDigitByte(_ b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+/// Rewrites portable `$1, $2` (repeats allowed) or positional `?` placeholders into
+/// `target`'s native syntax. Returns the rewritten SQL plus the zero-based source
+/// parameter index for each native parameter slot, in the order the driver must bind
+/// them. Text inside `'single quotes'`, `"double quotes"`, `` `backticks` ``,
+/// `-- line comments`, and `/* block comments */` is never modified.
+pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(String, [Int]), SqlError> {
+    let raw = query.utf8.toArray()
+    let n = raw.count
+    var parts: [String] = []
+    var order: [Int] = []
+    var segStart = 0
+    var i = 0
+    var sawDollar = false
+    var sawQuestion = false
+    var questionCount = 0
+    var maxDollar = 0
+
+    while i < n {
+        let c = Int(raw[i])
+        if c == 39 || c == 34 || c == 96 {
+            // Quoted literal or identifier; doubled quote characters escape themselves.
+            var j = i + 1
+            var closed = false
+            while j < n {
+                if Int(raw[j]) == c {
+                    if j + 1 < n && Int(raw[j + 1]) == c {
+                        j += 2
+                    } else {
+                        closed = true
+                        j += 1
+                        break
+                    }
+                } else if c == 39 && Int(raw[j]) == 92 && target == .mysql && j + 1 < n {
+                    // MySQL treats backslash as an escape inside string literals.
+                    j += 2
+                } else {
+                    j += 1
+                }
+            }
+            if !closed {
+                return .err(.syntax("unterminated quoted literal starting at byte \(i)"))
+            }
+            i = j
+        } else if c == 45 && i + 1 < n && Int(raw[i + 1]) == 45 {
+            var j = i + 2
+            while j < n && Int(raw[j]) != 10 {
+                j += 1
+            }
+            i = j
+        } else if c == 47 && i + 1 < n && Int(raw[i + 1]) == 42 {
+            var j = i + 2
+            var closed = false
+            while j + 1 < n {
+                if Int(raw[j]) == 42 && Int(raw[j + 1]) == 47 {
+                    closed = true
+                    break
+                }
+                j += 1
+            }
+            if !closed {
+                return .err(.syntax("unterminated block comment starting at byte \(i)"))
+            }
+            i = j + 2
+        } else if c == 36 && i + 1 < n && isDigitByte(Int(raw[i + 1])) {
+            var j = i + 1
+            var num = 0
+            while j < n && isDigitByte(Int(raw[j])) {
+                num = num * 10 + (Int(raw[j]) - 48)
+                if num > 65535 {
+                    return .err(.syntax("placeholder number too large at byte \(i)"))
+                }
+                j += 1
+            }
+            if num == 0 {
+                return .err(.syntax("placeholder $0 is invalid; parameters are numbered from $1"))
+            }
+            if sawQuestion {
+                return .err(.syntax("cannot mix $n and ? placeholders"))
+            }
+            sawDollar = true
+            if num > maxDollar {
+                maxDollar = num
+            }
+            parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
+            match target {
+                case .postgres => {
+                    parts = parts.appending("$\(num)")
+                }
+                case .sqlite => {
+                    parts = parts.appending("?\(num)")
+                }
+                case .mysql => {
+                    parts = parts.appending("?")
+                    order = order.appending(num - 1)
+                }
+            }
+            segStart = j
+            i = j
+        } else if c == 63 {
+            if i + 1 < n && isDigitByte(Int(raw[i + 1])) {
+                return .err(.syntax("numbered ?N placeholders are not portable; use $N"))
+            }
+            if sawDollar {
+                return .err(.syntax("cannot mix $n and ? placeholders"))
+            }
+            sawQuestion = true
+            questionCount += 1
+            parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
+            match target {
+                case .postgres => {
+                    parts = parts.appending("$\(questionCount)")
+                }
+                case .sqlite => {
+                    parts = parts.appending("?\(questionCount)")
+                }
+                case .mysql => {
+                    parts = parts.appending("?")
+                }
+            }
+            order = order.appending(questionCount - 1)
+            segStart = i + 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    parts = parts.appending(query.slice(utf8: segStart..<n) ?? "")
+
+    if sawDollar && target != .mysql {
+        var k = 0
+        while k < maxDollar {
+            order = order.appending(k)
+            k += 1
+        }
+    }
+    return .ok((parts.join(""), order))
+}
+
+/// Counts the native parameter slots `query` expects after rewriting for `target`.
+pub func placeholderCount(_ query: String, for target: SqlDialect) -> Result<Int, SqlError> {
+    let rewritten = rewritePlaceholders(query, to: target)?
+    return .ok(rewritten.1.count)
+}
+
+/// Rewrites `query` for `target` and reorders `params` into native binding order,
+/// rejecting references to parameters that were not supplied.
+pub func bindPlaceholders(_ query: String, params: [SqlValue], for target: SqlDialect) -> Result<(String, [SqlValue]), SqlError> {
+    let rewritten = rewritePlaceholders(query, to: target)?
+    var bound: [SqlValue] = []
+    for idx in rewritten.1 {
+        if idx < 0 || idx >= params.count {
+            return .err(.syntax("statement references parameter \(idx + 1) but only \(params.count) supplied"))
+        }
+        bound = bound.appending(params[idx])
+    }
+    return .ok((rewritten.0, bound))
+}
+
+// ---- Executor trait and generic helpers ----
+
+/// Anything that can run SQL: a single connection, a pool, or a mock.
+pub trait SqlExecutor {
+    /// Dialect used for placeholder and identifier conventions.
+    func dialect() -> SqlDialect
+    /// Runs a statement that does not return rows.
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
+    /// Runs a statement and collects every returned row.
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
+    /// Runs `body` against an executor pinned to one physical connection (pools override
+    /// this so transactions never hop between connections).
+    func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
+        body(self)
+    }
+}
+
+/// Runs a parameterless statement on any executor.
+pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String) -> Result<ExecOutcome, SqlError> {
+    let empty: [SqlValue] = []
+    return db.execute(sqlText, params: empty)
+}
+
+/// Runs a parameterized statement on any executor.
+pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+    db.execute(sqlText, params: params)
+}
+
+/// Runs a parameterless query and decodes every row.
+pub func queryAll<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<[T], SqlError> {
+    let empty: [SqlValue] = []
+    return queryAll(db, sqlText, params: empty, decodeRow: decodeRow)
+}
+
+/// Runs a parameterized query and decodes every row.
+pub func queryAll<DB: SqlExecutor, T>(
+    _ db: DB,
+    _ sqlText: String,
+    params: [SqlValue],
+    decodeRow: (SqlRow) -> Result<T, SqlError>
+) -> Result<[T], SqlError> {
+    let result = db.query(sqlText, params: params)?
+    var out: [T] = []
+    for row in result.rows {
+        let item = decodeRow(row)?
+        out = out.appending(item)
+    }
+    return .ok(out)
+}
+
+/// Runs a parameterless query that must return exactly one row.
+pub func queryOne<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T, SqlError> {
+    let empty: [SqlValue] = []
+    return queryOne(db, sqlText, params: empty, decodeRow: decodeRow)
+}
+
+/// Runs a parameterized query that must return exactly one row.
+pub func queryOne<DB: SqlExecutor, T>(
+    _ db: DB,
+    _ sqlText: String,
+    params: [SqlValue],
+    decodeRow: (SqlRow) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    let result = db.query(sqlText, params: params)?
+    if result.rows.count != 1 {
+        return .err(.unexpectedRowCount(result.rows.count))
+    }
+    return decodeRow(result.rows[0])
+}
+
+/// Runs a parameterless query returning zero or one row.
+pub func queryOptional<DB: SqlExecutor, T>(_ db: DB, _ sqlText: String, decodeRow: (SqlRow) -> Result<T, SqlError>) -> Result<T?, SqlError> {
+    let empty: [SqlValue] = []
+    return queryOptional(db, sqlText, params: empty, decodeRow: decodeRow)
+}
+
+/// Runs a parameterized query returning zero or one row.
+pub func queryOptional<DB: SqlExecutor, T>(
+    _ db: DB,
+    _ sqlText: String,
+    params: [SqlValue],
+    decodeRow: (SqlRow) -> Result<T, SqlError>
+) -> Result<T?, SqlError> {
+    let result = db.query(sqlText, params: params)?
+    if result.rows.count > 1 {
+        return .err(.unexpectedRowCount(result.rows.count))
+    }
+    guard let row = result.rows.first else {
+        return .ok(nil)
+    }
+    let item = decodeRow(row)?
+    return .ok(.some(item))
+}
+
+/// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
+/// returns `.err`. Pools pin a single connection for the whole transaction.
+pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
+    db.pinned { conn in
+        let empty: [SqlValue] = []
+        match conn.execute(conn.dialect().beginStatement(), params: empty) {
+            case .ok(_) => {}
+            case let .err(e) => { return .err(.transaction("BEGIN failed: \(e)")) }
+        }
+        let result = body(conn)
+        match result {
+            case let .ok(value) => {
+                match conn.execute("COMMIT", params: empty) {
+                    case .ok(_) => { return .ok(value) }
+                    case let .err(e) => {
+                        let _ = conn.execute("ROLLBACK", params: empty)
+                        return .err(.transaction("COMMIT failed: \(e)"))
+                    }
+                }
+            }
+            case let .err(e) => {
+                let _ = conn.execute("ROLLBACK", params: empty)
+                return .err(e)
+            }
+        }
+    }
+}
+
+// ---- MockSqlDb ----
+
+/// Scripted reply consumed by `MockSqlDb`.
+pub enum MockSqlReply: Equatable, Debug {
+    case rows(QueryResult)
+    case exec(ExecOutcome)
+    case failure(SqlError)
+}
+
+/// A scripted expectation: the first expectation whose fragment occurs in the SQL text wins.
+pub struct MockSqlExpectation: Equatable, Debug {
+    pub let fragment: String
+    pub let reply: MockSqlReply
+    pub let persistent: Bool
+}
+
+/// One recorded statement and its parameters.
+pub struct MockSqlCall: Equatable, Debug {
+    pub let sql: String
+    pub let params: [SqlValue]
+}
+
+/// Task-local scriptable executor for repository tests without a database.
+///
+/// Unmatched `BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` statements
+/// succeed automatically; any other unmatched statement fails with `.protocolError`.
+pub class MockSqlDb {
+    var mockDialect: SqlDialect
+    var expectations: [MockSqlExpectation]
+    var history: [MockSqlCall]
+}
+
+impl MockSqlDb {
+    /// Creates an empty mock using the PostgreSQL dialect.
+    pub static func create() -> MockSqlDb {
+        MockSqlDb.create(dialect: .postgres)
+    }
+
+    /// Creates an empty mock using `dialect`.
+    pub static func create(dialect: SqlDialect) -> MockSqlDb {
+        let exps: [MockSqlExpectation] = []
+        let calls: [MockSqlCall] = []
+        return MockSqlDb(mockDialect: dialect, expectations: exps, history: calls)
+    }
+
+    /// Queues a one-shot query reply for SQL containing `fragment`.
+    pub func expectQuery(_ fragment: String, columns: [String], rows: [[SqlValue]]) {
+        let reply: MockSqlReply = .rows(QueryResult.fromRows(columns: columns, rows: rows))
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Queues a one-shot exec reply for SQL containing `fragment`.
+    pub func expectExec(_ fragment: String, rowsAffected: Int, lastInsertId: Int?) {
+        let reply: MockSqlReply = .exec(ExecOutcome(rowsAffected: rowsAffected, lastInsertId: lastInsertId))
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Queues a one-shot failure for SQL containing `fragment`.
+    pub func expectError(_ fragment: String, error: SqlError) {
+        let reply: MockSqlReply = .failure(error)
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Installs a reply reused for every statement containing `fragment`.
+    pub func stub(_ fragment: String, reply: MockSqlReply) {
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: true))
+    }
+
+    /// Every statement executed so far, in order.
+    pub func calls() -> [MockSqlCall] {
+        self.history
+    }
+
+    /// SQL text of every statement executed so far.
+    pub func executedSql() -> [String] {
+        var out: [String] = []
+        for c in self.history {
+            out = out.appending(c.sql)
+        }
+        return out
+    }
+
+    /// Number of one-shot expectations not yet consumed.
+    pub func pendingExpectations() -> Int {
+        var n = 0
+        for e in self.expectations {
+            if !e.persistent {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    func take(_ sqlText: String, params: [SqlValue]) -> MockSqlReply? {
+        self.history = self.history.appending(MockSqlCall(sql: sqlText, params: params))
+        var i = 0
+        while i < self.expectations.count {
+            let e = self.expectations[i]
+            if sqlText.contains(e.fragment) {
+                if !e.persistent {
+                    var rest: [MockSqlExpectation] = []
+                    var k = 0
+                    while k < self.expectations.count {
+                        if k != i {
+                            rest = rest.appending(self.expectations[k])
+                        }
+                        k += 1
+                    }
+                    self.expectations = rest
+                }
+                return .some(e.reply)
+            }
+            i += 1
+        }
+        return nil
+    }
+}
+
+func isTransactionControl(_ sqlText: String) -> Bool {
+    let upper = sqlText.trimmed().uppercased()
+    let opens = upper.hasPrefix("BEGIN") || upper.hasPrefix("START TRANSACTION") || upper.hasPrefix("SAVEPOINT")
+    let closes = upper.hasPrefix("COMMIT") || upper.hasPrefix("ROLLBACK") || upper.hasPrefix("RELEASE")
+    return opens || closes
+}
+
+impl SqlExecutor for MockSqlDb {
+    func dialect() -> SqlDialect {
+        self.mockDialect
+    }
+
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+        match self.take(sqlText, params: params) {
+            case let .some(.exec(outcome)) => .ok(outcome)
+            case let .some(.rows(result)) => .ok(result.outcome())
+            case let .some(.failure(e)) => .err(e)
+            case nil => if isTransactionControl(sqlText) {
+                .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
+            } else {
+                .err(.protocolError("MockSqlDb: unexpected statement: \(sqlText)"))
+            }
+        }
+    }
+
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        match self.take(sqlText, params: params) {
+            case let .some(.rows(result)) => .ok(result)
+            case let .some(.exec(outcome)) => .ok(QueryResult(columns: QueryResult.empty().columns, rows: QueryResult.empty().rows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
+            case let .some(.failure(e)) => .err(e)
+            case nil => .err(.protocolError("MockSqlDb: unexpected query: \(sqlText)"))
+        }
+    }
+}
+
+// ---- Text helpers shared by drivers ----
+
+func asciiTable() -> String {
+    "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
+}
+
+func hexLowerTable() -> String {
+    "0123456789abcdef"
+}
+
+func asciiChar(_ code: Int) -> String {
+    asciiTable().slice(utf8: code..<(code + 1)) ?? ""
+}
+
+func hexDigit(_ v: Int) -> String {
+    hexLowerTable().slice(utf8: v..<(v + 1)) ?? "0"
+}
+
+func hex4(_ code: Int) -> String {
+    hexDigit((code >> 12) & 15) + hexDigit((code >> 8) & 15) + hexDigit((code >> 4) & 15) + hexDigit(code & 15)
+}
+
+/// Lowercase hexadecimal encoding of `bytes`.
+pub func hexLower(_ bytes: [UInt8]) -> String {
+    var parts: [String] = []
+    for b in bytes {
+        let v = Int(b)
+        parts = parts.appending(hexDigit((v >> 4) & 15))
+        parts = parts.appending(hexDigit(v & 15))
+    }
+    return parts.join("")
+}
+
+/// Decodes lowercase or uppercase hexadecimal text into bytes.
+pub func hexDecode(_ text: String) -> [UInt8]? {
+    let raw = text.utf8.toArray()
+    if raw.count % 2 != 0 {
+        return nil
+    }
+    var out: [UInt8] = []
+    var i = 0
+    while i < raw.count {
+        guard let hi = hexNibble(Int(raw[i])) else {
+            return nil
+        }
+        guard let lo = hexNibble(Int(raw[i + 1])) else {
+            return nil
+        }
+        out = out.appending(UInt8(hi * 16 + lo))
+        i += 2
+    }
+    return .some(out)
+}
+
+func hexNibble(_ c: Int) -> Int? {
+    if c >= 48 && c <= 57 {
+        return .some(c - 48)
+    }
+    if c >= 97 && c <= 102 {
+        return .some(c - 87)
+    }
+    if c >= 65 && c <= 70 {
+        return .some(c - 55)
+    }
+    return nil
+}
+
+func scalarToString(_ cp: Int) -> String? {
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        return nil
+    }
+    if cp < 128 {
+        return .some(asciiChar(cp))
+    }
+    var lit = ""
+    if cp <= 65535 {
+        lit = "\"\\u" + hex4(cp) + "\""
+    } else {
+        let adjusted = cp - 65536
+        lit = "\"\\u" + hex4(55296 + (adjusted >> 10)) + "\\u" + hex4(56320 + (adjusted & 1023)) + "\""
+    }
+    let decoded: Result<String, JsonError> = json.decode(lit)
+    return match decoded {
+        case let .ok(s) => .some(s)
+        case .err(_) => nil
+    }
+}
+
+/// Strictly decodes RFC 3629 UTF-8 bytes into a `String`, or `nil` when malformed.
+pub func decodeUtf8(_ bytes: [UInt8]) -> String? {
+    var parts: [String] = []
+    var i = 0
+    let n = bytes.count
+    while i < n {
+        let b0 = Int(bytes[i])
+        if b0 < 128 {
+            parts = parts.appending(asciiChar(b0))
+            i += 1
+        } else {
+            var need = 0
+            var cp = 0
+            var minCp = 0
+            if b0 >= 194 && b0 <= 223 {
+                need = 1
+                cp = b0 & 31
+                minCp = 128
+            } else if b0 >= 224 && b0 <= 239 {
+                need = 2
+                cp = b0 & 15
+                minCp = 2048
+            } else if b0 >= 240 && b0 <= 244 {
+                need = 3
+                cp = b0 & 7
+                minCp = 65536
+            } else {
+                return nil
+            }
+            if i + need >= n + 0 && i + need > n - 1 + 0 && i + need >= n {
+                return nil
+            }
+            var k = 1
+            while k <= need {
+                let bk = Int(bytes[i + k])
+                if (bk & 192) != 128 {
+                    return nil
+                }
+                cp = (cp << 6) | (bk & 63)
+                k += 1
+            }
+            if cp < minCp {
+                return nil
+            }
+            guard let s = scalarToString(cp) else {
+                return nil
+            }
+            parts = parts.appending(s)
+            i += need + 1
+        }
+    }
+    return .some(parts.join(""))
+}
+
+/// Decodes UTF-8 bytes, replacing each malformed sequence with `U+FFFD`.
+pub func decodeUtf8Lossy(_ bytes: [UInt8]) -> String {
+    if let s = decodeUtf8(bytes) {
+        return s
+    }
+    var parts: [String] = []
+    for b in bytes {
+        let v = Int(b)
+        if v < 128 {
+            parts = parts.appending(asciiChar(v))
+        } else {
+            parts = parts.appending("\u{FFFD}")
+        }
+    }
+    return parts.join("")
+}
+
+/// Formats `value` with up to 15 significant digits (`"1.5"`, `"3.0"`, `"1.25e-7"`, `"NaN"`).
+pub func formatFloat64(_ value: Float64) -> String {
+    if value != value {
+        return "NaN"
+    }
+    if value == 0.0 {
+        if (1.0 / value) < 0.0 {
+            return "-0.0"
+        }
+        return "0.0"
+    }
+    let neg = value < 0.0
+    var m = if neg { -value } else { value }
+    let sign = if neg { "-" } else { "" }
+    if m == m * 2.0 {
+        return sign + "inf"
+    }
+    if m < 1000000000000000.0 && Float64(Int(m)) == m {
+        return sign + "\(Int(m)).0"
+    }
+    var exp10 = 0
+    while m >= 10.0 {
+        m = m / 10.0
+        exp10 += 1
+    }
+    while m < 1.0 {
+        m = m * 10.0
+        exp10 -= 1
+    }
+    var digits = Int(m * 100000000000000.0 + 0.5)
+    if digits >= 1000000000000000 {
+        digits = digits / 10
+        exp10 += 1
+    }
+    var ds = "\(digits)"
+    while ds.utf8.count > 1 && ds.hasSuffix("0") {
+        ds = ds.slice(utf8: 0..<(ds.utf8.count - 1)) ?? ds
+    }
+    let len = ds.utf8.count
+    if exp10 >= 0 && exp10 < 15 {
+        if len <= exp10 + 1 {
+            var intPart = ds
+            var pad = exp10 + 1 - len
+            while pad > 0 {
+                intPart = intPart + "0"
+                pad -= 1
+            }
+            return sign + intPart + ".0"
+        }
+        let intPart = ds.slice(utf8: 0..<(exp10 + 1)) ?? ds
+        let frac = ds.slice(utf8: (exp10 + 1)..<len) ?? "0"
+        return sign + intPart + "." + frac
+    }
+    if exp10 < 0 && exp10 >= -5 {
+        var zeros = ""
+        var z = -exp10 - 1
+        while z > 0 {
+            zeros = zeros + "0"
+            z -= 1
+        }
+        return sign + "0." + zeros + ds
+    }
+    let lead = ds.slice(utf8: 0..<1) ?? ds
+    let rest = if len > 1 { ds.slice(utf8: 1..<len) ?? "0" } else { "0" }
+    return sign + lead + "." + rest + "e\(exp10)"
+}
+
+/// Parses decimal floating-point text (`"1.5"`, `"-2e3"`, `"NaN"`, `"Infinity"`).
+pub func parseFloat64(_ text: String) -> Float64? {
+    let t = text.trimmed()
+    if t.isEmpty {
+        return nil
+    }
+    let lower = t.lowercased()
+    if lower == "nan" {
+        let zero = 0.0
+        return .some(zero / zero)
+    }
+    if lower == "infinity" || lower == "inf" || lower == "+infinity" || lower == "+inf" {
+        return .some(1.0 / 0.0)
+    }
+    if lower == "-infinity" || lower == "-inf" {
+        return .some(-1.0 / 0.0)
+    }
+    let raw = t.utf8.toArray()
+    let n = raw.count
+    var i = 0
+    var neg = false
+    if Int(raw[i]) == 45 {
+        neg = true
+        i += 1
+    } else if Int(raw[i]) == 43 {
+        i += 1
+    }
+    var mantissa = 0.0
+    var digits = 0
+    while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+        mantissa = mantissa * 10.0 + Float64(Int(raw[i]) - 48)
+        digits += 1
+        i += 1
+    }
+    var fracExp = 0
+    if i < n && Int(raw[i]) == 46 {
+        i += 1
+        while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+            mantissa = mantissa * 10.0 + Float64(Int(raw[i]) - 48)
+            fracExp -= 1
+            digits += 1
+            i += 1
+        }
+    }
+    if digits == 0 {
+        return nil
+    }
+    var expVal = 0
+    if i < n && (Int(raw[i]) == 101 || Int(raw[i]) == 69) {
+        i += 1
+        var expNeg = false
+        if i < n && Int(raw[i]) == 45 {
+            expNeg = true
+            i += 1
+        } else if i < n && Int(raw[i]) == 43 {
+            i += 1
+        }
+        var expDigits = 0
+        while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+            if expVal < 10000 {
+                expVal = expVal * 10 + (Int(raw[i]) - 48)
+            }
+            expDigits += 1
+            i += 1
+        }
+        if expDigits == 0 {
+            return nil
+        }
+        if expNeg {
+            expVal = -expVal
+        }
+    }
+    if i != n {
+        return nil
+    }
+    var totalExp = expVal + fracExp
+    var result = mantissa
+    while totalExp > 0 {
+        result = result * 10.0
+        totalExp -= 1
+    }
+    while totalExp < 0 {
+        result = result / 10.0
+        totalExp += 1
+    }
+    if neg {
+        result = -result
+    }
+    return .some(result)
+}
+
+/// Splits `"host:port"` (or `"[v6]:port"`) into its host and numeric port.
+pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
+    let raw = endpoint.utf8.toArray()
+    var idx = raw.count - 1
+    while idx >= 0 && Int(raw[idx]) != 58 {
+        idx -= 1
+    }
+    if idx <= 0 {
+        return .err(.other("endpoint '\(endpoint)' must be host:port"))
+    }
+    var host = endpoint.slice(utf8: 0..<idx) ?? ""
+    let portText = endpoint.slice(utf8: (idx + 1)..<raw.count) ?? ""
+    if host.hasPrefix("[") && host.hasSuffix("]") {
+        host = host.slice(utf8: 1..<(host.utf8.count - 1)) ?? host
+    }
+    let port = match strings.parseInt(portText) {
+        case let .ok(p) => p
+        case .err(_) => -1
+    }
+    if port < 0 || port > 65535 {
+        return .err(.other("invalid port in endpoint '\(endpoint)'"))
+    }
+    return .ok((host, port))
+}
+
+func parseIpv4(_ host: String) -> [UInt8]? {
+    let parts = host.split(separator: ".")
+    if parts.count != 4 {
+        return nil
+    }
+    var out: [UInt8] = []
+    for p in parts {
+        if p.isEmpty || p.utf8.count > 3 {
+            return nil
+        }
+        let v = match strings.parseInt(p) {
+            case let .ok(x) => x
+            case .err(_) => -1
+        }
+        if v < 0 || v > 255 {
+            return nil
+        }
+        out = out.appending(UInt8(v))
+    }
+    return .some(out)
+}
+
+// ---- Pluggable wire transports ----
+
+/// A duplex byte transport. Implementations must be `Send` structs so pooled
+/// connections can move between green threads.
+pub trait WireTransport {
+    /// Reads up to `maxBytes` bytes, returning `[]` at end of stream.
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
+    /// Writes every byte of `bytes`.
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
+    /// Closes the transport (idempotent, non-suspending).
+    func close()
+}
+
+func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    socket.writeBytes(bytes)
+}
+
+/// TCP transport over a green-thread `io.Socket`.
+pub struct TcpWireTransport {
+    pub let socket: Socket
+}
+
+impl WireTransport for TcpWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.socket.read(maxBytes: maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        return socketWriteBytes(self.socket, bytes)
+    }
+
+    func close() {
+        self.socket.close()
+    }
+}
+
+/// One direction of an in-memory duplex connection.
+pub struct MemoryPipe {
+    let buffer: Mutex<[UInt8]>
+    let closedFlag: Atomic<Int>
+}
+
+impl MemoryPipe {
+    /// Creates an empty open pipe.
+    pub static func create() -> MemoryPipe {
+        let empty: [UInt8] = []
+        return MemoryPipe(buffer: Mutex(empty), closedFlag: Atomic(0))
+    }
+
+    /// Marks the pipe closed; buffered bytes remain readable.
+    pub func close() {
+        _ = self.closedFlag.add(1)
+    }
+
+    /// `true` once either side closed the pipe.
+    pub func isClosed() -> Bool {
+        self.closedFlag.read() > 0
+    }
+}
+
+/// In-memory duplex transport (one end of `WireStream.memoryPair()`).
+pub struct MemoryWireTransport {
+    let inbox: MemoryPipe
+    let outbox: MemoryPipe
+}
+
+impl WireTransport for MemoryWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+        while true {
+            let got: [UInt8] = self.inbox.buffer.withLock { items in
+                if items.count <= cap {
+                    let empty: [UInt8] = []
+                    return (empty, items)
+                }
+                return (items.slice(cap..<items.count), items.slice(0..<cap))
+            }
+            if !got.isEmpty {
+                return .ok(got)
+            }
+            if self.inbox.isClosed() {
+                let eof: [UInt8] = []
+                return .ok(eof)
+            }
+            tasks.yieldNow()
+        }
+        let eof: [UInt8] = []
+        return .ok(eof)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if self.outbox.isClosed() {
+            return .err(.closed)
+        }
+        _ = self.outbox.buffer.update { items in items.appending(contentsOf: bytes) }
+        return .ok(())
+    }
+
+    func close() {
+        self.outbox.close()
+        self.inbox.close()
+    }
+}
+
+/// Toy reversible XOR "cipher" used to exercise STARTTLS upgrade plumbing in tests.
+/// It provides NO security; real deployments plug in the `tls` module's upgrader.
+pub struct XorWireTransport {
+    let inner: any WireTransport & Send
+    pub let key: UInt8
+}
+
+func xorBytes(_ bytes: [UInt8], _ key: UInt8) -> [UInt8] {
+    var out: [UInt8] = []
+    for b in bytes {
+        out = out.appending(b ^ key)
+    }
+    return out
+}
+
+impl WireTransport for XorWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let raw = self.inner.readSome(maxBytes)?
+        return .ok(xorBytes(raw, self.key))
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.inner.writeAll(xorBytes(bytes, self.key))
+    }
+
+    func close() {
+        self.inner.close()
+    }
+}
+
+/// Internal concrete transport backing `WireStream`, avoiding heap existential boxes
+/// for the built-in TCP and in-memory paths while still supporting custom `WireTransport`s.
+enum WireBackend {
+    case tcp(Socket)
+    case memory(MemoryPipe, MemoryPipe)
+    case custom(any WireTransport & Send)
+}
+
+/// Buffered, `Send` duplex byte stream used by every wire-protocol driver.
+pub struct WireStream {
+    let backend: WireBackend
+    let xorKey: UInt8
+    let pending: Mutex<[UInt8]>
+}
+
+impl WireStream {
+    /// Wraps any custom `Send` transport with an empty read buffer.
+    pub static func wrap(_ transport: any WireTransport & Send) -> WireStream {
+        let empty: [UInt8] = []
+        return WireStream(backend: .custom(transport), xorKey: 0, pending: Mutex(empty))
+    }
+
+    /// Wraps a connected TCP socket.
+    pub static func tcp(_ socket: Socket) -> WireStream {
+        let empty: [UInt8] = []
+        return WireStream(backend: .tcp(socket), xorKey: 0, pending: Mutex(empty))
+    }
+
+    /// Creates two connected in-memory endpoints (`(client, server)`).
+    pub static func memoryPair() -> (WireStream, WireStream) {
+        let a = MemoryPipe.create()
+        let b = MemoryPipe.create()
+        let e1: [UInt8] = []
+        let e2: [UInt8] = []
+        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: Mutex(e1))
+        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: Mutex(e2))
+        return (left, right)
+    }
+
+    /// Returns a view of this stream applying reversible byte XOR with `key` (test STARTTLS helper).
+    pub func withXorKey(_ key: UInt8) -> WireStream {
+        WireStream(backend: self.backend, xorKey: self.xorKey ^ key, pending: self.pending)
+    }
+
+    func rawReadSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let raw = match self.backend {
+            case let .tcp(sock) => sock.read(maxBytes: maxBytes)?
+            case let .memory(inbox, _) => memoryPipeRead(inbox, maxBytes)?
+            case let .custom(t) => t.readSome(maxBytes)?
+        }
+        if self.xorKey != 0 {
+            return .ok(xorBytes(raw, self.xorKey))
+        }
+        return .ok(raw)
+    }
+
+    func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        let payload = if self.xorKey != 0 { xorBytes(bytes, self.xorKey) } else { bytes }
+        return match self.backend {
+            case let .tcp(sock) => socketWriteBytes(sock, payload)
+            case let .memory(_, outbox) => memoryPipeWrite(outbox, payload)
+            case let .custom(t) => t.writeAll(payload)
+        }
+    }
+
+    /// Number of bytes already buffered locally.
+    pub func bufferedCount() -> Int {
+        self.pending.read().count
+    }
+
+    /// Returns up to `maxBytes` bytes, preferring buffered data; `[]` at end of stream.
+    pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
+        let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+        let buffered: [UInt8] = self.pending.withLock { items in
+            if items.count <= cap {
+                let empty: [UInt8] = []
+                return (empty, items)
+            }
+            return (items.slice(cap..<items.count), items.slice(0..<cap))
+        }
+        if !buffered.isEmpty {
+            return .ok(buffered)
+        }
+        return self.rawReadSome(cap)
+    }
+
+    /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
+    pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if count <= 0 {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        while self.pending.read().count < count {
+            let more = self.rawReadSome(16384)?
+            if more.isEmpty {
+                return .err(.closed)
+            }
+            _ = self.pending.update { items in items.appending(contentsOf: more) }
+        }
+        let out: [UInt8] = self.pending.withLock { items in
+            (items.slice(count..<items.count), items.slice(0..<count))
+        }
+        return .ok(out)
+    }
+
+    /// Reads one byte.
+    pub func readByte() -> Result<UInt8, IOError> {
+        let one = self.readExact(1)?
+        return .ok(one[0])
+    }
+
+    /// Reads one `\n`-terminated line (stripping `\r\n` / `\n`) as UTF-8 text.
+    pub func readLine() -> Result<String, IOError> {
+        var line: [UInt8] = []
+        while true {
+            let b = self.readByte()?
+            if b == 10 {
+                break
+            }
+            line = line.appending(b)
+            if line.count > 65536 {
+                return .err(.other("line exceeds 64 KiB"))
+            }
+        }
+        if !line.isEmpty && line[line.count - 1] == 13 {
+            line = line.slice(0..<(line.count - 1))
+        }
+        return .ok(decodeUtf8Lossy(line))
+    }
+
+    /// Writes every byte.
+    pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.rawWriteAll(bytes)
+    }
+
+    /// Writes the UTF-8 bytes of `text`.
+    pub func writeText(_ text: String) -> Result<Void, IOError> {
+        self.rawWriteAll(text.utf8.toArray())
+    }
+
+    /// Closes the underlying transport.
+    pub func close() {
+        match self.backend {
+            case let .tcp(sock) => sock.close()
+            case let .memory(inbox, outbox) => {
+                outbox.close()
+                inbox.close()
+            }
+            case let .custom(t) => t.close()
+        }
+    }
+
+    /// Replaces this stream mid-connection (PostgreSQL `SSLRequest` / MySQL `CLIENT_SSL`
+    /// STARTTLS): `transformer` receives this stream and returns the secured stream.
+    pub func upgrade(_ transformer: (WireStream) -> Result<WireStream, IOError>) -> Result<WireStream, IOError> {
+        transformer(self)
+    }
+
+    /// Upgrades through a `Send` `WireUpgrader` (the form used by pools and dialers).
+    pub func upgradeWith(_ upgrader: any WireUpgrader & Send, serverName: String) -> Result<WireStream, IOError> {
+        upgrader.upgradeStream(self, serverName: serverName)
+    }
+}
+
+func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+    let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+    while true {
+        let got: [UInt8] = inbox.buffer.withLock { items in
+            if items.count <= cap {
+                let empty: [UInt8] = []
+                return (empty, items)
+            }
+            return (items.slice(cap..<items.count), items.slice(0..<cap))
+        }
+        if !got.isEmpty {
+            return .ok(got)
+        }
+        if inbox.isClosed() {
+            let eof: [UInt8] = []
+            return .ok(eof)
+        }
+        tasks.yieldNow()
+    }
+    let eof: [UInt8] = []
+    return .ok(eof)
+}
+
+func memoryPipeWrite(_ outbox: MemoryPipe, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    if outbox.isClosed() {
+        return .err(.closed)
+    }
+    _ = outbox.buffer.update { items in items.appending(contentsOf: bytes) }
+    return .ok(())
+}
+
+impl WireTransport for WireStream {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.readBytes(maxBytes: maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.rawWriteAll(bytes)
+    }
+
+    func close() {
+        self.close()
+    }
+}
+
+/// Mid-connection stream transformer (TLS, compression, test obfuscation).
+pub trait WireUpgrader {
+    /// Wraps `stream`, returning the upgraded stream.
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError>
+}
+
+/// Identity upgrader (no transformation).
+pub struct IdentityWireUpgrader {
+    pub let label: String
+}
+
+impl WireUpgrader for IdentityWireUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> {
+        .ok(stream)
+    }
+}
+
+/// Test-only XOR upgrader standing in for a TLS session in protocol tests.
+pub struct XorWireUpgrader {
+    pub let key: UInt8
+}
+
+impl WireUpgrader for XorWireUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> {
+        .ok(stream.withXorKey(self.key))
+    }
+}
+
+/// Whether a driver negotiates an upgraded (TLS) session.
+pub enum WireTlsMode: Equatable, Debug {
+    /// Never request an upgrade.
+    case disable
+    /// Upgrade when the server supports it, otherwise continue in plaintext.
+    case prefer
+    /// Fail unless the server accepts the upgrade.
+    case require
+}
+
+/// Upgrade policy handed to PostgreSQL / MySQL drivers.
+pub struct WireTlsPolicy {
+    pub let mode: WireTlsMode
+    pub let serverName: String
+    let upgrader: any WireUpgrader & Send
+}
+
+impl WireTlsPolicy {
+    /// Plaintext only.
+    pub static func disabled() -> WireTlsPolicy {
+        let u: any WireUpgrader & Send = IdentityWireUpgrader(label: "none")
+        return WireTlsPolicy(mode: .disable, serverName: "", upgrader: u)
+    }
+
+    /// Requires an upgrade performed by `upgrader`.
+    pub static func require(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
+        WireTlsPolicy(mode: .require, serverName: serverName, upgrader: upgrader)
+    }
+
+    /// Upgrades with `upgrader` when the server allows it.
+    pub static func prefer(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
+        WireTlsPolicy(mode: .prefer, serverName: serverName, upgrader: upgrader)
+    }
+
+    /// Applies the upgrader to `stream`.
+    pub func apply(_ stream: WireStream) -> Result<WireStream, IOError> {
+        stream.upgradeWith(self.upgrader, serverName: self.serverName)
+    }
+}
+
+// ---- In-memory network ----
+
+/// A pending in-memory connection waiting to be accepted.
+pub struct MemoryPendingConnection {
+    pub let endpoint: String
+    pub let stream: WireStream
+}
+
+/// Process-local in-memory network for socket-free protocol tests.
+pub struct MemoryNetwork {
+    let pendingConns: Mutex<[MemoryPendingConnection]>
+    let endpoints: Mutex<[String]>
+}
+
+/// Accepts in-memory connections addressed to one endpoint name.
+pub struct MemoryListener {
+    pub let endpoint: String
+    let network: MemoryNetwork
+    let closedFlag: Atomic<Int>
+}
+
+impl MemoryNetwork {
+    /// Creates an empty network.
+    pub static func create() -> MemoryNetwork {
+        let p: [MemoryPendingConnection] = []
+        let e: [String] = []
+        return MemoryNetwork(pendingConns: Mutex(p), endpoints: Mutex(e))
+    }
+
+    /// Starts listening on `endpoint` (any string, e.g. `"db:5432"`).
+    pub func listen(_ endpoint: String) -> MemoryListener {
+        _ = self.endpoints.update { items in items.appending(endpoint) }
+        return MemoryListener(endpoint: endpoint, network: self, closedFlag: Atomic(0))
+    }
+
+    /// Connects to a listening `endpoint`, returning the client end.
+    pub func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        var listening = false
+        for e in self.endpoints.read() {
+            if e == endpoint {
+                listening = true
+            }
+        }
+        if !listening {
+            return .err(.other("connection refused: \(endpoint)"))
+        }
+        let pair = WireStream.memoryPair()
+        let item = MemoryPendingConnection(endpoint: endpoint, stream: pair.1)
+        _ = self.pendingConns.update { items in items.appending(item) }
+        return .ok(pair.0)
+    }
+}
+
+impl MemoryListener {
+    /// Waits for the next connection; fails with `.closed` after `close()`.
+    pub func accept() -> Result<WireStream, IOError> {
+        let endpoint = self.endpoint
+        while true {
+            let found: WireStream? = self.network.pendingConns.withLock { items in
+                var rest: [MemoryPendingConnection] = []
+                var hit: WireStream? = nil
+                for item in items {
+                    if hit.isNone && item.endpoint == endpoint {
+                        hit = .some(item.stream)
+                    } else {
+                        rest = rest.appending(item)
+                    }
+                }
+                return (rest, hit)
+            }
+            if let s = found {
+                return .ok(s)
+            }
+            if self.closedFlag.read() > 0 {
+                return .err(.closed)
+            }
+            tasks.yieldNow()
+        }
+        return .err(.closed)
+    }
+
+    /// Stops listening and wakes pending `accept()` calls.
+    pub func close() {
+        _ = self.closedFlag.add(1)
+        let endpoint = self.endpoint
+        _ = self.network.endpoints.update { items in
+            var rest: [String] = []
+            for e in items {
+                if e != endpoint {
+                    rest = rest.appending(e)
+                }
+            }
+            return rest
+        }
+    }
+}
+
+/// A server-side listener over TCP or the in-memory network.
+pub enum WireListener {
+    case tcp(Listener)
+    case memory(MemoryListener)
+}
+
+impl WireListener {
+    /// Binds a TCP listener (e.g. `"127.0.0.1:0"`).
+    pub static func bindTcp(_ address: String) -> Result<WireListener, IOError> {
+        let l = io.Listener.bind(address)?
+        return .ok(.tcp(l))
+    }
+
+    /// The dialable endpoint (`"127.0.0.1:<port>"` or the memory endpoint name).
+    pub func endpoint() -> String {
+        match self {
+            case let .tcp(l) => "127.0.0.1:\(l.localPort())"
+            case let .memory(m) => m.endpoint
+        }
+    }
+
+    /// Accepts the next client stream.
+    pub func accept() -> Result<WireStream, IOError> {
+        match self {
+            case let .tcp(l) => l.accept().map { s in WireStream.tcp(s) }
+            case let .memory(m) => m.accept()
+        }
+    }
+
+    /// Stops listening.
+    pub func close() {
+        match self {
+            case let .tcp(l) => l.close()
+            case let .memory(m) => m.close()
+        }
+    }
+}
+
+// ---- Dialers ----
+
+/// Opens a `WireStream` to an endpoint. Implementations must be `Send` structs.
+pub trait WireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError>
+}
+
+/// Pluggable, `Send` connection factory: TCP, in-memory, SOCKS5, HTTP `CONNECT`,
+/// upgrade-on-connect, or any custom `WireConnector`.
+pub struct WireDialer {
+    let connector: any WireConnector & Send
+}
+
+/// Direct TCP connector.
+pub struct TcpWireConnector {
+    pub let label: String
+}
+
+impl WireConnector for TcpWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let s = io.Socket.connect(endpoint)?
+        return .ok(WireStream.tcp(s))
+    }
+}
+
+/// In-memory network connector.
+pub struct MemoryWireConnector {
+    let network: MemoryNetwork
+}
+
+impl WireConnector for MemoryWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        self.network.connect(endpoint)
+    }
+}
+
+/// RFC 1928 SOCKS5 `CONNECT` tunnel (with optional RFC 1929 username/password).
+pub struct Socks5WireConnector {
+    pub let proxyAddr: String
+    pub let username: String
+    pub let password: String
+    let inner: WireDialer
+}
+
+func socks5ReplyText(_ code: Int) -> String {
+    match code {
+        case 1 => "general SOCKS server failure"
+        case 2 => "connection not allowed by ruleset"
+        case 3 => "network unreachable"
+        case 4 => "host unreachable"
+        case 5 => "connection refused"
+        case 6 => "TTL expired"
+        case 7 => "command not supported"
+        case 8 => "address type not supported"
+        case _ => "unknown SOCKS5 reply \(code)"
+    }
+}
+
+impl WireConnector for Socks5WireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let target = splitHostPort(endpoint)?
+        let host = target.0
+        let port = target.1
+        let stream = self.inner.dial(self.proxyAddr)?
+        let useAuth = !self.username.isEmpty
+        if useAuth {
+            stream.writeAll([5, 2, 0, 2])?
+        } else {
+            stream.writeAll([5, 1, 0])?
+        }
+        let choice = stream.readExact(2)?
+        if Int(choice[0]) != 5 {
+            stream.close()
+            return .err(.other("SOCKS5 proxy replied with version \(Int(choice[0]))"))
+        }
+        let method = Int(choice[1])
+        if method == 2 {
+            let user = self.username.utf8.toArray()
+            let pass = self.password.utf8.toArray()
+            if user.count > 255 || pass.count > 255 {
+                stream.close()
+                return .err(.other("SOCKS5 credentials exceed 255 bytes"))
+            }
+            var auth: [UInt8] = [1, UInt8(user.count)]
+            auth = auth.appending(contentsOf: user)
+            auth = auth.appending(UInt8(pass.count))
+            auth = auth.appending(contentsOf: pass)
+            stream.writeAll(auth)?
+            let status = stream.readExact(2)?
+            if Int(status[1]) != 0 {
+                stream.close()
+                return .err(.other("SOCKS5 authentication rejected"))
+            }
+        } else if method != 0 {
+            stream.close()
+            return .err(.other("SOCKS5 proxy accepted no offered auth method"))
+        }
+        var req: [UInt8] = [5, 1, 0]
+        if let v4 = parseIpv4(host) {
+            req = req.appending(1)
+            req = req.appending(contentsOf: v4)
+        } else {
+            let name = host.utf8.toArray()
+            if name.isEmpty || name.count > 255 {
+                stream.close()
+                return .err(.other("SOCKS5 domain name must be 1...255 bytes"))
+            }
+            req = req.appending(3)
+            req = req.appending(UInt8(name.count))
+            req = req.appending(contentsOf: name)
+        }
+        req = req.appending(UInt8((port >> 8) & 255))
+        req = req.appending(UInt8(port & 255))
+        stream.writeAll(req)?
+        let head = stream.readExact(4)?
+        if Int(head[0]) != 5 {
+            stream.close()
+            return .err(.other("malformed SOCKS5 reply"))
+        }
+        let rep = Int(head[1])
+        if rep != 0 {
+            stream.close()
+            return .err(.other("SOCKS5 CONNECT failed: \(socks5ReplyText(rep))"))
+        }
+        let atyp = Int(head[3])
+        if atyp == 1 {
+            let _ = stream.readExact(6)?
+        } else if atyp == 4 {
+            let _ = stream.readExact(18)?
+        } else if atyp == 3 {
+            let len = stream.readByte()?
+            let _ = stream.readExact(Int(len) + 2)?
+        } else {
+            stream.close()
+            return .err(.other("SOCKS5 reply has unknown address type \(atyp)"))
+        }
+        return .ok(stream)
+    }
+}
+
+/// HTTP/1.1 `CONNECT host:port` tunnel with optional `Proxy-Authorization`.
+pub struct HttpConnectWireConnector {
+    pub let proxyAddr: String
+    pub let proxyAuthorization: String
+    let inner: WireDialer
+}
+
+impl WireConnector for HttpConnectWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let _ = splitHostPort(endpoint)?
+        let stream = self.inner.dial(self.proxyAddr)?
+        var req = "CONNECT \(endpoint) HTTP/1.1\r\nHost: \(endpoint)\r\n"
+        if !self.proxyAuthorization.isEmpty {
+            req = req + "Proxy-Authorization: \(self.proxyAuthorization)\r\n"
+        }
+        req = req + "\r\n"
+        stream.writeText(req)?
+        let status = stream.readLine()?
+        let fields = status.split(separator: " ")
+        if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
+            stream.close()
+            return .err(.other("malformed HTTP CONNECT response: \(status)"))
+        }
+        if fields[1] != "200" {
+            stream.close()
+            return .err(.other("HTTP CONNECT refused: \(status)"))
+        }
+        while true {
+            let line = stream.readLine()?
+            if line.isEmpty {
+                break
+            }
+        }
+        return .ok(stream)
+    }
+}
+
+/// Dials through `inner`, then immediately upgrades the stream (implicit TLS).
+pub struct UpgradingWireConnector {
+    let upgrader: any WireUpgrader & Send
+    pub let serverName: String
+    let inner: WireDialer
+}
+
+impl WireConnector for UpgradingWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let stream = self.inner.dial(endpoint)?
+        return stream.upgradeWith(self.upgrader, serverName: self.serverName)
+    }
+}
+
+impl WireDialer {
+    /// Direct TCP.
+    pub static func tcp() -> WireDialer {
+        let c: any WireConnector & Send = TcpWireConnector(label: "tcp")
+        return WireDialer(connector: c)
+    }
+
+    /// Dials endpoints on an in-memory `network`.
+    pub static func memory(_ network: MemoryNetwork) -> WireDialer {
+        let c: any WireConnector & Send = MemoryWireConnector(network: network)
+        return WireDialer(connector: c)
+    }
+
+    /// Any custom `Send` connector.
+    pub static func custom(_ connector: any WireConnector & Send) -> WireDialer {
+        WireDialer(connector: connector)
+    }
+
+    /// SOCKS5 proxy at `proxyAddr`, reached over direct TCP.
+    pub static func socks5(proxyAddr: String) -> WireDialer {
+        WireDialer.socks5(proxyAddr: proxyAddr, inner: WireDialer.tcp())
+    }
+
+    /// SOCKS5 proxy at `proxyAddr`, reached through `inner`.
+    pub static func socks5(proxyAddr: String, inner: WireDialer) -> WireDialer {
+        WireDialer.socks5(proxyAddr: proxyAddr, username: "", password: "", inner: inner)
+    }
+
+    /// SOCKS5 proxy with RFC 1929 username/password authentication.
+    pub static func socks5(proxyAddr: String, username: String, password: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = Socks5WireConnector(proxyAddr: proxyAddr, username: username, password: password, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// HTTP `CONNECT` proxy at `proxyAddr`, reached over direct TCP.
+    pub static func httpConnect(proxyAddr: String) -> WireDialer {
+        WireDialer.httpConnect(proxyAddr: proxyAddr, proxyAuthorization: "", inner: WireDialer.tcp())
+    }
+
+    /// HTTP `CONNECT` proxy at `proxyAddr`, reached through `inner`.
+    pub static func httpConnect(proxyAddr: String, inner: WireDialer) -> WireDialer {
+        WireDialer.httpConnect(proxyAddr: proxyAddr, proxyAuthorization: "", inner: inner)
+    }
+
+    /// HTTP `CONNECT` proxy sending a `Proxy-Authorization` header value.
+    pub static func httpConnect(proxyAddr: String, proxyAuthorization: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = HttpConnectWireConnector(proxyAddr: proxyAddr, proxyAuthorization: proxyAuthorization, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// Dials through `inner` and upgrades every new stream with `upgrader`.
+    pub static func withTlsUpgrade(_ upgrader: any WireUpgrader & Send, serverName: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = UpgradingWireConnector(upgrader: upgrader, serverName: serverName, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// Opens a stream to `endpoint`.
+    pub func dial(_ endpoint: String) -> Result<WireStream, IOError> {
+        self.connector.connect(endpoint)
+    }
+}
+
+// ---- Proxy servers (for tests and local tunnels) ----
+
+/// Copies bytes from `source` to `sink` until end of stream, then closes `sink`.
+pub func pumpWire(from source: WireStream, to sink: WireStream) {
+    var running = true
+    while running {
+        match source.readBytes(maxBytes: 16384) {
+            case let .ok(chunk) => {
+                if chunk.isEmpty {
+                    running = false
+                } else if sink.writeAll(chunk).isErr {
+                    running = false
+                }
+            }
+            case .err(_) => {
+                running = false
+            }
+        }
+    }
+    sink.close()
+    source.close()
+}
+
+/// Relays bytes in both directions between `a` and `b` until either side closes.
+pub func relayWire(_ a: WireStream, _ b: WireStream) {
+    withScope { scope in
+        scope.spawn {
+            pumpWire(from: a, to: b)
+        }
+        pumpWire(from: b, to: a)
+    }
+}
+
+/// Serves one SOCKS5 client on `client`: negotiates (optionally requiring
+/// `username`/`password`), dials the requested target through `upstream`, and relays.
+pub func serveSocks5Client(_ client: WireStream, upstream: WireDialer, username: String, password: String) -> Result<Void, IOError> {
+    let greet = client.readExact(2)?
+    if Int(greet[0]) != 5 {
+        client.close()
+        return .err(.other("not a SOCKS5 client"))
+    }
+    let methods = client.readExact(Int(greet[1]))?
+    let wantAuth = !username.isEmpty
+    var offered = false
+    for m in methods {
+        if (wantAuth && m == 2) || (!wantAuth && m == 0) {
+            offered = true
+        }
+    }
+    if !offered {
+        client.writeAll([5, 255])?
+        client.close()
+        return .err(.other("client offered no acceptable SOCKS5 method"))
+    }
+    if wantAuth {
+        client.writeAll([5, 2])?
+        let ver = client.readExact(2)?
+        let user = client.readExact(Int(ver[1]))?
+        let plen = client.readByte()?
+        let pass = client.readExact(Int(plen))?
+        if decodeUtf8Lossy(user) != username || decodeUtf8Lossy(pass) != password {
+            client.writeAll([1, 1])?
+            client.close()
+            return .err(.other("SOCKS5 authentication failed"))
+        }
+        client.writeAll([1, 0])?
+    } else {
+        client.writeAll([5, 0])?
+    }
+    let head = client.readExact(4)?
+    if Int(head[1]) != 1 {
+        client.writeAll([5, 7, 0, 1, 0, 0, 0, 0, 0, 0])?
+        client.close()
+        return .err(.other("unsupported SOCKS5 command"))
+    }
+    var host = ""
+    let atyp = Int(head[3])
+    if atyp == 1 {
+        let a = client.readExact(4)?
+        host = "\(Int(a[0])).\(Int(a[1])).\(Int(a[2])).\(Int(a[3]))"
+    } else if atyp == 3 {
+        let len = client.readByte()?
+        let name = client.readExact(Int(len))?
+        host = decodeUtf8Lossy(name)
+    } else {
+        client.writeAll([5, 8, 0, 1, 0, 0, 0, 0, 0, 0])?
+        client.close()
+        return .err(.other("unsupported SOCKS5 address type"))
+    }
+    let pb = client.readExact(2)?
+    let port = Int(pb[0]) * 256 + Int(pb[1])
+    match upstream.dial("\(host):\(port)") {
+        case let .ok(target) => {
+            client.writeAll([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?
+            relayWire(client, target)
+            return .ok(())
+        }
+        case let .err(e) => {
+            client.writeAll([5, 5, 0, 1, 0, 0, 0, 0, 0, 0])?
+            client.close()
+            return .err(e)
+        }
+    }
+}
+
+/// Serves one HTTP `CONNECT` client on `client`, dialing the target through `upstream`.
+pub func serveHttpConnectClient(_ client: WireStream, upstream: WireDialer) -> Result<Void, IOError> {
+    let requestLine = client.readLine()?
+    while true {
+        let line = client.readLine()?
+        if line.isEmpty {
+            break
+        }
+    }
+    let fields = requestLine.split(separator: " ")
+    if fields.count < 3 || fields[0] != "CONNECT" {
+        client.writeText("HTTP/1.1 405 Method Not Allowed\r\n\r\n")?
+        client.close()
+        return .err(.other("expected CONNECT request"))
+    }
+    match upstream.dial(fields[1]) {
+        case let .ok(target) => {
+            client.writeText("HTTP/1.1 200 Connection Established\r\n\r\n")?
+            relayWire(client, target)
+            return .ok(())
+        }
+        case let .err(e) => {
+            client.writeText("HTTP/1.1 502 Bad Gateway\r\n\r\n")?
+            client.close()
+            return .err(e)
+        }
+    }
+}
+
+/// Accepts `count` clients on `listener`, serving each SOCKS5 session on its own green thread.
+pub func runSocks5Proxy(_ listener: WireListener, upstream: WireDialer, count: Int) {
+    withScope { scope in
+        var served = 0
+        while served < count {
+            match listener.accept() {
+                case let .ok(client) => {
+                    scope.spawn {
+                        let _ = serveSocks5Client(client, upstream: upstream, username: "", password: "")
+                    }
+                }
+                case .err(_) => {
+                    served = count
+                }
+            }
+            served += 1
+        }
+    }
+}
+
+/// Accepts `count` clients on `listener`, serving each HTTP `CONNECT` tunnel on its own green thread.
+pub func runHttpConnectProxy(_ listener: WireListener, upstream: WireDialer, count: Int) {
+    withScope { scope in
+        var served = 0
+        while served < count {
+            match listener.accept() {
+                case let .ok(client) => {
+                    scope.spawn {
+                        let _ = serveHttpConnectClient(client, upstream: upstream)
+                    }
+                }
+                case .err(_) => {
+                    served = count
+                }
+            }
+            served += 1
+        }
+    }
+}
+
+// ---- Concurrent connection pool ----
+
+/// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
+/// idle connections live in a `Mutex`, and broken connections are evicted.
+pub struct SqlPool<C: Send> {
+    pub let maxConnections: Int
+    let gate: Semaphore
+    let idle: Mutex<[C]>
+    let opened: Atomic<Int>
+    let evicted: Atomic<Int>
+    let inUse: Atomic<Int>
+    let peakInUse: Mutex<Int>
+    let closedFlag: Atomic<Int>
+}
+
+/// Creates an empty pool allowing at most `maxConnections` (minimum 1) concurrent checkouts.
+pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
+    let cap = if maxConnections < 1 { 1 } else { maxConnections }
+    let empty: [C] = []
+    return SqlPool(
+        maxConnections: cap,
+        gate: Semaphore(cap),
+        idle: Mutex(empty),
+        opened: Atomic(0),
+        evicted: Atomic(0),
+        inUse: Atomic(0),
+        peakInUse: Mutex(0),
+        closedFlag: Atomic(0)
+    )
+}
+
+/// Checks out a connection (reusing an idle one or calling `open`), runs `body`, and
+/// returns the connection to the idle list unless `body` failed with a broken-connection
+/// error, in which case `discard` closes it.
+pub func poolWithConnection<C: Send, T>(
+    _ pool: SqlPool<C>,
+    open: () -> Result<C, SqlError>,
+    discard: (C) -> Void,
+    body: (C) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    if pool.closedFlag.read() > 0 {
+        return .err(.closed)
+    }
+    return pool.gate.withPermit {
+        let taken: C? = pool.idle.withLock { items in
+            if items.isEmpty {
+                let none: C? = nil
+                return (items, none)
+            }
+            return (items.removingFirst(), items.first)
+        }
+        var picked: C? = taken
+        if taken.isNone {
+            let fresh = open()?
+            _ = pool.opened.add(1)
+            picked = .some(fresh)
+        }
+        guard let conn = picked else {
+            return .err(.closed)
+        }
+        let inUse = pool.inUse
+        let now = inUse.add(1)
+        _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
+        let result = scoped {
+            body(conn)
+        } onExit: {
+            _ = inUse.add(-1)
+        }
+        var broken = false
+        match result {
+            case let .err(e) => {
+                broken = isConnectionBroken(e)
+            }
+            case .ok(_) => {}
+        }
+        if broken || pool.closedFlag.read() > 0 {
+            _ = pool.evicted.add(1)
+            discard(conn)
+        } else {
+            _ = pool.idle.update { items in items.appending(conn) }
+        }
+        return result
+    }
+}
+
+/// Number of idle connections currently cached.
+pub func poolIdleCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.idle.read().count
+}
+
+/// Total connections opened over the pool's lifetime.
+pub func poolOpenedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.opened.read()
+}
+
+/// Total connections evicted after broken-connection errors.
+pub func poolEvictedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.evicted.read()
+}
+
+/// Highest number of simultaneous checkouts observed.
+pub func poolPeakInUse<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.peakInUse.read()
+}
+
+/// Closes the pool: new checkouts fail with `.closed` and idle connections are discarded.
+pub func poolClose<C: Send>(_ pool: SqlPool<C>, discard: (C) -> Void) {
+    _ = pool.closedFlag.add(1)
+    let empty: [C] = []
+    let drained: [C] = pool.idle.withLock { items in (empty, items) }
+    for c in drained {
+        discard(c)
+    }
+}
+
+// ---- Tests ----
+
+struct TestAccount: Equatable, Debug {
+    let id: Int
+    let owner: String
+    let balance: Int
+}
+
+func decodeTestAccount(_ row: SqlRow) -> Result<TestAccount, SqlError> {
+    let id = row.int("id")?
+    let owner = row.text("owner")?
+    let balance = row.int("balance")?
+    return .ok(TestAccount(id: id, owner: owner, balance: balance))
+}
+
+struct TestAccountRepo<DB: SqlExecutor> {
+    let db: DB
+}
+
+impl < DB: SqlExecutor > TestAccountRepo<DB> {
+    func find(_ id: Int) -> Result<TestAccount?, SqlError> {
+        queryOptional(self.db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(id)], decodeRow: decodeTestAccount)
+    }
+
+    func transfer(from: Int, to: Int, amount: Int) -> Result<Int, SqlError> {
+        withTransaction(self.db, body: { tx in
+            let debit = tx.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", params: [.int(amount), .int(from)])?
+            if debit.rowsAffected != 1 {
+                return .err(.constraint("insufficient funds"))
+            }
+            let _ = tx.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", params: [.int(amount), .int(to)])?
+            return .ok(amount)
+        })
+    }
+}
+
+@Test
+func sqlValueConversionsAndDisplay() {
+    #expect(sqlValue(42) == .int(42))
+    #expect(sqlValue(2.5) == .float(2.5))
+    #expect(sqlValue(true) == .bool(true))
+    #expect(sqlValue("hi") == .text("hi"))
+    let blob: [UInt8] = [0xDE, 0xAD]
+    #expect(sqlValue(blob) == .blob([0xDE, 0xAD]))
+    let noInt: Int? = nil
+    let someText: String? = .some("x")
+    #expect(noInt.toSqlValue() == .nullValue)
+    #expect(someText.toSqlValue() == .text("x"))
+    #expect(SqlValue.nullValue.isNull())
+    #expect(SqlValue.int(1).typeName() == "Int")
+    #expect(SqlValue.text("it's").description() == "'it''s'")
+    #expect(SqlValue.blob([0xDE, 0xAD]).description() == "x'dead'")
+    #expect(SqlValue.float(1.5).description() == "1.5")
+    #expect(SqlValue.bool(false).description() == "false")
+}
+
+@Test
+func sqlErrorDisplayAndBrokenClassification() {
+    #expect(SqlError.typeMismatch("age", "Int").description() == "column 'age' is not convertible to Int")
+    #expect(SqlError.unexpectedRowCount(3).description() == "expected exactly one row, got 3")
+    #expect(isConnectionBroken(.connection("reset")))
+    #expect(isConnectionBroken(.protocolError("bad tag")))
+    #expect(isConnectionBroken(.closed))
+    #expect(!isConnectionBroken(.constraint("dup")))
+    #expect(sqlErrorFromIO(.closed) == .connection("connection closed by peer"))
+}
+
+@Test
+func sqlRewriteQuestionMarksForEachDialect() {
+    let q = "SELECT * FROM t WHERE a = ? AND b = ?"
+    #expect(rewritePlaceholders(q, to: .postgres) == .ok(("SELECT * FROM t WHERE a = $1 AND b = $2", [0, 1])))
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok(("SELECT * FROM t WHERE a = ? AND b = ?", [0, 1])))
+    #expect(rewritePlaceholders(q, to: .sqlite) == .ok(("SELECT * FROM t WHERE a = ?1 AND b = ?2", [0, 1])))
+}
+
+@Test
+func sqlRewriteDollarPlaceholdersWithRepeats() {
+    let q = "UPDATE t SET x = $2 WHERE id = $1 OR parent = $2"
+    #expect(rewritePlaceholders(q, to: .postgres) == .ok((q, [0, 1])))
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok(("UPDATE t SET x = ? WHERE id = ? OR parent = ?", [1, 0, 1])))
+    #expect(rewritePlaceholders(q, to: .sqlite) == .ok(("UPDATE t SET x = ?2 WHERE id = ?1 OR parent = ?2", [0, 1])))
+    let bound = bindPlaceholders(q, params: [.int(7), .text("p")], for: .mysql)
+    #expect(bound == .ok(("UPDATE t SET x = ? WHERE id = ? OR parent = ?", [.text("p"), .int(7), .text("p")])))
+    #expect(bindPlaceholders(q, params: [.int(7)], for: .mysql).isErr)
+    #expect(placeholderCount("SELECT $1, $3", for: .postgres) == .ok(3))
+}
+
+@Test
+func sqlRewriteSkipsQuotesAndComments() {
+    let q = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = $1"
+    let expectedMy = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = ?"
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok((expectedMy, [0])))
+    let q2 = "SELECT '$1' AS lit, ? AS v"
+    #expect(rewritePlaceholders(q2, to: .postgres) == .ok(("SELECT '$1' AS lit, $1 AS v", [0])))
+    #expect(rewritePlaceholders("SELECT price::numeric, $$ FROM t", to: .postgres) == .ok(("SELECT price::numeric, $$ FROM t", [])))
+}
+
+@Test
+func sqlRewriteRejectsMalformedPlaceholders() {
+    let mixed = rewritePlaceholders("SELECT $1, ?", to: .postgres)
+    #expect(mixed.isErr)
+    let zero = rewritePlaceholders("SELECT $0", to: .mysql)
+    #expect(zero.isErr)
+    let unterminated = rewritePlaceholders("SELECT 'oops", to: .sqlite)
+    #expect(unterminated.isErr)
+    let comment = rewritePlaceholders("SELECT 1 /* open", to: .sqlite)
+    #expect(comment.isErr)
+    let numbered = rewritePlaceholders("SELECT ?1", to: .postgres)
+    #expect(numbered.isErr)
+    let isSyntax = match mixed {
+        case .err(.syntax(_)) => true
+        case _ => false
+    }
+    #expect(isSyntax)
+}
+
+@Test
+func sqlDialectHelpers() {
+    #expect(SqlDialect.postgres.placeholder(3) == "$3")
+    #expect(SqlDialect.mysql.placeholder(3) == "?")
+    #expect(SqlDialect.sqlite.placeholder(3) == "?3")
+    #expect(SqlDialect.mysql.quoteIdentifier("we`ird") == "`we``ird`")
+    #expect(SqlDialect.postgres.quoteIdentifier("Order \"x\"") == "\"Order \"\"x\"\"\"")
+    #expect(SqlDialect.mysql.beginStatement() == "START TRANSACTION")
+    #expect(SqlDialect.sqlite.description() == "sqlite")
+}
+
+@Test
+func sqlRowTypedGettersByNameAndIndex() {
+    let row = SqlRow(
+        columns: ["id", "Name", "score", "active", "avatar", "note", "flag"],
+        values: [.int(7), .text("Ada"), .float(9.5), .bool(true), .blob([1, 2]), .nullValue, .int(0)]
+    )
+    #expect(row.int("id") == .ok(7))
+    #expect(row.intAt(0) == .ok(7))
+    #expect(row.text("name") == .ok("Ada"))
+    #expect(row.float("score") == .ok(9.5))
+    #expect(row.floatAt(0) == .ok(7.0))
+    #expect(row.bool("active") == .ok(true))
+    #expect(row.bool("flag") == .ok(false))
+    #expect(row.blob("avatar") == .ok([1, 2]))
+    #expect(row.blobAt(1) == .ok("Ada".utf8.toArray()))
+    #expect(row.isNull("note") == .ok(true))
+    #expect(row.isNullAt(0) == .ok(false))
+    #expect(row.optionalText("note") == .ok(nil))
+    #expect(row.optionalInt("id") == .ok(.some(7)))
+    #expect(row.optionalFloatAt(5) == .ok(nil))
+    #expect(row.optionalBool("active") == .ok(.some(true)))
+    #expect(row.optionalBlobAt(5) == .ok(nil))
+    #expect(row.text("id") == .err(.typeMismatch("id", "String")))
+    #expect(row.int("missing") == .err(.columnNotFound("missing")))
+    #expect(row.getAt(99) == .err(.columnNotFound("#99")))
+    #expect(row.count() == 7)
+}
+
+@Test
+func sqlQueryResultHelpers() {
+    let r = QueryResult.fromRows(columns: ["a", "b"], rows: [[.int(1), .text("x")], [.int(2), .text("y")]])
+    #expect(r.count() == 2)
+    #expect(!r.isEmpty())
+    #expect(r.columnNames() == ["a", "b"])
+    #expect(r.columns[1] == SqlColumn(name: "b", index: 1))
+    match r.first() {
+        case let .some(row) => #expect(row.text("b") == .ok("x"))
+        case nil => #expect(false)
+    }
+    #expect(QueryResult.empty().isEmpty())
+    #expect(QueryResult.empty().first().isNone)
+}
+
+@Test
+func sqlMockDbScriptsRepliesAndRecordsHistory() {
+    let db = MockSqlDb.create()
+    db.expectQuery("FROM accounts", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("ada"), .int(100)]])
+    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: .some(5))
+    db.expectError("DELETE", error: .constraint("fk"))
+    let found = queryOne(db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: decodeTestAccount)
+    #expect(found == .ok(TestAccount(id: 1, owner: "ada", balance: 100)))
+    let ins = exec(db, "INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
+    #expect(ins == .ok(ExecOutcome(rowsAffected: 1, lastInsertId: .some(5))))
+    #expect(exec(db, "DELETE FROM accounts") == .err(.constraint("fk")))
+    #expect(exec(db, "DROP TABLE x").isErr)
+    #expect(db.pendingExpectations() == 0)
+    #expect(db.calls().count == 4)
+    #expect(db.calls()[1].params == [.text("bob")])
+    #expect(db.executedSql()[2] == "DELETE FROM accounts")
+}
+
+@Test
+func sqlQueryHelpersRowCounts() {
+    let db = MockSqlDb.create(dialect: .sqlite)
+    db.stub("FROM many", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [[.int(1), .text("a"), .int(1)], [.int(2), .text("b"), .int(2)]])))
+    db.stub("FROM none", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [])))
+    let all = queryAll(db, "SELECT * FROM many", decodeRow: decodeTestAccount)
+    match all {
+        case let .ok(items) => {
+            #expect(items.count == 2)
+            #expect(items[1].owner == "b")
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(queryOne(db, "SELECT * FROM many", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(2)))
+    #expect(queryOne(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(0)))
+    #expect(queryOptional(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .ok(nil))
+    #expect(queryOptional(db, "SELECT * FROM many", decodeRow: decodeTestAccount).isErr)
+    #expect(db.dialect() == .sqlite)
+}
+
+@Test
+func sqlWithTransactionCommitsAndRollsBack() {
+    let db = MockSqlDb.create()
+    db.expectExec("balance - $1", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("balance + $1", rowsAffected: 1, lastInsertId: nil)
+    let repo = TestAccountRepo(db: db)
+    #expect(repo.transfer(from: 1, to: 2, amount: 30) == .ok(30))
+    #expect(db.executedSql()[0] == "BEGIN")
+    #expect(db.executedSql()[3] == "COMMIT")
+
+    let db2 = MockSqlDb.create(dialect: .mysql)
+    db2.expectExec("balance - $1", rowsAffected: 0, lastInsertId: nil)
+    let repo2 = TestAccountRepo(db: db2)
+    #expect(repo2.transfer(from: 1, to: 2, amount: 999) == .err(.constraint("insufficient funds")))
+    let log = db2.executedSql()
+    #expect(log[0] == "START TRANSACTION")
+    #expect(log[log.count - 1] == "ROLLBACK")
+    #expect(log.count == 3)
+}
+
+@Test
+func sqlUtf8DecodeAndFloatFormatting() {
+    #expect(decodeUtf8("plain ascii".utf8.toArray()) == .some("plain ascii"))
+    #expect(decodeUtf8("caf\u{E9} \u{1F680} \u{4E2D}".utf8.toArray()) == .some("caf\u{E9} \u{1F680} \u{4E2D}"))
+    #expect(decodeUtf8([0xC0, 0x80]).isNone)
+    #expect(decodeUtf8([0xE2, 0x82]).isNone)
+    #expect(decodeUtf8([0xED, 0xA0, 0x80]).isNone)
+    #expect(decodeUtf8Lossy([104, 0xFF, 105]) == "h\u{FFFD}i")
+    #expect(formatFloat64(1.5) == "1.5")
+    #expect(formatFloat64(3.0) == "3.0")
+    #expect(formatFloat64(-0.25) == "-0.25")
+    #expect(formatFloat64(0.001) == "0.001")
+    #expect(formatFloat64(123.456) == "123.456")
+    #expect(formatFloat64(1e20) == "1.0e20")
+    #expect(parseFloat64("2.75") == .some(2.75))
+    #expect(parseFloat64("-1e3") == .some(-1000.0))
+    #expect(parseFloat64(".5") == .some(0.5))
+    #expect(parseFloat64("abc").isNone)
+    #expect(hexLower([0, 15, 255]) == "000fff")
+    #expect(hexDecode("DEadbe") == .some([0xDE, 0xAD, 0xBE]))
+    #expect(hexDecode("abc").isNone)
+    #expect(splitHostPort("db.local:5432") == .ok(("db.local", 5432)))
+    #expect(splitHostPort("[::1]:6379") == .ok(("::1", 6379)))
+    #expect(splitHostPort("nope").isErr)
+}
+
+@Test
+func sqlWireStreamMemoryPairBuffersAndEof() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    #expect(client.writeAll([1, 2, 3, 4, 5]).isOk)
+    #expect(client.writeText("line one\r\nline two\n").isOk)
+    #expect(server.readExact(2) == .ok([1, 2]))
+    #expect(server.readByte() == .ok(3))
+    #expect(server.readExact(2) == .ok([4, 5]))
+    #expect(server.readLine() == .ok("line one"))
+    #expect(server.readLine() == .ok("line two"))
+    client.close()
+    #expect(server.readExact(1) == .err(.closed))
+    #expect(client.writeAll([9]) == .err(.closed))
+}
+
+@Test
+func sqlWireStreamConcurrentReaderParksUntilData() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    let total = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            match server.readExact(6) {
+                case let .ok(b) => {
+                    var s = 0
+                    for x in b {
+                        s += Int(x)
+                    }
+                    _ = total.add(s)
+                }
+                case .err(_) => {}
+            }
+        }
+        tasks.yieldNow()
+        let _ = client.writeAll([1, 2])
+        tasks.yieldNow()
+        let _ = client.writeAll([3, 4, 5, 6])
+    }
+    #expect(total.read() == 21)
+}
+
+@Test
+func sqlWireStreamUpgradeSwapsTransformMidStream() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    #expect(client.writeText("SSL?").isOk)
+    #expect(server.readExact(4) == .ok("SSL?".utf8.toArray()))
+    let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x5A)
+    let secureClient = client.upgradeWith(upgrader, serverName: "db.local")
+    let secureServer = server.upgrade({ s in XorWireUpgrader(key: 0x5A).upgradeStream(s, serverName: "db.local") })
+    match (secureClient, secureServer) {
+        case let (.ok(c), .ok(s)) => {
+            #expect(c.writeText("secret").isOk)
+            #expect(s.readExact(6) == .ok("secret".utf8.toArray()))
+            #expect(server.bufferedCount() == 0)
+        }
+        case _ => #expect(false)
+    }
+    let policy = WireTlsPolicy.require(upgrader, serverName: "db.local")
+    #expect(policy.mode == .require)
+    #expect(WireTlsPolicy.disabled().mode == .disable)
+}
+
+@Test
+func sqlMemoryNetworkDialAcceptAndRefuse() {
+    let net = MemoryNetwork.create()
+    let listener = net.listen("db:5432")
+    let dialer = WireDialer.memory(net)
+    #expect(dialer.dial("other:1").isErr)
+    match dialer.dial("db:5432") {
+        case let .ok(conn) => {
+            #expect(conn.writeText("ping\n").isOk)
+            match listener.accept() {
+                case let .ok(srv) => #expect(srv.readLine() == .ok("ping"))
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    listener.close()
+    #expect(listener.accept() == .err(.closed))
+    #expect(dialer.dial("db:5432").isErr)
+}
+
+func echoServer(_ listener: WireListener, count: Int) {
+    withScope { scope in
+        var i = 0
+        while i < count {
+            match listener.accept() {
+                case let .ok(conn) => {
+                    scope.spawn {
+                        match conn.readLine() {
+                            case let .ok(line) => {
+                                let _ = conn.writeText("echo:\(line)\n")
+                            }
+                            case .err(_) => {}
+                        }
+                        conn.close()
+                    }
+                }
+                case .err(_) => {
+                    i = count
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+func roundTrip(_ dialer: WireDialer, _ endpoint: String, _ message: String) -> Result<String, IOError> {
+    let conn = dialer.dial(endpoint)?
+    conn.writeText(message + "\n")?
+    let reply = conn.readLine()?
+    conn.close()
+    return .ok(reply)
+}
+
+@Test
+func sqlSocks5DialerTunnelsThroughProxy() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("10.0.0.7:5432"))
+    let proxy: WireListener = .memory(net.listen("proxy:1080"))
+    let direct = WireDialer.memory(net)
+    let viaProxy = WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct)
+    let named = WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct)
+    let replies = Mutex(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            runSocks5Proxy(proxy, upstream: direct, count: 2)
+        }
+        let r = roundTrip(viaProxy, "10.0.0.7:5432", "hello")
+        if r == .ok("echo:hello") {
+            _ = replies.update { v in v + 1 }
+        }
+        let refused = roundTrip(named, "missing.host:9", "x")
+        if refused.isErr {
+            _ = replies.update { v in v + 10 }
+        }
+    }
+    #expect(replies.read() == 11)
+}
+
+@Test
+func sqlSocks5UsernamePasswordAuth() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("db.internal:5432"))
+    let proxyListener = net.listen("proxy:1080")
+    let direct = WireDialer.memory(net)
+    let good = WireDialer.socks5(proxyAddr: "proxy:1080", username: "svc", password: "s3cret", inner: direct)
+    let bad = WireDialer.socks5(proxyAddr: "proxy:1080", username: "svc", password: "wrong", inner: direct)
+    let score = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            var i = 0
+            while i < 2 {
+                match proxyListener.accept() {
+                    case let .ok(c) => {
+                        let _ = serveSocks5Client(c, upstream: direct, username: "svc", password: "s3cret")
+                    }
+                    case .err(_) => {}
+                }
+                i += 1
+            }
+        }
+        if roundTrip(bad, "db.internal:5432", "nope").isErr {
+            _ = score.add(1)
+        }
+        if roundTrip(good, "db.internal:5432", "auth") == .ok("echo:auth") {
+            _ = score.add(2)
+        }
+    }
+    #expect(score.read() == 3)
+}
+
+@Test
+func sqlHttpConnectDialerTunnelsThroughProxy() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("cache:6379"))
+    let proxy: WireListener = .memory(net.listen("webproxy:3128"))
+    let direct = WireDialer.memory(net)
+    let viaProxy = WireDialer.httpConnect(proxyAddr: "webproxy:3128", proxyAuthorization: "Basic dXNlcjpwdw==", inner: direct)
+    let score = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            runHttpConnectProxy(proxy, upstream: direct, count: 2)
+        }
+        if roundTrip(viaProxy, "cache:6379", "via-http") == .ok("echo:via-http") {
+            _ = score.add(1)
+        }
+        if roundTrip(viaProxy, "nowhere:1", "x").isErr {
+            _ = score.add(2)
+        }
+    }
+    #expect(score.read() == 3)
+}
+
+@Test
+func sqlChainedProxiesAndUpgradeOnConnect() {
+    let net = MemoryNetwork.create()
+    let upstream = net.listen("secure-db:5432")
+    let proxy: WireListener = .memory(net.listen("proxy:1080"))
+    let direct = WireDialer.memory(net)
+    let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x33)
+    let dialer = WireDialer.withTlsUpgrade(upgrader, serverName: "secure-db", inner: WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct))
+    let ok = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            runSocks5Proxy(proxy, upstream: direct, count: 1)
+        }
+        scope.spawn {
+            match upstream.accept() {
+                case let .ok(raw) => {
+                    match XorWireUpgrader(key: 0x33).upgradeStream(raw, serverName: "secure-db") {
+                        case let .ok(s) => {
+                            match s.readLine() {
+                                case let .ok(line) => {
+                                    let _ = s.writeText("tls:\(line)\n")
+                                }
+                                case .err(_) => {}
+                            }
+                            s.close()
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                case .err(_) => {}
+            }
+        }
+        if roundTrip(dialer, "secure-db:5432", "hi") == .ok("tls:hi") {
+            _ = ok.add(1)
+        }
+    }
+    #expect(ok.read() == 1)
+}
+
+@Test
+func sqlTcpLoopbackWireStream() {
+    let res: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let wl: WireListener = .tcp(listener)
+        let endpoint = wl.endpoint()
+        let out: Result<String, IOError> = withScope { scope in
+            scope.spawn {
+                echoServer(wl, count: 1)
+            }
+            return roundTrip(WireDialer.tcp(), endpoint, "over-tcp")
+        }
+        return out
+    })
+    #expect(res == .ok("echo:over-tcp"))
+}
+
+func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) -> Result<T, IOError> {
+    let listener = io.Listener.bind(address)?
+    return scoped {
+        body(listener)
+    } onExit: {
+        listener.close()
+    }
+}
+
+struct FakeConn {
+    let id: Int
+    let healthy: Bool
+}
+
+func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atomic<Int>, workers: Int) {
+    withScope { scope in
+        var i = 0
+        while i < workers {
+            let n = i
+            scope.spawn {
+                let r: Result<Int, SqlError> = poolWithConnection(
+                    pool,
+                    open: { .ok(FakeConn(id: ids.add(1), healthy: true)) },
+                    discard: { c in },
+                    body: { c in
+                        tasks.yieldNow()
+                        tasks.yieldNow()
+                        return .ok(c.id + n * 0)
+                    }
+                )
+                if r.isOk {
+                    _ = successes.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@Test
+func sqlPoolBoundsConcurrentCheckoutsAcrossGreenThreads() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 4)
+    let ids = Atomic(0)
+    let successes = Atomic(0)
+    hammerPool(pool, ids, successes, workers: 16)
+    #expect(successes.read() == 16)
+    #expect(poolOpenedCount(pool) <= 4)
+    #expect(poolPeakInUse(pool) <= 4)
+    #expect(poolPeakInUse(pool) >= 1)
+    #expect(poolIdleCount(pool) == poolOpenedCount(pool))
+    #expect(poolEvictedCount(pool) == 0)
+}
+
+@Test
+func sqlPoolEvictsBrokenConnectionsAndCloses() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
+    let ids = Atomic(0)
+    let discarded = Atomic(0)
+    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(first == .ok(1))
+    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("reset by peer")) })
+    #expect(broken.isErr)
+    #expect(poolEvictedCount(pool) == 1)
+    #expect(poolIdleCount(pool) == 0)
+    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.constraint("dup")) })
+    #expect(sqlErr == .err(.constraint("dup")))
+    #expect(poolIdleCount(pool) == 1)
+    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(reused == .ok(2))
+    poolClose(pool, discard: { c in _ = discarded.add(1) })
+    #expect(discarded.read() == 2)
+    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0, healthy: true)) }, discard: { c in }, body: { c in .ok(c.id) })
+    #expect(after == .err(.closed))
+}
+
+@Test
+func sqlGenericRepositoryRunsAgainstMock() {
+    let db = MockSqlDb.create()
+    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [[.int(3), .text("grace"), .int(70)]])
+    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [])
+    let repo = TestAccountRepo(db: db)
+    #expect(repo.find(3) == .ok(.some(TestAccount(id: 3, owner: "grace", balance: 70))))
+    #expect(repo.find(4) == .ok(nil))
+    #expect(db.calls()[0].params == [.int(3)])
+}
