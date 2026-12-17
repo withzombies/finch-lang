@@ -323,7 +323,8 @@ pub fn check_all_bodies(
 
         // Free functions
         let mut functions = Vec::new();
-        let fn_ids: Vec<DefId> = scope.funcs_by_base.values().flatten().copied().collect();
+        let mut fn_ids: Vec<DefId> = scope.funcs_by_base.values().flatten().copied().collect();
+        fn_ids.sort();
         let mut seen_fns = HashSet::new();
         for fdef in fn_ids {
             if seen_fns.insert(fdef) {

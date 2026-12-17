@@ -127,6 +127,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
             }
         }
+        test_fns.sort_by_key(|(def_id, _, _)| *def_id);
 
         let harness_id = self.reserve_func("finch_main", Vec::new(), MirType::Void, Span::DUMMY);
         self.module.entry_fn = Some(harness_id);
