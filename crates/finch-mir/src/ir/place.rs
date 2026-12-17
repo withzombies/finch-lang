@@ -1,0 +1,255 @@
+//! MIR storage places, projections, compile-time constants, and flat operands.
+
+use crate::ir::types::{FuncId, LocalId, MirType};
+
+/// A single access projection step from a base [`Place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Projection {
+    /// Field `i` of a `Struct` or `Tuple` value.
+    Field(usize),
+    /// Stored property `i` of a reference-counted `Class` object.
+    ClassField(usize),
+    /// Payload field `field` of an `Enum` variant with active discriminant `tag`.
+    VariantPayload {
+        /// Active discriminant tag proven by a dominating `SwitchInt`.
+        tag: u32,
+        /// Payload field index within that variant.
+        field: usize,
+    },
+    /// Bounds-checked element indexing into an `Array` using `LocalId` index.
+    Index(LocalId),
+    /// Dereference of a compiler-internal boxed storage slot (e.g. shared mutable capture box).
+    DerefBox,
+}
+
+/// A typed memory/slot location rooted at a function local (`_N`).
+///
+/// Places describe compiler-internal access paths; Finch exposes no general
+/// `AddrOf(Local)` that user code can retain across suspension (`book/mir.md`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    /// Base local slot.
+    pub local: LocalId,
+    /// Zero or more nested projections applied left-to-right.
+    pub projections: Vec<Projection>,
+}
+
+impl Place {
+    /// Creates a place referring directly to a local slot with no projections.
+    pub const fn local(local: LocalId) -> Self {
+        Self {
+            local,
+            projections: Vec::new(),
+        }
+    }
+
+    /// Returns `true` if this place has no projections (refers to the whole local).
+    pub fn is_local(&self) -> bool {
+        self.projections.is_empty()
+    }
+
+    /// Returns `true` if any projection traverses through heap indirection (`ClassField` or `DerefBox`).
+    pub fn traverses_heap(&self) -> bool {
+        self.projections
+            .iter()
+            .any(|p| matches!(p, Projection::ClassField(_) | Projection::DerefBox))
+    }
+
+    /// Appends a `Struct` / `Tuple` field projection.
+    pub fn field(mut self, index: usize) -> Self {
+        self.projections.push(Projection::Field(index));
+        self
+    }
+
+    /// Appends a `Class` stored property projection.
+    pub fn class_field(mut self, index: usize) -> Self {
+        self.projections.push(Projection::ClassField(index));
+        self
+    }
+
+    /// Appends an `Enum` variant payload projection.
+    pub fn variant_payload(mut self, tag: u32, field: usize) -> Self {
+        self.projections
+            .push(Projection::VariantPayload { tag, field });
+        self
+    }
+
+    /// Appends an `Array` index projection.
+    pub fn index(mut self, idx: LocalId) -> Self {
+        self.projections.push(Projection::Index(idx));
+        self
+    }
+
+    /// Appends a `DerefBox` projection.
+    pub fn deref_box(mut self) -> Self {
+        self.projections.push(Projection::DerefBox);
+        self
+    }
+
+    /// Returns `true` if `self` is a strict prefix of `other` (i.e. `other` is
+    /// a sub-place inside `self`), or equal to `other`.
+    pub fn is_prefix_of(&self, other: &Place) -> bool {
+        self.local == other.local
+            && self.projections.len() <= other.projections.len()
+            && self.projections == other.projections[..self.projections.len()]
+    }
+
+    /// Returns the immediate parent place if `self` has at least one projection.
+    pub fn parent(&self) -> Option<Place> {
+        if self.projections.is_empty() {
+            return None;
+        }
+        Some(Place {
+            local: self.local,
+            projections: self.projections[..self.projections.len() - 1].to_vec(),
+        })
+    }
+}
+
+impl From<LocalId> for Place {
+    fn from(local: LocalId) -> Self {
+        Self::local(local)
+    }
+}
+
+/// Compile-time constant literal value in MIR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MirConst {
+    /// Unit constant `()`.
+    Void,
+    /// Boolean constant.
+    Bool(bool),
+    /// Fixed-width integer constant.
+    Int {
+        /// Numeric value.
+        value: i128,
+        /// Bit width (8, 16, 32, or 64).
+        bits: u8,
+        /// `true` for signed, `false` for unsigned.
+        signed: bool,
+    },
+    /// 64-bit IEEE-754 float stored by canonical raw bit pattern (`f64::to_bits`).
+    Float64(u64),
+    /// UTF-8 string literal.
+    String(String),
+    /// Null raw pointer / empty handle sentinel.
+    NullPtr,
+    /// Address of a direct MIR function.
+    FnPtr(FuncId),
+    /// Empty CoW buffer sentinel (null handle for empty `String`/`Array`/`Dict`/`Set`).
+    EmptyBuffer(MirType),
+}
+
+impl MirConst {
+    /// Creates a 64-bit signed `Int` constant.
+    pub const fn i64(value: i64) -> Self {
+        Self::Int {
+            value: value as i128,
+            bits: 64,
+            signed: true,
+        }
+    }
+
+    /// Creates a 64-bit unsigned `UInt` constant.
+    pub const fn u64(value: u64) -> Self {
+        Self::Int {
+            value: value as i128,
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    /// Creates a `Float64` constant from an `f64`.
+    pub fn float64(value: f64) -> Self {
+        Self::Float64(value.to_bits())
+    }
+
+    /// Interprets a `Float64` constant back into an `f64`.
+    pub fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Float64(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
+    /// Returns the concrete [`MirType`] of this constant.
+    pub fn ty(&self) -> MirType {
+        match self {
+            Self::Void => MirType::Void,
+            Self::Bool(_) => MirType::Bool,
+            Self::Int { bits, signed, .. } => MirType::Int {
+                bits: *bits,
+                signed: *signed,
+            },
+            Self::Float64(_) => MirType::Float64,
+            Self::String(_) => MirType::String,
+            Self::NullPtr => MirType::RawPtr,
+            Self::FnPtr(_) => MirType::RawPtr,
+            Self::EmptyBuffer(ty) => ty.clone(),
+        }
+    }
+}
+
+/// Flat MIR operand.
+///
+/// In unelaborated MIR, `Copy(place)` implies copying bits and retaining any
+/// owned ARC claims. In elaborated MIR (after `arc_elaborate`), `Copy(place)`
+/// copies bits while adjacent `RcInc` statements supply additional claims
+/// (`book/mir.md#pass-order-and-a-worked-example`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Operand {
+    /// Compile-time constant value.
+    Const(MirConst),
+    /// Copy bits from a place without invalidating the source slot.
+    Copy(Place),
+    /// Move ownership out of a place, marking the source slot moved/uninitialized.
+    Move(Place),
+}
+
+impl Operand {
+    /// Creates a `Void` constant operand.
+    pub const fn const_void() -> Self {
+        Self::Const(MirConst::Void)
+    }
+
+    /// Creates a `Bool` constant operand.
+    pub const fn const_bool(value: bool) -> Self {
+        Self::Const(MirConst::Bool(value))
+    }
+
+    /// Creates a 64-bit signed `Int` constant operand.
+    pub const fn const_i64(value: i64) -> Self {
+        Self::Const(MirConst::i64(value))
+    }
+
+    /// Creates a `String` literal constant operand.
+    pub fn const_str(value: impl Into<String>) -> Self {
+        Self::Const(MirConst::String(value.into()))
+    }
+
+    /// Creates a `Copy` operand for a whole local.
+    pub const fn copy_local(local: LocalId) -> Self {
+        Self::Copy(Place::local(local))
+    }
+
+    /// Creates a `Move` operand for a whole local.
+    pub const fn move_local(local: LocalId) -> Self {
+        Self::Move(Place::local(local))
+    }
+
+    /// Returns the referenced [`Place`] if this operand is `Copy` or `Move`.
+    pub fn place(&self) -> Option<&Place> {
+        match self {
+            Self::Const(_) => None,
+            Self::Copy(p) | Self::Move(p) => Some(p),
+        }
+    }
+
+    /// Returns a mutable reference to the [`Place`] if this operand is `Copy` or `Move`.
+    pub fn place_mut(&mut self) -> Option<&mut Place> {
+        match self {
+            Self::Const(_) => None,
+            Self::Copy(p) | Self::Move(p) => Some(p),
+        }
+    }
+}

@@ -1,0 +1,422 @@
+//! Core MIR identifiers and concrete monomorphized types (`MirType`).
+//!
+//! Every nominal type (`Struct`, `Enum`, `Class`, `OpaqueHandle`) is referenced
+//! by an index ID stored in [`MirModule`](crate::ir::MirModule). Ownership and
+//! concurrency queries (`needs_arc`, `is_send`, `reaches_cycle`, `can_cycle`)
+//! resolve nominal definitions through the module and handle recursive type
+//! graphs safely.
+
+use core::fmt;
+use std::collections::HashSet;
+
+use crate::ir::module::MirModule;
+
+macro_rules! define_id {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+        pub struct $name(pub u32);
+
+        impl $name {
+            /// Creates a typed ID from a raw `u32` index.
+            pub const fn new(raw: u32) -> Self {
+                Self(raw)
+            }
+
+            /// Returns the underlying `u32` index.
+            pub const fn raw(self) -> u32 {
+                self.0
+            }
+
+            /// Returns the index as `usize` for slice indexing.
+            pub const fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}{}", $prefix, self.0)
+            }
+        }
+    };
+}
+
+define_id!(
+    /// Index of a concrete struct layout in [`MirModule::structs`].
+    StructId,
+    "struct#"
+);
+define_id!(
+    /// Index of a concrete enum layout in [`MirModule::enums`].
+    EnumId,
+    "enum#"
+);
+define_id!(
+    /// Index of a concrete class layout in [`MirModule::classes`].
+    ClassId,
+    "class#"
+);
+define_id!(
+    /// Stable ID of a Finch trait protocol.
+    TraitId,
+    "trait#"
+);
+define_id!(
+    /// Index of an opaque runtime/FFI handle type in [`MirModule::opaques`].
+    OpaqueId,
+    "opaque#"
+);
+define_id!(
+    /// Index of a function in [`MirModule::functions`].
+    FuncId,
+    "fn#"
+);
+define_id!(
+    /// Index of a static trait witness table in [`MirModule::witness_tables`].
+    WitnessTableId,
+    "witness#"
+);
+define_id!(
+    /// Index of a local slot in [`MirFunction::locals`](crate::ir::MirFunction::locals).
+    ///
+    /// `_0` is always reserved for the function's return slot; `_1..` are
+    /// parameters followed by user and temporary locals.
+    LocalId,
+    "_"
+);
+define_id!(
+    /// Index of a basic block in [`MirFunction::blocks`](crate::ir::MirFunction::blocks).
+    ///
+    /// `bb0` is always the function entry block.
+    BlockId,
+    "bb"
+);
+define_id!(
+    /// Index of a lexical/cleanup scope in [`MirFunction::scopes`](crate::ir::MirFunction::scopes).
+    ScopeId,
+    "scope#"
+);
+define_id!(
+    /// Index of a `scoped` exit action obligation in
+    /// [`MirFunction::exit_actions`](crate::ir::MirFunction::exit_actions).
+    ExitActionId,
+    "exit#"
+);
+
+impl LocalId {
+    /// Reserved local ID `_0` for a function's return slot.
+    pub const RETURN_PLACE: Self = Self(0);
+}
+
+impl BlockId {
+    /// Reserved basic block ID `bb0` for a function's entry block.
+    pub const ENTRY: Self = Self(0);
+}
+
+impl ScopeId {
+    /// Reserved scope ID `scope#0` for a function's root lexical scope.
+    pub const ROOT: Self = Self(0);
+}
+
+/// Concrete monomorphized MIR type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MirType {
+    /// Unit type `Void` (`()`).
+    Void,
+    /// Boolean (`Bool`), canonical `0` or `1`.
+    Bool,
+    /// Fixed-width signed or unsigned integer (`Int` = 64-bit signed, etc.).
+    Int {
+        /// Bit width (8, 16, 32, or 64).
+        bits: u8,
+        /// `true` for signed (`Int8..Int64`), `false` for unsigned (`UInt8..UInt64`).
+        signed: bool,
+    },
+    /// 64-bit IEEE-754 floating-point number (`Float64`).
+    Float64,
+    /// Copy-on-Write UTF-8 string handle (`String`).
+    String,
+    /// Copy-on-Write array handle (`Array<T>`).
+    Array(Box<MirType>),
+    /// Copy-on-Write hash map handle (`Dictionary<K, V>`).
+    Dict(Box<MirType>, Box<MirType>),
+    /// Copy-on-Write hash set handle (`Set<T>`).
+    Set(Box<MirType>),
+    /// Fixed-arity heterogeneous tuple `(T0, T1, ...)`.
+    Tuple(Vec<MirType>),
+    /// Concrete monomorphized value-semantics `struct`.
+    Struct(StructId),
+    /// Concrete monomorphized tagged `enum` (including `Optional<T>`, `Result<T, E>`, `Never`).
+    Enum(EnumId),
+    /// Concrete monomorphized reference-counted `class`.
+    Class(ClassId),
+    /// Non-capturing function pointer.
+    FnPtr {
+        /// Parameter types.
+        params: Vec<MirType>,
+        /// Return type.
+        ret: Box<MirType>,
+    },
+    /// Capturing closure `{ fn_ptr, env_ptr }`.
+    Closure {
+        /// Parameter types.
+        params: Vec<MirType>,
+        /// Return type.
+        ret: Box<MirType>,
+    },
+    /// Boxed existential `{ payload_ptr, witness_table_ptr }` (`any Trait`).
+    Existential {
+        /// Trait protocols carried by this existential.
+        traits: Vec<TraitId>,
+        /// Whether `& Send` is part of the existential bound.
+        is_send: bool,
+    },
+    /// Opaque runtime or FFI handle (e.g. `Scope`, `Mutex`, `Socket`, `File`, `Channel`).
+    OpaqueHandle(OpaqueId),
+    /// Compiler-internal raw pointer (e.g. runtime task/scope/outcome pointer).
+    /// Never exposed directly to safe Finch code.
+    RawPtr,
+}
+
+impl MirType {
+    /// Primary Finch signed integer (`Int` = 64-bit signed).
+    pub const fn i64() -> Self {
+        Self::Int {
+            bits: 64,
+            signed: true,
+        }
+    }
+
+    /// Primary Finch unsigned integer (`UInt` = 64-bit unsigned).
+    pub const fn u64() -> Self {
+        Self::Int {
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    /// 32-bit signed integer (`Int32`).
+    pub const fn i32() -> Self {
+        Self::Int {
+            bits: 32,
+            signed: true,
+        }
+    }
+
+    /// 32-bit unsigned integer (`UInt32`).
+    pub const fn u32() -> Self {
+        Self::Int {
+            bits: 32,
+            signed: false,
+        }
+    }
+
+    /// 16-bit signed integer (`Int16`).
+    pub const fn i16() -> Self {
+        Self::Int {
+            bits: 16,
+            signed: true,
+        }
+    }
+
+    /// 16-bit unsigned integer (`UInt16`).
+    pub const fn u16() -> Self {
+        Self::Int {
+            bits: 16,
+            signed: false,
+        }
+    }
+
+    /// 8-bit signed integer (`Int8`).
+    pub const fn i8() -> Self {
+        Self::Int {
+            bits: 8,
+            signed: true,
+        }
+    }
+
+    /// 8-bit unsigned integer (`UInt8`).
+    pub const fn u8() -> Self {
+        Self::Int {
+            bits: 8,
+            signed: false,
+        }
+    }
+
+    /// Constructs `Array(Box::new(elem))`.
+    pub fn array(elem: MirType) -> Self {
+        Self::Array(Box::new(elem))
+    }
+
+    /// Constructs `Dict(Box::new(key), Box::new(val))`.
+    pub fn dict(key: MirType, val: MirType) -> Self {
+        Self::Dict(Box::new(key), Box::new(val))
+    }
+
+    /// Constructs `Set(Box::new(elem))`.
+    pub fn set(elem: MirType) -> Self {
+        Self::Set(Box::new(elem))
+    }
+
+    /// Returns `true` if values of this type own one or more ARC heap claims
+    /// that must be retained on copy and released on overwrite/scope exit.
+    pub fn needs_arc(&self, module: &MirModule) -> bool {
+        let mut visited_structs = HashSet::new();
+        let mut visited_enums = HashSet::new();
+        self.needs_arc_inner(module, &mut visited_structs, &mut visited_enums)
+    }
+
+    fn needs_arc_inner(
+        &self,
+        module: &MirModule,
+        visited_structs: &mut HashSet<StructId>,
+        visited_enums: &mut HashSet<EnumId>,
+    ) -> bool {
+        match self {
+            Self::Void | Self::Bool | Self::Int { .. } | Self::Float64 | Self::FnPtr { .. } => {
+                false
+            }
+            Self::RawPtr => false,
+            Self::String
+            | Self::Array(_)
+            | Self::Dict(_, _)
+            | Self::Set(_)
+            | Self::Class(_)
+            | Self::Closure { .. }
+            | Self::Existential { .. } => true,
+            Self::Tuple(elems) => elems
+                .iter()
+                .any(|e| e.needs_arc_inner(module, visited_structs, visited_enums)),
+            Self::Struct(id) => {
+                if !visited_structs.insert(*id) {
+                    return false;
+                }
+                module.struct_def(*id).is_some_and(|def| {
+                    def.fields.iter().any(|f| {
+                        !f.is_weak && f.ty.needs_arc_inner(module, visited_structs, visited_enums)
+                    })
+                })
+            }
+            Self::Enum(id) => {
+                if !visited_enums.insert(*id) {
+                    return false;
+                }
+                module.enum_def(*id).is_some_and(|def| {
+                    def.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|ty| ty.needs_arc_inner(module, visited_structs, visited_enums))
+                    })
+                })
+            }
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_none_or(|def| def.needs_arc),
+        }
+    }
+
+    /// Returns `true` if values of this type conform to `Send` and may be
+    /// safely shared across tasks.
+    pub fn is_send(&self, module: &MirModule) -> bool {
+        match self {
+            Self::Void
+            | Self::Bool
+            | Self::Int { .. }
+            | Self::Float64
+            | Self::String
+            | Self::FnPtr { .. } => true,
+            Self::RawPtr => false,
+            Self::Array(elem) | Self::Set(elem) => elem.is_send(module),
+            Self::Dict(k, v) => k.is_send(module) && v.is_send(module),
+            Self::Tuple(elems) => elems.iter().all(|e| e.is_send(module)),
+            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.is_send),
+            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.is_send),
+            Self::Class(id) => module.class_def(*id).is_some_and(|def| def.is_send),
+            Self::Closure { .. } => false,
+            Self::Existential { is_send, .. } => *is_send,
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.is_send),
+        }
+    }
+
+    /// Returns `true` if values of this type can directly participate in a
+    /// strong reference cycle (i.e. a cyclic `class`).
+    pub fn can_cycle(&self, module: &MirModule) -> bool {
+        match self {
+            Self::Class(id) => module.class_def(*id).is_some_and(|def| def.can_cycle),
+            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.can_cycle),
+            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.can_cycle),
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.can_cycle),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if values of this type can transitively reach a cyclic
+    /// heap object (requiring cyclic `RcDec` / `FlushSuspects` before handoff).
+    pub fn reaches_cycle(&self, module: &MirModule) -> bool {
+        match self {
+            Self::Void
+            | Self::Bool
+            | Self::Int { .. }
+            | Self::Float64
+            | Self::String
+            | Self::FnPtr { .. }
+            | Self::RawPtr => false,
+            Self::Array(elem) | Self::Set(elem) => elem.reaches_cycle(module),
+            Self::Dict(k, v) => k.reaches_cycle(module) || v.reaches_cycle(module),
+            Self::Tuple(elems) => elems.iter().any(|e| e.reaches_cycle(module)),
+            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.reaches_cycle),
+            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.reaches_cycle),
+            Self::Class(id) => module
+                .class_def(*id)
+                .is_some_and(|def| def.reaches_cycle || def.can_cycle),
+            // Existentials and closures may capture or box cyclic classes unless
+            // proven acyclic by specialization.
+            Self::Closure { .. } | Self::Existential { .. } => true,
+            Self::OpaqueHandle(id) => module
+                .opaque_def(*id)
+                .is_some_and(|def| def.reaches_cycle || def.can_cycle),
+        }
+    }
+
+    /// Returns `true` if values of this type contain shareable ARC leaf claims
+    /// that require `MakeSharedLeaves` when transferred exclusively via `sending`.
+    ///
+    /// Pure byte buffers (`String`, `Array<Int>`, etc.) with no nested ARC
+    /// references can stay in local count mode on exclusive transfer
+    /// (`book/handoff.md#site-selection-in-mir`).
+    pub fn has_shareable_leaves(&self, module: &MirModule) -> bool {
+        match self {
+            Self::Void
+            | Self::Bool
+            | Self::Int { .. }
+            | Self::Float64
+            | Self::String
+            | Self::FnPtr { .. }
+            | Self::RawPtr => false,
+            Self::Array(elem) | Self::Set(elem) => elem.needs_arc(module),
+            Self::Dict(k, v) => k.needs_arc(module) || v.needs_arc(module),
+            Self::Tuple(elems) => elems.iter().any(|e| e.needs_arc(module)),
+            Self::Struct(id) => module.struct_def(*id).is_some_and(|def| {
+                def.fields
+                    .iter()
+                    .any(|f| !f.is_weak && f.ty.needs_arc(module))
+            }),
+            Self::Enum(id) => module.enum_def(*id).is_some_and(|def| {
+                def.variants
+                    .iter()
+                    .any(|v| v.fields.iter().any(|ty| ty.needs_arc(module)))
+            }),
+            Self::Class(id) => module.class_def(*id).is_some_and(|def| {
+                def.fields
+                    .iter()
+                    .any(|f| !f.is_weak && f.ty.needs_arc(module))
+            }),
+            Self::Closure { .. } | Self::Existential { .. } => true,
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.needs_arc),
+        }
+    }
+
+    /// Returns `true` if this type is `MirType::Void`.
+    pub const fn is_void(&self) -> bool {
+        matches!(self, Self::Void)
+    }
+}

@@ -1,0 +1,283 @@
+//! Concrete nominal layout definitions and static witness table metadata stored
+//! on [`MirModule`](crate::ir::MirModule).
+
+use finch_abi::TypeFlags;
+use finch_diagnostics::Span;
+
+use crate::ir::types::{
+    ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
+};
+
+/// Stored field metadata for a `struct` or `class`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDef {
+    /// Field name (for pretty-printing and diagnostics).
+    pub name: String,
+    /// Concrete monomorphized field type.
+    pub ty: MirType,
+    /// `true` for `var`, `false` for `let`.
+    pub is_mutable: bool,
+    /// `true` for `weak var` (stored class properties holding optional class references only).
+    pub is_weak: bool,
+    /// Declaration source span.
+    pub span: Span,
+}
+
+impl FieldDef {
+    /// Constructs a strong immutable (`let`) field definition.
+    pub fn immutable(name: impl Into<String>, ty: MirType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            is_mutable: false,
+            is_weak: false,
+            span: Span::DUMMY,
+        }
+    }
+
+    /// Constructs a strong mutable (`var`) field definition.
+    pub fn mutable(name: impl Into<String>, ty: MirType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            is_mutable: true,
+            is_weak: false,
+            span: Span::DUMMY,
+        }
+    }
+
+    /// Constructs a `weak var` field definition (class properties only).
+    pub fn weak(name: impl Into<String>, ty: MirType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            is_mutable: true,
+            is_weak: true,
+            span: Span::DUMMY,
+        }
+    }
+
+    /// Attaches a declaration span.
+    pub const fn with_span(mut self, span: Span) -> Self {
+        self.span = span;
+        self
+    }
+}
+
+/// Concrete monomorphized `struct` layout definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    /// Unique ID in [`MirModule::structs`](crate::ir::MirModule::structs).
+    pub id: StructId,
+    /// Monomorphized display name (e.g. `"ScreenState"`, `"Point"`).
+    pub name: String,
+    /// Stored fields in declaration order.
+    pub fields: Vec<FieldDef>,
+    /// Whether this struct conforms to `Send`.
+    pub is_send: bool,
+    /// Always `false` for value-semantics structs unless explicitly marked.
+    pub can_cycle: bool,
+    /// `true` if any stored field transitively reaches a cyclic class.
+    pub reaches_cycle: bool,
+    /// Always `false` for Finch structs (kept for uniform ABI metadata).
+    pub has_drop: bool,
+    /// Declaration source span.
+    pub span: Span,
+}
+
+impl StructDef {
+    /// Computes [`TypeFlags`] for descriptor emission when boxed (e.g. inside an existential).
+    pub const fn type_flags(&self) -> TypeFlags {
+        let mut bits = 0u32;
+        if self.is_send {
+            bits |= TypeFlags::SHAREABLE.bits();
+        }
+        if self.can_cycle {
+            bits |= TypeFlags::CAN_CYCLE.bits();
+        }
+        if self.reaches_cycle {
+            bits |= TypeFlags::REACHES_CYCLE.bits();
+        }
+        if self.has_drop {
+            bits |= TypeFlags::HAS_DROP.bits();
+        }
+        TypeFlags::from_bits(bits)
+    }
+}
+
+/// One variant of a concrete monomorphized `enum`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariantDef {
+    /// Integer discriminant tag (0-based by default).
+    pub tag: u32,
+    /// Variant case name (e.g. `"ok"`, `"err"`, `"some"`, `"none"`).
+    pub name: String,
+    /// Payload field types carried by this variant.
+    pub fields: Vec<MirType>,
+    /// Declaration source span.
+    pub span: Span,
+}
+
+impl EnumVariantDef {
+    /// Constructs an enum variant definition.
+    pub fn new(tag: u32, name: impl Into<String>, fields: Vec<MirType>) -> Self {
+        Self {
+            tag,
+            name: name.into(),
+            fields,
+            span: Span::DUMMY,
+        }
+    }
+}
+
+/// Concrete monomorphized tagged `enum` layout definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDef {
+    /// Unique ID in [`MirModule::enums`](crate::ir::MirModule::enums).
+    pub id: EnumId,
+    /// Monomorphized display name (e.g. `"Optional<Int>"`, `"Result<User, FetchError>"`).
+    pub name: String,
+    /// Variants ordered by declaration/tag. Empty for `Never`.
+    pub variants: Vec<EnumVariantDef>,
+    /// Whether all payloads conform to `Send`.
+    pub is_send: bool,
+    /// Always `false` for value-semantics enums unless explicitly marked.
+    pub can_cycle: bool,
+    /// `true` if any variant payload can transitively reach a cyclic class.
+    pub reaches_cycle: bool,
+    /// Always `false` for Finch enums (kept for uniform ABI metadata).
+    pub has_drop: bool,
+    /// Declaration source span.
+    pub span: Span,
+}
+
+impl EnumDef {
+    /// Looks up a variant by discriminant tag.
+    pub fn variant_by_tag(&self, tag: u32) -> Option<&EnumVariantDef> {
+        self.variants.iter().find(|v| v.tag == tag)
+    }
+
+    /// Computes [`TypeFlags`] for descriptor emission.
+    pub const fn type_flags(&self) -> TypeFlags {
+        let mut bits = 0u32;
+        if self.is_send {
+            bits |= TypeFlags::SHAREABLE.bits();
+        }
+        if self.can_cycle {
+            bits |= TypeFlags::CAN_CYCLE.bits();
+        }
+        if self.reaches_cycle {
+            bits |= TypeFlags::REACHES_CYCLE.bits();
+        }
+        if self.has_drop {
+            bits |= TypeFlags::HAS_DROP.bits();
+        }
+        TypeFlags::from_bits(bits)
+    }
+}
+
+/// Specialization tag distinguishing compiler-known cursor and runtime-backing
+/// classes from ordinary user classes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClassKind {
+    /// Ordinary user-defined reference-counted `class`.
+    User,
+    /// Direct `Range<Int>` cursor (`fields`: `[index: Int, bound: Int]`, or `[index, bound, inclusive]`).
+    RangeCursor {
+        /// `true` for `ClosedRange` (`...`), `false` for half-open `Range` (`..<`).
+        inclusive: bool,
+    },
+    /// Direct `Array<T>` cursor (`fields`: `[snapshot: Array<T>, index: Int, len: Int]`).
+    ArrayCursor {
+        /// Element type `T` yielded by the cursor.
+        elem_ty: MirType,
+    },
+    /// Heap-allocated shared mutable closure capture environment.
+    ClosureEnv,
+    /// Shared lazy first-read `par let` join slot.
+    JoinSlot {
+        /// Resolved value type `T`.
+        value_ty: MirType,
+    },
+}
+
+/// Concrete monomorphized reference-counted `class` layout definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassDef {
+    /// Unique ID in [`MirModule::classes`](crate::ir::MirModule::classes).
+    pub id: ClassId,
+    /// Monomorphized display name (e.g. `"Node"`, `"Token"`, `"ArrayCursor<Int>"`).
+    pub name: String,
+    /// Stored fields in declaration order.
+    pub fields: Vec<FieldDef>,
+    /// `true` if this class implements `Drop`.
+    pub has_drop: bool,
+    /// Optional compiled `Drop.drop` hook function ID.
+    pub drop_fn: Option<FuncId>,
+    /// `true` if instances of this class can directly participate in strong cycles.
+    pub can_cycle: bool,
+    /// `true` if instances of this class can transitively reach a strong cycle.
+    pub reaches_cycle: bool,
+    /// `false` for ordinary Finch classes; `true` only for runtime-audited shareable handles.
+    pub is_send: bool,
+    /// Compiler-recognized class specialization (e.g. `RangeCursor`, `ArrayCursor`).
+    pub kind: ClassKind,
+    /// Declaration source span.
+    pub span: Span,
+}
+
+impl ClassDef {
+    /// Computes [`TypeFlags`] for runtime `TypeDesc` emission.
+    pub const fn type_flags(&self) -> TypeFlags {
+        let mut bits = TypeFlags::IS_CLASS.bits();
+        if self.is_send {
+            bits |= TypeFlags::SHAREABLE.bits();
+        }
+        if self.can_cycle {
+            bits |= TypeFlags::CAN_CYCLE.bits();
+        }
+        if self.reaches_cycle {
+            bits |= TypeFlags::REACHES_CYCLE.bits();
+        }
+        if self.has_drop {
+            bits |= TypeFlags::HAS_DROP.bits();
+        }
+        TypeFlags::from_bits(bits)
+    }
+}
+
+/// Opaque runtime or FFI handle metadata (e.g. `Scope`, `Mutex`, `Socket`, `Channel`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueDef {
+    /// Unique ID in [`MirModule::opaques`](crate::ir::MirModule::opaques).
+    pub id: OpaqueId,
+    /// Display name (e.g. `"Channel<Node>"`, `"Mutex<Int>"`, `"Scope"`).
+    pub name: String,
+    /// Whether this handle participates in ARC retain/release.
+    pub needs_arc: bool,
+    /// Whether this handle conforms to `Send`.
+    pub is_send: bool,
+    /// Whether this handle can directly participate in a strong cycle.
+    pub can_cycle: bool,
+    /// Whether this handle can transitively reach a strong cycle.
+    pub reaches_cycle: bool,
+    /// Whether final release invokes a custom drop/cleanup hook.
+    pub has_drop: bool,
+}
+
+/// Static trait witness table descriptor emitted into read-only data by codegen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessTableDef {
+    /// Unique ID in [`MirModule::witness_tables`](crate::ir::MirModule::witness_tables).
+    pub id: WitnessTableId,
+    /// Deterministic symbol name (e.g. `"witness$Point$Display"`).
+    pub name: String,
+    /// Trait protocol implemented.
+    pub trait_id: TraitId,
+    /// Concrete boxed type implementing the trait.
+    pub concrete_ty: MirType,
+    /// Method function IDs ordered by trait method slot.
+    pub methods: Vec<FuncId>,
+    /// Runtime descriptor flags for the boxed concrete type.
+    pub type_flags: TypeFlags,
+}

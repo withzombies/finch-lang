@@ -1,0 +1,25 @@
+//! Core Mid-Level IR (MIR) data structures for Finch.
+
+pub mod func;
+pub mod layout;
+pub mod module;
+pub mod place;
+pub mod stmt;
+pub mod term;
+pub mod types;
+
+pub use func::{
+    BasicBlock, ExitActionMeta, HandoffArg, HandoffMeta, HandoffMode, LocalDecl, LocalKind,
+    MirFunction, ScopeData,
+};
+pub use layout::{
+    ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
+};
+pub use module::MirModule;
+pub use place::{MirConst, Operand, Place, Projection};
+pub use stmt::{AggregateKind, BinaryOp, Rvalue, Statement, StatementKind, UnaryOp};
+pub use term::{MirCallee, Terminator, TerminatorKind, TrapReason};
+pub use types::{
+    BlockId, ClassId, EnumId, ExitActionId, FuncId, LocalId, MirType, OpaqueId, ScopeId, StructId,
+    TraitId, WitnessTableId,
+};

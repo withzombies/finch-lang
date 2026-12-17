@@ -1,7 +1,38 @@
-//! Mid-level IR (MIR), control-flow lowering, cursor SROA, ARC elaboration,
-//! pre-send publication barriers, and MIR verifier for Finch.
+//! Mid-level IR (MIR), structured lowering builders, cursor SROA, ARC
+//! ownership elaboration, pre-send publication barriers, deterministic
+//! pretty-printer, and formal CFG dataflow verifier for Finch.
 //!
-//! Populated in Wave 2 by the MIR worker.
+//! See `book/mir.md`, `book/cranelift.md`, `book/memory.md`, `book/handoff.md`,
+//! `book/scoped.md`, and `book/parallel.md` for the design specifications.
 
+pub mod builder;
+pub mod ir;
+pub mod passes;
+pub mod pretty;
+pub mod verify;
+
+pub use builder::{
+    AcquireSpec, ForLoopResult, ForLoopSpec, ForLoopTargets, MirBuilder, ParLetPropagateErr,
+    ParLetSlot, ParLetSpec, ScopedBodyTargets, ScopedResult, ScopedSpec,
+};
 pub use finch_abi::CallStatus;
 pub use finch_diagnostics::Span;
+pub use ir::{
+    AggregateKind, BasicBlock, BinaryOp, BlockId, ClassDef, ClassId, ClassKind, EnumDef, EnumId,
+    EnumVariantDef, ExitActionId, ExitActionMeta, FieldDef, FuncId, HandoffArg, HandoffMeta,
+    HandoffMode, LocalDecl, LocalId, LocalKind, MirCallee, MirConst, MirFunction, MirModule,
+    MirType, OpaqueDef, OpaqueId, Operand, Place, Projection, Rvalue, ScopeData, ScopeId,
+    Statement, StatementKind, StructDef, StructId, Terminator, TerminatorKind, TraitId, TrapReason,
+    UnaryOp, WitnessTableDef, WitnessTableId,
+};
+pub use passes::{
+    ArcElaborateStats, CursorSroaStats, HandoffStats, PipelineStats, run_arc_elaboration,
+    run_cursor_sroa, run_function_pipeline, run_handoff_lowering, run_module_pipeline,
+};
+pub use pretty::{
+    format_const, format_function, format_module, format_operand, format_place, format_rvalue,
+    format_statement, format_terminator, format_type,
+};
+pub use verify::{
+    VerifyError, VerifyErrorKind, verify_function, verify_function_diagnostics, verify_module,
+};
