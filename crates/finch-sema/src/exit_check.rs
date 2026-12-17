@@ -626,23 +626,55 @@ fn ty_is_unbounded_drop_collection(ctx: &SemaContext, ty: &Ty) -> bool {
 }
 
 fn ty_has_drop(ctx: &SemaContext, ty: &Ty) -> bool {
+    let mut visited = HashSet::new();
+    ty_has_drop_guarded(ctx, ty, &mut visited)
+}
+
+/// Cycle-guarded worker for [`ty_has_drop`].
+///
+/// Recursive nominal types (`enum Value { case list([Value]) }`, or structs that
+/// reach themselves through a collection) are visited at most once: a nominal
+/// definition already on the walk contributes `false`, because any `Drop` type
+/// reachable through it is found on the first visit.
+fn ty_has_drop_guarded(ctx: &SemaContext, ty: &Ty, visited: &mut HashSet<DefId>) -> bool {
     match ty {
         Ty::Class { def, .. } | Ty::Opaque { def, .. } => {
             ctx.type_facts.get(def).is_some_and(|f| f.has_drop)
         }
-        Ty::Struct { def, .. } => ctx
-            .structs
-            .get(def)
-            .is_some_and(|s| s.fields.iter().any(|f| ty_has_drop(ctx, &f.ty))),
-        Ty::Enum { def, .. } => ctx.enums.get(def).is_some_and(|e| {
-            e.cases
-                .iter()
-                .any(|c| c.payload.iter().any(|p| ty_has_drop(ctx, p)))
-        }),
-        Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => ty_has_drop(ctx, inner),
-        Ty::Dict(k, v) => ty_has_drop(ctx, k) || ty_has_drop(ctx, v),
-        Ty::Result { ok, err } => ty_has_drop(ctx, ok) || ty_has_drop(ctx, err),
-        Ty::Tuple(fields) => fields.iter().any(|f| ty_has_drop(ctx, &f.ty)),
+        Ty::Struct { def, .. } => {
+            if !visited.insert(*def) {
+                return false;
+            }
+            ctx.structs.get(def).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|f| ty_has_drop_guarded(ctx, &f.ty, visited))
+            })
+        }
+        Ty::Enum { def, .. } => {
+            if !visited.insert(*def) {
+                return false;
+            }
+            ctx.enums.get(def).is_some_and(|e| {
+                e.cases.iter().any(|c| {
+                    c.payload
+                        .iter()
+                        .any(|p| ty_has_drop_guarded(ctx, p, visited))
+                })
+            })
+        }
+        Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
+            ty_has_drop_guarded(ctx, inner, visited)
+        }
+        Ty::Dict(k, v) => {
+            ty_has_drop_guarded(ctx, k, visited) || ty_has_drop_guarded(ctx, v, visited)
+        }
+        Ty::Result { ok, err } => {
+            ty_has_drop_guarded(ctx, ok, visited) || ty_has_drop_guarded(ctx, err, visited)
+        }
+        Ty::Tuple(fields) => fields
+            .iter()
+            .any(|f| ty_has_drop_guarded(ctx, &f.ty, visited)),
         _ => false,
     }
 }

@@ -863,3 +863,58 @@ func bad(_ p: lib.Point) {
         "separately compiled parking helper imported via `.meta` must be rejected in `onExit:`!"
     );
 }
+
+/// Regression: `ty_has_drop` must not recurse forever on recursive nominal types
+/// (`[TomlValue]`, `[Asn1Value]`) when checking assignments for implicit `Drop` teardown.
+#[test]
+fn reassigning_recursive_enum_collections_terminates() {
+    assert_ok(
+        r#"
+enum Value {
+    case number(Int)
+    case list([Value])
+    case table([(String, Value)])
+}
+struct Node {
+    var children: [Node]
+}
+struct Holder {
+    var items: [Value]
+}
+func rebuild() -> Int {
+    var items: [Value] = [.number(1), .list([.number(2)])]
+    items = [.table([("k", .number(3))])]
+    var nodes: [Node] = [Node(children: [])]
+    nodes = [Node(children: [Node(children: [])])]
+    var holder = Holder(items: items)
+    holder.items = []
+    return items.count + nodes.count + holder.items.count
+}
+func main() { print(rebuild()) }
+"#,
+    );
+
+    // A recursive enum that genuinely reaches a `Drop` class is still rejected
+    // when its collection is overwritten inside `onExit`.
+    assert_reject(
+        r#"
+class Subscription { var active: Bool }
+impl Drop for Subscription {
+    func drop() { self.active = false }
+}
+enum Tree {
+    case leaf(Subscription)
+    case branch([Tree])
+}
+func bad(_ trees: [Tree]) {
+    var list = trees
+    scoped {
+        assert(true)
+    } onExit: {
+        list = []
+    }
+}
+"#,
+        "unbounded `Drop` teardown",
+    );
+}
