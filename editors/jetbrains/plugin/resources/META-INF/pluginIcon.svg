@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="g-Far-wing" gradientUnits="userSpaceOnUse" x1="14.637" y1="3.376" x2="22.885" y2="17.107">
+      <stop offset="0" stop-color="#ff522e"/>
+      <stop offset="0.25" stop-color="#fd5230"/>
+      <stop offset="0.5" stop-color="#f04242"/>
+      <stop offset="0.75" stop-color="#e22e57"/>
+      <stop offset="1" stop-color="#da226d"/>
+    </linearGradient>
+    <linearGradient id="g-Body" gradientUnits="userSpaceOnUse" x1="29.617" y1="12.916" x2="12.23" y2="39.71">
+      <stop offset="0" stop-color="#fe5532"/>
+      <stop offset="0.2" stop-color="#fe5731"/>
+      <stop offset="0.4" stop-color="#f24643"/>
+      <stop offset="0.6" stop-color="#e32f59"/>
+      <stop offset="0.8" stop-color="#d92368"/>
+      <stop offset="1" stop-color="#da256e"/>
+    </linearGradient>
+    <linearGradient id="g-Tail" gradientUnits="userSpaceOnUse" x1="13.969" y1="27.45" x2="24.445" y2="31.284">
+      <stop offset="0" stop-color="#087f69"/>
+      <stop offset="0.5" stop-color="#0b9570"/>
+      <stop offset="1" stop-color="#06896a"/>
+    </linearGradient>
+    <linearGradient id="g-Tail-light" gradientUnits="userSpaceOnUse" x1="16.554" y1="32.755" x2="11.205" y2="35.252">
+      <stop offset="0" stop-color="#0b926e"/>
+      <stop offset="1" stop-color="#13af7a"/>
+    </linearGradient>
+    <linearGradient id="g-Tail-ribbon" gradientUnits="userSpaceOnUse" x1="27.031" y1="24.552" x2="14.191" y2="31.953">
+      <stop offset="0" stop-color="#18ba7f"/>
+      <stop offset="0.33333" stop-color="#11ae78"/>
+      <stop offset="0.66667" stop-color="#0b976f"/>
+      <stop offset="1" stop-color="#078268"/>
+    </linearGradient>
+    <linearGradient id="g-Tail-flare" gradientUnits="userSpaceOnUse" x1="13.523" y1="27.584" x2="6.256" y2="36.277">
+      <stop offset="0" stop-color="#e93d4d"/>
+      <stop offset="0.33333" stop-color="#f64b3f"/>
+      <stop offset="0.66667" stop-color="#ff5531"/>
+      <stop offset="1" stop-color="#fe5531"/>
+    </linearGradient>
+    <linearGradient id="g-Wing-shadow" gradientUnits="userSpaceOnUse" x1="15.93" y1="25.043" x2="20.879" y2="26.38">
+      <stop offset="0" stop-color="#d92f50"/>
+      <stop offset="1" stop-color="#c92850"/>
+    </linearGradient>
+    <linearGradient id="g-Near-wing" gradientUnits="userSpaceOnUse" x1="5.498" y1="5.07" x2="17.803" y2="25.578">
+      <stop offset="0" stop-color="#fe5631"/>
+      <stop offset="0.25" stop-color="#ff5430"/>
+      <stop offset="0.5" stop-color="#eb403f"/>
+      <stop offset="0.75" stop-color="#dc2b56"/>
+      <stop offset="1" stop-color="#d82168"/>
+    </linearGradient>
+    <linearGradient id="g-Second-feather" gradientUnits="userSpaceOnUse" x1="10.447" y1="16.706" x2="14.593" y2="21.298">
+      <stop offset="0" stop-color="#fa4b37"/>
+      <stop offset="0.5" stop-color="#f34341"/>
+      <stop offset="1" stop-color="#ed3a4c"/>
+    </linearGradient>
+    <linearGradient id="g-First-feather" gradientUnits="userSpaceOnUse" x1="5.231" y1="14.833" x2="15.217" y2="14.833">
+      <stop offset="0" stop-color="#fe5130"/>
+      <stop offset="0.33333" stop-color="#ff532f"/>
+      <stop offset="0.66667" stop-color="#fb5133"/>
+      <stop offset="1" stop-color="#f5463f"/>
+    </linearGradient>
+    <linearGradient id="g-Leading-edge" gradientUnits="userSpaceOnUse" x1="12.676" y1="7.79" x2="10.759" y2="15.012">
+      <stop offset="0" stop-color="#fe8244"/>
+      <stop offset="0.33333" stop-color="#fe7e41"/>
+      <stop offset="0.66667" stop-color="#fe7a45"/>
+      <stop offset="1" stop-color="#fc7544"/>
+    </linearGradient>
+    <linearGradient id="g-Wing-ribbon" gradientUnits="userSpaceOnUse" x1="12.23" y1="17.82" x2="23.866" y2="18.846">
+      <stop offset="0" stop-color="#19b67d"/>
+      <stop offset="0.5" stop-color="#10b07a"/>
+      <stop offset="1" stop-color="#0fa177"/>
+    </linearGradient>
+    <linearGradient id="g-Wing-fold" gradientUnits="userSpaceOnUse" x1="18.694" y1="11.624" x2="20.433" y2="22.814">
+      <stop offset="0" stop-color="#18af7b"/>
+      <stop offset="0.33333" stop-color="#0fa676"/>
+      <stop offset="0.66667" stop-color="#0c9770"/>
+      <stop offset="1" stop-color="#08866a"/>
+    </linearGradient>
+    <linearGradient id="g-Crown" gradientUnits="userSpaceOnUse" x1="29.884" y1="12.649" x2="26.585" y2="17.508">
+      <stop offset="0" stop-color="#fe8041"/>
+      <stop offset="0.5" stop-color="#fe7740"/>
+      <stop offset="1" stop-color="#fd6e3b"/>
+    </linearGradient>
+    <linearGradient id="g-Throat" gradientUnits="userSpaceOnUse" x1="31.132" y1="15.368" x2="28.636" y2="24.82">
+      <stop offset="0" stop-color="#fa5038"/>
+      <stop offset="0.25" stop-color="#e83d4a"/>
+      <stop offset="0.5" stop-color="#da2660"/>
+      <stop offset="0.75" stop-color="#d52268"/>
+      <stop offset="1" stop-color="#db2867"/>
+    </linearGradient>
+    <linearGradient id="g-Lower-beak" gradientUnits="userSpaceOnUse" x1="33.584" y1="16.572" x2="33.896" y2="17.375">
+      <stop offset="0" stop-color="#f24747"/>
+      <stop offset="1" stop-color="#f84d3e"/>
+    </linearGradient>
+    <linearGradient id="g-Beak" gradientUnits="userSpaceOnUse" x1="35.189" y1="15.725" x2="32.782" y2="16.572">
+      <stop offset="0" stop-color="#fe723d"/>
+      <stop offset="1" stop-color="#ff703b"/>
+    </linearGradient>
+  </defs>
+  <g id="Finch">
+    <path id="Far-wing" fill="url(#g-Far-wing)" d="M15.521 2.5 C16.873 5.394 18.84 8.138 21.705 10.525 C24.262 12.655 23.223 13.546 24.5 16.087 C24.189 16.392 23.717 16.745 23.412 16.991 C21.903 15.65 21.177 13.923 19.412 12.817 C18.065 11.974 15.798 11.257 14.265 10.518 C13.8 9.399 13.693 8.186 13.936 6.967 C14.951 8.108 15.759 8.958 16.745 9.695 C14.8 7.185 14.434 4.565 15.521 2.5 Z"/>
+    <path id="Body" fill="url(#g-Body)" d="M4.344 5.015 C5.826 6.49 7.741 8.05 9.729 9.245 C12.596 11.018 15.121 11.868 18.098 13.157 C21.266 14.529 21.687 18.517 26.151 19.391 C25.292 18.885 24.487 18.194 24.039 17.682 C26.279 16.117 26.777 13.723 30.041 13.581 C31.624 13.512 32.929 14.274 33.532 15.343 C34.508 15.636 35.276 15.999 35.93 16.692 C34.974 16.933 34.014 17.418 33.221 17.793 C31.915 19.11 31.623 20.305 31.19 22.085 C30.785 23.751 30.087 25.061 28.869 26.387 C26.907 28.522 24.256 29.743 21.472 30.176 C17.624 29.902 14.058 31.373 11.607 33.493 C9.498 34.974 6.822 35.599 4.07 35.213 C8.448 32.662 12.496 29.926 15.199 26.711 C15.582 26.253 15.973 25.754 16.362 25.253 C18.108 25.328 19.827 24.807 21.047 23.826 C18.501 24.793 15.212 24.651 12.825 22.542 C14.24 22.291 15.294 21.917 16.31 21.31 C12.846 21.876 10.02 21.379 7.978 18.209 C10.041 18.51 11.5 18.614 13.689 18.428 C8.75 17.637 5.976 16.187 4.632 11.833 C6.767 13.044 9.144 13.875 11.411 14.403 C6.704 12.295 3.999 9.452 4.344 5.015 Z"/>
+    <path id="Tail" fill="url(#g-Tail)" d="M21.472 30.176 C20.099 30.439 18.823 30.365 17.803 30.715 C15.761 31.417 13.577 34.203 12.097 37.5 C11.624 36.509 11.487 35.412 11.485 34.483 C11.485 34.117 11.534 33.775 11.607 33.493 C14.112 30.815 15.792 29.11 19.673 28.242 C23.359 27.418 25.884 26.022 27.482 22.013 C27.305 26.169 24.954 28.898 21.472 30.176 Z"/>
+    <path id="Tail-light" fill="url(#g-Tail-light)" d="M11.485 34.483 C12.883 33.189 15.611 31.353 17.803 30.715 C15.761 31.417 13.577 34.203 12.097 37.5 C11.624 36.509 11.487 35.412 11.485 34.483 Z"/>
+    <path id="Tail-ribbon" fill="url(#g-Tail-ribbon)" d="M11.607 33.493 C14.112 30.815 15.792 29.11 19.673 28.242 C23.359 27.418 25.884 26.022 27.482 22.013 C26.474 26.553 23.473 28.309 19.914 29.199 C16.416 30.075 14.038 31.017 11.607 33.493 Z"/>
+    <path id="Tail-flare" fill="url(#g-Tail-flare)" d="M4.07 35.213 C8.448 32.662 12.496 29.926 15.199 26.711 C12.817 30.885 9.561 34.762 4.07 35.213 Z"/>
+    <path id="Wing-shadow" fill="url(#g-Wing-shadow)" d="M15.199 26.711 C15.582 26.253 15.973 25.754 16.362 25.253 C18.108 25.328 19.827 24.807 21.047 23.826 C21.371 23.22 21.949 22.68 22.408 22.907 C20.968 25.197 17.808 26.837 15.199 26.711 Z"/>
+    <path id="Near-wing" fill="url(#g-Near-wing)" d="M4.344 5.015 C6.942 9.012 11.071 10.843 15.306 13.139 C18.962 15.121 19.006 20.272 21.74 21.804 C21.993 21.966 22.274 22.39 22.408 22.907 C22.06 23.259 21.503 23.571 21.047 23.826 C18.501 24.793 15.212 24.651 12.825 22.542 C14.24 22.291 15.294 21.917 16.31 21.31 C12.846 21.876 10.02 21.379 7.978 18.209 C10.041 18.51 11.5 18.614 13.689 18.428 C8.75 17.637 5.976 16.187 4.632 11.833 C6.767 13.044 9.144 13.875 11.411 14.403 C6.704 12.295 3.999 9.452 4.344 5.015 Z"/>
+    <path id="Second-feather" fill="url(#g-Second-feather)" d="M7.978 18.209 C10.041 18.51 11.5 18.614 13.689 18.428 C15.006 18.597 16.239 19.079 17.219 19.756 C15.425 19.24 11.736 21.148 7.978 18.209 Z"/>
+    <path id="First-feather" fill="url(#g-First-feather)" d="M4.632 11.833 C6.767 13.044 9.144 13.875 11.411 14.403 C11.606 14.477 11.873 14.566 12.068 14.66 C13.924 15.413 15.395 16.26 15.851 17.215 C12.99 15.989 7.779 16.531 4.632 11.833 Z"/>
+    <path id="Leading-edge" fill="url(#g-Leading-edge)" d="M4.344 5.015 C5.826 6.49 7.741 8.05 9.729 9.245 C12.596 11.018 15.121 11.868 18.098 13.157 C21.266 14.529 21.687 18.517 26.151 19.391 C21.339 18.981 20.801 14.761 16.193 13.309 C15.529 12.961 15.217 13.585 14.998 13.875 C10.672 11.67 6.165 10.449 4.344 5.015 Z"/>
+    <path id="Wing-ribbon" fill="url(#g-Wing-ribbon)" d="M9.729 9.245 C12.828 11.38 16.882 13.032 18.634 15.985 C20.027 18.33 21.188 22.597 25.969 21.332 C23.567 23.48 20.687 23.378 18.719 21.341 C16.767 19.319 17.647 17.433 12.068 14.66 C13.591 15.146 15.187 15.587 16.491 16.483 C15.222 13.359 12.626 11.497 9.729 9.245 Z"/>
+    <path id="Wing-fold" fill="url(#g-Wing-fold)" d="M9.729 9.245 C12.828 11.38 16.882 13.032 18.634 15.985 C20.027 18.33 21.188 22.597 25.969 21.332 C25.693 21.574 25.457 21.77 25.23 21.905 C22.673 23.267 20.031 22.073 18.63 19.1 C17.172 16.005 17.023 14.416 9.729 9.245 Z"/>
+    <path id="Crown" fill="url(#g-Crown)" d="M24.039 17.682 C26.279 16.117 26.777 13.723 30.041 13.581 C31.624 13.512 32.929 14.274 33.532 15.343 C32.672 14.574 31.743 14.132 30.504 14.156 C27.778 14.209 26.706 16.514 24.039 17.682 Z"/>
+    <path id="Throat" fill="url(#g-Throat)" d="M33.221 17.793 C31.915 19.11 31.623 20.305 31.19 22.085 C30.785 23.751 30.087 25.061 28.869 26.387 C30.299 24.043 30.375 21.99 28.794 20.003 C26.054 16.754 28.543 14.94 31.101 15.331 C31.938 15.458 32.519 15.637 33.304 15.758 L32.395 16.834 L33.221 17.793 Z"/>
+    <path id="Lower-beak" fill="url(#g-Lower-beak)" d="M35.93 16.692 C34.974 16.933 34.014 17.418 33.221 17.793 L32.395 16.834 L33.532 15.343 Z"/>
+    <path id="Beak" fill="url(#g-Beak)" d="M33.532 15.343 C34.508 15.636 35.276 15.999 35.93 16.692 C34.839 16.495 33.662 16.545 32.395 16.834 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,19 @@
+<idea-plugin>
+  <id>org.finchlang.jetbrains</id>
+  <name>Finch</name>
+  <version>0.1.0</version>
+  <vendor url="https://github.com/finch-lang/finch">Finch Language</vendor>
+  <description><![CDATA[
+    Official Finch bird file icons for <code>.finch</code> source files
+    (Project tree, editor tabs, breadcrumbs, and Goto File) plus optional
+    Language Server Protocol (LSP) integration powered by <code>finch-lsp</code>
+    in RustRover and IntelliJ IDEA Ultimate, while preserving TextMate syntax
+    highlighting from <code>finch.tmbundle</code>.
+  ]]></description>
+  <idea-version since-build="222"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends optional="true" config-file="finch-lsp.xml">com.intellij.modules.lsp</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <fileIconProvider implementation="org.finchlang.jetbrains.FinchFileIconProvider" order="first"/>
+  </extensions>
+</idea-plugin>
