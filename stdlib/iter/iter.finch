@@ -1,0 +1,1255 @@
+/// Composable pure-Finch iterator, sequence, and lazy `Stream` combinators
+/// (`StepSource<T>`, `PullSource<T>`, `PullIterable<T>`, eager `[T]` algorithms,
+/// and `Stream<T>` adapters modeled after Rust and Python `itertools`).
+
+import streams
+
+/// A pull-based stateful sequence source yielding one item per `nextStep()` call.
+pub trait StepSource {
+    /// The type of elements produced by this source.
+    associatedtype Item
+    /// Pulls and returns the next element, or `nil` when the source is exhausted.
+    func nextStep() -> Item?
+}
+
+/// A composable lazy pull source backed by a step closure.
+///
+/// Conforms to both `StepSource` and `Cursor`, enabling on-demand pipelines
+/// that never evaluate upstream steps past the last pulled element.
+pub class PullSource<T> {
+    let stepFn: () -> T?
+}
+
+impl < T > StepSource for PullSource<T> {
+    func nextStep() -> T? {
+        self.stepFn()
+    }
+}
+
+impl < T > Cursor for PullSource<T> {
+    func next() -> T? {
+        self.stepFn()
+    }
+}
+
+/// An `Iterable` wrapper around a `PullSource<T>` factory for use with `for ... in`.
+pub struct PullIterable<T> {
+    let makeSource: () -> PullSource<T>
+}
+
+impl < T > Iterable for PullIterable<T> {
+    func cursor(in scope: Scope) -> PullSource<T> {
+        let _ = scope
+        return self.makeSource()
+    }
+}
+
+/// Wraps a `PullSource<T>` factory into an `Iterable` sequence.
+pub func lazyIterable<T>(_ make: () -> PullSource<T>) -> PullIterable<T> {
+    PullIterable(makeSource: make)
+}
+
+/// Creates a lazy `PullSource<T>` yielding elements from `items` one by one.
+pub func pullFromArray<T>(_ items: [T]) -> PullSource<T> {
+    var index = 0
+    let f: () -> T? = {
+        if index >= items.count {
+            return nil
+        }
+        let item = items[index]
+        index += 1
+        return .some(item)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Creates a lazy `PullSource<T>` by repeatedly applying `next(state)` on demand.
+/// Stops permanently on the first `nil` returned by `next`.
+pub func pullUnfold<S, T>(initial: S, next: (S) -> (T, S)?) -> PullSource<T> {
+    var state = initial
+    var done = false
+    let f: () -> T? = {
+        if done {
+            return nil
+        }
+        guard let step = next(state) else {
+            done = true
+            return nil
+        }
+        state = step.1
+        return .some(step.0)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily yields at most `count` items from `source`, pulling zero extra items once reached.
+pub func pullTake<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
+    var remaining = if count < 0 { 0 } else { count }
+    let f: () -> T? = {
+        if remaining <= 0 {
+            return nil
+        }
+        guard let item = source.stepFn() else {
+            remaining = 0
+            return nil
+        }
+        remaining -= 1
+        return .some(item)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily skips the first `count` items of `source`, then yields all remaining items.
+pub func pullDrop<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
+    var toSkip = if count < 0 { 0 } else { count }
+    let f: () -> T? = {
+        while toSkip > 0 {
+            guard let skipped = source.stepFn() else {
+                toSkip = 0
+                return nil
+            }
+            let _ = skipped
+            toSkip -= 1
+        }
+        return source.stepFn()
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily maps each item pulled from `source` with `transform`.
+pub func pullMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U) -> PullSource<U> {
+    let f: () -> U? = {
+        guard let item = source.stepFn() else {
+            return nil
+        }
+        return .some(transform(item))
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily yields only items from `source` that satisfy `predicate`.
+pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    let f: () -> T? = {
+        while let item = source.stepFn() {
+            if predicate(item) {
+                return .some(item)
+            }
+        }
+        return nil
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily pairs each pulled item with a running index starting at `start`.
+pub func pullEnumerate<T>(_ source: PullSource<T>, start: Int) -> PullSource<(Int, T)> {
+    var index = start
+    let f: () -> (Int, T)? = {
+        guard let item = source.stepFn() else {
+            return nil
+        }
+        let current = index
+        index += 1
+        return .some((current, item))
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily groups pulled items from `source` into chunks of at most `size` elements.
+pub func pullChunked<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
+    var exhausted = size <= 0
+    let f: () -> [T]? = {
+        if exhausted {
+            return nil
+        }
+        var batch: [T] = []
+        while batch.count < size {
+            guard let item = source.stepFn() else {
+                exhausted = true
+                break
+            }
+            batch = batch.appending(item)
+        }
+        if batch.isEmpty {
+            return nil
+        }
+        return .some(batch)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Drains any `StepSource` into an array.
+pub func collectSteps<S: StepSource>(_ source: S) -> [S.Item] {
+    var out: [S.Item] = []
+    while let item = source.nextStep() {
+        out = out.appending(item)
+    }
+    return out
+}
+
+/// Pulls at most `count` items from any `StepSource` without advancing further.
+pub func takeSteps<S: StepSource>(_ source: S, count: Int) -> [S.Item] {
+    if count <= 0 {
+        return []
+    }
+    var out: [S.Item] = []
+    while out.count < count {
+        guard let item = source.nextStep() else {
+            break
+        }
+        out = out.appending(item)
+    }
+    return out
+}
+
+// ---- Tagged union for zipLongest ----
+
+/// Element yielded by `zipLongest`, preserving trailing items from the longer input.
+pub enum PairOrSide<A, B> {
+    /// Both inputs supplied an element at this position.
+    case both(A, B)
+    /// Only the left input had an element at this position.
+    case leftOnly(A)
+    /// Only the right input had an element at this position.
+    case rightOnly(B)
+}
+
+// ---- Eager array combinators ----
+
+/// Pairs each element of `items` with its zero-based index.
+pub func enumerate<T>(_ items: [T]) -> [(Int, T)] {
+    enumerateFrom(items, start: 0)
+}
+
+/// Pairs each element of `items` with a sequential index starting at `start`.
+pub func enumerateFrom<T>(_ items: [T], start: Int) -> [(Int, T)] {
+    var out: [(Int, T)] = []
+    var idx = start
+    for item in items {
+        out = out.appending((idx, item))
+        idx += 1
+    }
+    return out
+}
+
+/// Splits `items` into consecutive non-overlapping chunks of at most `size` elements.
+/// Returns `[]` when `size <= 0` or `items` is empty.
+pub func chunked<T>(_ items: [T], size: Int) -> [[T]] {
+    if size <= 0 || items.isEmpty {
+        return []
+    }
+    var out: [[T]] = []
+    var idx = 0
+    while idx < items.count {
+        var end = idx + size
+        if end > items.count {
+            end = items.count
+        }
+        out = out.appending(items.slice(idx..<end))
+        idx = end
+    }
+    return out
+}
+
+/// Returns all contiguous sliding windows of length `size` over `items`.
+/// Returns `[]` when `size <= 0` or `size > items.count`.
+pub func windows<T>(_ items: [T], size: Int) -> [[T]] {
+    if size <= 0 || size > items.count {
+        return []
+    }
+    var out: [[T]] = []
+    var idx = 0
+    while idx + size <= items.count {
+        out = out.appending(items.slice(idx..<(idx + size)))
+        idx += 1
+    }
+    return out
+}
+
+/// Returns every `step`-th element of `items` starting at index `0`.
+/// Returns `[]` when `step <= 0` or `items` is empty.
+pub func stepBy<T>(_ items: [T], step: Int) -> [T] {
+    if step <= 0 || items.isEmpty {
+        return []
+    }
+    var out: [T] = []
+    var idx = 0
+    while idx < items.count {
+        out = out.appending(items[idx])
+        idx += step
+    }
+    return out
+}
+
+/// Inserts `separator` between every pair of adjacent elements in `items`.
+pub func intersperse<T>(_ items: [T], separator: T) -> [T] {
+    if items.count <= 1 {
+        return items
+    }
+    var out: [T] = []
+    var idx = 0
+    while idx < items.count {
+        if idx > 0 {
+            out = out.appending(separator)
+        }
+        out = out.appending(items[idx])
+        idx += 1
+    }
+    return out
+}
+
+/// Returns the longest prefix of `items` whose elements satisfy `predicate`.
+pub func takeWhile<T>(_ items: [T], _ predicate: (T) -> Bool) -> [T] {
+    var out: [T] = []
+    for item in items {
+        if !predicate(item) {
+            break
+        }
+        out = out.appending(item)
+    }
+    return out
+}
+
+/// Drops the longest prefix of `items` satisfying `predicate` and returns the remainder.
+pub func dropWhile<T>(_ items: [T], _ predicate: (T) -> Bool) -> [T] {
+    var idx = 0
+    while idx < items.count && predicate(items[idx]) {
+        idx += 1
+    }
+    if idx >= items.count {
+        return []
+    }
+    return items.slice(idx..<items.count)
+}
+
+/// Splits `items` into `(matching, nonMatching)` while preserving relative order.
+pub func partition<T>(_ items: [T], _ predicate: (T) -> Bool) -> ([T], [T]) {
+    var matched: [T] = []
+    var rest: [T] = []
+    for item in items {
+        if predicate(item) {
+            matched = matched.appending(item)
+        } else {
+            rest = rest.appending(item)
+        }
+    }
+    return (matched, rest)
+}
+
+/// Groups elements of `items` into buckets keyed by `key(item)`, preserving order within each bucket.
+pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> [K: [T]] {
+    var groups: [K: [T]] = [:]
+    for item in items {
+        let k = key(item)
+        let bucket = groups.get(k, default: [])
+        groups = groups.inserting(bucket.appending(item), forKey: k)
+    }
+    return groups
+}
+
+/// Splits `items` into maximal consecutive runs where `sameGroup(prev, curr)` returns `true`.
+pub func chunkBy<T>(_ items: [T], sameGroup: (T, T) -> Bool) -> [[T]] {
+    if items.isEmpty {
+        return []
+    }
+    var out: [[T]] = []
+    var current: [T] = [items[0]]
+    var idx = 1
+    while idx < items.count {
+        let prev = items[idx - 1]
+        let curr = items[idx]
+        if sameGroup(prev, curr) {
+            current = current.appending(curr)
+        } else {
+            out = out.appending(current)
+            current = [curr]
+        }
+        idx += 1
+    }
+    out = out.appending(current)
+    return out
+}
+
+/// Counts occurrences of each distinct element in `items`.
+pub func frequencies<T: Hashable>(_ items: [T]) -> [T: Int] {
+    var counts: [T: Int] = [:]
+    for item in items {
+        let prev = counts.get(item, default: 0)
+        counts = counts.inserting(prev + 1, forKey: item)
+    }
+    return counts
+}
+
+/// Collapses consecutive equal elements in `items` into a single representative.
+pub func dedupConsecutive<T: Equatable>(_ items: [T]) -> [T] {
+    if items.isEmpty {
+        return []
+    }
+    var out: [T] = [items[0]]
+    var idx = 1
+    while idx < items.count {
+        if !items[idx].equals(items[idx - 1]) {
+            out = out.appending(items[idx])
+        }
+        idx += 1
+    }
+    return out
+}
+
+/// Returns elements of `items` with duplicates removed, preserving first-seen order in O(n).
+pub func uniquePreservingOrder<T: Hashable>(_ items: [T]) -> [T] {
+    var seen: Set<T> = Set()
+    var out: [T] = []
+    for item in items {
+        if !seen.contains(item) {
+            seen = seen.inserting(item)
+            out = out.appending(item)
+        }
+    }
+    return out
+}
+
+/// Returns elements of `items` with duplicate `key(item)` values removed, keeping the first occurrence.
+pub func uniqueBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> [T] {
+    var seen: Set<K> = Set()
+    var out: [T] = []
+    for item in items {
+        let k = key(item)
+        if !seen.contains(k) {
+            seen = seen.inserting(k)
+            out = out.appending(item)
+        }
+    }
+    return out
+}
+
+/// Produces the running accumulator values obtained by folding `items` from `initial` with `step`.
+/// Yields one value per element in `items` (returns `[]` for empty input).
+pub func scan<T, Acc>(_ items: [T], initial: Acc, _ step: (Acc, T) -> Acc) -> [Acc] {
+    var acc = initial
+    var out: [Acc] = []
+    for item in items {
+        acc = step(acc, item)
+        out = out.appending(acc)
+    }
+    return out
+}
+
+/// Maps each element of `items` to an array and concatenates the results in order.
+pub func flatMap<T, U>(_ items: [T], _ transform: (T) -> [U]) -> [U] {
+    var out: [U] = []
+    for item in items {
+        let chunk = transform(item)
+        for elem in chunk {
+            out = out.appending(elem)
+        }
+    }
+    return out
+}
+
+/// Flattens one level of nesting from `nested` into a single array.
+pub func flatten<T>(_ nested: [[T]]) -> [T] {
+    var out: [T] = []
+    for group in nested {
+        for elem in group {
+            out = out.appending(elem)
+        }
+    }
+    return out
+}
+
+/// Pairs corresponding elements of `left` and `right` up to the length of the longer array.
+pub func zipLongest<A, B>(_ left: [A], _ right: [B]) -> [PairOrSide<A, B>] {
+    var out: [PairOrSide<A, B>] = []
+    let maxLen = if left.count >= right.count { left.count } else { right.count }
+    var idx = 0
+    while idx < maxLen {
+        if idx < left.count && idx < right.count {
+            out = out.appending(.both(left[idx], right[idx]))
+        } else if idx < left.count {
+            out = out.appending(.leftOnly(left[idx]))
+        } else {
+            out = out.appending(.rightOnly(right[idx]))
+        }
+        idx += 1
+    }
+    return out
+}
+
+/// Returns the Cartesian product of `left` and `right` in lexicographical pair order.
+pub func cartesianProduct<A, B>(_ left: [A], _ right: [B]) -> [(A, B)] {
+    var out: [(A, B)] = []
+    for a in left {
+        for b in right {
+            out = out.appending((a, b))
+        }
+    }
+    return out
+}
+
+/// Returns all `k`-element combinations of `items` in input order (without replacement).
+/// Returns `[]` when `k < 0` or `k > items.count`, and `[[]]` when `k == 0`.
+pub func combinations<T>(_ items: [T], k: Int) -> [[T]] {
+    let n = items.count
+    if k < 0 || k > n {
+        return []
+    }
+    if k == 0 {
+        return [[]]
+    }
+    var indices: [Int] = []
+    var i = 0
+    while i < k {
+        indices = indices.appending(i)
+        i += 1
+    }
+    var out: [[T]] = []
+    while true {
+        var combo: [T] = []
+        var c = 0
+        while c < k {
+            combo = combo.appending(items[indices[c]])
+            c += 1
+        }
+        out = out.appending(combo)
+
+        // Advance rightmost index that has not reached its upper bound
+        var pos = k - 1
+        while pos >= 0 && indices[pos] == pos + n - k {
+            pos -= 1
+        }
+        if pos < 0 {
+            break
+        }
+        let nextVal = indices[pos] + 1
+        indices = indices.replacing(at: pos, with: nextVal)
+        var j = pos + 1
+        while j < k {
+            indices = indices.replacing(at: j, with: indices[j - 1] + 1)
+            j += 1
+        }
+    }
+    return out
+}
+
+/// Returns all ordered `k`-permutations of `items` (without replacement) in lexicographical index order.
+/// Returns `[]` when `k < 0` or `k > items.count`, and `[[]]` when `k == 0`.
+pub func permutations<T>(_ items: [T], k: Int) -> [[T]] {
+    let n = items.count
+    if k < 0 || k > n {
+        return []
+    }
+    if k == 0 {
+        return [[]]
+    }
+    // Iteratively build k-permutations of index arrays in lexicographical order
+    var partials: [[Int]] = [[]]
+    var step = 0
+    while step < k {
+        var nextPartials: [[Int]] = []
+        for prefix in partials {
+            var cand = 0
+            while cand < n {
+                var alreadyUsed = false
+                for usedIdx in prefix {
+                    if usedIdx == cand {
+                        alreadyUsed = true
+                        break
+                    }
+                }
+                if !alreadyUsed {
+                    nextPartials = nextPartials.appending(prefix.appending(cand))
+                }
+                cand += 1
+            }
+        }
+        partials = nextPartials
+        step += 1
+    }
+    var out: [[T]] = []
+    for indexSeq in partials {
+        var perm: [T] = []
+        for idx in indexSeq {
+            perm = perm.appending(items[idx])
+        }
+        out = out.appending(perm)
+    }
+    return out
+}
+
+/// Returns the first element in `items` with the smallest `key(item)` according to `Comparable`, or `nil` if empty.
+pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
+    if items.isEmpty {
+        return nil
+    }
+    var bestItem = items[0]
+    var bestKey = key(bestItem)
+    var idx = 1
+    while idx < items.count {
+        let candidate = items[idx]
+        let candidateKey = key(candidate)
+        if candidateKey < bestKey {
+            bestItem = candidate
+            bestKey = candidateKey
+        }
+        idx += 1
+    }
+    return .some(bestItem)
+}
+
+/// Returns the first element in `items` with the largest `key(item)` according to `Comparable`, or `nil` if empty.
+pub func maxByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
+    if items.isEmpty {
+        return nil
+    }
+    var bestItem = items[0]
+    var bestKey = key(bestItem)
+    var idx = 1
+    while idx < items.count {
+        let candidate = items[idx]
+        let candidateKey = key(candidate)
+        if candidateKey > bestKey {
+            bestItem = candidate
+            bestKey = candidateKey
+        }
+        idx += 1
+    }
+    return .some(bestItem)
+}
+
+/// Returns `(min, max)` across `items` in a single pass, or `nil` if `items` is empty.
+pub func minMax<T: Comparable>(_ items: [T]) -> (T, T)? {
+    if items.isEmpty {
+        return nil
+    }
+    var smallest = items[0]
+    var largest = items[0]
+    var idx = 1
+    while idx < items.count {
+        let candidate = items[idx]
+        if candidate < smallest {
+            smallest = candidate
+        }
+        if candidate > largest {
+            largest = candidate
+        }
+        idx += 1
+    }
+    return .some((smallest, largest))
+}
+
+/// Returns `(index, element)` for the first element satisfying `predicate`, or `nil` if none matches.
+pub func findPosition<T>(_ items: [T], _ predicate: (T) -> Bool) -> (Int, T)? {
+    var idx = 0
+    while idx < items.count {
+        if predicate(items[idx]) {
+            return .some((idx, items[idx]))
+        }
+        idx += 1
+    }
+    return nil
+}
+
+// ---- Stream<T> adapters ----
+
+func arrayToStream<T>(_ items: [T]) -> Stream<T> {
+    let empty: [T] = []
+    return streams.chain(items, empty)
+}
+
+/// Returns a `Stream<T>` yielding at most the first `count` items from `source`.
+pub func streamTake<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
+    if count <= 0 {
+        let empty: [T] = []
+        return arrayToStream(empty)
+    }
+    var out: [T] = []
+    for item in source {
+        out = out.appending(item)
+        if out.count >= count {
+            break
+        }
+    }
+    return arrayToStream(out)
+}
+
+/// Returns a `Stream<T>` skipping the first `count` items from `source`.
+pub func streamDrop<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
+    var remaining = if count < 0 { 0 } else { count }
+    var out: [T] = []
+    for item in source {
+        if remaining > 0 {
+            remaining -= 1
+        } else {
+            out = out.appending(item)
+        }
+    }
+    return arrayToStream(out)
+}
+
+/// Returns a `Stream<T>` containing only elements of `source` satisfying `predicate`.
+pub func streamFilter<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    source.filter(predicate)
+}
+
+/// Returns a `Stream<U>` applying `transform` to each element of `source`.
+pub func streamMap<T, U>(_ source: Stream<T>, _ transform: (T) -> U) -> Stream<U> {
+    source.map(transform)
+}
+
+/// Returns a `Stream<(Int, T)>` pairing each item of `source` with its zero-based index.
+pub func streamEnumerate<T>(_ source: Stream<T>) -> Stream<(Int, T)> {
+    var out: [(Int, T)] = []
+    var idx = 0
+    for item in source {
+        out = out.appending((idx, item))
+        idx += 1
+    }
+    return arrayToStream(out)
+}
+
+/// Returns a `Stream<[T]>` grouping consecutive items from `source` into chunks of at most `size`.
+pub func streamChunked<T>(_ source: Stream<T>, size: Int) -> Stream<[T]> {
+    if size <= 0 {
+        let empty: [[T]] = []
+        return arrayToStream(empty)
+    }
+    var chunks: [[T]] = []
+    var current: [T] = []
+    for item in source {
+        current = current.appending(item)
+        if current.count == size {
+            chunks = chunks.appending(current)
+            current = []
+        }
+    }
+    if !current.isEmpty {
+        chunks = chunks.appending(current)
+    }
+    return arrayToStream(chunks)
+}
+
+/// Generates a `Stream<T>` by repeatedly applying `next(state)` starting from `initial` until `nil`.
+pub func unfold<S, T>(initial: S, next: (S) -> (T, S)?) -> Stream<T> {
+    var state = initial
+    var out: [T] = []
+    while let step = next(state) {
+        out = out.appending(step.0)
+        state = step.1
+    }
+    return arrayToStream(out)
+}
+
+// ---- Private test fixtures ----
+
+struct IterTask: Equatable, Debug {
+    let id: Int
+    let priority: Int
+    let team: String
+}
+
+class EvalCounter {
+    var pulls: Int
+}
+
+// ---- Tests ----
+
+@Test
+func iterEnumerateAndEnumerateFrom() {
+    let empty: [String] = []
+    #expect(enumerate(empty).isEmpty)
+
+    let single = enumerate(["only"])
+    #expect(single.count == 1 && single[0].0 == 0 && single[0].1 == "only")
+
+    let pairs = enumerate(["a", "b", "c"])
+    #expect(pairs.count == 3)
+    #expect(pairs[0].0 == 0 && pairs[0].1 == "a")
+    #expect(pairs[2].0 == 2 && pairs[2].1 == "c")
+
+    let shifted = enumerateFrom(["x", "y"], start: 10)
+    #expect(shifted.count == 2)
+    #expect(shifted[0].0 == 10 && shifted[0].1 == "x")
+    #expect(shifted[1].0 == 11 && shifted[1].1 == "y")
+}
+
+@Test
+func iterChunkedNormalPartialAndEdgeCases() {
+    let chunks = chunked([1, 2, 3, 4, 5], size: 2)
+    #expect(chunks.count == 3)
+    #expect(chunks[0] == [1, 2])
+    #expect(chunks[1] == [3, 4])
+    #expect(chunks[2] == [5])
+
+    #expect(chunked([9], size: 5) == [[9]])
+    #expect(chunked([1, 2, 3], size: 0).isEmpty)
+    #expect(chunked([1, 2, 3], size: -2).isEmpty)
+    let empty: [Int] = []
+    #expect(chunked(empty, size: 2).isEmpty)
+}
+
+@Test
+func iterWindowsNormalSingletonAndBounds() {
+    let wins = windows([10, 20, 30, 40], size: 3)
+    #expect(wins.count == 2)
+    #expect(wins[0] == [10, 20, 30])
+    #expect(wins[1] == [20, 30, 40])
+
+    #expect(windows([42], size: 1) == [[42]])
+    #expect(windows([1, 2], size: 3).isEmpty)
+    #expect(windows([1, 2], size: 0).isEmpty)
+    let empty: [Int] = []
+    #expect(windows(empty, size: 1).isEmpty)
+}
+
+@Test
+func iterStepByNormalAndInvalidSteps() {
+    #expect(stepBy([0, 1, 2, 3, 4, 5, 6], step: 2) == [0, 2, 4, 6])
+    #expect(stepBy([10, 20, 30, 40, 50], step: 3) == [10, 40])
+    #expect(stepBy([7], step: 4) == [7])
+    #expect(stepBy([1, 2, 3], step: 0).isEmpty)
+    #expect(stepBy([1, 2, 3], step: -1).isEmpty)
+    let empty: [Int] = []
+    #expect(stepBy(empty, step: 2).isEmpty)
+}
+
+@Test
+func iterIntersperseEmptySingletonAndMany() {
+    let empty: [String] = []
+    #expect(intersperse(empty, separator: ",").isEmpty)
+    #expect(intersperse(["solo"], separator: ",") == ["solo"])
+    #expect(intersperse(["a", "b", "c"], separator: "-") == ["a", "-", "b", "-", "c"])
+    #expect(intersperse([1, 2], separator: 0) == [1, 0, 2])
+}
+
+@Test
+func iterTakeWhileAndDropWhile() {
+    let nums = [2, 4, 6, 7, 8, 10]
+    #expect(takeWhile(nums) { n in n % 2 == 0 } == [2, 4, 6])
+    #expect(dropWhile(nums) { n in n % 2 == 0 } == [7, 8, 10])
+
+    #expect(takeWhile([1, 3, 5]) { n in n % 2 == 0 }.isEmpty)
+    #expect(dropWhile([1, 3, 5]) { n in n % 2 == 0 } == [1, 3, 5])
+
+    #expect(takeWhile([2, 4]) { n in n > 0 } == [2, 4])
+    #expect(dropWhile([2, 4]) { n in n > 0 }.isEmpty)
+
+    let empty: [Int] = []
+    #expect(takeWhile(empty) { _ in true }.isEmpty)
+    #expect(dropWhile(empty) { _ in true }.isEmpty)
+}
+
+@Test
+func iterPartitionPreservesRelativeOrder() {
+    let split = partition([5, 2, 9, 4, 1, 6]) { n in n % 2 == 0 }
+    #expect(split.0 == [2, 4, 6])
+    #expect(split.1 == [5, 9, 1])
+
+    let empty: [Int] = []
+    let emptySplit = partition(empty) { _ in true }
+    #expect(emptySplit.0.isEmpty && emptySplit.1.isEmpty)
+}
+
+@Test
+func iterGroupByAndFrequencies() {
+    let words = ["ant", "ape", "bear", "bat", "cat"]
+    let grouped = groupBy(words, key: { w in w.prefix(1) })
+    #expect(grouped.count == 3)
+    #expect(grouped.get("a", default: []) == ["ant", "ape"])
+    #expect(grouped.get("b", default: []) == ["bear", "bat"])
+    #expect(grouped.get("c", default: []) == ["cat"])
+
+    let freq = frequencies(["go", "finch", "go", "rust", "finch", "go"])
+    #expect(freq.count == 3)
+    #expect(freq.get("go", default: 0) == 3)
+    #expect(freq.get("finch", default: 0) == 2)
+    #expect(freq.get("rust", default: 0) == 1)
+    #expect(freq.get("zig", default: 0) == 0)
+
+    let empty: [String] = []
+    #expect(groupBy(empty, key: { s in s }).isEmpty)
+    #expect(frequencies(empty).isEmpty)
+}
+
+@Test
+func iterChunkByConsecutiveRuns() {
+    let runs = chunkBy([1, 1, 2, 3, 3, 3, 1, 1], sameGroup: { a, b in a == b })
+    #expect(runs.count == 4)
+    #expect(runs[0] == [1, 1])
+    #expect(runs[1] == [2])
+    #expect(runs[2] == [3, 3, 3])
+    #expect(runs[3] == [1, 1])
+
+    let ascending = chunkBy([1, 2, 5, 3, 4, 2], sameGroup: { prev, curr in curr >= prev })
+    #expect(ascending.count == 3)
+    #expect(ascending[0] == [1, 2, 5])
+    #expect(ascending[1] == [3, 4])
+    #expect(ascending[2] == [2])
+
+    let empty: [Int] = []
+    #expect(chunkBy(empty, sameGroup: { a, b in a == b }).isEmpty)
+    #expect(chunkBy([9], sameGroup: { a, b in a == b }) == [[9]])
+}
+
+@Test
+func iterDedupConsecutive() {
+    #expect(dedupConsecutive([1, 1, 2, 2, 2, 1, 3, 3]) == [1, 2, 1, 3])
+    #expect(dedupConsecutive(["a", "a", "b"]) == ["a", "b"])
+    #expect(dedupConsecutive([42]) == [42])
+    let empty: [Int] = []
+    #expect(dedupConsecutive(empty).isEmpty)
+}
+
+@Test
+func iterUniquePreservingOrderAndUniqueBy() {
+    #expect(uniquePreservingOrder([3, 1, 2, 3, 2, 4, 1, 5]) == [3, 1, 2, 4, 5])
+    let emptyInts: [Int] = []
+    #expect(uniquePreservingOrder(emptyInts).isEmpty)
+
+    let tasks = [
+        IterTask(id: 1, priority: 2, team: "core"),
+        IterTask(id: 2, priority: 5, team: "net"),
+        IterTask(id: 3, priority: 1, team: "core"),
+        IterTask(id: 4, priority: 3, team: "ui"),
+    ]
+    let onePerTeam = uniqueBy(tasks, key: { t in t.team })
+    #expect(onePerTeam.count == 3)
+    #expect(onePerTeam[0].id == 1)
+    #expect(onePerTeam[1].id == 2)
+    #expect(onePerTeam[2].id == 4)
+}
+
+@Test
+func iterScanRunningTotalsAndProducts() {
+    #expect(scan([1, 2, 3, 4], initial: 0) { acc, x in acc + x } == [1, 3, 6, 10])
+    #expect(scan([2, 3, 4], initial: 1) { acc, x in acc * x } == [2, 6, 24])
+    #expect(scan(["a", "b", "c"], initial: ">") { acc, s in acc + s } == [">a", ">ab", ">abc"])
+
+    let empty: [Int] = []
+    #expect(scan(empty, initial: 99) { acc, x in acc + x }.isEmpty)
+}
+
+@Test
+func iterFlatMapAndFlatten() {
+    let expanded = flatMap([1, 2, 3]) { n in [n, n * 10] }
+    #expect(expanded == [1, 10, 2, 20, 3, 30])
+
+    let expandSparse: (Int) -> [Int] = { n in
+        if n == 2 {
+            return []
+        }
+        return [n]
+    }
+    let sparse = flatMap([1, 2, 3], expandSparse)
+    #expect(sparse == [1, 3])
+
+    let nested: [[Int]] = [[1, 2], [], [3], [4, 5]]
+    #expect(flatten(nested) == [1, 2, 3, 4, 5])
+
+    let emptyNested: [[Int]] = []
+    #expect(flatten(emptyNested).isEmpty)
+}
+
+@Test
+func iterZipLongestEqualLeftLongerRightLongerAndEmpty() {
+    let leftLonger = zipLongest([1, 2, 3], ["a"])
+    #expect(leftLonger.count == 3)
+    let firstOk = match leftLonger[0] {
+        case let .both(n, s) => n == 1 && s == "a"
+        case _ => false
+    }
+    let secondOk = match leftLonger[1] {
+        case let .leftOnly(n) => n == 2
+        case _ => false
+    }
+    let thirdOk = match leftLonger[2] {
+        case let .leftOnly(n) => n == 3
+        case _ => false
+    }
+    #expect(firstOk && secondOk && thirdOk)
+
+    let rightLonger = zipLongest([10], ["x", "y"])
+    #expect(rightLonger.count == 2)
+    let tailOk = match rightLonger[1] {
+        case let .rightOnly(s) => s == "y"
+        case _ => false
+    }
+    #expect(tailOk)
+
+    let emptyInts: [Int] = []
+    let emptyStrs: [String] = []
+    #expect(zipLongest(emptyInts, emptyStrs).isEmpty)
+}
+
+@Test
+func iterCartesianProduct() {
+    let prod = cartesianProduct([1, 2], ["a", "b", "c"])
+    #expect(prod.count == 6)
+    #expect(prod[0].0 == 1 && prod[0].1 == "a")
+    #expect(prod[2].0 == 1 && prod[2].1 == "c")
+    #expect(prod[3].0 == 2 && prod[3].1 == "a")
+    #expect(prod[5].0 == 2 && prod[5].1 == "c")
+
+    let empty: [String] = []
+    #expect(cartesianProduct([1, 2], empty).isEmpty)
+    #expect(cartesianProduct(empty, [1, 2]).isEmpty)
+}
+
+@Test
+func iterCombinationsStandardAndEdgeCases() {
+    let c2 = combinations([1, 2, 3, 4], k: 2)
+    #expect(c2.count == 6)
+    #expect(c2[0] == [1, 2])
+    #expect(c2[1] == [1, 3])
+    #expect(c2[2] == [1, 4])
+    #expect(c2[3] == [2, 3])
+    #expect(c2[4] == [2, 4])
+    #expect(c2[5] == [3, 4])
+
+    let c0 = combinations([1, 2, 3], k: 0)
+    #expect(c0.count == 1 && c0[0].isEmpty)
+    #expect(combinations([1, 2, 3], k: 3) == [[1, 2, 3]])
+    #expect(combinations([1, 2, 3], k: 4).isEmpty)
+    #expect(combinations([1, 2, 3], k: -1).isEmpty)
+}
+
+@Test
+func iterPermutationsStandardAndEdgeCases() {
+    let p2 = permutations([1, 2, 3], k: 2)
+    #expect(p2.count == 6)
+    #expect(p2[0] == [1, 2])
+    #expect(p2[1] == [1, 3])
+    #expect(p2[2] == [2, 1])
+    #expect(p2[3] == [2, 3])
+    #expect(p2[4] == [3, 1])
+    #expect(p2[5] == [3, 2])
+
+    let p3 = permutations(["a", "b", "c"], k: 3)
+    #expect(p3.count == 6)
+
+    let p0 = permutations([1, 2], k: 0)
+    #expect(p0.count == 1 && p0[0].isEmpty)
+    #expect(permutations([1, 2], k: 3).isEmpty)
+    #expect(permutations([1, 2], k: -1).isEmpty)
+}
+
+@Test
+func iterMinByKeyMaxByKeyAndMinMax() {
+    let tasks = [
+        IterTask(id: 1, priority: 5, team: "a"),
+        IterTask(id: 2, priority: 1, team: "b"),
+        IterTask(id: 3, priority: 9, team: "c"),
+        IterTask(id: 4, priority: 1, team: "d"),
+    ]
+    let lowest = minByKey(tasks, key: { t in t.priority })
+    let highest = maxByKey(tasks, key: { t in t.priority })
+    #expect(lowest.isSome && highest.isSome)
+    if let l = lowest {
+        #expect(l.id == 2)
+    }
+    if let h = highest {
+        #expect(h.id == 3)
+    }
+
+    let bounds = minMax([7, -3, 12, 0, 5])
+    #expect(bounds.isSome)
+    if let b = bounds {
+        #expect(b.0 == -3 && b.1 == 12)
+    }
+
+    let singleBounds = minMax([42])
+    #expect(singleBounds.isSome)
+    if let sb = singleBounds {
+        #expect(sb.0 == 42 && sb.1 == 42)
+    }
+
+    let empty: [Int] = []
+    #expect(minByKey(empty, key: { x in x }).isNone)
+    #expect(maxByKey(empty, key: { x in x }).isNone)
+    #expect(minMax(empty).isNone)
+}
+
+@Test
+func iterFindPositionFoundMissingAndEmpty() {
+    let found = findPosition(["alpha", "beta", "gamma"]) { s in s.hasPrefix("b") }
+    #expect(found.isSome)
+    if let pair = found {
+        #expect(pair.0 == 1 && pair.1 == "beta")
+    }
+
+    #expect(findPosition([1, 3, 5]) { n in n % 2 == 0 }.isNone)
+    let empty: [Int] = []
+    #expect(findPosition(empty) { _ in true }.isNone)
+}
+
+@Test
+func iterStreamTakeAndDrop() {
+    let base = streams.chain([10, 20, 30], [40, 50])
+    #expect(streamTake(base, count: 3).toArray() == [10, 20, 30])
+    #expect(streamTake(base, count: 0).toArray().isEmpty)
+    #expect(streamTake(base, count: 99).toArray() == [10, 20, 30, 40, 50])
+
+    #expect(streamDrop(base, count: 2).toArray() == [30, 40, 50])
+    #expect(streamDrop(base, count: 0).toArray() == [10, 20, 30, 40, 50])
+    #expect(streamDrop(base, count: 10).toArray().isEmpty)
+}
+
+@Test
+func iterStreamMapFilterPipeline() {
+    let base = streams.chain([1, 2, 3, 4], [5, 6])
+    let evens = streamFilter(base) { n in n % 2 == 0 }
+    let squared = streamMap(evens) { n in n * n }
+    #expect(squared.toArray() == [4, 16, 36])
+}
+
+@Test
+func iterStreamEnumerateAndChunked() {
+    let base = streams.chain(["x", "y"], ["z"])
+    let indexed = streamEnumerate(base).toArray()
+    #expect(indexed.count == 3)
+    #expect(indexed[0].0 == 0 && indexed[0].1 == "x")
+    #expect(indexed[2].0 == 2 && indexed[2].1 == "z")
+
+    let nums = streams.chain([1, 2, 3], [4, 5])
+    let batched = streamChunked(nums, size: 2).toArray()
+    #expect(batched.count == 3)
+    #expect(batched[0] == [1, 2])
+    #expect(batched[1] == [3, 4])
+    #expect(batched[2] == [5])
+    #expect(streamChunked(nums, size: 0).toArray().isEmpty)
+}
+
+@Test
+func iterStreamUnfoldFibonacciAndCountdown() {
+    let fibStep: ((Int, Int, Int)) -> (Int, (Int, Int, Int))? = { state in
+        if state.2 <= 0 {
+            return nil
+        }
+        return .some((state.0, (state.1, state.0 + state.1, state.2 - 1)))
+    }
+    let fib = unfold(initial: (0, 1, 7), next: fibStep).toArray()
+    #expect(fib == [0, 1, 1, 2, 3, 5, 8])
+
+    let emptyStep: (Int) -> (Int, Int)? = { _ in nil }
+    let empty = unfold(initial: 0, next: emptyStep).toArray()
+    #expect(empty.isEmpty)
+}
+
+@Test
+func iterLazyStepSourceEarlyTerminationPullsExactCount() {
+    let counter = EvalCounter(pulls: 0)
+    // Unbounded generator: would loop forever if evaluated eagerly!
+    let nextStep: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n * 10, n + 1))
+    }
+    let infinite = pullUnfold(initial: 1, next: nextStep)
+    let taken = pullTake(infinite, count: 4)
+    let results = collectSteps(taken)
+    #expect(results == [10, 20, 30, 40])
+    // Must pull strictly 4 items — zero lookahead or extra evaluations!
+    #expect(counter.pulls == 4)
+}
+
+@Test
+func iterLazyPullPipelineComposeDropFilterMapEnumerateChunked() {
+    let counter = EvalCounter(pulls: 0)
+    let nextNat: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n, n + 1))
+    }
+    let gen = pullUnfold(initial: 1, next: nextNat)
+    // Stream: 1, 2, 3, ... -> drop 2 => 3, 4, 5, ... -> evens => 4, 6, 8, 10, ...
+    // -> * 10 => 40, 60, 80, 100 -> enumerate from 1 -> chunked(2) -> take 2 chunks
+    let pipeline = pullTake(
+        pullChunked(
+            pullEnumerate(
+                pullMap(
+                    pullFilter(
+                        pullDrop(gen, count: 2),
+                        { n in n % 2 == 0 }
+                    ),
+                    { n in n * 10 }
+                ),
+                start: 1
+            ),
+            size: 2
+        ),
+        count: 2
+    )
+    let batches = collectSteps(pipeline)
+    #expect(batches.count == 2)
+    #expect(batches[0].count == 2 && batches[0][0].0 == 1 && batches[0][0].1 == 40)
+    #expect(batches[0][1].0 == 2 && batches[0][1].1 == 60)
+    #expect(batches[1].count == 2 && batches[1][0].0 == 3 && batches[1][0].1 == 80)
+    #expect(batches[1][1].0 == 4 && batches[1][1].1 == 100)
+    // Only integers 1..=10 were ever generated (10 pulls total)!
+    #expect(counter.pulls == 10)
+}
+
+@Test
+func iterLazyIterableForLoopBreakStopsPullingImmediately() {
+    let counter = EvalCounter(pulls: 0)
+    let nextSq: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n * n, n + 1))
+    }
+    let seq = lazyIterable {
+        pullUnfold(initial: 1, next: nextSq)
+    }
+    var collected: [Int] = []
+    for sq in seq {
+        collected = collected.appending(sq)
+        if sq >= 25 {
+            break
+        }
+    }
+    #expect(collected == [1, 4, 9, 16, 25])
+    #expect(counter.pulls == 5)
+}
+
+@Test
+func iterTakeStepsAndPullFromArray() {
+    let src = pullFromArray(["a", "b", "c", "d", "e"])
+    let firstTwo = takeSteps(src, count: 2)
+    let nextTwo = takeSteps(src, count: 2)
+    let rest = collectSteps(src)
+    #expect(firstTwo == ["a", "b"])
+    #expect(nextTwo == ["c", "d"])
+    #expect(rest == ["e"])
+    #expect(takeSteps(src, count: 5).isEmpty)
+}
+
+@Test
+func iterStringMinByKeyMaxByKeyAndMinMax() {
+    let words = ["pear", "fig", "apple", "banana"]
+    let shortest = minByKey(words, key: { w in w.count })
+    let longest = maxByKey(words, key: { w in w.count })
+    #expect(shortest == .some("fig"))
+    #expect(longest == .some("banana"))
+
+    let lexBounds = minMax(words)
+    #expect(lexBounds.isSome)
+    if let b = lexBounds {
+        #expect(b.0 == "apple" && b.1 == "pear")
+    }
+}
+
+@Test
+func iterStreamTakeOnMergedBufferedStreams() {
+    let left = [1, 2, 3, 4].buffer(capacity: 2)
+    let right = [10, 20, 30, 40].buffer(capacity: 2)
+    let taken = streamTake(streams.merge(left, right), count: 3).toArray()
+    #expect(taken.count == 3)
+}
+
+@Test
+func iterCombinationsAndPermutationsEmptyAndSingleton() {
+    let empty: [Int] = []
+    #expect(combinations(empty, k: 0).count == 1)
+    #expect(combinations(empty, k: 1).isEmpty)
+    #expect(permutations(empty, k: 0).count == 1)
+    #expect(permutations(empty, k: 1).isEmpty)
+
+    #expect(combinations([7], k: 1) == [[7]])
+    #expect(permutations([7], k: 1) == [[7]])
+}
