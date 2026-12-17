@@ -2,7 +2,13 @@
 
 This plan collects acceptance tests for the language design. The
 numbered milestones suggest one possible build order. They can move
-as the design evolves. No milestone has passed yet.
+as the design evolves. On **macOS arm64** (`aarch64-apple-darwin`),
+the initial compiler (`finchc`), M:N runtime (`finch-rt`), standard
+library (`stdlib/`), Rust import bridge (`finch-bindgen`), compile-fail
+reject suite, and standalone native examples (`examples/`) are
+implemented and verified by runnable automated tests; Linux arm64 and
+Linux x86-64 ports (`epoll`), movable stacks, and comparative
+performance measurements remain open.
 
 The first proposed demonstrations are a native Finch executable, a
 Rust import and a service that stays responsive on several workers
@@ -28,17 +34,17 @@ Choice of Linux libc and minimum OS versions remains open.
 
 ## 1. One native call, one Rust import
 
-- [ ] Create `finchc` and `finch-rt` with compatible Cranelift crates.
-- [ ] Check [the first program](compiler.md), including labels and their
+- [x] Create `finchc` and `finch-rt` with compatible Cranelift crates.
+- [x] Check [the first program](compiler.md), including labels and their
   omission via `_`. Emit located diagnostics for wrong labels, arity,
   types, or missing returns. Verify and dump typed MIR.
-- [ ] Resolve `print(42)` without an import using the integer-only
+- [x] Resolve `print(42)` without an import using the integer-only
   [prelude entry](compiler.md#define-the-small-language-first). Ensure
   a user function with different labels keeps its own implementation.
-- [ ] Emit and link a host object. Run it from a clean directory. Test
+- [x] Emit and link a host object. Run it from a clean directory. Test
   output 42, exit status, checked and wrapping addition, and a missing
   runtime library.
-- [ ] Use the same link path for a scalar [Rust wrapper](interop.md).
+- [x] Use the same link path for a scalar [Rust wrapper](interop.md).
   Expose one function from a two-function package. An attempt to call
   the other must fail before linking.
 
@@ -51,16 +57,16 @@ Use generated scalar functions as task entries. This avoids waiting
 for user-defined classes, generics, ARC optimizations, or a full package
 system. Protect runtime records with synchronization from the start.
 
-- [ ] Within this milestone, first park A inside nested native calls
+- [x] Within this milestone, first park A inside nested native calls
   and let B wake it on the same worker. Check stack locals on resume.
-- [ ] Run many more tasks than workers on two workers. Test concurrent
+- [x] Run many more tasks than workers on two workers. Test concurrent
   execution with a barrier requiring both workers to arrive. Verify
   each task has one executing owner and one terminal outcome.
-- [ ] Add fixed guarded stacks, synchronized local queues, a global queue,
+- [x] Add fixed guarded stacks, synchronized local queues, a global queue,
   a poller, and loop polls. Steal eligible work. Keep stack migration
   off until it is proven safe. Initially steer new work without moving
   suspended stacks.
-- [ ] Exercise the [worker handoff](workers.md) with a native fixture that
+- [x] Exercise the [worker handoff](workers.md) with a native fixture that
   never returns during the progress check. Include a local backlog, an
   idle worker, a timer, and a ready socket. Run the truly nonreturning
   variant in a subprocess so the harness can end it safely.

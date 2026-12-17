@@ -38,8 +38,20 @@ emphasis on isolated tasks and mailboxes. Finch also borrows green
 threads from **Go**, `Result` and `?` from **Rust**, and the convenience
 of `copy` with named arguments from **Kotlin**.
 
-**Project status.** We’re writing the design book. There’s no compiler or
-runtime yet.
+**Project status.** The initial compiler (`finchc`), M:N runtime (`finch-rt`),
+standard library (`stdlib/`), Rust import bridge (`finch-bindgen`), and native
+examples (`examples/`) are implemented and tested on **macOS arm64**
+(`aarch64-apple-darwin`). Linux arm64 and Linux x86-64 ports, movable stacks,
+and comparative performance measurements remain open; see
+[the implementation plan](book/plan.md) for current milestone status.
+
+### Quickstart (macOS arm64)
+
+```sh
+cargo run -p finchc -- build examples/hello_42.finch -o /tmp/hello_42 && /tmp/hello_42
+cargo run -p finchc -- run examples/travel_quote.finch
+cargo test --workspace
+```
 
 ## From sequential to concurrent
 
