@@ -312,6 +312,47 @@ Wave 3 brought native Linux arm64 support with an `io_uring`-first scheduler rea
 
 ---
 
+## 3.5. TBB Runtime Engine Verification (`kani_proofs/tbb_engine.rs`)
+
+All **192** non-test `unsafe` sites introduced by the TBB-inspired runtime engine (`arc/rt_handle.rs`, `sync/monitor.rs`, `scope/pool.rs`, `scope/race.rs`, `scope/cancellation.rs` C-ABI shims, `collections/array_par.rs`, and `stream/{mod,elem_box,thunk,pipe,lazy,par_stage,merge_buf,worklist}.rs`) carry `// SAFETY:` invariants and `// KANI: proof_<name>` tags verified mechanically by `cargo test -p finch-rt --test unsafe_kani_coverage`.
+
+### Kani Bounded Model-Checking Results (Kani 0.68.0 / CBMC 6.11.0)
+
+Command: `cargo kani -Z unstable-options -Z stubbing --ignore-global-asm -p finch-rt --harness <name>`.
+
+| Harness | Target Module(s) | Result | CBMC Time | Notes / Key Invariants |
+| :--- | :--- | :---: | :---: | :--- |
+| `proof_rt_handle_payload_roundtrip` | `arc/rt_handle.rs` | PASS | 4.98s | `read_payload_word` / `write_payload_word` round-trip, `destroy_boxed` at-most-once + null-clearing, `new_handle` / `handle_ref` / `OwnedHandle` refcount conservation & foreign `TypeDesc` rejection |
+| `proof_stream_elem_box_kernels` | `stream/elem_box.rs` | PASS | 8.25s | `elem_copy_bytes` exact slice preservation, `elem_retain` / `elem_release` / `elem_promote` conservation, inline/heap POD round-trip, `fits_inline` / `ops_layout_ok` |
+| `proof_stream_thunk_env_claims` | `stream/thunk.rs` | PASS | 51.08s | `Closure::capture` null-fn rejection, env retain/promote & per-call consumption, arg move without double-release (`unwind(2)`) |
+| `proof_pool_slot_quota_and_sibling_decision` | `scope/pool.rs` | PASS | 2.73s | `slot_claim_step` CAS bound, acquire/release/hand-off `active == holders <= limit`, `sibling_decision` deadlock freedom, `rt_pool_limit` null/foreign guards |
+| `proof_stream_cursor_lifecycle` | `stream/mod.rs` | PASS | 3.38s | `rt_stream_cursor_next` / `rt_stream_cursor_close` null and foreign handle rejection (`has_item == 0`, `CallStatus::Ok`); opened `Scope`+`Mutex` cursor lifecycle checked in Miri |
+| `proof_stream_pipe_and_array_builder` | `stream/pipe.rs` | PASS | 0.10s | Empty `ArrayBuilder` finish-to-null & drop conservation (non-empty/cyclic paths reach `Once`-gated `ensure_array_free_hooks_registered` and run in Miri) |
+| `proof_stream_lazy_sources` | `stream/lazy.rs` | PASS | 0.35s | `range_step` bounds & overflow freedom (including `i64::MAX`), `batch_full` boundary, null `ArraySource::retain` |
+| `proof_stream_par_stage_sizing` | `stream/par_stage.rs` | PASS | 0.27s | `stage_sizing` `workers >= 1` / `max_in_flight >= 1` precedence without overflow, `finish_reduce` write / null-release / cancel handling |
+| `proof_stream_merge_rotation` | `stream/merge_buf.rs` | PASS | 12.16s | `next_ready` totality, cyclic wrap fairness (no head-of-line blocking; caught & fixed `(start + k) % n` overflow) |
+| `proof_worklist_dedup_and_termination` | `stream/worklist.rs` | PASS | 0.28s | `shard_of` totality `< 32`, `worklist_finished` quiescence, bounded seed+push termination without underflow |
+| `proof_array_par_grain_and_cursor` | `collections/array_par.rs` | PASS | 1.10s | `auto_grain >= 1`, `chunk_range` disjoint gap-free partition of `0..len`, `helper_count < workers.max(1)` |
+| `proof_tasks_par_race_winner` | `scope/race.rs` | PASS | 0.07s | `race_claim` CAS: at most one caller wins across bounded sequences |
+| `proof_cancellation_c_abi_shims` | `scope/cancellation.rs` | PASS | 0.01s | `with_cancellation_code` precedence (ancestor > completed > handle-cancelled); live handle shims checked in Miri |
+
+**Total:** **13 / 13 PASS** (0 failures, ~84.8s combined CBMC time).
+
+> **Kani 0.68 toolchain note:** On `nightly-2026-08-21`, Kani 0.68 ICEs (`kani-compiler/src/intrinsics.rs:243`) on any harness that statically reaches `std::sync::Once` (`OnceLock`, `LazyLock`, or `HashSet`/`RandomState` initialization) — this is pre-existing and reproduces on clean `HEAD` with `proof_arc_real_local_shared_lifecycle_zero_leak`. Harnesses therefore stub `destroy_object_iterative` -> `destroy_object_hooks_and_free`, `record_suspect_current` -> no-op, and `rt_make_shared` -> `flip_unbuffered_header_to_shared` (plus `array_new_cyclic` on the empty `ArrayBuilder` harness where `cyclic == false`), using the real production TLS-free kernels. Paths that statically reach `scheduler_hooks()` (`LazyLock`), `Scope`, `std::sync::Mutex`, `Arc<dyn Source>`, or `Once`-gated `ensure_array_free_hooks_registered` run as concrete multi-case lifecycle checks in `run_smoke_proofs()` under native `cargo test` and Miri with the unstubbed runtime.
+
+### Miri Results (Stacked Borrows & Tree Borrows)
+
+Flags: `-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-preemption-rate=0.05` (plus `-Zmiri-tree-borrows` for Tree Borrows), `--no-default-features --features kani-check --lib --ignore-rust-version`.
+
+- **Stacked Borrows:** `16 passed; 0 failed` across `arc::rt_handle`, `collections::array_par`, `scope::pool`, `scope::race`, `stream::`, `sync::monitor::tests::wait_until_sees_update_from_other_thread`, and `kani_proofs::smoke_tests::kani_check_rt_smoke_proofs_pass` (0 UB, 0 leaks).
+- **Tree Borrows:** `16 passed; 0 failed` across the same suite (0 UB, 0 leaks).
+- **Caught during Miri audit:**
+  1. `sync::monitor::tests::wait_until_times_out` spawns the default fallback timer thread via `scheduler_hooks().schedule_timer`, which outlives the test process under Miri (`main thread terminated without waiting for all remaining threads`); skipped with `--skip wait_until_times_out` (flagged to `@tbb-rt-engine` for `#[cfg_attr(miri, ignore)]`).
+  2. `lifecycle_stream_cursor` initially captured `out` by shared reference inside a closure while mutating it through a raw pointer; caught by Miri SB+TB and fixed by moving `out` inside the closure.
+  3. `stream/merge_buf.rs::next_ready` originally computed `(start + k) % n` (overflow when `start` is near `usize::MAX`); caught during harness authoring and fixed to `(start % n + k) % n`.
+
+---
+
 ## 4. Crate-by-Crate Verification Ledger
 
 | Crate | `#[cfg_attr(kani, kani::proof)]` Harnesses | Real CBMC (`cargo kani`) in Gate | Miri Stacked / Tree Borrows | Notes |

@@ -23,6 +23,9 @@ pub enum SymbolCategory {
     Sync,
     /// Non-blocking `File`, `Socket`, and `Listener` I/O.
     Io,
+    /// TBB-inspired `Pool` quotas, `Stream` pipelines, worklists, adaptive
+    /// parallel `Array` kernels, `parRace`, and `Cancellation` shims.
+    Parallel,
 }
 
 /// Static metadata describing a canonical `rt_*` runtime symbol.
@@ -187,6 +190,54 @@ pub const RT_LISTENER_BIND: &str = "rt_listener_bind";
 pub const RT_LISTENER_ACCEPT: &str = "rt_listener_accept";
 pub const RT_LISTENER_LOCAL_PORT: &str = "rt_listener_local_port";
 pub const RT_LISTENER_CLOSE: &str = "rt_listener_close";
+
+// ---------------------------------------------------------------------------
+// TBB-inspired parallel engine: pools, streams, worklists, kernels, races
+// (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
+// ---------------------------------------------------------------------------
+
+pub const RT_POOL_NEW: &str = "rt_pool_new";
+pub const RT_POOL_LIMIT: &str = "rt_pool_limit";
+pub const RT_POOL_CURRENT: &str = "rt_pool_current";
+pub const RT_POOL_PUSH_AMBIENT: &str = "rt_pool_push_ambient";
+pub const RT_POOL_POP_AMBIENT: &str = "rt_pool_pop_ambient";
+pub const RT_POOL_SHOULD_SPAWN_SIBLING: &str = "rt_pool_should_spawn_sibling";
+pub const RT_POOL_TRY_ACQUIRE_SIBLING: &str = "rt_pool_try_acquire_sibling";
+pub const RT_POOL_SIBLING_ENTER: &str = "rt_pool_sibling_enter";
+pub const RT_POOL_RELEASE_SIBLING: &str = "rt_pool_release_sibling";
+pub const RT_STREAM_OPEN_CURSOR: &str = "rt_stream_open_cursor";
+pub const RT_STREAM_CURSOR_NEXT: &str = "rt_stream_cursor_next";
+pub const RT_STREAM_CURSOR_CLOSE: &str = "rt_stream_cursor_close";
+pub const RT_STREAM_EMPTY: &str = "rt_stream_empty";
+pub const RT_STREAM_FROM_ARRAY: &str = "rt_stream_from_array";
+pub const RT_STREAM_FROM_SET: &str = "rt_stream_from_set";
+pub const RT_STREAM_FROM_RANGE: &str = "rt_stream_from_range";
+pub const RT_STREAM_MAP: &str = "rt_stream_map";
+pub const RT_STREAM_FILTER: &str = "rt_stream_filter";
+pub const RT_STREAM_CHAIN: &str = "rt_stream_chain";
+pub const RT_STREAM_ZIP: &str = "rt_stream_zip";
+pub const RT_STREAM_BATCHED: &str = "rt_stream_batched";
+pub const RT_LISTENER_CONNECTIONS_STREAM: &str = "rt_listener_connections_stream";
+pub const RT_STREAM_BUFFER: &str = "rt_stream_buffer";
+pub const RT_STREAM_LATEST: &str = "rt_stream_latest";
+pub const RT_STREAM_MERGE_TWO: &str = "rt_stream_merge_two";
+pub const RT_STREAM_MERGE_ARRAY: &str = "rt_stream_merge_array";
+pub const RT_STREAM_PAR_MAP: &str = "rt_stream_par_map";
+pub const RT_STREAM_TO_ARRAY: &str = "rt_stream_to_array";
+pub const RT_STREAM_PAR_EACH: &str = "rt_stream_par_each";
+pub const RT_STREAM_PAR_REDUCE: &str = "rt_stream_par_reduce";
+pub const RT_STREAM_WORKLIST: &str = "rt_stream_worklist";
+pub const RT_FEEDER_PUSH: &str = "rt_feeder_push";
+pub const RT_FEEDER_PUSH_ALL: &str = "rt_feeder_push_all";
+pub const RT_FEEDER_CLOSE: &str = "rt_feeder_close";
+pub const RT_ARRAY_PAR_MAP: &str = "rt_array_par_map";
+pub const RT_ARRAY_PAR_EACH: &str = "rt_array_par_each";
+pub const RT_ARRAY_PAR_REDUCE: &str = "rt_array_par_reduce";
+pub const RT_TASKS_PAR_RACE: &str = "rt_tasks_par_race";
+pub const RT_CANCELLATION_NEW: &str = "rt_cancellation_new";
+pub const RT_CANCELLATION_CANCEL: &str = "rt_cancellation_cancel";
+pub const RT_CANCELLATION_IS_CANCELLED: &str = "rt_cancellation_is_cancelled";
+pub const RT_TASKS_WITH_CANCELLATION_RUN: &str = "rt_tasks_with_cancellation_run";
 
 /// Complete registry of canonical Finch runtime symbols and their effect contracts.
 pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
@@ -856,6 +907,259 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         name: RT_LISTENER_CLOSE,
         category: SymbolCategory::Io,
         may_park: false,
+        may_trap: false,
+    },
+    // Parallel engine (TBB-inspired)
+    RuntimeSymbol {
+        name: RT_POOL_NEW,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_LIMIT,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_CURRENT,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_PUSH_AMBIENT,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_POP_AMBIENT,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_SHOULD_SPAWN_SIBLING,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_TRY_ACQUIRE_SIBLING,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_SIBLING_ENTER,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_RELEASE_SIBLING,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_OPEN_CURSOR,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_CURSOR_NEXT,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_CURSOR_CLOSE,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_EMPTY,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_FROM_ARRAY,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_FROM_SET,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_FROM_RANGE,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_MAP,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_FILTER,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_CHAIN,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_ZIP,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_BATCHED,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_LISTENER_CONNECTIONS_STREAM,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_BUFFER,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_LATEST,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_MERGE_TWO,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_MERGE_ARRAY,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_PAR_MAP,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_TO_ARRAY,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_PAR_EACH,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_PAR_REDUCE,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_WORKLIST,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_FEEDER_PUSH,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_FEEDER_PUSH_ALL,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_FEEDER_CLOSE,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_ARRAY_PAR_MAP,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ARRAY_PAR_EACH,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ARRAY_PAR_REDUCE,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_TASKS_PAR_RACE,
+        category: SymbolCategory::Parallel,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_CANCELLATION_NEW,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_CANCELLATION_CANCEL,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_CANCELLATION_IS_CANCELLED,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_TASKS_WITH_CANCELLATION_RUN,
+        category: SymbolCategory::Parallel,
+        may_park: true,
         may_trap: false,
     },
 ];

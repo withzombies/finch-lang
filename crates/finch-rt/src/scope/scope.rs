@@ -432,6 +432,8 @@ impl Scope {
         };
 
         let scope_for_child = Arc::clone(self);
+        // Children inherit the parent's ambient `tasks.Pool` and stage depth.
+        let inherited_ambient = crate::scope::pool::inherit_snapshot();
         let task_id = scheduler_hooks().spawn_child_task(Box::new(move |tid| {
             // Check if cancelled before entering user code (0 invocations!).
             let cancelled_before_entry = {
@@ -465,7 +467,9 @@ impl Scope {
                 child_id,
                 task_id: tid,
             };
+            let ambient_guard = inherited_ambient.map(crate::scope::pool::AmbientSnapshot::install);
             let outcome = work(&ctx);
+            drop(ambient_guard);
             scope_for_child.finish_child(child_id, outcome);
         }));
 

@@ -79,7 +79,7 @@ fn read_exact_buf(sock: &Socket, buf: &mut [u8]) {
 
 #[test]
 fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
-    let exported: [(&str, usize); 110] = [
+    let exported: [(&str, usize); 152] = [
         // Core (7)
         (symbols::RT_PRINT_I64, rt_print_i64 as *const () as usize),
         (symbols::RT_PRINT_U64, rt_print_u64 as *const () as usize),
@@ -404,6 +404,175 @@ fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_LISTENER_CLOSE,
             rt_listener_close as *const () as usize,
+        ),
+        // Parallel engine (42)
+        (
+            symbols::RT_POOL_NEW,
+            finch_rt::scope::pool::rt_pool_new as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_LIMIT,
+            finch_rt::scope::pool::rt_pool_limit as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_CURRENT,
+            finch_rt::scope::pool::rt_pool_current as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_PUSH_AMBIENT,
+            finch_rt::scope::pool::rt_pool_push_ambient as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_POP_AMBIENT,
+            finch_rt::scope::pool::rt_pool_pop_ambient as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_SHOULD_SPAWN_SIBLING,
+            finch_rt::scope::pool::rt_pool_should_spawn_sibling as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_TRY_ACQUIRE_SIBLING,
+            finch_rt::scope::pool::rt_pool_try_acquire_sibling as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_SIBLING_ENTER,
+            finch_rt::scope::pool::rt_pool_sibling_enter as *const () as usize,
+        ),
+        (
+            symbols::RT_POOL_RELEASE_SIBLING,
+            finch_rt::scope::pool::rt_pool_release_sibling as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_OPEN_CURSOR,
+            finch_rt::stream::rt_stream_open_cursor as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_CURSOR_NEXT,
+            finch_rt::stream::rt_stream_cursor_next as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_CURSOR_CLOSE,
+            finch_rt::stream::rt_stream_cursor_close as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_EMPTY,
+            finch_rt::stream::lazy::rt_stream_empty as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_FROM_ARRAY,
+            finch_rt::stream::lazy::rt_stream_from_array as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_FROM_SET,
+            finch_rt::stream::lazy::rt_stream_from_set as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_FROM_RANGE,
+            finch_rt::stream::lazy::rt_stream_from_range as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_MAP,
+            finch_rt::stream::lazy::rt_stream_map as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_FILTER,
+            finch_rt::stream::lazy::rt_stream_filter as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_CHAIN,
+            finch_rt::stream::lazy::rt_stream_chain as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_ZIP,
+            finch_rt::stream::lazy::rt_stream_zip as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_BATCHED,
+            finch_rt::stream::lazy::rt_stream_batched as *const () as usize,
+        ),
+        (
+            symbols::RT_LISTENER_CONNECTIONS_STREAM,
+            finch_rt::stream::lazy::rt_listener_connections_stream as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_BUFFER,
+            finch_rt::stream::par_stage::rt_stream_buffer as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_LATEST,
+            finch_rt::stream::par_stage::rt_stream_latest as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_MERGE_TWO,
+            finch_rt::stream::merge_buf::rt_stream_merge_two as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_MERGE_ARRAY,
+            finch_rt::stream::merge_buf::rt_stream_merge_array as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_PAR_MAP,
+            finch_rt::stream::par_stage::rt_stream_par_map as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_TO_ARRAY,
+            finch_rt::stream::rt_stream_to_array as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_PAR_EACH,
+            finch_rt::stream::par_stage::rt_stream_par_each as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_PAR_REDUCE,
+            finch_rt::stream::par_stage::rt_stream_par_reduce as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_WORKLIST,
+            finch_rt::stream::worklist::rt_stream_worklist as *const () as usize,
+        ),
+        (
+            symbols::RT_FEEDER_PUSH,
+            finch_rt::stream::worklist::rt_feeder_push as *const () as usize,
+        ),
+        (
+            symbols::RT_FEEDER_PUSH_ALL,
+            finch_rt::stream::worklist::rt_feeder_push_all as *const () as usize,
+        ),
+        (
+            symbols::RT_FEEDER_CLOSE,
+            finch_rt::stream::worklist::rt_feeder_close as *const () as usize,
+        ),
+        (
+            symbols::RT_ARRAY_PAR_MAP,
+            finch_rt::collections::array_par::rt_array_par_map as *const () as usize,
+        ),
+        (
+            symbols::RT_ARRAY_PAR_EACH,
+            finch_rt::collections::array_par::rt_array_par_each as *const () as usize,
+        ),
+        (
+            symbols::RT_ARRAY_PAR_REDUCE,
+            finch_rt::collections::array_par::rt_array_par_reduce as *const () as usize,
+        ),
+        (
+            symbols::RT_TASKS_PAR_RACE,
+            finch_rt::scope::race::rt_tasks_par_race as *const () as usize,
+        ),
+        (
+            symbols::RT_CANCELLATION_NEW,
+            finch_rt::scope::cancellation::rt_cancellation_new as *const () as usize,
+        ),
+        (
+            symbols::RT_CANCELLATION_CANCEL,
+            finch_rt::scope::cancellation::rt_cancellation_cancel as *const () as usize,
+        ),
+        (
+            symbols::RT_CANCELLATION_IS_CANCELLED,
+            finch_rt::scope::cancellation::rt_cancellation_is_cancelled as *const () as usize,
+        ),
+        (
+            symbols::RT_TASKS_WITH_CANCELLATION_RUN,
+            finch_rt::scope::cancellation::rt_tasks_with_cancellation_run as *const () as usize,
         ),
     ];
 
