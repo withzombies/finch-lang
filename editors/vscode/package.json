@@ -1,0 +1,92 @@
+{
+  "name": "finch-lang",
+  "displayName": "Finch",
+  "description": "Syntax highlighting, icons, and finch-lsp language intelligence for the Finch programming language.",
+  "version": "0.1.0",
+  "publisher": "finch-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "finch",
+    "finch-lang",
+    "lsp",
+    "syntax"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:finch",
+    "workspaceContains:**/finch.toml"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "finch",
+        "aliases": [
+          "Finch",
+          "finch"
+        ],
+        "extensions": [
+          ".finch"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/finch.svg",
+          "dark": "./icons/finch_dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "finch",
+        "scopeName": "source.finch",
+        "path": "./syntaxes/finch.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.finch.codeblock",
+        "path": "./syntaxes/markdown-finch.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.finch": "finch"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "finch.restartServer",
+        "title": "Finch: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Finch",
+      "properties": {
+        "finch.lsp.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Finch language server (finch-lsp)."
+        },
+        "finch.lsp.path": {
+          "type": "string",
+          "default": "",
+          "description": "Custom path to the finch-lsp executable. When empty, searches FINCH_LSP_BIN, ~/.cargo/bin/finch-lsp, ~/.local/bin/finch-lsp, and PATH."
+        },
+        "finch.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and finch-lsp in the Finch Language Server output channel."
+        }
+      }
+    }
+  }
+}
