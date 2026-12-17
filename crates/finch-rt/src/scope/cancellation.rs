@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::scope::scope::Scope;
-use crate::sync::bridge::{Interruption, TaskId, scheduler_hooks};
+use crate::sync::bridge::Interruption;
 
 /// Error returned by [`with_cancellation`] (`book/tasks.md#cancelling-one-operation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,6 @@ pub enum WithCancellationOutcome<T, E> {
 struct Registration {
     reg_id: u64,
     scope: Arc<Scope>,
-    task_id: TaskId,
     published: bool,
 }
 
@@ -86,7 +85,7 @@ impl Cancellation {
     /// Idempotent and safe to call concurrently from multiple copies/tasks.
     /// Wakes registered tasks **outside** the handle's lock.
     pub fn cancel(&self) {
-        let targets: Vec<(Arc<Scope>, TaskId)> = {
+        let targets: Vec<Arc<Scope>> = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.cancelled {
                 return;
@@ -95,14 +94,13 @@ impl Cancellation {
             st.registrations
                 .iter()
                 .filter(|r| !r.published)
-                .map(|r| (Arc::clone(&r.scope), r.task_id))
+                .map(|r| Arc::clone(&r.scope))
                 .collect()
         };
 
-        let hooks = scheduler_hooks();
-        for (scope, task_id) in targets {
+        for scope in targets {
             scope.cancel();
-            hooks.notify_task_interrupted(task_id, Interruption::Targeted(scope.id()));
+            scope.notify_owner_targeted();
         }
     }
 }
@@ -135,7 +133,6 @@ pub fn with_cancellation<T, E, F>(
 where
     F: FnOnce(&Arc<Scope>) -> BodyOutcome<T, E>,
 {
-    let hooks = scheduler_hooks();
     let boundary = Scope::begin(parent_scope);
 
     // If an ancestor is already cancelled/interrupted, propagate immediately
@@ -145,7 +142,6 @@ where
         return WithCancellationOutcome::AncestorInterrupted(outer);
     }
 
-    let task_id = hooks.current_task_id();
     let reg_id = {
         let mut st = stop.inner.lock().unwrap_or_else(|e| e.into_inner());
         if st.cancelled {
@@ -158,7 +154,6 @@ where
         st.registrations.push(Registration {
             reg_id,
             scope: Arc::clone(&boundary),
-            task_id,
             published: false,
         });
         reg_id

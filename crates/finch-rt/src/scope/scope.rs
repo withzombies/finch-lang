@@ -154,6 +154,7 @@ struct ChildSlot {
 }
 
 struct ScopeInner {
+    owner_active: bool,
     admission_open: bool,
     cancelled: bool,
     live_count: usize,
@@ -239,6 +240,7 @@ impl Scope {
             owner_task_id,
             parent: parent.clone(),
             inner: Mutex::new(ScopeInner {
+                owner_active: true,
                 admission_open: !parent_cancelled,
                 cancelled: parent_cancelled,
                 live_count: 0,
@@ -481,6 +483,22 @@ impl Scope {
         })
     }
 
+    /// Delivers a targeted interruption (`Interruption::Targeted(self.id)`) to
+    /// this scope's owning task **only** while the scope is still active on
+    /// that task (`owner_active == true`).
+    ///
+    /// Synchronizes under `self.inner` against [`Self::drain`] / [`Self::end`]
+    /// so a delayed timer or cancellation thread can never insert a ghost
+    /// targeted interruption after the scope has already exited and consumed
+    /// its `ScopeId`.
+    pub fn notify_owner_targeted(&self) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.owner_active {
+            scheduler_hooks()
+                .notify_task_interrupted(self.owner_task_id, Interruption::Targeted(self.id));
+        }
+    }
+
     /// Signals a `par let ...?` child failure immediately under the scope lock,
     /// closing admission, cancelling unfinished siblings, and delivering a
     /// targeted interruption to the parent task.
@@ -554,7 +572,7 @@ impl Scope {
             hooks.notify_task_interrupted(tid, Interruption::Cancelled);
         }
         if won_first {
-            hooks.notify_task_interrupted(self.owner_task_id, Interruption::Targeted(self.id));
+            self.notify_owner_targeted();
         }
         for w in join_waiters {
             hooks.wake_waiter(&w);
@@ -671,15 +689,17 @@ impl Scope {
         let me = hooks.current_task_id();
 
         loop {
-            if let Some(intr) = hooks.check_interruption() {
+            let masked = hooks.is_cancel_masked();
+            if !masked && let Some(intr) = hooks.check_interruption() {
                 return JoinOutcome::Interrupted(intr);
             }
 
             let waiter = {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                // If another sibling already recorded first_error on this scope,
-                // wake parent immediately to drain rather than staying blocked on a slow sibling.
-                if inner.first_error.is_some() && me == self.owner_task_id {
+                // If another sibling already recorded first_error on this scope
+                // and cancellation is not masked, wake parent immediately to
+                // drain rather than staying blocked on a slow sibling.
+                if !masked && inner.first_error.is_some() && me == self.owner_task_id {
                     return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
                 }
 
@@ -704,7 +724,7 @@ impl Scope {
                 w
             };
 
-            let res = hooks.park_waiter(&waiter, true);
+            let res = hooks.park_waiter(&waiter, /* respect_cancel = */ !masked);
             hooks.retire_waiter(&waiter);
 
             // Unlink retired waiter.
@@ -719,7 +739,7 @@ impl Scope {
                 }
             }
 
-            if let WaitResult::Interrupted(intr) = res {
+            if !masked && let WaitResult::Interrupted(intr) = res {
                 return JoinOutcome::Interrupted(intr);
             }
         }
@@ -842,10 +862,12 @@ impl Scope {
         }
 
         // All children are now terminal (`live_count == 0`) and their cleanup
-        // has finished. Extract `first_error` and drop any unconsumed payloads
-        // outside the scope lock.
+        // has finished. Disarm `owner_active` BEFORE consuming this scope's
+        // targeted interruption so no delayed timer/cancel thread can insert a
+        // ghost `Targeted(self.id)` after exit.
         let (winning_error, unused_payloads) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.owner_active = false;
             let winning = match inner.first_error.take() {
                 Some(FirstErrorSlot::Parent { payload }) => payload,
                 Some(FirstErrorSlot::Child { payload, .. }) => payload,
@@ -887,8 +909,14 @@ impl Scope {
         }
     }
 
-    /// Unlinks this scope from its parent's child-scope table.
+    /// Marks the scope inactive on its owner task and unlinks it from its
+    /// parent's child-scope table.
     pub fn end(&self) {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.owner_active = false;
+        }
+        scheduler_hooks().consume_targeted_interrupt(self.id);
         if let Some(ref p) = self.parent {
             let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
             p_inner

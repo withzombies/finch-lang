@@ -17,7 +17,7 @@ use finch_abi::CallStatus;
 
 use crate::scope::cancellation::BodyOutcome;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
-use crate::sync::bridge::{Clock, Interruption, RuntimeClock, scheduler_hooks};
+use crate::sync::bridge::{Clock, Interruption, RuntimeClock};
 
 /// Error returned by [`with_timeout`] (`tasks.TimeoutError<E>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +71,6 @@ where
     C: Clock + ?Sized,
     F: FnOnce(&Arc<Scope>) -> BodyOutcome<T, E>,
 {
-    let hooks = scheduler_hooks();
     let boundary = Scope::begin(parent_scope);
 
     // If an ancestor is already cancelled or interrupted by an outer timeout,
@@ -81,7 +80,6 @@ where
         return WithTimeoutOutcome::AncestorInterrupted(outer);
     }
 
-    let task_id = hooks.current_task_id();
     let winner = Arc::new(Mutex::new(TimeoutWinner::Pending));
 
     let deadline_ns = clock
@@ -104,8 +102,7 @@ where
             };
             if won {
                 scope_for_timer.cancel();
-                scheduler_hooks()
-                    .notify_task_interrupted(task_id, Interruption::Targeted(scope_for_timer.id()));
+                scope_for_timer.notify_owner_targeted();
             }
         }),
     );

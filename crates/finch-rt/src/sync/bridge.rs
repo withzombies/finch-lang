@@ -118,6 +118,9 @@ pub trait SchedulerHooks: Send + Sync + 'static {
     /// unmask an enclosing masked drain.
     fn set_cancel_masked(&self, masked: bool) -> bool;
 
+    /// Returns `true` if cancellation is currently masked on the calling task.
+    fn is_cancel_masked(&self) -> bool;
+
     /// Delivers an interruption (`Cancelled` or `Targeted(scope_id)`) to
     /// `task_id` and wakes its active cancellable waiter if any.
     fn notify_task_interrupted(&self, task_id: TaskId, cause: Interruption);
@@ -736,6 +739,12 @@ impl SchedulerHooks for DefaultSchedulerHooks {
             st.cancel_mask_depth = st.cancel_mask_depth.saturating_sub(1);
         }
         prev
+    }
+
+    fn is_cancel_masked(&self) -> bool {
+        let (_, tcb) = self.current_tcb();
+        let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.cancel_mask_depth > 0
     }
 
     fn notify_task_interrupted(&self, task_id: TaskId, cause: Interruption) {

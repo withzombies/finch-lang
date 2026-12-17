@@ -174,6 +174,7 @@ struct CapacityWaiter {
 struct ServiceInner<State> {
     capacity: usize,
     lifecycle: ServiceLifecycle,
+    start_generation: u64,
     next_entry_id: u64,
     queue: VecDeque<MailboxEntry<State>>,
     capacity_waiters: VecDeque<CapacityWaiter>,
@@ -220,6 +221,7 @@ impl<State: 'static> Service<State> {
             inner: Arc::new(Mutex::new(ServiceInner {
                 capacity,
                 lifecycle: ServiceLifecycle::Idle,
+                start_generation: 0,
                 next_entry_id: 1,
                 queue: VecDeque::with_capacity(capacity),
                 capacity_waiters: VecDeque::new(),
@@ -257,13 +259,15 @@ impl<State: 'static> Service<State> {
         F: FnOnce() -> Result<State, E> + Send + 'static,
     {
         // Claim handle atomically (`Idle -> Starting`) BEFORE spawning or running factory.
-        {
+        let my_gen = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             match st.lifecycle {
                 ServiceLifecycle::Idle => {
+                    st.start_generation = st.start_generation.wrapping_add(1).max(1);
                     st.lifecycle = ServiceLifecycle::Starting {
                         owner_task_id: None,
                     };
+                    st.start_generation
                 }
                 ServiceLifecycle::Starting { .. } | ServiceLifecycle::Running { .. } => {
                     drop(st);
@@ -276,7 +280,7 @@ impl<State: 'static> Service<State> {
                     return Err(StartupError::Service(ServiceError::Closed));
                 }
             }
-        }
+        };
 
         // One-shot startup readiness rendezvous between owner and `serve` caller.
         enum ReadyResult<E> {
@@ -294,13 +298,14 @@ impl<State: 'static> Service<State> {
             waiter: None,
         }));
 
-        // Register a scope-cancel hook so scope exit immediately closes
-        // admission and marks any in-flight call `.outcomeUnknown`, even if
-        // the owner is paused mid-dispatch!
+        // Register a generation-scoped cancel hook so scope exit immediately
+        // closes admission and marks any in-flight call `.outcomeUnknown` —
+        // while a stale hook from a failed startup attempt can never close a
+        // subsequent retried `serve` in another scope!
         let service_for_hook = self.clone();
         let ready_for_hook = Arc::clone(&ready);
         scope.register_on_cancel(Arc::new(move || {
-            service_for_hook.close();
+            service_for_hook.close_if_generation(my_gen);
             let wake = {
                 let mut r = ready_for_hook.lock().unwrap_or_else(|e| e.into_inner());
                 if matches!(r.result, ReadyResult::Pending) {
@@ -354,8 +359,13 @@ impl<State: 'static> Service<State> {
                     .inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled() {
-                    st.lifecycle = ServiceLifecycle::Closed;
+                if st.start_generation != my_gen
+                    || matches!(st.lifecycle, ServiceLifecycle::Closed)
+                    || ctx.is_cancelled()
+                {
+                    if st.start_generation == my_gen {
+                        st.lifecycle = ServiceLifecycle::Closed;
+                    }
                     false
                 } else {
                     st.lifecycle = ServiceLifecycle::Running {
@@ -471,15 +481,18 @@ impl<State: 'static> Service<State> {
                 }
             }
 
-            // Ensure service is closed and drop `state` on the owner task.
-            service_for_owner.close();
+            // Ensure this generation is closed and drop `state` on the owner task.
+            service_for_owner.close_if_generation(my_gen);
             drop(state);
         });
 
         let Some(owner_handle) = owner_handle else {
             // Scope admission was already closed!
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(st.lifecycle, ServiceLifecycle::Starting { .. }) {
+            if st.start_generation == my_gen
+                && matches!(st.lifecycle, ServiceLifecycle::Starting { .. })
+            {
+                st.start_generation = st.start_generation.wrapping_add(1).max(1);
                 st.lifecycle = ServiceLifecycle::Idle;
             }
             return Err(StartupError::Service(ServiceError::Closed));
@@ -487,6 +500,7 @@ impl<State: 'static> Service<State> {
 
         // Wait for readiness or failure from the owner task.
         let hooks = scheduler_hooks();
+        let mut interrupted_during_startup = false;
         let outcome = loop {
             let waiter = {
                 let mut r = ready.lock().unwrap_or_else(|e| e.into_inner());
@@ -496,6 +510,7 @@ impl<State: 'static> Service<State> {
                     ReadyResult::Closed => break Err(StartupError::Service(ServiceError::Closed)),
                     ReadyResult::Pending => {
                         if hooks.check_interruption().is_some() {
+                            interrupted_during_startup = true;
                             break Err(StartupError::Service(ServiceError::Closed));
                         }
                         let w = hooks.create_waiter();
@@ -512,6 +527,13 @@ impl<State: 'static> Service<State> {
             }
         };
 
+        if interrupted_during_startup {
+            // Close this startup generation and cancel the spawned owner so it
+            // cannot transition `Starting -> Running` after `serve` returns
+            // `Closed`.
+            self.close_if_generation(my_gen);
+        }
+
         if let Err(StartupError::Initialization(_)) = &outcome {
             // Join the failed owner BEFORE returning handle to `Idle` for retry
             // (`book/state.md#fallible-startup`, `book/plan.md` line 557).
@@ -520,7 +542,11 @@ impl<State: 'static> Service<State> {
                 let _ = scope.join(owner_handle);
             }
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(st.lifecycle, ServiceLifecycle::Starting { .. }) {
+            if st.start_generation == my_gen
+                && matches!(st.lifecycle, ServiceLifecycle::Starting { .. })
+            {
+                // Bump generation so the old scope's cancel hook becomes inert!
+                st.start_generation = st.start_generation.wrapping_add(1).max(1);
                 st.lifecycle = ServiceLifecycle::Idle;
             }
         }
@@ -729,8 +755,24 @@ impl<State: 'static> Service<State> {
     /// before reply publication), preserving any already-published reply, and
     /// cancelling the owner task.
     pub fn close(&self) {
+        self.close_internal(None);
+    }
+
+    /// Closes this service only if its `start_generation` still matches
+    /// `expected_gen` (preventing a stale scope cancel hook from a failed
+    /// startup attempt from closing a retried `serve`).
+    fn close_if_generation(&self, expected_gen: u64) {
+        self.close_internal(Some(expected_gen));
+    }
+
+    fn close_internal(&self, expected_gen: Option<u64>) {
         let (wakes, retired_entries, owner_to_cancel) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(expected) = expected_gen
+                && st.start_generation != expected
+            {
+                return;
+            }
             let prev = st.lifecycle;
             st.lifecycle = ServiceLifecycle::Closed;
 

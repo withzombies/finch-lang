@@ -20,18 +20,18 @@ use finch_rt::scope::{
     with_timeout_on_clock,
 };
 use finch_rt::sync::{
-    AtomicInt, AtomicOverflowError, Channel, ChannelRecvError, ChannelSendError, Clock,
-    DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError, PermitAttempt,
-    Semaphore, Service, ServiceCallError, ServiceError, StartupError, TaskId, WaitReason,
-    acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump, rt_atomic_add,
-    rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read, rt_atomic_store,
-    rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv, rt_channel_send,
-    rt_mutex_free, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new, rt_mutex_unlock,
-    rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_free, rt_semaphore_new,
-    rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call, rt_service_close,
-    rt_service_free, rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks,
-    with_locks_2, with_locks_3, with_locks_4, with_locks_5, with_locks_6, with_locks_7,
-    with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
+    AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelRecvError, ChannelSendError,
+    Clock, DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError,
+    PermitAttempt, Semaphore, Service, ServiceCallError, ServiceError, StartupError, TaskId,
+    WaitReason, acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump,
+    rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
+    rt_atomic_store, rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv,
+    rt_channel_send, rt_mutex_free, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
+    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_free,
+    rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call,
+    rt_service_close, rt_service_free, rt_service_new, rt_service_serve, run_in_fresh_task,
+    scheduler_hooks, with_locks_2, with_locks_3, with_locks_4, with_locks_5, with_locks_6,
+    with_locks_7, with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
 };
 
 /// Lightweight deterministic one-shot signal for orchestrating interleavings
@@ -2537,5 +2537,194 @@ fn with_scope_drains_children_before_return() {
         });
         assert_eq!(res2.unwrap(), "drained");
         assert_eq!(cleaned.read(), 4);
+    });
+}
+
+// ===========================================================================
+// 9. Verifier Audit Regression Tests (Fixes 1–4)
+// ===========================================================================
+
+#[test]
+fn late_targeted_notify_after_scope_exit_does_not_poison_task() {
+    // Regression for Fix #1: a preempted timer/cancel thread calling
+    // `notify_owner_targeted()` AFTER `scope.drain()`/`scope.end()` must NOT
+    // insert a ghost `Targeted(dead_scope_id)` into the task's interrupts.
+    run_in_fresh_task(|_| {
+        let scope = Scope::begin(None);
+        assert!(matches!(scope.drain(), ScopeExitOutcome::Normal));
+        scope.end();
+
+        // Simulate late timer / cancel delivery after scope exit!
+        scope.notify_owner_targeted();
+
+        // Task must NOT be poisoned with a ghost interruption!
+        assert_eq!(scheduler_hooks().check_interruption(), None);
+        let m = Mutex::new(42_i32);
+        assert_eq!(m.read().unwrap(), 42);
+        let ch = Channel::new(1);
+        ch.send(7_i32).unwrap();
+        assert_eq!(ch.recv().unwrap(), 7);
+    });
+}
+
+#[test]
+fn service_failed_startup_scope_exit_does_not_close_retried_service() {
+    // Regression for Fix #2:
+    // Case A: Failed startup in `scope1`, retried in `scope2`, THEN `scope1`
+    // exits -> `scope1`'s stale cancel hook MUST NOT close `scope2`'s service!
+    run_in_fresh_task(|_| {
+        let svc = Service::<i64>::new();
+        let scope1 = Scope::begin(None);
+        assert_eq!(
+            svc.serve(&scope1, || -> Result<i64, &'static str> { Err("boom") }),
+            Err(StartupError::Initialization("boom"))
+        );
+
+        let scope2 = Scope::begin(None);
+        svc.serve(&scope2, || -> Result<i64, &'static str> { Ok(42) })
+            .unwrap();
+
+        // Exiting `scope1` must leave `scope2`'s running service untouched!
+        assert!(matches!(scope1.drain(), ScopeExitOutcome::Normal));
+        scope1.end();
+
+        assert!(svc.is_running());
+        assert_eq!(svc.call(|s| *s).unwrap(), 42);
+
+        assert!(matches!(scope2.drain(), ScopeExitOutcome::Normal));
+        scope2.end();
+        assert!(svc.is_closed());
+    });
+
+    // Case B: Failed startup in `scope1`, `scope1` exits BEFORE retry ->
+    // handle stays `Idle` and retry in `scope2` succeeds!
+    run_in_fresh_task(|_| {
+        let svc = Service::<i64>::new();
+        let scope1 = Scope::begin(None);
+        assert_eq!(
+            svc.serve(&scope1, || -> Result<i64, &'static str> { Err("boom") }),
+            Err(StartupError::Initialization("boom"))
+        );
+        assert!(matches!(scope1.drain(), ScopeExitOutcome::Normal));
+        scope1.end();
+
+        assert!(!svc.is_closed());
+        let scope2 = Scope::begin(None);
+        svc.serve(&scope2, || -> Result<i64, &'static str> { Ok(99) })
+            .unwrap();
+        assert_eq!(svc.call(|s| *s).unwrap(), 99);
+        assert!(matches!(scope2.drain(), ScopeExitOutcome::Normal));
+        scope2.end();
+    });
+}
+
+#[test]
+fn service_serve_caller_interrupted_cancels_owner_and_prevents_running() {
+    // Regression for Fix #3: if the caller waiting inside `Service::serve` is
+    // interrupted before `make_state()` finishes, `serve` closes the startup
+    // generation so the owner cannot transition `Starting -> Running` later!
+    run_in_fresh_task(|caller_tid| {
+        let state_drops = Arc::new(AtomicUsize::new(0));
+        let factory_entered = Signal::new();
+        let allow_factory_return = Signal::new();
+
+        let svc = Service::<DropTracker>::new();
+        let scope = Scope::begin(None);
+
+        let fe = Arc::clone(&factory_entered);
+        let afr = Arc::clone(&allow_factory_return);
+        let sd = Arc::clone(&state_drops);
+
+        // Interrupt caller from background thread once factory is running.
+        let fe_bg = Arc::clone(&factory_entered);
+        let canceller = thread::spawn(move || {
+            fe_bg.wait();
+            scheduler_hooks().notify_task_interrupted(caller_tid, Interruption::Cancelled);
+        });
+
+        let serve_res = svc.serve(&scope, move || -> Result<DropTracker, ()> {
+            fe.set();
+            afr.wait();
+            Ok(DropTracker::new(sd, 1))
+        });
+
+        canceller.join().unwrap();
+        assert_eq!(serve_res, Err(StartupError::Service(ServiceError::Closed)));
+        assert!(svc.is_closed());
+
+        // Now allow factory to return `Ok(state)` -> owner sees `Closed`,
+        // drops state once, NEVER transitions to `Running`!
+        allow_factory_return.set();
+        assert!(matches!(
+            scope.drain(),
+            ScopeExitOutcome::Interrupted(Interruption::Cancelled)
+        ));
+        scope.end();
+
+        assert!(!svc.is_running());
+        assert!(svc.is_closed());
+        assert_eq!(state_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            svc.call(|t| t.value),
+            Err(ServiceCallError::Service(ServiceError::Closed))
+        );
+    });
+}
+
+#[test]
+fn masked_scope_join_waits_for_child_despite_sibling_first_error() {
+    // Regression for Fix #4: `Scope::join` inside `CancelMaskGuard` MUST NOT
+    // return early with `Interrupted(Targeted(scope_id))` when a sibling has
+    // already set `first_error` on `scope`!
+    run_in_fresh_task(|_| {
+        let scope = Scope::begin(None);
+        let c2_entered = Signal::new();
+        let err_recorded = Signal::new();
+        let allow_c2_finish = Signal::new();
+
+        let c2e = Arc::clone(&c2_entered);
+        let ac2 = Arc::clone(&allow_c2_finish);
+        let c2 = scope
+            .spawn_par_let(move |_| {
+                c2e.set();
+                ac2.wait();
+                555_i32
+            })
+            .unwrap();
+        c2_entered.wait();
+
+        let er = Arc::clone(&err_recorded);
+        let _c1 = scope
+            .spawn_par_let_fallible::<(), &'static str, _>(move |ctx| {
+                ctx.signal_err();
+                er.set();
+                Err("sibling_err")
+            })
+            .unwrap();
+
+        err_recorded.wait();
+
+        // Release c2 shortly after entering masked join.
+        let ac2_rel = Arc::clone(&allow_c2_finish);
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            ac2_rel.set();
+        });
+
+        {
+            let _mask = CancelMaskGuard::enter();
+            let val = scope.join_typed::<i32>(c2).unwrap();
+            assert_eq!(val, 555);
+        }
+
+        releaser.join().unwrap();
+        let exit = scope.drain();
+        scope.end();
+        match exit {
+            ScopeExitOutcome::Error(p) => {
+                assert_eq!(p.into_typed::<&'static str>().unwrap(), "sibling_err");
+            }
+            other => panic!("expected sibling_err, got {other:?}"),
+        }
     });
 }
