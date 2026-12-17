@@ -88,6 +88,18 @@ impl WorkerSlot {
         self.wake_cv.notify_one();
     }
 
+    /// Sets `wake_signal` and notifies this worker's condvar only if it was not
+    /// already notified, returning `true` when this call sent a fresh wakeup.
+    fn try_wake_unnotified(&self) -> bool {
+        let mut sig = self.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
+        if *sig {
+            return false;
+        }
+        *sig = true;
+        self.wake_cv.notify_one();
+        true
+    }
+
     fn has_pinned(&self) -> bool {
         !self
             .local
@@ -448,7 +460,10 @@ impl RuntimeInner {
             let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
-        // Prefer waking an Idle worker other than `skip_worker`.
+        let mut idle_or_waking_count = 0usize;
+        // Prefer waking an Idle worker other than `skip_worker` that has not already
+        // been notified, so tight spawn bursts fan out across distinct workers instead
+        // of repeatedly notifying the first worker before the OS kernel schedules it.
         for w in &snapshot {
             if Some(w.index) == skip_worker {
                 continue;
@@ -457,13 +472,18 @@ impl RuntimeInner {
                 w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                 WorkerState::Idle
             ) {
-                w.wake();
-                return;
+                idle_or_waking_count += 1;
+                if w.try_wake_unnotified() {
+                    return;
+                }
             }
         }
-        // If no idle peer exists and permits are available (e.g. after a handoff),
-        // wake any non-skipped worker or spawn a spare worker if under the spare cap.
-        if self.permits.stats().available_permits > 0 {
+        // Only spawn a worker when an execution permit is available AND either the
+        // initial `worker_permits` pool is not yet full or zero idle/waking peers exist
+        // (e.g. after a `HandedOff` permit deficit). Avoid spawning spare OS threads
+        // merely because all initial idle workers already have `wake_signal == true`.
+        let should_spawn = snapshot.len() < self.config.worker_permits || idle_or_waking_count == 0;
+        if should_spawn && self.permits.stats().available_permits > 0 {
             let _ = self.spawn_worker_thread();
         }
         if let Some(idx) = skip_worker
@@ -480,17 +500,23 @@ impl RuntimeInner {
             let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
+        let mut idle_or_waking_count = 0usize;
         for w in &snapshot {
             if matches!(
                 w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                 WorkerState::Idle
             ) {
-                w.wake();
-                return;
+                idle_or_waking_count += 1;
+                if w.try_wake_unnotified() {
+                    return;
+                }
             }
         }
-        // No idle worker available -> spawn a spare OS worker up to the configured limit.
-        if let Ok(Some(new_idx)) = self.spawn_worker_thread() {
+        // Spawn a spare OS worker (up to `max_spare_workers`) when an available permit
+        // has no idle/already-waking worker to pick it up.
+        if self.permits.stats().available_permits > idle_or_waking_count
+            && let Ok(Some(new_idx)) = self.spawn_worker_thread()
+        {
             let new_worker = {
                 let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
                 workers.get(new_idx).cloned()
@@ -506,12 +532,18 @@ impl RuntimeInner {
             let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             workers.clone()
         };
-        // First prioritize any worker that has pinned work waiting.
+        // First prioritize an unnotified worker that has pinned work waiting.
+        let mut any_pinned = false;
         for w in &snapshot {
             if w.has_pinned() {
-                w.wake();
-                return;
+                any_pinned = true;
+                if w.try_wake_unnotified() {
+                    return;
+                }
             }
+        }
+        if any_pinned {
+            return;
         }
         let has_global = !self
             .global_stealable
@@ -1047,6 +1079,35 @@ pub fn sleep_current_task(duration: Duration) -> bool {
     !outcome.cancel_requested && outcome.reasons.contains(WakeReasons::TIMED_OUT)
 }
 
+/// RAII guard bracketing a blocking C/OS call with `enter_worker_foreign()` /
+/// `exit_worker_foreign()` so `sysmon` can transition the worker from
+/// `InForeign(g)` to `HandedOff(g)` and release its execution permit while the
+/// OS thread is blocked.
+///
+/// Acts as a no-op when called outside a Finch worker OS thread (or when the
+/// worker is not currently in `WorkerState::Running`). Callers must not hold
+/// any scheduler lock across `enter()` or `drop()`.
+pub(crate) struct WorkerForeignGuard {
+    entry: Option<(Arc<WorkerSlot>, u64)>,
+}
+
+impl WorkerForeignGuard {
+    /// Enters the current worker's `InForeign(g)` boundary if executing on a Finch worker thread.
+    pub(crate) fn enter() -> Self {
+        Self {
+            entry: enter_worker_foreign(),
+        }
+    }
+}
+
+impl Drop for WorkerForeignGuard {
+    fn drop(&mut self) {
+        if let Some((worker, foreign_gen)) = self.entry.take() {
+            exit_worker_foreign(&worker, foreign_gen);
+        }
+    }
+}
+
 /// Enters the direct foreign-call boundary on the current worker (`Running -> InForeign(g)`),
 /// returning `(worker_slot, foreign_gen)` if running on a Finch worker thread.
 pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
@@ -1580,6 +1641,7 @@ mod tests {
         assert!(!outcome.cancel_requested);
 
         assert!(enter_worker_foreign().is_none());
+        drop(WorkerForeignGuard::enter());
 
         // SAFETY: Null entry / null argv are explicitly handled by `rt_runtime_main`.
         unsafe {
@@ -1587,5 +1649,160 @@ mod tests {
             assert_eq!(rt_scoped_mask_set(std::ptr::null_mut(), 1), 0);
             assert_eq!(rt_cancel_is_requested(std::ptr::null_mut()), 0);
         }
+    }
+
+    #[test]
+    fn try_wake_unnotified_coalesces_duplicate_signals() {
+        let slot = WorkerSlot::new(0);
+        assert!(slot.try_wake_unnotified());
+        assert!(!slot.try_wake_unnotified());
+        *slot.wake_signal.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        assert!(slot.try_wake_unnotified());
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn tight_spawn_burst_wakes_all_workers_without_spurious_spares() {
+        use std::collections::BTreeSet;
+
+        const WORKERS: usize = 8;
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: WORKERS,
+            max_spare_workers: 4,
+            ..RuntimeConfig::default()
+        })
+        .expect("boot 8-worker runtime");
+
+        // Give initial workers a moment to settle into Idle before the burst.
+        thread::sleep(Duration::from_millis(10));
+
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let seen_workers = Arc::new(Mutex::new(BTreeSet::<usize>::new()));
+        let extra_done = Arc::new(AtomicUsize::new(0));
+
+        let arrived_parent = Arc::clone(&arrived);
+        let seen_parent = Arc::clone(&seen_workers);
+        let extra_parent = Arc::clone(&extra_done);
+        let start = Instant::now();
+
+        let parent = rt
+            .spawn(move || {
+                // Tightly spawn 7 barrier peers + 8 short follow-up tasks from one worker.
+                for _ in 0..(WORKERS - 1) {
+                    let a = Arc::clone(&arrived_parent);
+                    let s = Arc::clone(&seen_parent);
+                    spawn_current(move || {
+                        if let Some(idx) = current_worker_index() {
+                            s.lock().unwrap_or_else(|e| e.into_inner()).insert(idx);
+                        }
+                        a.fetch_add(1, Ordering::AcqRel);
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while a.load(Ordering::Acquire) < WORKERS && Instant::now() < deadline {
+                            thread::yield_now();
+                        }
+                    })
+                    .expect("spawn barrier peer");
+                }
+                for _ in 0..WORKERS {
+                    let e = Arc::clone(&extra_parent);
+                    spawn_current(move || {
+                        e.fetch_add(1, Ordering::AcqRel);
+                    })
+                    .expect("spawn extra task");
+                }
+
+                if let Some(idx) = current_worker_index() {
+                    seen_parent
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(idx);
+                }
+                arrived_parent.fetch_add(1, Ordering::AcqRel);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while arrived_parent.load(Ordering::Acquire) < WORKERS && Instant::now() < deadline
+                {
+                    thread::yield_now();
+                }
+            })
+            .expect("spawn parent");
+
+        let _ = parent.join_blocking();
+        rt.wait_idle();
+        let elapsed = start.elapsed();
+
+        assert_eq!(arrived.load(Ordering::Acquire), WORKERS);
+        assert_eq!(extra_done.load(Ordering::Acquire), WORKERS);
+        assert_eq!(
+            seen_workers.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            WORKERS,
+            "all {WORKERS} workers must wake concurrently during a tight spawn burst (elapsed={elapsed:?})"
+        );
+        assert_eq!(
+            rt.worker_count(),
+            WORKERS,
+            "tight spawn burst must not spawn spare OS threads when idle workers are merely waking"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "burst barrier timed out: {elapsed:?}"
+        );
+
+        let stats = rt.shutdown_with_stats();
+        assert_eq!(stats.available_permits, stats.total_permits);
+        assert_eq!(stats.in_use_permits, 0);
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn worker_foreign_guard_triggers_sysmon_handoff() {
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 2,
+            foreign_handoff_threshold: Duration::from_millis(5),
+            sysmon_tick: Duration::from_millis(2),
+            ..RuntimeConfig::default()
+        })
+        .expect("boot 1-worker runtime");
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let task2_ran = Arc::new(AtomicBool::new(false));
+
+        let entered_c = Arc::clone(&entered);
+        let task2_c = Arc::clone(&task2_ran);
+        let h1 = rt
+            .spawn(move || {
+                let _foreign = WorkerForeignGuard::enter();
+                entered_c.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !task2_c.load(Ordering::Acquire) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(2));
+                }
+            })
+            .expect("spawn foreign task");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !entered.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(entered.load(Ordering::Acquire));
+
+        let task2_c2 = Arc::clone(&task2_ran);
+        let h2 = rt
+            .spawn(move || {
+                task2_c2.store(true, Ordering::Release);
+            })
+            .expect("spawn peer task");
+
+        let _ = h2.join_blocking();
+        let _ = h1.join_blocking();
+        rt.wait_idle();
+
+        assert!(task2_ran.load(Ordering::Acquire));
+        assert!(rt.permit_stats().handoff_count >= 1);
+        assert!(rt.worker_count() >= 2);
+
+        let stats = rt.shutdown_with_stats();
+        assert_eq!(stats.available_permits, stats.total_permits);
+        assert_eq!(stats.in_use_permits, 0);
     }
 }

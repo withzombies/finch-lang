@@ -1111,7 +1111,11 @@ pub unsafe extern "C" fn rt_batt_process_run(spec_wire: *const ObjHeader) -> *mu
     };
     #[cfg(not(any(miri, kani)))]
     {
-        match os_impl::run_spec(spec) {
+        let result = {
+            let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+            os_impl::run_spec(spec)
+        };
+        match result {
             Ok(bytes) => alloc_ok_wire(&bytes[1..]),
             Err((code, msg)) => alloc_err_wire(code, &msg),
         }
@@ -1168,7 +1172,12 @@ pub unsafe extern "C" fn rt_batt_process_child_io(
     let payload = unsafe { read_bytes_handle(data) };
     #[cfg(not(any(miri, kani)))]
     {
-        match os_impl::child_io(child_id, op, &payload, param) {
+        let result = {
+            let _foreign = matches!(op, 1 | 3..=6 | 8 | 10)
+                .then(crate::sched::worker::WorkerForeignGuard::enter);
+            os_impl::child_io(child_id, op, &payload, param)
+        };
+        match result {
             Ok(bytes) => alloc_ok_wire(&bytes[1..]),
             Err((code, msg)) => alloc_err_wire(code, &msg),
         }
