@@ -1,4 +1,796 @@
-/// Standard library `watch` module placeholder.
-pub func _placeholder() -> Bool {
-    return true
+/// Composable, `notify`-style file and directory watcher (`watch`) over macOS
+/// `kqueue` (`EVFILT_VNODE` + `O_EVTONLY`) with a swappable `FileWatcher: Send`
+/// trait (`KqueueWatcher` and thread-safe `MockWatcher`) and lazy pull-based
+/// `Stream<[WatchEvent]>` integration (`eventStream`).
+
+import bytes
+import fs
+import streams
+import sync
+import tasks
+import tempfile
+
+// ---- Public Event Types ----
+
+/// High-level filesystem change classification delivered by a `FileWatcher`.
+pub enum WatchEventKind: Equatable, Hashable, Debug {
+    /// A new file or entry was created inside a watched directory.
+    case created
+    /// A watched file or directory was written to or extended.
+    case modified
+    /// A watched file or directory entry was deleted.
+    case removed
+    /// A watched file or directory was renamed.
+    case renamed
+    /// File attributes (such as permissions or link count) changed.
+    case attributes
+}
+
+impl Display for WatchEventKind {
+    func description() -> String {
+        match self {
+            case .created => "created"
+            case .modified => "modified"
+            case .removed => "removed"
+            case .renamed => "renamed"
+            case .attributes => "attributes"
+        }
+    }
+}
+
+/// Single filesystem change notification emitted by a `FileWatcher`.
+pub struct WatchEvent: Equatable, Debug {
+    /// High-level event classification.
+    pub let kind: WatchEventKind
+    /// Path of the affected file or directory.
+    pub let path: String
+    /// Raw platform event bitmask (e.g. macOS `NOTE_WRITE`, `NOTE_DELETE`, `NOTE_RENAME`).
+    pub let rawFlags: Int
+}
+
+impl Display for WatchEvent {
+    func description() -> String {
+        "\(self.kind.description()): \(self.path) (flags=\(self.rawFlags))"
+    }
+}
+
+// ---- Wire Encoding & Decoding (matching `crates/finch-rt/src/batteries_sys/wire_sys.rs`) ----
+
+func mapWatchPackErr(_ msg: String) -> (bytes.PackError) -> fs.FsError {
+    return { _ in fs.FsError.io(msg) }
+}
+
+func encodeWatchPathsWire(_ paths: [String]) -> [UInt8] {
+    if paths.isEmpty {
+        return []
+    }
+    let writer = bytes.ByteWriter.empty()
+    writer.writeU32BE(UInt32(paths.count))
+    for path in paths {
+        writer.writeLengthPrefixedU32BE(path.utf8.toArray())
+    }
+    return writer.toBytes()
+}
+
+func decodeWatchKind(_ code: Int) -> WatchEventKind {
+    if code == 1 {
+        return .created
+    }
+    if code == 2 {
+        return .modified
+    }
+    if code == 3 {
+        return .removed
+    }
+    if code == 4 {
+        return .renamed
+    }
+    if code == 5 {
+        return .attributes
+    }
+    return .modified
+}
+
+func decodeWatchEventsWire(_ wire: [UInt8]) -> Result<[WatchEvent], fs.FsError> {
+    if wire.isEmpty {
+        return .err(.io("empty runtime watch response"))
+    }
+    if Int(wire[0]) == 0 {
+        return .err(fs.decodeWireError(wire))
+    }
+    if Int(wire[0]) != 1 {
+        return .err(.io("unexpected runtime watch wire tag"))
+    }
+    let payload = if wire.count > 1 { wire.slice(1..<wire.count) } else { [] }
+    let reader = bytes.ByteReader.fromBytes(payload)
+    let count = Int(reader.readU32BE().mapError(mapWatchPackErr("truncated watch event count"))?)
+    var events: [WatchEvent] = []
+    var i = 0
+    while i < count {
+        let kindByte = Int(reader.readU8().mapError(mapWatchPackErr("truncated watch event kind"))?)
+        let rawFlags = Int(reader.readU32BE().mapError(mapWatchPackErr("truncated watch event fflags"))?)
+        let pathBytes = reader.readLengthPrefixedU32BE().mapError(mapWatchPackErr("truncated watch event path"))?
+        let path = fs.decodeUtf8(pathBytes)?
+        events = events.appending(WatchEvent(kind: decodeWatchKind(kindByte), path: path, rawFlags: rawFlags))
+        i += 1
+    }
+    return .ok(events)
+}
+
+// ---- Composable FileWatcher Trait ----
+
+/// Thread-safe (`Send`) filesystem watcher contract implemented by both
+/// `KqueueWatcher` (native macOS `kqueue` `EVFILT_VNODE`) and `MockWatcher`
+/// (deterministic in-memory queue for unit tests).
+pub trait FileWatcher: Send {
+    /// Waits up to `timeoutMs` milliseconds for filesystem events and returns
+    /// any events observed (empty array on timeout).
+    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError>
+}
+
+// ---- KqueueWatcher Implementation ----
+
+/// Native macOS `kqueue` (`EVFILT_VNODE` + `O_EVTONLY`) filesystem watcher.
+///
+/// Immutable value type; safe to share across green threads.
+pub struct KqueueWatcher: Equatable, Debug {
+    let watchedPaths: [String]
+}
+
+impl KqueueWatcher {
+    /// Creates a `KqueueWatcher` monitoring the given list of file and/or directory `paths`.
+    pub static func watch(_ paths: [String]) -> KqueueWatcher {
+        KqueueWatcher(watchedPaths: paths)
+    }
+
+    /// Creates a `KqueueWatcher` monitoring a single file or directory `path`.
+    pub static func single(_ path: String) -> KqueueWatcher {
+        KqueueWatcher(watchedPaths: [path])
+    }
+
+    /// Returns a new `KqueueWatcher` with `path` appended to the watched path list.
+    pub func withPath(_ path: String) -> KqueueWatcher {
+        KqueueWatcher(watchedPaths: self.watchedPaths.appending(path))
+    }
+
+    /// Returns the list of paths monitored by this watcher.
+    pub func paths() -> [String] {
+        self.watchedPaths
+    }
+}
+
+impl FileWatcher for KqueueWatcher {
+    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+        if self.watchedPaths.isEmpty {
+            return .ok([])
+        }
+        let pathsWire = encodeWatchPathsWire(self.watchedPaths)
+        let clamped = if timeoutMs < 0 { 0 } else { timeoutMs }
+        let response = __rt_watch_poll(pathsWire, clamped)
+        return decodeWatchEventsWire(response)
+    }
+}
+
+// ---- MockWatcher Implementation ----
+
+/// Thread-safe (`Mutex<[[WatchEvent]]>`-backed) deterministic `FileWatcher`
+/// for unit-testing hot-reloaders and event-driven pipelines without disk I/O.
+pub struct MockWatcher {
+    let batches: Mutex<[[WatchEvent]]>
+    let pollCounter: Atomic<Int>
+}
+
+impl MockWatcher {
+    /// Creates an empty `MockWatcher` with no queued event batches.
+    pub static func empty() -> MockWatcher {
+        let none: [[WatchEvent]] = []
+        return MockWatcher(batches: Mutex(none), pollCounter: Atomic(0))
+    }
+
+    /// Creates a `MockWatcher` pre-populated with FIFO event `batches`.
+    pub static func fromBatches(_ batches: [[WatchEvent]]) -> MockWatcher {
+        MockWatcher(batches: Mutex(batches), pollCounter: Atomic(0))
+    }
+
+    /// Appends a batch of `events` to the tail of the FIFO queue.
+    pub func push(_ events: [WatchEvent]) {
+        _ = self.batches.update { current in current.appending(events) }
+    }
+
+    /// Returns the number of unread batches currently queued.
+    pub func remainingBatches() -> Int {
+        self.batches.read().count
+    }
+
+    /// Returns the total number of times `poll(timeoutMs:)` has been called.
+    pub func polls() -> Int {
+        self.pollCounter.read()
+    }
+}
+
+impl FileWatcher for MockWatcher {
+    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+        let _ = timeoutMs
+        _ = self.pollCounter.add(1)
+        let batch: [WatchEvent] = self.batches.withLock { queue in
+            if queue.isEmpty {
+                let emptyEvents: [WatchEvent] = []
+                return (queue, emptyEvents)
+            }
+            let first = queue[0]
+            return (queue.removingFirst(), first)
+        }
+        return .ok(batch)
+    }
+}
+
+// ---- Top-Level Convenience Helpers & Lazy Event Stream ----
+
+/// Performs a single `kqueue` watch poll on `path` for up to `timeoutMs` milliseconds.
+pub func watchOnce(_ path: String, timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+    KqueueWatcher.watch([path]).poll(timeoutMs: timeoutMs)
+}
+
+/// Pull-based `Cursor` yielding `[WatchEvent]` batches on demand from a `FileWatcher`.
+pub class WatchStreamCursor<W: FileWatcher> {
+    let watcher: W
+    let pollIntervalMs: Int
+    let maxPolls: Int
+    var pollsDone: Int
+    var exhausted: Bool
+}
+
+impl < W: FileWatcher > Cursor for WatchStreamCursor<W> {
+    func next() -> [WatchEvent]? {
+        if self.exhausted {
+            return nil
+        }
+        if self.maxPolls > 0 && self.pollsDone >= self.maxPolls {
+            self.exhausted = true
+            return nil
+        }
+        self.pollsDone += 1
+        match self.watcher.poll(timeoutMs: self.pollIntervalMs) {
+            case let .ok(events) => {
+                return .some(events)
+            }
+            case .err(_) => {
+                self.exhausted = true
+                return nil
+            }
+        }
+    }
+}
+
+/// Lazy pull-based `Iterable` over `[WatchEvent]` batches from any `FileWatcher`.
+///
+/// Use directly in `for batch in watchPull(watcher, pollIntervalMs: 50, maxPolls: 0)`
+/// for on-demand polling that stops immediately on `break`.
+pub struct WatchStreamSource<W: FileWatcher> {
+    let watcher: W
+    let pollIntervalMs: Int
+    let maxPolls: Int
+}
+
+impl < W: FileWatcher > Iterable for WatchStreamSource<W> {
+    func cursor(in scope: Scope) -> WatchStreamCursor<W> {
+        let _ = scope
+        return WatchStreamCursor(
+            watcher: self.watcher,
+            pollIntervalMs: self.pollIntervalMs,
+            maxPolls: self.maxPolls,
+            pollsDone: 0,
+            exhausted: false
+        )
+    }
+}
+
+/// Returns a lazy pull-based `WatchStreamSource<W>` (`Iterable`) polling `watcher`
+/// on demand in `for batch in watchPull(...)` loops.
+pub func watchPull<W: FileWatcher>(
+    _ watcher: W,
+    pollIntervalMs: Int,
+    maxPolls: Int
+) -> WatchStreamSource<W> {
+    let interval = if pollIntervalMs < 0 { 0 } else { pollIntervalMs }
+    let limit = if maxPolls < 0 { 0 } else { maxPolls }
+    return WatchStreamSource(watcher: watcher, pollIntervalMs: interval, maxPolls: limit)
+}
+
+/// Returns a `Stream<[WatchEvent]>` polling `watcher` every 50 ms until an empty poll
+/// or error (for unbounded drains without an explicit cap).
+pub func eventStream<W: FileWatcher>(_ watcher: W) -> Stream<[WatchEvent]> {
+    eventStream(watcher, pollIntervalMs: 50, maxPolls: 0)
+}
+
+/// Returns a `Stream<[WatchEvent]>` polling `watcher` with custom `pollIntervalMs`.
+pub func eventStream<W: FileWatcher>(
+    _ watcher: W,
+    pollIntervalMs: Int
+) -> Stream<[WatchEvent]> {
+    eventStream(watcher, pollIntervalMs: pollIntervalMs, maxPolls: 0)
+}
+
+/// Returns a `Stream<[WatchEvent]>` polling `watcher` up to `maxPolls` times (50 ms interval).
+pub func eventStream<W: FileWatcher>(
+    _ watcher: W,
+    maxPolls: Int
+) -> Stream<[WatchEvent]> {
+    eventStream(watcher, pollIntervalMs: 50, maxPolls: maxPolls)
+}
+
+/// Returns a `Stream<[WatchEvent]>` backed by `watcher.poll(timeoutMs: pollIntervalMs)`.
+///
+/// When `maxPolls > 0`, collects up to `maxPolls` poll batches (stopping early on error).
+/// When `maxPolls <= 0`, drains consecutive non-empty event batches until the first empty
+/// poll or error (bounded to 1024 polls per stream materialization).
+pub func eventStream<W: FileWatcher>(
+    _ watcher: W,
+    pollIntervalMs: Int,
+    maxPolls: Int
+) -> Stream<[WatchEvent]> {
+    let interval = if pollIntervalMs < 0 { 0 } else { pollIntervalMs }
+    let limit = if maxPolls < 0 { 0 } else { maxPolls }
+    var batches: [[WatchEvent]] = []
+    if limit > 0 {
+        var i = 0
+        while i < limit {
+            match watcher.poll(timeoutMs: interval) {
+                case let .ok(events) => {
+                    batches = batches.appending(events)
+                }
+                case .err(_) => {
+                    break
+                }
+            }
+            i += 1
+        }
+    } else {
+        var i = 0
+        while i < 1024 {
+            match watcher.poll(timeoutMs: interval) {
+                case let .ok(events) => {
+                    if events.isEmpty {
+                        break
+                    }
+                    batches = batches.appending(events)
+                }
+                case .err(_) => {
+                    break
+                }
+            }
+            i += 1
+        }
+    }
+    let emptyTail: [[WatchEvent]] = []
+    return streams.chain(batches, emptyTail)
+}
+
+// ---- Private Test Helpers ----
+
+func hasEventKind(_ events: [WatchEvent], _ kind: WatchEventKind) -> Bool {
+    var i = 0
+    while i < events.count {
+        if events[i].kind == kind {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func hasEventMatching(_ events: [WatchEvent], kind: WatchEventKind, pathSuffix: String) -> Bool {
+    var i = 0
+    while i < events.count {
+        let ev = events[i]
+        if ev.kind == kind && ev.path.hasSuffix(pathSuffix) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// Generic hot-reloader helper demonstrating `<W: FileWatcher>` testability
+func countChangedEvents<W: FileWatcher>(_ watcher: W, polls: Int) -> Int {
+    var total = 0
+    for batch in eventStream(watcher, pollIntervalMs: 10, maxPolls: polls) {
+        total += batch.count
+    }
+    return total
+}
+
+// ---- Tests (16 `@Test` functions) ----
+
+@Test
+func watchEventKindAndWatchEventTraits() {
+    let kinds: [WatchEventKind] = [.created, .modified, .removed, .renamed, .attributes]
+    #expect(kinds[0].description() == "created")
+    #expect(kinds[1].description() == "modified")
+    #expect(kinds[2].description() == "removed")
+    #expect(kinds[3].description() == "renamed")
+    #expect(kinds[4].description() == "attributes")
+    #expect(kinds[0] == .created && kinds[0] != .modified)
+
+    let ev1 = WatchEvent(kind: .modified, path: "/tmp/app.cfg", rawFlags: 2)
+    let ev2 = WatchEvent(kind: .modified, path: "/tmp/app.cfg", rawFlags: 2)
+    let ev3 = WatchEvent(kind: .removed, path: "/tmp/app.cfg", rawFlags: 1)
+    #expect(ev1 == ev2 && ev1 != ev3)
+    #expect(ev1.description().contains("modified"))
+    #expect(ev1.description().contains("/tmp/app.cfg"))
+}
+
+@Test
+func watchKqueueBuilderImmutabilityAndEmptyPoll() {
+    let empty = KqueueWatcher.watch([])
+    #expect(empty.paths().isEmpty)
+    match empty.poll(timeoutMs: 10) {
+        case let .ok(events) => #expect(events.isEmpty)
+        case .err(_) => #expect(false)
+    }
+
+    let w1 = KqueueWatcher.single("/tmp/a")
+    let w2 = w1.withPath("/tmp/b")
+    #expect(w1.paths().count == 1)
+    #expect(w2.paths().count == 2)
+    #expect(w2.paths()[0] == "/tmp/a" && w2.paths()[1] == "/tmp/b")
+}
+
+@Test
+func watchKqueueMissingPathReturnsNotFoundError() {
+    let w = KqueueWatcher.single("/nonexistent_finch_watch_target_xyz_999")
+    let isNotFound = match w.poll(timeoutMs: 10) {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isNotFound)
+}
+
+@Test
+func watchKqueueUntouchedDirTimesOutCleanly() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-idle-", body: { dir in
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let events = watcher.poll(timeoutMs: 25)?
+        #expect(events.isEmpty)
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+func sleepAndWrite(_ delayMs: Int, _ path: String, _ text: String) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: delayMs)
+    return fs.writeString(path, text)
+}
+
+func sleepAndAppend(_ delayMs: Int, _ path: String, _ text: String) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: delayMs)
+    return fs.append(path, text)
+}
+
+func sleepAndRemove(_ delayMs: Int, _ path: String) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: delayMs)
+    return fs.removeFile(path)
+}
+
+func sleepAndRename(_ delayMs: Int, from: String, to: String) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: delayMs)
+    return fs.rename(from: from, to: to)
+}
+
+func sleepAndSetPermissions(_ delayMs: Int, _ path: String, mode: Int) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: delayMs)
+    return fs.setPermissions(path, mode: mode)
+}
+
+func waitStreamForCreated(_ watcher: KqueueWatcher, suffix: String) -> Bool {
+    var seen = false
+    for batch in watchPull(watcher, pollIntervalMs: 400, maxPolls: 5) {
+        if hasEventMatching(batch, kind: .created, pathSuffix: suffix) {
+            seen = true
+            break
+        }
+    }
+    return seen
+}
+
+@Test
+func watchKqueueParLetDetectsFileCreationInDirectory() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-create-", body: { dir in
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let target = dir.childPath("hello.txt")
+
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let writeRes = sleepAndWrite(40, target, "created!")
+            let _ = writeRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .created, pathSuffix: "hello.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileModification() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-mod-", body: { dir in
+        let target = dir.childPath("config.toml")
+        fs.writeString(target, "v = 1\n")?
+
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let writeRes = sleepAndAppend(40, target, "v = 2\n")
+            let _ = writeRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .modified, pathSuffix: "config.toml"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileRemovalInDirectory() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-rm-", body: { dir in
+        let target = dir.childPath("ephemeral.txt")
+        fs.writeString(target, "bye")?
+
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let rmRes = sleepAndRemove(40, target)
+            let _ = rmRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .removed, pathSuffix: "ephemeral.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileRename() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-ren-", body: { dir in
+        let oldPath = dir.childPath("before.txt")
+        let newPath = dir.childPath("after.txt")
+        fs.writeString(oldPath, "move me")?
+
+        let watcher = KqueueWatcher.single(oldPath)
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let mvRes = sleepAndRename(40, from: oldPath, to: newPath)
+            let _ = mvRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventKind(events, .renamed))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsAttributeChange() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-attr-", body: { dir in
+        let target = dir.childPath("mode.txt")
+        fs.writeString(target, "chmod me")?
+
+        let watcher = KqueueWatcher.single(target)
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let chmodRes = sleepAndSetPermissions(40, target, mode: 384)
+            let _ = chmodRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventKind(events, .attributes))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchOnceHelperWithConcurrentWriter() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-once-", body: { dir in
+        let target = dir.childPath("ping.txt")
+        fs.writeString(target, "0")?
+
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watchOnce(target, timeoutMs: 2000)
+            par let writeRes = sleepAndAppend(40, target, "-pong")
+            let _ = writeRes?
+            return events
+        }
+        let events = observed?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .modified, pathSuffix: "ping.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueMultiplePathsWithPath() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-multi-", body: { dir in
+        let f1 = dir.childPath("one.txt")
+        let f2 = dir.childPath("two.txt")
+        fs.writeString(f1, "a")?
+        fs.writeString(f2, "b")?
+
+        let watcher = KqueueWatcher.single(f1).withPath(f2)
+        let observed: Result<[WatchEvent], fs.FsError> = withScope { _ in
+            par let events = watcher.poll(timeoutMs: 2000)
+            par let writeRes = sleepAndAppend(40, f2, "-updated-b")
+            let _ = writeRes?
+            return events
+        }
+        let events = observed?
+        #expect(hasEventMatching(events, kind: .modified, pathSuffix: "two.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchMockWatcherFifoPushPollAndEmpty() {
+    let mock = MockWatcher.empty()
+    #expect(mock.remainingBatches() == 0 && mock.polls() == 0)
+    #expect(mock.poll(timeoutMs: 10).unwrapOr([]).isEmpty)
+    #expect(mock.polls() == 1)
+
+    let e1 = WatchEvent(kind: .created, path: "/a", rawFlags: 1)
+    let e2 = WatchEvent(kind: .modified, path: "/b", rawFlags: 2)
+    mock.push([e1])
+    mock.push([e2])
+    #expect(mock.remainingBatches() == 2)
+
+    let b1 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b1.count == 1 && b1[0] == e1)
+    let b2 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b2.count == 1 && b2[0] == e2)
+    let b3 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b3.isEmpty)
+    #expect(mock.polls() == 4)
+}
+
+@Test
+func watchMockWatcherEventStreamMaxPollsAndFilter() {
+    let evA = WatchEvent(kind: .created, path: "/src/a.finch", rawFlags: 2)
+    let evB = WatchEvent(kind: .modified, path: "/src/b.finch", rawFlags: 2)
+    let evC = WatchEvent(kind: .removed, path: "/src/c.finch", rawFlags: 1)
+    let mock = MockWatcher.fromBatches([
+        [evA],
+        [],
+        [evB, evC]
+    ])
+
+    let nonEmpty = eventStream(mock, pollIntervalMs: 5, maxPolls: 3)
+        .filter { batch in !batch.isEmpty }
+        .toArray()
+    #expect(nonEmpty.count == 2)
+    #expect(nonEmpty[0].count == 1 && nonEmpty[0][0] == evA)
+    #expect(nonEmpty[1].count == 2 && nonEmpty[1][0] == evB && nonEmpty[1][1] == evC)
+    #expect(mock.polls() == 3)
+}
+
+@Test
+func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
+    let ev1 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let ev2 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let ev3 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let mock = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+
+    // True lazy pull cursor (`watchPull`) stops polling immediately on break!
+    var pulled: [[WatchEvent]] = []
+    for batch in watchPull(mock, pollIntervalMs: 5, maxPolls: 0) {
+        pulled = pulled.appending(batch)
+        if pulled.count >= 2 {
+            break
+        }
+    }
+    #expect(pulled.count == 2)
+    #expect(mock.polls() == 2)
+    #expect(mock.remainingBatches() == 1)
+
+    // `eventStream` with `maxPolls: 0` drains all non-empty batches into `Stream<[WatchEvent]>`
+    let mockStream = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+    let firstTwo = streams.takeStream(eventStream(mockStream), count: 2)
+    #expect(firstTwo.count == 2)
+    #expect(firstTwo[0][0] == ev1 && firstTwo[1][0] == ev2)
+
+    // Generic `<W: FileWatcher>` consumer works directly on MockWatcher
+    let mock2 = MockWatcher.fromBatches([[ev1, ev2], [], [ev3]])
+    #expect(countChangedEvents(mock2, polls: 3) == 3)
+}
+
+@Test
+func watchKqueueWatchPullStreamWithConcurrentWriter() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-pull-", body: { dir in
+        let target = dir.childPath("live.txt")
+        let watcher = KqueueWatcher.watch([dir.path()])
+
+        let gotCreated: Result<Bool, fs.FsError> = withScope { _ in
+            par let found = waitStreamForCreated(watcher, suffix: "live.txt")
+            par let writeRes = sleepAndWrite(50, target, "streamed")
+            let _ = writeRes?
+            return .ok(found)
+        }
+        #expect(gotCreated.unwrapOr(false))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+func pollEventStreamArray(_ watcher: KqueueWatcher, pollIntervalMs: Int, maxPolls: Int) -> [[WatchEvent]] {
+    eventStream(watcher, pollIntervalMs: pollIntervalMs, maxPolls: maxPolls).toArray()
+}
+
+@Test
+func watchKqueueEventStreamDirectWithConcurrentWriter() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-stream-", body: { dir in
+        let target = dir.childPath("live2.txt")
+        let watcher = KqueueWatcher.watch([dir.path()])
+
+        let streamFound: Result<Bool, fs.FsError> = withScope { _ in
+            par let batches = pollEventStreamArray(watcher, pollIntervalMs: 1500, maxPolls: 1)
+            par let writeRes = sleepAndWrite(50, target, "streamed2")
+            let _ = writeRes?
+            var matched = false
+            var i = 0
+            while i < batches.count {
+                if hasEventMatching(batches[i], kind: .created, pathSuffix: "live2.txt") {
+                    matched = true
+                }
+                i += 1
+            }
+            return .ok(matched)
+        }
+        #expect(streamFound.unwrapOr(false))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchWireDecoderHandlesValidAndMalformedResponses() {
+    // Valid wire response with 2 events
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(2))
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(2))
+    w.writeLengthPrefixedU32BE("/x/a.txt".utf8.toArray())
+    w.writeU8(UInt8(4))
+    w.writeU32BE(UInt32(32))
+    w.writeLengthPrefixedU32BE("/x/b.txt".utf8.toArray())
+
+    match decodeWatchEventsWire(w.toBytes()) {
+        case let .ok(events) => {
+            #expect(events.count == 2)
+            #expect(events[0] == WatchEvent(kind: .created, path: "/x/a.txt", rawFlags: 2))
+            #expect(events[1] == WatchEvent(kind: .renamed, path: "/x/b.txt", rawFlags: 32))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Error wire response
+    let errWire: [UInt8] = [UInt8(0), UInt8(1), UInt8(110), UInt8(111)]
+    let isNotFound = match decodeWatchEventsWire(errWire) {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isNotFound)
+
+    // Empty / truncated wire response
+    #expect(decodeWatchEventsWire([]).isErr)
+    #expect(decodeWatchEventsWire([UInt8(1), UInt8(0)]).isErr)
 }
