@@ -1,0 +1,607 @@
+//! Canonical semantic identifiers, well-known standard/prelude declaration IDs,
+//! and ordered-label callable keys (`book/calls.md`, `book/prelude.md`).
+
+use core::fmt;
+
+use serde::{Deserialize, Serialize};
+
+macro_rules! define_sema_id {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+        pub struct $name(pub u32);
+
+        impl $name {
+            /// Creates a typed identifier from a raw `u32`.
+            pub const fn new(raw: u32) -> Self {
+                Self(raw)
+            }
+
+            /// Returns the underlying `u32` value.
+            pub const fn raw(self) -> u32 {
+                self.0
+            }
+
+            /// Returns the index as `usize`.
+            pub const fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}{}", $prefix, self.0)
+            }
+        }
+    };
+}
+
+define_sema_id!(
+    /// Unique identifier for a Finch package (including built-in `std` and external Rust crates).
+    PackageId,
+    "pkg#"
+);
+define_sema_id!(
+    /// Unique identifier for a Finch module (one directory or single-file root).
+    ModuleId,
+    "mod#"
+);
+define_sema_id!(
+    /// Canonical identifier for any named declaration (function, method, struct,
+    /// class, enum, trait, associated type, type alias, module binding, or init).
+    ///
+    /// Compiler-recognized prelude and standard library declarations are checked
+    /// strictly by [`DefId`], never by bare source name (`book/prelude.md`).
+    DefId,
+    "def#"
+);
+define_sema_id!(
+    /// Unique identifier for a local variable, parameter, pattern binding, or
+    /// `par let` slot within a single [`HirFunction`](crate::hir::HirFunction).
+    LocalId,
+    "local#"
+);
+define_sema_id!(
+    /// Unique identifier for a generic type parameter (`T`, `E`, `C`, ...).
+    TypeParamId,
+    "tp#"
+);
+define_sema_id!(
+    /// Unique identifier for a trait conformance (`impl Trait for Type` or synthesized).
+    ConformanceId,
+    "conf#"
+);
+define_sema_id!(
+    /// Unique identifier for a closure expression within a function or module.
+    ClosureId,
+    "closure#"
+);
+
+impl PackageId {
+    /// Reserved package ID for the Finch standard library and prelude.
+    pub const STD: Self = Self(0);
+    /// Default package ID for the user root package being compiled.
+    pub const ROOT: Self = Self(1);
+}
+
+impl ModuleId {
+    /// Reserved module ID for the Finch prelude (`std.prelude`).
+    pub const PRELUDE: Self = Self(0);
+    /// Reserved module ID for standard library `tasks`.
+    pub const STD_TASKS: Self = Self(1);
+    /// Reserved module ID for standard library `sync`.
+    pub const STD_SYNC: Self = Self(2);
+    /// Reserved module ID for standard library `streams`.
+    pub const STD_STREAMS: Self = Self(3);
+    /// Reserved module ID for standard library `Json`.
+    pub const STD_JSON: Self = Self(4);
+    /// Reserved module ID for standard library `Tiny`.
+    pub const STD_TINY: Self = Self(5);
+    /// Reserved module ID for standard library `io`.
+    pub const STD_IO: Self = Self(6);
+    /// First module ID allocated to user/imported modules.
+    pub const FIRST_USER: u32 = 16;
+}
+
+/// Well-known standard library and prelude declarations recognized strictly by
+/// canonical [`DefId`] identity (`book/prelude.md`, `book/scoped.md`, `book/traits.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum WellKnown {
+    // ---- Prelude functions ----
+    Print = 1,
+    Assert = 2,
+    Precondition = 3,
+    Scoped = 4,
+    ScopedAcquire = 5,
+    WithScope = 6,
+
+    // ---- Core traits ----
+    Send = 10,
+    Drop = 11,
+    Cursor = 12,
+    Iterable = 13,
+    Encode = 14,
+    Encoder = 15,
+    Decode = 16,
+    Decoder = 17,
+    RecordDecoder = 18,
+    Debug = 19,
+    Display = 20,
+    Equatable = 21,
+    Hashable = 22,
+    Comparable = 23,
+
+    // ---- Core types ----
+    Optional = 30,
+    Result = 31,
+    Never = 32,
+    Field = 33,
+    Range = 34,
+    ClosedRange = 35,
+    Utf8View = 36,
+    ScalarView = 37,
+    UnicodeScalar = 38,
+    NormalizationForm = 39,
+    EncodeError = 40,
+    DecodeError = 41,
+    Ordering = 42,
+    Hasher = 43,
+
+    // ---- Concurrency, sync & I/O types ----
+    Atomic = 50,
+    Mutex = 51,
+    Semaphore = 52,
+    Service = 53,
+    ServiceError = 54,
+    StartupError = 55,
+    Scope = 56,
+    Channel = 57,
+    SendError = 58,
+    Cancellation = 59,
+    TimeoutError = 60,
+    CancellationError = 61,
+    Socket = 62,
+    File = 63,
+    Reader = 64,
+    IOError = 65,
+    JsonError = 66,
+    PermitAttempt = 67,
+
+    // ---- Well-known stdlib free functions ----
+    TasksWithTimeout = 80,
+    TasksWithCancellation = 81,
+    TasksParRace = 82,
+    TasksSleep = 83,
+    TasksYieldNow = 84,
+    SyncWithLocks2 = 85,
+    SyncWithLocks3 = 86,
+    SyncWithLocks4 = 87,
+    SyncWithLocks5 = 88,
+    SyncWithLocks6 = 89,
+    SyncWithLocks7 = 90,
+    SyncWithLocks8 = 91,
+    SyncWithLocks9 = 92,
+    SyncWithLocks10 = 93,
+    StreamsMerge = 94,
+    StreamsChain = 95,
+    StreamsZip = 96,
+    JsonEncode = 97,
+    JsonDecode = 98,
+    JsonDecodeInt = 99,
+    JsonQuote = 100,
+    TinyEncode = 101,
+    TinyDecode = 102,
+
+    // ---- Well-known methods with special compiler semantics ----
+    DropMethod = 120,
+    CursorNextMethod = 121,
+    IterableCursorMethod = 122,
+    ScopeSpawnMethod = 123,
+    ScopeServeMethod = 124,
+    ServiceCallMethod = 125,
+    ArrayParMapMethod = 126,
+    ArrayParEachMethod = 127,
+    ArrayForEachMethod = 128,
+    ArrayMapMethod = 129,
+    ArrayFilterMethod = 130,
+    ArrayAppendingMethod = 131,
+    ArrayContainsMethod = 132,
+    ArrayContainsWhereMethod = 133,
+    ResultMapMethod = 134,
+    ResultMapErrorMethod = 135,
+    ResultAndThenMethod = 136,
+    ResultUnwrapOrMethod = 137,
+    OptionalMapMethod = 138,
+    OptionalAndThenMethod = 139,
+    OptionalUnwrapOrMethod = 140,
+    MutexReadMethod = 141,
+    MutexUpdateMethod = 142,
+    MutexWithLockMethod = 143,
+    MutexUnlockMethod = 144,
+    SemaphoreAcquireMethod = 145,
+    SemaphoreTryAcquireMethod = 146,
+    SemaphoreReleaseMethod = 147,
+    SemaphoreWithPermitMethod = 148,
+    SemaphoreTryWithPermitMethod = 149,
+    AtomicReadMethod = 150,
+    AtomicAddMethod = 151,
+    AtomicFetchAddMethod = 152,
+    ChannelSendMethod = 153,
+    ChannelRecvMethod = 154,
+    SocketReadMethod = 155,
+    SocketReadByteMethod = 156,
+    SocketReadLineMethod = 157,
+    SocketWriteAllMethod = 158,
+    SocketCloseMethod = 159,
+    FileOpenMethod = 160,
+    FileReadLineMethod = 161,
+    FileReadAllMethod = 162,
+    FileWriteAllMethod = 163,
+    FileReaderMethod = 164,
+    FileCloseMethod = 165,
+    ReaderReadLineMethod = 166,
+    StringNormalizedMethod = 167,
+    StringPrefixMethod = 168,
+    StringSliceUtf8Method = 169,
+    DictRemovingMethod = 170,
+    IntCheckedAddMethod = 171,
+    IntCheckedSubMethod = 172,
+    IntCheckedMulMethod = 173,
+    IntSatAddMethod = 174,
+    IntSatSubMethod = 175,
+    IntSatMulMethod = 176,
+    EncodeMethod = 177,
+    DecodeMethod = 178,
+    DebugDescriptionMethod = 179,
+    DisplayDescriptionMethod = 180,
+    EquatableEqualsMethod = 181,
+    HashableHashMethod = 182,
+    ComparableCompareMethod = 183,
+    StreamBufferMethod = 184,
+    StreamLatestMethod = 185,
+    CancellationCancelMethod = 186,
+    CancellationIsCancelledMethod = 187,
+    EncoderBeginRecordMethod = 188,
+    EncoderFieldMethod = 189,
+    EncoderEndRecordMethod = 190,
+    EncoderBeginEnumMethod = 191,
+    EncoderEndEnumMethod = 192,
+}
+
+impl WellKnown {
+    /// First `DefId` value allocated to user declarations (above all well-known IDs).
+    pub const FIRST_USER_DEF: u32 = 512;
+
+    /// Returns the canonical [`DefId`] for this well-known declaration.
+    pub const fn def_id(self) -> DefId {
+        DefId(self as u32)
+    }
+
+    /// Converts a [`DefId`] back into its [`WellKnown`] variant, if any.
+    pub const fn from_def_id(id: DefId) -> Option<Self> {
+        match id.0 {
+            1 => Some(Self::Print),
+            2 => Some(Self::Assert),
+            3 => Some(Self::Precondition),
+            4 => Some(Self::Scoped),
+            5 => Some(Self::ScopedAcquire),
+            6 => Some(Self::WithScope),
+            10 => Some(Self::Send),
+            11 => Some(Self::Drop),
+            12 => Some(Self::Cursor),
+            13 => Some(Self::Iterable),
+            14 => Some(Self::Encode),
+            15 => Some(Self::Encoder),
+            16 => Some(Self::Decode),
+            17 => Some(Self::Decoder),
+            18 => Some(Self::RecordDecoder),
+            19 => Some(Self::Debug),
+            20 => Some(Self::Display),
+            21 => Some(Self::Equatable),
+            22 => Some(Self::Hashable),
+            23 => Some(Self::Comparable),
+            30 => Some(Self::Optional),
+            31 => Some(Self::Result),
+            32 => Some(Self::Never),
+            33 => Some(Self::Field),
+            34 => Some(Self::Range),
+            35 => Some(Self::ClosedRange),
+            36 => Some(Self::Utf8View),
+            37 => Some(Self::ScalarView),
+            38 => Some(Self::UnicodeScalar),
+            39 => Some(Self::NormalizationForm),
+            40 => Some(Self::EncodeError),
+            41 => Some(Self::DecodeError),
+            42 => Some(Self::Ordering),
+            43 => Some(Self::Hasher),
+            50 => Some(Self::Atomic),
+            51 => Some(Self::Mutex),
+            52 => Some(Self::Semaphore),
+            53 => Some(Self::Service),
+            54 => Some(Self::ServiceError),
+            55 => Some(Self::StartupError),
+            56 => Some(Self::Scope),
+            57 => Some(Self::Channel),
+            58 => Some(Self::SendError),
+            59 => Some(Self::Cancellation),
+            60 => Some(Self::TimeoutError),
+            61 => Some(Self::CancellationError),
+            62 => Some(Self::Socket),
+            63 => Some(Self::File),
+            64 => Some(Self::Reader),
+            65 => Some(Self::IOError),
+            66 => Some(Self::JsonError),
+            67 => Some(Self::PermitAttempt),
+            80 => Some(Self::TasksWithTimeout),
+            81 => Some(Self::TasksWithCancellation),
+            82 => Some(Self::TasksParRace),
+            83 => Some(Self::TasksSleep),
+            84 => Some(Self::TasksYieldNow),
+            85 => Some(Self::SyncWithLocks2),
+            86 => Some(Self::SyncWithLocks3),
+            87 => Some(Self::SyncWithLocks4),
+            88 => Some(Self::SyncWithLocks5),
+            89 => Some(Self::SyncWithLocks6),
+            90 => Some(Self::SyncWithLocks7),
+            91 => Some(Self::SyncWithLocks8),
+            92 => Some(Self::SyncWithLocks9),
+            93 => Some(Self::SyncWithLocks10),
+            94 => Some(Self::StreamsMerge),
+            95 => Some(Self::StreamsChain),
+            96 => Some(Self::StreamsZip),
+            97 => Some(Self::JsonEncode),
+            98 => Some(Self::JsonDecode),
+            99 => Some(Self::JsonDecodeInt),
+            100 => Some(Self::JsonQuote),
+            101 => Some(Self::TinyEncode),
+            102 => Some(Self::TinyDecode),
+            120 => Some(Self::DropMethod),
+            121 => Some(Self::CursorNextMethod),
+            122 => Some(Self::IterableCursorMethod),
+            123 => Some(Self::ScopeSpawnMethod),
+            124 => Some(Self::ScopeServeMethod),
+            125 => Some(Self::ServiceCallMethod),
+            126 => Some(Self::ArrayParMapMethod),
+            127 => Some(Self::ArrayParEachMethod),
+            128 => Some(Self::ArrayForEachMethod),
+            129 => Some(Self::ArrayMapMethod),
+            130 => Some(Self::ArrayFilterMethod),
+            131 => Some(Self::ArrayAppendingMethod),
+            132 => Some(Self::ArrayContainsMethod),
+            133 => Some(Self::ArrayContainsWhereMethod),
+            134 => Some(Self::ResultMapMethod),
+            135 => Some(Self::ResultMapErrorMethod),
+            136 => Some(Self::ResultAndThenMethod),
+            137 => Some(Self::ResultUnwrapOrMethod),
+            138 => Some(Self::OptionalMapMethod),
+            139 => Some(Self::OptionalAndThenMethod),
+            140 => Some(Self::OptionalUnwrapOrMethod),
+            141 => Some(Self::MutexReadMethod),
+            142 => Some(Self::MutexUpdateMethod),
+            143 => Some(Self::MutexWithLockMethod),
+            144 => Some(Self::MutexUnlockMethod),
+            145 => Some(Self::SemaphoreAcquireMethod),
+            146 => Some(Self::SemaphoreTryAcquireMethod),
+            147 => Some(Self::SemaphoreReleaseMethod),
+            148 => Some(Self::SemaphoreWithPermitMethod),
+            149 => Some(Self::SemaphoreTryWithPermitMethod),
+            150 => Some(Self::AtomicReadMethod),
+            151 => Some(Self::AtomicAddMethod),
+            152 => Some(Self::AtomicFetchAddMethod),
+            153 => Some(Self::ChannelSendMethod),
+            154 => Some(Self::ChannelRecvMethod),
+            155 => Some(Self::SocketReadMethod),
+            156 => Some(Self::SocketReadByteMethod),
+            157 => Some(Self::SocketReadLineMethod),
+            158 => Some(Self::SocketWriteAllMethod),
+            159 => Some(Self::SocketCloseMethod),
+            160 => Some(Self::FileOpenMethod),
+            161 => Some(Self::FileReadLineMethod),
+            162 => Some(Self::FileReadAllMethod),
+            163 => Some(Self::FileWriteAllMethod),
+            164 => Some(Self::FileReaderMethod),
+            165 => Some(Self::FileCloseMethod),
+            166 => Some(Self::ReaderReadLineMethod),
+            167 => Some(Self::StringNormalizedMethod),
+            168 => Some(Self::StringPrefixMethod),
+            169 => Some(Self::StringSliceUtf8Method),
+            170 => Some(Self::DictRemovingMethod),
+            171 => Some(Self::IntCheckedAddMethod),
+            172 => Some(Self::IntCheckedSubMethod),
+            173 => Some(Self::IntCheckedMulMethod),
+            174 => Some(Self::IntSatAddMethod),
+            175 => Some(Self::IntSatSubMethod),
+            176 => Some(Self::IntSatMulMethod),
+            177 => Some(Self::EncodeMethod),
+            178 => Some(Self::DecodeMethod),
+            179 => Some(Self::DebugDescriptionMethod),
+            180 => Some(Self::DisplayDescriptionMethod),
+            181 => Some(Self::EquatableEqualsMethod),
+            182 => Some(Self::HashableHashMethod),
+            183 => Some(Self::ComparableCompareMethod),
+            184 => Some(Self::StreamBufferMethod),
+            185 => Some(Self::StreamLatestMethod),
+            186 => Some(Self::CancellationCancelMethod),
+            187 => Some(Self::CancellationIsCancelledMethod),
+            188 => Some(Self::EncoderBeginRecordMethod),
+            189 => Some(Self::EncoderFieldMethod),
+            190 => Some(Self::EncoderEndRecordMethod),
+            191 => Some(Self::EncoderBeginEnumMethod),
+            192 => Some(Self::EncoderEndEnumMethod),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if this well-known trait supports compiler synthesis on
+    /// concrete structs and enums (`book/reflection.md`).
+    pub const fn is_synthesizable_trait(self) -> bool {
+        matches!(
+            self,
+            Self::Encode | Self::Decode | Self::Debug | Self::Equatable | Self::Hashable
+        )
+    }
+
+    /// Returns `true` if this well-known operation is an audited bounded,
+    /// non-suspending runtime primitive safe inside `onExit` and `Drop.drop`
+    /// (`book/scoped.md#what-the-runtime-can-do-during-cleanup`).
+    pub const fn is_audited_exit_safe(self) -> bool {
+        matches!(
+            self,
+            Self::MutexUnlockMethod
+                | Self::SemaphoreReleaseMethod
+                | Self::AtomicReadMethod
+                | Self::AtomicAddMethod
+                | Self::AtomicFetchAddMethod
+                | Self::CancellationCancelMethod
+                | Self::CancellationIsCancelledMethod
+                | Self::Assert
+                | Self::Precondition
+                | Self::IntCheckedAddMethod
+                | Self::IntCheckedSubMethod
+                | Self::IntCheckedMulMethod
+                | Self::IntSatAddMethod
+                | Self::IntSatSubMethod
+                | Self::IntSatMulMethod
+        )
+    }
+
+    /// Returns `true` if this well-known operation may park/suspend on I/O,
+    /// locks, timers, or channels.
+    pub const fn can_park(self) -> bool {
+        matches!(
+            self,
+            Self::Print
+                | Self::TasksSleep
+                | Self::TasksYieldNow
+                | Self::TasksWithTimeout
+                | Self::TasksParRace
+                | Self::MutexReadMethod
+                | Self::MutexUpdateMethod
+                | Self::MutexWithLockMethod
+                | Self::SyncWithLocks2
+                | Self::SyncWithLocks3
+                | Self::SyncWithLocks4
+                | Self::SyncWithLocks5
+                | Self::SyncWithLocks6
+                | Self::SyncWithLocks7
+                | Self::SyncWithLocks8
+                | Self::SyncWithLocks9
+                | Self::SyncWithLocks10
+                | Self::SemaphoreAcquireMethod
+                | Self::SemaphoreWithPermitMethod
+                | Self::ServiceCallMethod
+                | Self::ScopeServeMethod
+                | Self::ChannelSendMethod
+                | Self::ChannelRecvMethod
+                | Self::SocketReadMethod
+                | Self::SocketReadByteMethod
+                | Self::SocketReadLineMethod
+                | Self::SocketWriteAllMethod
+                | Self::FileOpenMethod
+                | Self::FileReadLineMethod
+                | Self::FileReadAllMethod
+                | Self::FileWriteAllMethod
+                | Self::ReaderReadLineMethod
+        )
+    }
+
+    /// Returns `true` if this well-known operation spawns child tasks.
+    pub const fn can_spawn(self) -> bool {
+        matches!(
+            self,
+            Self::WithScope
+                | Self::ScopeSpawnMethod
+                | Self::ScopeServeMethod
+                | Self::ArrayParMapMethod
+                | Self::ArrayParEachMethod
+                | Self::TasksParRace
+                | Self::TasksWithTimeout
+                | Self::StreamsMerge
+                | Self::StreamBufferMethod
+                | Self::StreamLatestMethod
+        )
+    }
+}
+
+/// Canonical ordered-label callable identity `(BaseName, Vec<Option<String>>)`
+/// (`book/calls.md#a-function-name-includes-its-labels`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct CallableKey {
+    /// Base function or method name (e.g. `find`, `scoped`, `print`).
+    pub base_name: String,
+    /// Ordered external argument labels (`None` denotes `_` unlabeled).
+    pub labels: Vec<Option<String>>,
+}
+
+impl CallableKey {
+    /// Constructs a new [`CallableKey`].
+    pub fn new(base_name: impl Into<String>, labels: Vec<Option<String>>) -> Self {
+        Self {
+            base_name: base_name.into(),
+            labels,
+        }
+    }
+
+    /// Constructs a zero-argument callable key `name()`.
+    pub fn zero_arg(base_name: impl Into<String>) -> Self {
+        Self {
+            base_name: base_name.into(),
+            labels: Vec::new(),
+        }
+    }
+
+    /// Formats the key in Finch selector notation, e.g. `scoped(_:onExit:)`,
+    /// `find(byID:)`, or `points()`.
+    pub fn selector_string(&self) -> String {
+        if self.labels.is_empty() {
+            return format!("{}()", self.base_name);
+        }
+        let mut s = format!("{}(", self.base_name);
+        for lbl in &self.labels {
+            match lbl {
+                Some(name) => {
+                    s.push_str(name);
+                    s.push(':');
+                }
+                None => s.push_str("_:"),
+            }
+        }
+        s.push(')');
+        s
+    }
+}
+
+impl fmt::Display for CallableKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.selector_string())
+    }
+}
+
+/// Monotonic allocator for user [`DefId`]s.
+#[derive(Debug, Clone)]
+pub struct DefIdGen {
+    next: u32,
+}
+
+impl Default for DefIdGen {
+    fn default() -> Self {
+        Self {
+            next: WellKnown::FIRST_USER_DEF,
+        }
+    }
+}
+
+impl DefIdGen {
+    /// Creates a new generator starting at [`WellKnown::FIRST_USER_DEF`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Allocates and returns the next unique [`DefId`].
+    pub fn next_id(&mut self) -> DefId {
+        let id = DefId(self.next);
+        self.next = self.next.checked_add(1).expect("DefId overflow");
+        id
+    }
+}

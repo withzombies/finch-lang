@@ -1,0 +1,515 @@
+//! Ordered-label callable identity resolution, default-argument overlap detection,
+//! prelude coexistence/ambiguity diagnostics, and stdlib/FFI suggestions
+//! (`book/calls.md`, `book/prelude.md`, `book/interop.md`).
+
+use std::collections::HashMap;
+
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+
+use crate::collect::{FuncSig, SemaContext};
+use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
+
+/// Known standard library function names for helpful import suggestions when
+/// called unqualified without an import (`book/prelude.md#lookup-and-diagnostics`).
+pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "merge" | "chain" | "zip" => Some(("streams", "streams")),
+        "withTimeout" | "withCancellation" | "parRace" | "sleep" | "yieldNow" => {
+            Some(("tasks", "tasks"))
+        }
+        "withLocks" => Some(("sync", "sync")),
+        "encode" | "decode" | "decodeInt" | "quote" => Some(("Json", "Json")),
+        _ => None,
+    }
+}
+
+/// Checks every module and inherent `impl` for duplicate `(base_name, labels)`
+/// signatures and overlapping callable label sequences created by default arguments
+/// or variadics (`book/calls.md#a-function-name-includes-its-labels`).
+pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    // 1. Free functions per module
+    for scope in ctx.modules.values() {
+        if scope.package_id == PackageId::STD {
+            continue;
+        }
+        for (base_name, defs) in &scope.funcs_by_base {
+            check_group_overlaps(ctx, base_name, defs, bag);
+        }
+    }
+
+    // 2. Inherent methods + synthesized `copy` per nominal type
+    for (&nom_def, methods) in &ctx.inherent_methods {
+        let mut by_base: HashMap<String, Vec<DefId>> = HashMap::new();
+        for &m in methods {
+            let f = &ctx.funcs[&m];
+            if f.package_id == PackageId::STD {
+                continue;
+            }
+            by_base.entry(f.name.clone()).or_default().push(m);
+        }
+        // Include synthesized `copy` if present on this struct (`book/calls.md#default-arguments-and-copying`)
+        if let Some(s) = ctx.structs.get(&nom_def)
+            && let Some(ops) = &s.synthesized_ops
+            && by_base.contains_key("copy")
+        {
+            by_base
+                .entry("copy".to_string())
+                .or_default()
+                .push(ops.copy_def);
+        }
+        for (base_name, defs) in &by_base {
+            check_group_overlaps(ctx, base_name, defs, bag);
+        }
+    }
+
+    // 3. Explicit initializers per nominal type
+    for inits in ctx.explicit_inits.values() {
+        check_group_overlaps(ctx, "init", inits, bag);
+    }
+
+    // 4. Methods within each trait
+    for tinfo in ctx.traits.values() {
+        if tinfo.package_id == PackageId::STD {
+            continue;
+        }
+        let mut by_base: HashMap<String, Vec<DefId>> = HashMap::new();
+        for &m in &tinfo.methods {
+            let f = &ctx.funcs[&m];
+            by_base.entry(f.name.clone()).or_default().push(m);
+        }
+        for (base_name, defs) in &by_base {
+            check_group_overlaps(ctx, base_name, defs, bag);
+        }
+    }
+}
+
+fn check_group_overlaps(
+    ctx: &SemaContext,
+    base_name: &str,
+    defs: &[DefId],
+    bag: &mut DiagnosticBag,
+) {
+    if defs.len() < 2 {
+        return;
+    }
+
+    // Map each concrete callable label sequence to the first declaration that claims it.
+    let mut claimed: HashMap<Vec<Option<String>>, DefId> = HashMap::new();
+    let mut reported_pairs: HashMap<(DefId, DefId), ()> = HashMap::new();
+
+    for &def_id in defs {
+        let sig = &ctx.funcs[&def_id];
+        let seqs = sig.callable_label_sequences();
+        for seq in seqs {
+            if let Some(&prev_id) = claimed.get(&seq)
+                && prev_id != def_id
+            {
+                let pair = if prev_id < def_id {
+                    (prev_id, def_id)
+                } else {
+                    (def_id, prev_id)
+                };
+                if reported_pairs.insert(pair, ()).is_some() {
+                    continue;
+                }
+                let prev_sig = &ctx.funcs[&prev_id];
+                let overlap_key = CallableKey::new(base_name, seq);
+                let is_exact = prev_sig.callable_key == sig.callable_key;
+                let msg = if is_exact {
+                    format!(
+                        "duplicate declaration of `{}` (overloading by type or `where` clause is not allowed)",
+                        sig.callable_key
+                    )
+                } else {
+                    format!(
+                        "callable `{}` overlaps with `{}` on label sequence `{overlap_key}`",
+                        sig.callable_key, prev_sig.callable_key
+                    )
+                };
+                bag.emit(
+                    Diagnostic::error(msg)
+                        .with_code("E0230")
+                        .with_primary_label(sig.span, "conflicting declaration here")
+                        .with_secondary_label(prev_sig.span, "previous declaration here"),
+                );
+            } else {
+                claimed.insert(seq, def_id);
+            }
+        }
+    }
+}
+
+/// Checks whether a given ordered list of call-site argument labels matches `sig`,
+/// accounting for default arguments and final variadic parameters.
+///
+/// Returns `Some(param_indices)` mapping each argument index to its corresponding
+/// parameter index in `sig.params`, or `None` if the label sequence does not match.
+pub fn match_call_labels(sig: &FuncSig, arg_labels: &[Option<String>]) -> Option<Vec<usize>> {
+    // Handle final variadic parameter: 0 or more trailing arguments matching the variadic's label
+    // (or unlabeled after the first variadic argument).
+    if let Some((last_idx, last_p)) = sig.params.split_last().map(|(l, init)| (init.len(), l))
+        && last_p.is_variadic
+    {
+        let non_var = &sig.params[..last_idx];
+        // Try splitting arg_labels at `k` where `0..k` matches `non_var` and `k..` matches variadic.
+        for k in 0..=arg_labels.len() {
+            if let Some(mut mapping) = match_non_variadic(non_var, &arg_labels[..k]) {
+                let tail = &arg_labels[k..];
+                let tail_ok = if tail.is_empty() {
+                    true
+                } else {
+                    tail[0] == last_p.ext_label && tail[1..].iter().all(|l| l.is_none())
+                };
+                if tail_ok {
+                    mapping.extend(std::iter::repeat_n(last_idx, tail.len()));
+                    return Some(mapping);
+                }
+            }
+        }
+        return None;
+    }
+
+    match_non_variadic(&sig.params, arg_labels)
+}
+
+fn match_non_variadic(
+    params: &[crate::collect::ParamSig],
+    arg_labels: &[Option<String>],
+) -> Option<Vec<usize>> {
+    // Dynamic programming / greedy recursive matcher with memoization for small arities.
+    fn rec(
+        params: &[crate::collect::ParamSig],
+        p_idx: usize,
+        args: &[Option<String>],
+        a_idx: usize,
+        out: &mut Vec<usize>,
+    ) -> bool {
+        if a_idx == args.len() {
+            // Remaining parameters must all have defaults.
+            return params[p_idx..]
+                .iter()
+                .all(|p| p.default_expr.is_some() || p.default_const.is_some());
+        }
+        if p_idx == params.len() {
+            return false;
+        }
+        let p = &params[p_idx];
+        // Option 1: match current parameter with current argument.
+        if p.ext_label == args[a_idx] {
+            out.push(p_idx);
+            if rec(params, p_idx + 1, args, a_idx + 1, out) {
+                return true;
+            }
+            out.pop();
+        }
+        // Option 2: skip current parameter if it has a default.
+        if (p.default_expr.is_some() || p.default_const.is_some())
+            && rec(params, p_idx + 1, args, a_idx, out)
+        {
+            return true;
+        }
+        false
+    }
+
+    let mut out = Vec::with_capacity(arg_labels.len());
+    if rec(params, 0, arg_labels, 0, &mut out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Resolution result for a free function call (`foo(a: 1)` or `mod.foo(a: 1)`).
+#[derive(Debug, Clone)]
+pub enum FreeCallResolution {
+    Resolved {
+        def_id: DefId,
+        param_mapping: Vec<usize>,
+    },
+    Error,
+}
+
+/// Resolves an unqualified call `base_name(arg_labels...)` in `mid` against local
+/// module declarations and the Finch prelude (`book/prelude.md#lookup-and-diagnostics`).
+pub fn resolve_unqualified_call(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    base_name: &str,
+    arg_labels: &[Option<String>],
+    call_span: Span,
+    arg_spans: &[Span],
+    bag: &mut DiagnosticBag,
+) -> FreeCallResolution {
+    let mut local_matches: Vec<(DefId, Vec<usize>)> = Vec::new();
+    let mut prelude_matches: Vec<(DefId, Vec<usize>)> = Vec::new();
+    let mut local_candidates: Vec<DefId> = Vec::new();
+    let mut prelude_candidates: Vec<DefId> = Vec::new();
+
+    if let Some(m) = ctx.modules.get(&mid)
+        && let Some(defs) = m.funcs_by_base.get(base_name)
+    {
+        for &d in defs {
+            local_candidates.push(d);
+            if let Some(mapping) = match_call_labels(&ctx.funcs[&d], arg_labels) {
+                local_matches.push((d, mapping));
+            }
+        }
+    }
+
+    let prelude_defs: Vec<DefId> = ctx
+        .modules
+        .get(&ModuleId::PRELUDE)
+        .and_then(|pm| pm.funcs_by_base.get(base_name))
+        .cloned()
+        .unwrap_or_default();
+    if !prelude_defs.is_empty() {
+        if let Some(m) = ctx.modules.get_mut(&mid) {
+            m.consulted_prelude.insert(base_name.to_string());
+        }
+        for d in prelude_defs {
+            prelude_candidates.push(d);
+            if let Some(mapping) = match_call_labels(&ctx.funcs[&d], arg_labels) {
+                prelude_matches.push((d, mapping));
+            }
+        }
+    }
+
+    // Ambiguous collision between local declaration and prelude (`book/prelude.md`)!
+    if !local_matches.is_empty() && !prelude_matches.is_empty() {
+        let local_def = local_matches[0].0;
+        let local_sig = &ctx.funcs[&local_def];
+        let prelude_def = prelude_matches[0].0;
+        let prelude_sig = &ctx.funcs[&prelude_def];
+        bag.emit(
+            Diagnostic::error(format!(
+                "ambiguous call to `{}`: local declaration conflicts with prelude `{}`",
+                local_sig.callable_key, prelude_sig.callable_key
+            ))
+            .with_code("E0231")
+            .with_primary_label(
+                call_span,
+                "ambiguous call between local function and prelude",
+            )
+            .with_secondary_label(local_sig.span, "local function declared here")
+            .with_help("rename the local function or change its external argument labels"),
+        );
+        return FreeCallResolution::Error;
+    }
+
+    if local_matches.len() == 1 {
+        let (def_id, param_mapping) = local_matches.remove(0);
+        return FreeCallResolution::Resolved {
+            def_id,
+            param_mapping,
+        };
+    }
+
+    if prelude_matches.len() == 1 {
+        let (def_id, param_mapping) = prelude_matches.remove(0);
+        return FreeCallResolution::Resolved {
+            def_id,
+            param_mapping,
+        };
+    }
+
+    if local_matches.len() > 1 || prelude_matches.len() > 1 {
+        bag.emit(
+            Diagnostic::error(format!(
+                "ambiguous call to `{}`",
+                CallableKey::new(base_name, arg_labels.to_vec())
+            ))
+            .with_code("E0231")
+            .with_primary_label(call_span, "multiple declarations match these labels"),
+        );
+        return FreeCallResolution::Error;
+    }
+
+    // No label match found — check if candidates with the same base name exist.
+    let mut all_cands = local_candidates;
+    all_cands.extend(prelude_candidates);
+    if !all_cands.is_empty() {
+        emit_label_mismatch(
+            ctx, base_name, arg_labels, call_span, arg_spans, &all_cands, bag,
+        );
+        return FreeCallResolution::Error;
+    }
+
+    // Check special diagnostics for freestanding `spawn` or known unimported stdlib names.
+    if base_name == "spawn" {
+        bag.emit(
+            Diagnostic::error("freestanding `spawn` is not allowed in Finch")
+                .with_code("E0232")
+                .with_primary_label(call_span, "tasks must belong to an explicit scope")
+                .with_help("use `withScope { scope in scope.spawn { ... } }` or `par let`"),
+        );
+        return FreeCallResolution::Error;
+    }
+
+    if let Some((mod_name, qual)) = stdlib_import_suggestion(base_name) {
+        bag.emit(
+            Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
+                .with_code("E0233")
+                .with_primary_label(call_span, "not found in scope")
+                .with_help(format!(
+                    "add `import {mod_name}` and call `{qual}.{base_name}`"
+                )),
+        );
+        return FreeCallResolution::Error;
+    }
+
+    bag.emit(
+        Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
+            .with_code("E0233")
+            .with_primary_label(call_span, "undefined function"),
+    );
+    FreeCallResolution::Error
+}
+
+/// Resolves a module-qualified call `mod_name.base_name(arg_labels...)` from `caller_mid`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_qualified_call(
+    ctx: &SemaContext,
+    caller_mid: ModuleId,
+    target_mid: ModuleId,
+    mod_name: &str,
+    base_name: &str,
+    arg_labels: &[Option<String>],
+    call_span: Span,
+    arg_spans: &[Span],
+    bag: &mut DiagnosticBag,
+) -> FreeCallResolution {
+    let Some(scope) = ctx.modules.get(&target_mid) else {
+        return FreeCallResolution::Error;
+    };
+
+    if let Some(defs) = scope.funcs_by_base.get(base_name) {
+        let mut matched = Vec::new();
+        for &d in defs {
+            if let Some(mapping) = match_call_labels(&ctx.funcs[&d], arg_labels) {
+                matched.push((d, mapping));
+            }
+        }
+        if matched.len() == 1 {
+            let (def_id, param_mapping) = matched.remove(0);
+            let sig = &ctx.funcs[&def_id];
+            if target_mid != caller_mid && !sig.vis.is_pub() {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "function `{mod_name}.{}` is private to module `{mod_name}`",
+                        sig.callable_key
+                    ))
+                    .with_code("E0234")
+                    .with_primary_label(call_span, "private function cannot be called here")
+                    .with_secondary_label(sig.span, "declared private here"),
+                );
+                return FreeCallResolution::Error;
+            }
+            return FreeCallResolution::Resolved {
+                def_id,
+                param_mapping,
+            };
+        }
+        if matched.is_empty() {
+            emit_label_mismatch(ctx, base_name, arg_labels, call_span, arg_spans, defs, bag);
+            return FreeCallResolution::Error;
+        }
+    }
+
+    // Check unselected Rust binding hints (`book/interop.md`)!
+    if let Some(hint) = scope
+        .unselected_hints
+        .iter()
+        .find(|h| h.owner_type.is_none() && h.finch_name == base_name)
+    {
+        bag.emit(
+            Diagnostic::error(format!(
+                "function `{mod_name}.{base_name}` is not exported by Rust dependency `{mod_name}`"
+            ))
+            .with_code("E0235")
+            .with_primary_label(call_span, "not in `[rust.<pkg>].exports`")
+            .with_help(hint.suggestion.clone()),
+        );
+        return FreeCallResolution::Error;
+    }
+
+    bag.emit(
+        Diagnostic::error(format!("module `{mod_name}` has no function `{base_name}`"))
+            .with_code("E0233")
+            .with_primary_label(call_span, "not found in module"),
+    );
+    FreeCallResolution::Error
+}
+
+/// Emits a precise label/arity mismatch diagnostic pointing at the offending argument
+/// and showing the candidate declaration(s) (`book/calls.md`).
+pub fn emit_label_mismatch(
+    ctx: &SemaContext,
+    base_name: &str,
+    arg_labels: &[Option<String>],
+    call_span: Span,
+    arg_spans: &[Span],
+    candidates: &[DefId],
+    bag: &mut DiagnosticBag,
+) {
+    let actual_key = CallableKey::new(base_name, arg_labels.to_vec());
+    let cand_names: Vec<String> = candidates
+        .iter()
+        .map(|&d| ctx.funcs[&d].callable_key.selector_string())
+        .collect();
+
+    // Find first mismatched argument position if there's a single candidate.
+    let mut bad_span = call_span;
+    let mut detail = format!("expected {}, found `{actual_key}`", cand_names.join(" or "));
+    if candidates.len() == 1 {
+        let sig = &ctx.funcs[&candidates[0]];
+        for (i, (got, p)) in arg_labels.iter().zip(sig.params.iter()).enumerate() {
+            if got != &p.ext_label {
+                if let Some(&sp) = arg_spans.get(i) {
+                    bad_span = sp;
+                }
+                detail = match (&p.ext_label, got) {
+                    (Some(exp), None) => format!("missing argument label `{exp}:`"),
+                    (Some(exp), Some(act)) => {
+                        format!("expected argument label `{exp}:`, found `{act}:`")
+                    }
+                    (None, Some(act)) => {
+                        format!("unexpected argument label `{act}:` for unlabeled parameter `_`")
+                    }
+                    (None, None) => detail,
+                };
+                break;
+            }
+        }
+    }
+
+    let mut diag = Diagnostic::error(format!(
+        "incorrect argument labels in call to `{base_name}`: {detail}"
+    ))
+    .with_code("E0236")
+    .with_primary_label(bad_span, detail);
+
+    if let Some(&first) = candidates.first() {
+        let sp = ctx.funcs[&first].span;
+        if !sp.is_dummy() {
+            diag = diag.with_secondary_label(
+                sp,
+                format!("declaration `{}` is here", ctx.funcs[&first].callable_key),
+            );
+        }
+    }
+
+    bag.emit(diag);
+}
+
+/// Resolves a method/function selector (`scoped(_:onExit:)`, `cache.lookup(for:)`)
+/// to its unique matching [`DefId`].
+pub fn resolve_selector_in_list(
+    ctx: &SemaContext,
+    candidates: &[DefId],
+    labels: &[Option<String>],
+) -> Option<DefId> {
+    candidates
+        .iter()
+        .copied()
+        .find(|&d| ctx.funcs[&d].callable_key.labels == labels)
+}
