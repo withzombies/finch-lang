@@ -359,6 +359,12 @@ impl Workspace {
         {
             return Some(Arc::clone(&cache.latest));
         }
+        // Do not crawl disk directories for non-existent URIs that were never opened.
+        if !self.open_docs.contains_key(uri)
+            && file_uri_to_path(uri).is_none_or(|path| !path.is_file())
+        {
+            return None;
+        }
         let (snap, _) = self.reanalyze_for_uri(uri);
         Some(snap)
     }
@@ -635,9 +641,22 @@ impl Workspace {
         if parent_dir.is_dir() {
             let target_env = target_env_for(self.target);
             let canon_parent = canonical_or_normalized(parent_dir);
+
+            // Never classify a filesystem root (`/` or drive root) as a multi-file package
+            // directory — scanning `/` recursively would walk the entire machine.
+            if canon_parent.parent().is_none() {
+                return PackageRootKey::SingleFile {
+                    canonical_file: canon_doc_path,
+                };
+            }
+
             let mut root = canon_parent.clone();
 
             while let Some(up) = root.parent() {
+                // Never climb all the way into a filesystem root (`/`).
+                if up.parent().is_none() {
+                    break;
+                }
                 let up_buf = canonical_or_normalized(up);
                 let within_ws = self.workspace_roots.is_empty()
                     || self.workspace_roots.iter().any(|r| up_buf.starts_with(r));
@@ -665,7 +684,13 @@ impl Workspace {
             let main_count = if climbed_to_parent {
                 0
             } else {
-                inspect_direct_finch_dir(&canon_parent, &self.open_docs, target_env).main_count
+                let summary = inspect_direct_finch_dir(&canon_parent, &self.open_docs, target_env);
+                if summary.file_count == 0 {
+                    return PackageRootKey::SingleDocument {
+                        uri: uri.to_string(),
+                    };
+                }
+                summary.main_count
             };
 
             return match classify_manifestless_dir(climbed_to_parent, main_count) {
@@ -1246,17 +1271,22 @@ fn module_name_for_relative_path(root_mod_name: &str, rel_file: &Path) -> String
 /// ever descending into nested packages (`finch.toml`), Rust crates (`Cargo.toml`),
 /// hidden directories (`.git`, `.finch-cache`), `target/`, `node_modules/`, or
 /// (for `[package]` `src/` trees) secondary binary folders (`src/bin/`).
+const MAX_BOUNDED_MODULE_DEPTH: usize = 16;
+const MAX_BOUNDED_MODULE_DIRS: usize = 512;
+
 fn load_bounded_directory_input(
     root_dir: &Path,
     package_name: &str,
     skip_root_bin_dir: bool,
 ) -> PackageInput {
     let mut modules = Vec::new();
+    let mut visited_dirs = 0usize;
     let _ = collect_bounded_dir_modules(
         root_dir,
         package_name,
-        true,
+        0,
         skip_root_bin_dir,
+        &mut visited_dirs,
         &mut modules,
     );
     PackageInput {
@@ -1270,10 +1300,16 @@ fn load_bounded_directory_input(
 fn collect_bounded_dir_modules(
     dir: &Path,
     mod_name: &str,
-    is_root: bool,
+    depth: usize,
     skip_root_bin_dir: bool,
+    visited_dirs: &mut usize,
     out: &mut Vec<ModuleInput>,
 ) -> std::io::Result<()> {
+    if depth > MAX_BOUNDED_MODULE_DEPTH || *visited_dirs >= MAX_BOUNDED_MODULE_DIRS {
+        return Ok(());
+    }
+    *visited_dirs += 1;
+
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|e| e.file_name());
 
@@ -1281,19 +1317,23 @@ fn collect_bounded_dir_modules(
     let mut subdirs = Vec::new();
 
     for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
+        if file_type.is_dir() {
             if let Some(name) = path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .map(ToString::to_string)
                 && !is_ignored_module_subdir_name(&name)
-                && !(is_root && skip_root_bin_dir && name == "bin")
+                && !(depth == 0 && skip_root_bin_dir && name == "bin")
                 && !dir_has_package_boundary_manifest(&path)
             {
                 subdirs.push((path, name));
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("finch")
+        } else if file_type.is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("finch")
             && let Ok(content) = fs::read_to_string(&path)
         {
             files.push((path.display().to_string(), content));
@@ -1314,7 +1354,8 @@ fn collect_bounded_dir_modules(
         } else {
             format!("{mod_name}.{sub_name}")
         };
-        let _ = collect_bounded_dir_modules(&sub_path, &child_mod, false, false, out);
+        let _ =
+            collect_bounded_dir_modules(&sub_path, &child_mod, depth + 1, false, visited_dirs, out);
     }
 
     Ok(())

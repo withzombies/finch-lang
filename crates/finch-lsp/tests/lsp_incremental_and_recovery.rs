@@ -854,12 +854,10 @@ fn recovery_did_close_standalone_file_clears_diagnostics() {
 #[test]
 fn recovery_unsaved_new_file_overlay_in_manifest_package() {
     let tmp = TempDir::new().unwrap();
-    // Create the `src/helpers` directory on disk, while keeping `extra.finch` unsaved in memory.
-    // NOTE: Bug uncovered in `crates/finch-lsp/src/workspace.rs:902-912`:
-    // `canonical_or_normalized` only canonicalizes `path` or `path.parent()` (1 level).
-    // On macOS (`/var` -> `/private/var`), if `src/helpers/` does not yet exist on disk,
-    // `doc_canon.strip_prefix(&canon_root)` at `workspace.rs:789` fails and drops the overlay.
-    fs::create_dir_all(tmp.path().join("src/helpers")).unwrap();
+    // Only create `src/` on disk — `src/helpers/` does NOT exist yet!
+    // Verifies multi-ancestor canonicalization on macOS (`/var` -> `/private/var`)
+    // so unsaved overlays inside not-yet-created subdirectories are still included.
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
     fs::write(
         tmp.path().join("finch.toml"),
         "[package]\nname = \"overlaypkg\"\nversion = \"0.1.0\"\n",

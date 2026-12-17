@@ -32,18 +32,22 @@ impl<'src> Parser<'src> {
         let mut lhs = self.parse_prefix(bag);
 
         loop {
+            let before_docs = self.pos;
             self.skip_stray_doc_comments();
 
             // Stop infix continuation if a newline terminates the statement at block level.
             if self.newline_breaks_expr() {
+                self.pos = before_docs;
                 break;
             }
 
             let Some((op, l_bp, r_bp)) = infix_binding_power(self.cur_kind()) else {
+                self.pos = before_docs;
                 break;
             };
 
             if l_bp < min_bp {
+                self.pos = before_docs;
                 break;
             }
 
@@ -441,6 +445,7 @@ impl<'src> Parser<'src> {
     /// selectors `(for:)`, `[index]`, `{ ... } label: { ... }`, `?`, `!`.
     fn parse_postfix(&mut self, mut expr: Expr, bag: &mut DiagnosticBag) -> Expr {
         loop {
+            let before_docs = self.pos;
             self.skip_stray_doc_comments();
 
             // Member access `.field` or tuple index `.0` (allowed across newlines!)
@@ -477,6 +482,7 @@ impl<'src> Parser<'src> {
 
             // Remaining postfix operators do NOT cross statement-terminating newlines
             if self.saw_newline_since_prev_non_doc() && self.grouping_depth == 0 {
+                self.pos = before_docs;
                 break;
             }
 
@@ -608,6 +614,7 @@ impl<'src> Parser<'src> {
                 continue;
             }
 
+            self.pos = before_docs;
             break;
         }
 

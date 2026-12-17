@@ -388,7 +388,7 @@ pub struct Point {
     /// Horizontal coordinate.
     pub let x: Int
     /// Vertical coordinate.
-    pub let y: Int
+    pub let y: Int = 0
 
     /// Manhattan distance from origin.
     pub var manhattan: Int {
@@ -449,11 +449,9 @@ func main() {
         h_field.contents.value
     );
 
-    // Computed property hover on `p2.manhattan`
-    // NOTE: Bug discovered in `crates/finch-syntax/src/parser/expr.rs:35`: if a field
-    // immediately before a computed property has a default value (`= 0`), `parse_expr_bp`
-    // calls `skip_stray_doc_comments()` before `newline_breaks_expr()`, swallowing the
-    // computed property's `///` doc comment. Here `y` has no default so doc attaches cleanly.
+    // Computed property hover on `p2.manhattan` — verifies that a `///` doc comment
+    // immediately following a default-valued field (`pub let y: Int = 0`) is NOT swallowed
+    // by expression parsing and attaches cleanly to `manhattan`.
     let h_prop = h
         .hover(&uri, find_pos(src, "manhattan\n    let defDemo"))
         .unwrap();
@@ -1024,42 +1022,43 @@ fn goto_and_refs_local_let_var_reads_and_writes() {
     assert_eq!(def.range.start.line, acc_decl_line);
 
     // References & DocumentHighlights for `acc`:
-    // NOTE: Two real `finch-lsp` bugs uncovered here in `crates/finch-lsp/src/analysis/goto.rs`:
-    //   1. `goto.rs:1373-1378`: `collect_local_refs_in_stmt` unconditionally collects the
-    //      `let`/`var` pattern binding span even when `include_declaration == false`.
-    //   2. `goto.rs:1422-1424`: `collect_local_in_assign_target` is a no-op for
-    //      `HirAssignTarget::Local(id)`, omitting LHS reassignment writes (`acc = ...`).
-    // Once fixed by `@lsp-integrator`, `refs_incl` will have 6 sites (decl + 2 writes + 3 reads)
-    // and `refs_excl` will have 5 sites (2 writes + 3 reads).
+    // `refs_incl` has all 6 sites (decl + 2 LHS writes + 3 reads) and `refs_excl`
+    // has 5 sites (2 LHS writes + 3 reads, excluding the `var acc = 0` declaration).
     let refs_incl = h.references(&uri, acc_use_pos, true);
     let refs_excl = h.references(&uri, acc_use_pos, false);
-    assert!(
-        refs_incl.len() >= 4,
-        "expected >= 4 refs (decl + 3 reads, 6 once goto.rs:1422 is fixed), got: {refs_incl:#?}"
+    assert_eq!(
+        refs_incl.len(),
+        6,
+        "expected 6 refs (decl + 2 writes + 3 reads), got: {refs_incl:#?}"
     );
-    assert!(
-        refs_excl.len() >= 3,
-        "expected >= 3 read uses of acc, got: {refs_excl:#?}"
+    assert_eq!(
+        refs_excl.len(),
+        5,
+        "expected 5 refs (2 writes + 3 reads, excluding decl), got: {refs_excl:#?}"
     );
+    assert!(refs_incl.contains(&def));
+    assert!(!refs_excl.contains(&def));
 
-    // Document highlights include BOTH Write (declaration) and Read kinds
+    // Document highlights include 3 Write sites (decl + 2 LHS reassignments) and 3 Read sites
     let highlights = h.highlights(&uri, acc_use_pos);
-    assert!(
-        highlights.len() >= 4,
-        "expected >= 4 highlights for acc, got: {highlights:#?}"
+    assert_eq!(
+        highlights.len(),
+        6,
+        "expected 6 highlights for acc, got: {highlights:#?}"
     );
-    assert!(
-        highlights
-            .iter()
-            .any(|hl| hl.kind == Some(DocumentHighlightKind::Write as u8)),
-        "expected at least one Write highlight: {highlights:#?}"
+    let write_count = highlights
+        .iter()
+        .filter(|hl| hl.kind == Some(DocumentHighlightKind::Write as u8))
+        .count();
+    let read_count = highlights
+        .iter()
+        .filter(|hl| hl.kind == Some(DocumentHighlightKind::Read as u8))
+        .count();
+    assert_eq!(
+        write_count, 3,
+        "expected 3 Write highlights: {highlights:#?}"
     );
-    assert!(
-        highlights
-            .iter()
-            .any(|hl| hl.kind == Some(DocumentHighlightKind::Read as u8)),
-        "expected at least one Read highlight: {highlights:#?}"
-    );
+    assert_eq!(read_count, 3, "expected 3 Read highlights: {highlights:#?}");
 }
 
 #[test]
@@ -1686,6 +1685,7 @@ func main() {
         ("enum case active", find_pos(src, "active\n    let _")),
         ("func make", find_pos(src, "make(1)")),
         ("param n", find_pos(src, "val: n)")),
+        ("local b", find_pos(src, "b.val")),
     ] {
         let decl = h
             .definition(&uri, pos)
@@ -1707,14 +1707,6 @@ func main() {
             "{label}: expected exactly 1 extra location for decl"
         );
     }
-
-    // Reproducer check for `goto.rs:1373` bug on local `let b = make(1)`:
-    // `includeDeclaration: true` contains both decl (line 14) and use (line 16).
-    let b_pos = find_pos(src, "b.val");
-    let b_decl = h.definition(&uri, b_pos).expect("decl for local b");
-    let b_with_decl = h.references(&uri, b_pos, true);
-    assert!(b_with_decl.contains(&b_decl));
-    assert_eq!(b_with_decl.len(), 2);
 }
 
 // ===========================================================================

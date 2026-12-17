@@ -1193,12 +1193,20 @@ fn collect_target_occurrences(
 
     match target {
         SymbolTarget::Local { func_def, local_id } => {
+            let local_name =
+                find_local_decl_in_package(snap, *func_def, *local_id).map(|l| l.name.as_str());
+            let ctx = LocalRefCollector {
+                snap,
+                local_id: *local_id,
+                local_name,
+                include_declaration,
+            };
             for hir_mod in snap.sema.package.modules.values() {
                 for f in iter_module_functions(hir_mod) {
                     if f.def_id == *func_def
                         && let Some(body) = &f.body
                     {
-                        collect_local_refs_in_block(body, *local_id, &mut out);
+                        collect_local_refs_in_block(&ctx, body, &mut out);
                     }
                 }
             }
@@ -1351,53 +1359,62 @@ fn declaration_span_for_target(snap: &AnalysisSnapshot, target: &SymbolTarget) -
     }
 }
 
-fn collect_local_refs_in_block(
-    block: &HirBlock,
+struct LocalRefCollector<'a> {
+    snap: &'a AnalysisSnapshot,
     local_id: LocalId,
+    local_name: Option<&'a str>,
+    include_declaration: bool,
+}
+
+fn collect_local_refs_in_block(
+    ctx: &LocalRefCollector<'_>,
+    block: &HirBlock,
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     for stmt in &block.stmts {
-        collect_local_refs_in_stmt(stmt, local_id, out);
+        collect_local_refs_in_stmt(ctx, stmt, out);
     }
     if let Some(tail) = &block.tail_expr {
-        collect_local_refs_in_expr(tail, local_id, out);
+        collect_local_refs_in_expr(ctx, tail, out);
     }
 }
 
 fn collect_local_refs_in_stmt(
+    ctx: &LocalRefCollector<'_>,
     stmt: &HirStmt,
-    local_id: LocalId,
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match &stmt.kind {
         HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
-            collect_local_in_pattern(pattern, local_id, out);
+            if ctx.include_declaration {
+                collect_local_in_pattern(pattern, ctx.local_id, out);
+            }
             if let Some(e) = init {
-                collect_local_refs_in_expr(e, local_id, out);
+                collect_local_refs_in_expr(ctx, e, out);
             }
         }
-        HirStmtKind::ParLet { init, .. } => collect_local_refs_in_expr(init, local_id, out),
+        HirStmtKind::ParLet { init, .. } => collect_local_refs_in_expr(ctx, init, out),
         HirStmtKind::Assign { target, value, .. } => {
-            collect_local_in_assign_target(target, local_id, out);
-            collect_local_refs_in_expr(value, local_id, out);
+            collect_local_in_assign_target(ctx, stmt.span, value.span, target, out);
+            collect_local_refs_in_expr(ctx, value, out);
         }
         HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
-            collect_local_refs_in_expr(e, local_id, out);
+            collect_local_refs_in_expr(ctx, e, out);
         }
         HirStmtKind::Guard {
             conditions,
             else_body,
         } => {
             for c in conditions {
-                collect_local_in_cond(c, local_id, out);
+                collect_local_in_cond(ctx, c, out);
             }
-            collect_local_refs_in_block(else_body, local_id, out);
+            collect_local_refs_in_block(ctx, else_body, out);
         }
         HirStmtKind::While { conditions, body } => {
             for c in conditions {
-                collect_local_in_cond(c, local_id, out);
+                collect_local_in_cond(ctx, c, out);
             }
-            collect_local_refs_in_block(body, local_id, out);
+            collect_local_refs_in_block(ctx, body, out);
         }
         HirStmtKind::For {
             pattern,
@@ -1405,53 +1422,187 @@ fn collect_local_refs_in_stmt(
             body,
             ..
         } => {
-            collect_local_in_pattern(pattern, local_id, out);
-            collect_local_refs_in_expr(iterable, local_id, out);
-            collect_local_refs_in_block(body, local_id, out);
+            if ctx.include_declaration {
+                collect_local_in_pattern(pattern, ctx.local_id, out);
+            }
+            collect_local_refs_in_expr(ctx, iterable, out);
+            collect_local_refs_in_block(ctx, body, out);
         }
         HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
     }
 }
 
 fn collect_local_in_assign_target(
+    ctx: &LocalRefCollector<'_>,
+    stmt_span: Span,
+    value_span: Span,
     target: &HirAssignTarget,
-    local_id: LocalId,
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match target {
-        HirAssignTarget::Local(id) if *id == local_id => {
-            // Assign target doesn't store its own span on `Local`; handled via stmt/write.
+        HirAssignTarget::Local(id) if *id == ctx.local_id => {
+            if let Some(local_name) = ctx.local_name
+                && let Some(lhs_span) =
+                    find_local_write_span_in_assign_lhs(ctx.snap, stmt_span, value_span, local_name)
+            {
+                out.push((lhs_span, DocumentHighlightKind::Write));
+            }
         }
         HirAssignTarget::Field { receiver, .. } => {
-            collect_local_refs_in_expr(receiver, local_id, out);
+            collect_local_refs_in_expr(ctx, receiver, out);
         }
         HirAssignTarget::Index {
             receiver, index, ..
         } => {
-            collect_local_refs_in_expr(receiver, local_id, out);
-            collect_local_refs_in_expr(index, local_id, out);
+            collect_local_refs_in_expr(ctx, receiver, out);
+            collect_local_refs_in_expr(ctx, index, out);
         }
         HirAssignTarget::Tuple(elems) => {
+            let mut has_direct_local = false;
             for e in elems {
-                collect_local_in_assign_target(e, local_id, out);
+                match e {
+                    HirAssignTarget::Local(id) if *id == ctx.local_id => {
+                        has_direct_local = true;
+                    }
+                    _ => collect_local_in_assign_target(ctx, stmt_span, value_span, e, out),
+                }
+            }
+            if has_direct_local && let Some(local_name) = ctx.local_name {
+                collect_local_write_spans_in_tuple_lhs(
+                    ctx.snap, stmt_span, value_span, local_name, out,
+                );
             }
         }
         HirAssignTarget::Local(_) | HirAssignTarget::Wildcard => {}
     }
 }
 
+/// Locates the identifier span of a direct local assignment LHS (`acc = ...`, `acc += ...`)
+/// within `stmt_span`.
+fn find_local_write_span_in_assign_lhs(
+    snap: &AnalysisSnapshot,
+    stmt_span: Span,
+    value_span: Span,
+    local_name: &str,
+) -> Option<Span> {
+    if stmt_span.is_dummy() || local_name.is_empty() {
+        return None;
+    }
+    let file = snap.sema.source_map.get(stmt_span.file)?;
+    let src = file.source();
+    let start = stmt_span.start.to_usize();
+    let end = if !value_span.is_dummy() && value_span.file == stmt_span.file {
+        value_span.start.to_usize().min(stmt_span.end.to_usize())
+    } else {
+        stmt_span.end.to_usize()
+    };
+    let lhs = src.get(start..end)?;
+    let trimmed_offset = lhs.len().saturating_sub(lhs.trim_start().len());
+    let rest = lhs.get(trimmed_offset..)?;
+    if rest.starts_with(local_name) {
+        let after = rest.as_bytes().get(local_name.len()).copied();
+        let boundary_ok = after.is_none_or(|b| !crate::analysis::is_ident_continue(b));
+        if boundary_ok {
+            let span_start = start.saturating_add(trimmed_offset);
+            let span_end = span_start.saturating_add(local_name.len());
+            return Some(Span::from_offsets(
+                stmt_span.file,
+                span_start as u32,
+                span_end as u32,
+            ));
+        }
+    }
+    None
+}
+
+/// Locates top-level identifier spans matching `local_name` inside a tuple assignment LHS
+/// such as `(a, acc) = ...`, skipping subscript indices `[...]` and member accesses `.field`.
+fn collect_local_write_spans_in_tuple_lhs(
+    snap: &AnalysisSnapshot,
+    stmt_span: Span,
+    value_span: Span,
+    local_name: &str,
+    out: &mut Vec<(Span, DocumentHighlightKind)>,
+) {
+    if stmt_span.is_dummy() || local_name.is_empty() {
+        return;
+    }
+    let Some(file) = snap.sema.source_map.get(stmt_span.file) else {
+        return;
+    };
+    let src = file.source();
+    let start = stmt_span.start.to_usize();
+    let end = if !value_span.is_dummy() && value_span.file == stmt_span.file {
+        value_span.start.to_usize().min(stmt_span.end.to_usize())
+    } else {
+        stmt_span.end.to_usize()
+    };
+    let Some(lhs) = src.get(start..end) else {
+        return;
+    };
+    let bytes = lhs.as_bytes();
+    let mut i = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut prev_was_dot = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'[' => {
+                bracket_depth += 1;
+                prev_was_dot = false;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                prev_was_dot = false;
+                i += 1;
+            }
+            b'=' if bracket_depth == 0 => break,
+            b'.' => {
+                prev_was_dot = true;
+                i += 1;
+            }
+            _ if b.is_ascii_whitespace() => {
+                i += 1;
+            }
+            _ if b.is_ascii_alphabetic() || b == b'_' => {
+                let id_start = i;
+                i += 1;
+                while i < bytes.len() && crate::analysis::is_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                if bracket_depth == 0 && !prev_was_dot && lhs.get(id_start..i) == Some(local_name) {
+                    let abs_start = start.saturating_add(id_start);
+                    let abs_end = start.saturating_add(i);
+                    out.push((
+                        Span::from_offsets(stmt_span.file, abs_start as u32, abs_end as u32),
+                        DocumentHighlightKind::Write,
+                    ));
+                }
+                prev_was_dot = false;
+            }
+            _ => {
+                prev_was_dot = false;
+                i += 1;
+            }
+        }
+    }
+}
+
 fn collect_local_in_cond(
+    ctx: &LocalRefCollector<'_>,
     cond: &HirCondition,
-    local_id: LocalId,
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match cond {
         HirCondition::Expr(e) | HirCondition::Let { value: e, .. } => {
-            collect_local_refs_in_expr(e, local_id, out);
+            collect_local_refs_in_expr(ctx, e, out);
         }
         HirCondition::Case { pattern, value } => {
-            collect_local_in_pattern(pattern, local_id, out);
-            collect_local_refs_in_expr(value, local_id, out);
+            if ctx.include_declaration {
+                collect_local_in_pattern(pattern, ctx.local_id, out);
+            }
+            collect_local_refs_in_expr(ctx, value, out);
         }
     }
 }
@@ -1477,18 +1628,18 @@ fn collect_local_in_pattern(
 }
 
 fn collect_local_refs_in_expr(
+    ctx: &LocalRefCollector<'_>,
     expr: &HirExpr,
-    local_id: LocalId,
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match &expr.kind {
-        HirExprKind::Local(id) if *id == local_id => {
+        HirExprKind::Local(id) if *id == ctx.local_id => {
             out.push((expr.span, DocumentHighlightKind::Read));
         }
         HirExprKind::InterpolatedString(parts) => {
             for p in parts {
                 if let finch_sema::hir::HirStringPart::Expr(e) = p {
-                    collect_local_refs_in_expr(e, local_id, out);
+                    collect_local_refs_in_expr(ctx, e, out);
                 }
             }
         }
@@ -1506,28 +1657,28 @@ fn collect_local_refs_in_expr(
         | HirExprKind::ForceUnwrap(rec)
         | HirExprKind::BoxExistential { inner: rec, .. }
         | HirExprKind::Expect { expr: rec, .. } => {
-            collect_local_refs_in_expr(rec, local_id, out);
+            collect_local_refs_in_expr(ctx, rec, out);
         }
         HirExprKind::Binary { lhs, rhs, .. } => {
-            collect_local_refs_in_expr(lhs, local_id, out);
-            collect_local_refs_in_expr(rhs, local_id, out);
+            collect_local_refs_in_expr(ctx, lhs, out);
+            collect_local_refs_in_expr(ctx, rhs, out);
         }
         HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
             for e in elems {
-                collect_local_refs_in_expr(e, local_id, out);
+                collect_local_refs_in_expr(ctx, e, out);
             }
         }
         HirExprKind::DictLit(entries) => {
             for (k, v) in entries {
-                collect_local_refs_in_expr(k, local_id, out);
-                collect_local_refs_in_expr(v, local_id, out);
+                collect_local_refs_in_expr(ctx, k, out);
+                collect_local_refs_in_expr(ctx, v, out);
             }
         }
         HirExprKind::Index {
             receiver, index, ..
         } => {
-            collect_local_refs_in_expr(receiver, local_id, out);
-            collect_local_refs_in_expr(index, local_id, out);
+            collect_local_refs_in_expr(ctx, receiver, out);
+            collect_local_refs_in_expr(ctx, index, out);
         }
         HirExprKind::Call {
             callee,
@@ -1536,23 +1687,23 @@ fn collect_local_refs_in_expr(
             ..
         } => {
             if let Some(c) = callee {
-                collect_local_refs_in_expr(c, local_id, out);
+                collect_local_refs_in_expr(ctx, c, out);
             }
             if let Some(r) = receiver {
-                collect_local_refs_in_expr(r, local_id, out);
+                collect_local_refs_in_expr(ctx, r, out);
             }
             for a in args {
-                collect_local_refs_in_expr(a, local_id, out);
+                collect_local_refs_in_expr(ctx, a, out);
             }
         }
         HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            collect_local_refs_in_expr(receiver, local_id, out);
+            collect_local_refs_in_expr(ctx, receiver, out);
             for a in args {
-                collect_local_refs_in_expr(a, local_id, out);
+                collect_local_refs_in_expr(ctx, a, out);
             }
         }
         HirExprKind::Closure { body, .. } | HirExprKind::Block(body) => {
-            collect_local_refs_in_block(body, local_id, out);
+            collect_local_refs_in_block(ctx, body, out);
         }
         HirExprKind::If {
             conditions,
@@ -1560,21 +1711,23 @@ fn collect_local_refs_in_expr(
             else_branch,
         } => {
             for c in conditions {
-                collect_local_in_cond(c, local_id, out);
+                collect_local_in_cond(ctx, c, out);
             }
-            collect_local_refs_in_block(then_branch, local_id, out);
+            collect_local_refs_in_block(ctx, then_branch, out);
             if let Some(eb) = else_branch {
-                collect_local_refs_in_expr(eb, local_id, out);
+                collect_local_refs_in_expr(ctx, eb, out);
             }
         }
         HirExprKind::Match { subject, arms } => {
-            collect_local_refs_in_expr(subject, local_id, out);
+            collect_local_refs_in_expr(ctx, subject, out);
             for arm in arms {
-                collect_local_in_pattern(&arm.pattern, local_id, out);
-                if let Some(g) = &arm.guard {
-                    collect_local_refs_in_expr(g, local_id, out);
+                if ctx.include_declaration {
+                    collect_local_in_pattern(&arm.pattern, ctx.local_id, out);
                 }
-                collect_local_refs_in_expr(&arm.body, local_id, out);
+                if let Some(g) = &arm.guard {
+                    collect_local_refs_in_expr(ctx, g, out);
+                }
+                collect_local_refs_in_expr(ctx, &arm.body, out);
             }
         }
         _ => {}

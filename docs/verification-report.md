@@ -2,7 +2,7 @@
 
 Finch is a compiled native language with M:N green threads, deterministic bi-modal ARC, copy-on-write collections, structured concurrency, and direct C-ABI Rust interop. Building a runtime and compiler for a memory-safe language in Rust puts an unusual amount of trust in low-level code: tagged object headers, raw pointer arithmetic inside single-allocation hash tables, hand-written AArch64 context-switch assembly, lock-free parking state machines, FFI shims, and UTF-8/UTF-16 span math.
 
-Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **12 workspace crates**—combining **467 symbolic Kani harnesses** (including **73 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, integer overflow, and specification mismatch** those passes caught and fixed.
+Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **12 workspace crates**—combining **470 symbolic Kani harnesses** (including **73 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, integer overflow, and specification mismatch** those passes caught and fixed.
 
 ---
 
@@ -15,7 +15,7 @@ Rather than relying on any single tool, Finch layers five orthogonal verificatio
 2. **100% Mechanical `unsafe`-to-Kani Coverage Gate (`crates/finch-rt/tests/unsafe_kani_coverage.rs`)**
    - Every non-test `unsafe` block, `unsafe fn`, `unsafe extern "C" fn`, and `unsafe impl` in `crates/finch-rt/src/**` (all **859** tagged sites across Slice A and Slice B) must carry both a `// SAFETY:` invariant comment and an adjacent `// KANI: proof_<name>` traceability tag referencing an actual `#[cfg_attr(kani, kani::proof)]` harness in `crates/finch-rt/src/kani_proofs/`.
    - `cargo test --workspace` mechanically scans `crates/finch-rt/src/**` and fails immediately if any new `unsafe` block is added without a matching Kani proof harness.
-3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (467 Harnesses across All 12 Crates)**
+3. **Symbolic Bounded Model Checking with Kani 0.68.0 / CBMC 6.11.0 (470 Harnesses across All 12 Crates)**
    - All **12** workspace crates define a `kani-check` Cargo feature so every single `#[cfg_attr(kani, kani::proof)]` harness is type-checked by `rustc`, linted with `cargo clippy --features kani-check --all-targets -- -D warnings`, and smoke-executed under both native `cargo test` and Miri.
    - Real `cargo kani` (CBMC 6.11.0) symbolically verifies **73 harnesses** with **0 failures** across all of `finch-abi` (9/9), all **60** Slice A + Slice B `finch-rt` harnesses covering 100% of runtime `unsafe` code (60/60), and pure ABI/FFI/span kernels in `finch-codegen`, `finch-bindgen`, and `finch-diagnostics`.
 4. **Miri Under Both Stacked Borrows and Tree Borrows**
@@ -186,7 +186,18 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
 - **What went wrong:** The unimported-module diagnostic only matched single-segment `Ident` receivers, missing `FieldAccess { receiver: Ident("time"), field: "Duration" }` and reporting a confusing `E0337: cannot find value 'time'` instead of `E0214: module 'time' is not imported`.
 - **Fix:** Extended receiver inspection to recognize nested module-qualified type calls cleanly.
 
-#### 15. Permanent Regression Proofs Locked Into Kani
+#### 15. LSP & Parser Invariant Bugs Caught by the Comprehensive 115-Test LSP Matrix & Kani Proofs
+- **Where:** `crates/finch-lsp/src/workspace.rs`, `crates/finch-lsp/src/analysis/{goto.rs,mod.rs}`, `crates/finch-syntax/src/parser/expr.rs:35,444`
+- **Caught by:** `finch_lsp::kani_proofs` (3 new workspace/discovery harnesses) + `lsp_features_comprehensive.rs`, `lsp_incremental_and_recovery.rs`, `project_discovery_matrix.rs`, and `repo_every_finch_file_e2e.rs`
+- **What went wrong & fixes:**
+  - **Manifestless script isolation & discovery boundaries (`workspace.rs`):** Manifestless multi-entrypoint directories (e.g., `examples/`) previously merged all standalone scripts into one `"main"` module and descended into nested `finch.toml`/`Cargo.toml` sub-packages. Replaced with bounded AST-aware classification (`SingleFile` vs `Directory` vs `ManifestStandalone`) and locked down by 3 new symbolic Kani proofs (`proof_manifestless_dir_classification_invariants`, `proof_manifest_file_scope_never_drops_outside_src_or_bin`, `proof_subdir_ignore_and_import_climb_predicates`) plus a repo-wide e2e test verifying 0 diagnostics across all 32 `.finch` files under `examples/**` and `stdlib/**`.
+  - **Multi-ancestor path canonicalization for unsaved overlays (`workspace.rs`):** On macOS (`/var` -> `/private/var`), opening an unsaved file inside a not-yet-created subdirectory (`src/helpers/extra.finch`) failed `strip_prefix` because `canonical_or_normalized` only canonicalized 1 parent level. Fixed to walk up arbitrary ancestors to the deepest existing directory.
+  - **Non-existent root URI & symlink directory crawl guard (`workspace.rs`):** Hover/query requests on a non-existent root-level URI (`file:///nonexistent_virtual_file.finch`) previously fell back to `PackageRootKey::Directory { root_dir: "/" }` and recursively crawled the filesystem root. Guarded `snapshot_for_uri` against un-opened non-existent URIs, forbade classifying filesystem roots (`parent.is_none()`) as multi-file package directories, switched bounded directory traversal to `entry.file_type()` (avoiding symlink cycles), and capped recursion depth & visited directories.
+  - **Local reference `includeDeclaration: false` & LHS reassignment writes (`analysis/goto.rs`):** `collect_local_refs_in_stmt` unconditionally emitted pattern binding declarations even when `includeDeclaration: false`, while `collect_local_in_assign_target` skipped `HirAssignTarget::Local(id)` writes (`acc = acc + 1`). Fixed both so `references` respects `includeDeclaration` for all locals and reports every LHS local write as `DocumentHighlightKind::Write`.
+  - **Parser swallowing `///` doc comments after field defaults (`finch-syntax/src/parser/expr.rs`):** `parse_expr_bp` and `parse_postfix` called `skip_stray_doc_comments()` before deciding whether the expression continued, discarding `///` doc comments on a member declared immediately after a default-valued field (`pub let y: Int = 0`). Fixed by restoring the token cursor if no postfix or infix continuation follows.
+  - **Complete unified stdlib module list (`analysis/mod.rs`):** Expanded `STDLIB_MODULES` to all 11 unified stdlib modules and added `import ` module-name completion.
+
+#### 16. Permanent Regression Proofs Locked Into Kani
 In addition to new findings, we encoded symbolic Kani regression proofs locking down earlier critical runtime fixes so they can never regress:
 - **CoW 70 TB OOM Capacity Explosion:** `mega_collections_cow::proof_array_cow_shared_spare_capacity_no_2x_explosion` proves that pushing into a shared `Array` with spare capacity (`strong > 1 && len < cap`) clones at exact capacity `cap` rather than doubling exponentially.
 - **Scope Normal-Drain Unstarted-Task Cancellation (`f234523`):** `mega_sched_arm64::proof_scope_drain_regression_f234523_unstarted_tasks` proves that normal scope exit waits for spawned tasks without erroneously marking unstarted tasks cancelled.
@@ -207,10 +218,10 @@ In addition to new findings, we encoded symbolic Kani regression proofs locking 
 | `finch-mir` | **36** | `kani-check` + Miri smoke | Stacked PASS | CFG/RPO, ARC install-before-release, `sending` zeroing, SROA, 3-exit calls |
 | `finch-codegen` | **4** | **1 / 1 PASS** (`align_up` kernel) | — | Alignment, multi-field struct, tagged enum, 3-exit `OutcomeHeader` layouts |
 | `finch-bindgen` | **4** | **2 / 2 PASS** (FFI slice & `free_buf` guards) | Stacked + Tree PASS (`miri_ffi_shims`) | Hardened generated `unsafe extern "C"` shims against null/overflow/misalignment |
-| `finch-lsp` | **4** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed lone-`\r` UTF-16 divergence; RFC 8089 `file:/` URI safety |
+| `finch-lsp` | **7** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed lone-`\r` UTF-16 divergence, RFC 8089 `file:/` URI safety, standalone/manifest discovery invariants, local ref/write & parser doc bugs |
 | `finch-pkg` | **26** | `kani-check` smoke | — | Caught & fixed `compute_topo_order` unknown-root / dangling-edge bug |
 | `finchc` | **26** | `kani-check` smoke | — | `.meta` cache invalidation, `doctest` fence/hidden-line unwrapper, CLI totality |
-| **Total** | **467** | **73 / 73 CBMC PASS** | **All suites 0 UB / 0 leaks** | **12 / 12 crates compile-checked & Clippy-clean under `--features kani-check`** |
+| **Total** | **470** | **73 / 73 CBMC PASS** | **All suites 0 UB / 0 leaks** | **12 / 12 crates compile-checked & Clippy-clean under `--features kani-check`** |
 
 ---
 
