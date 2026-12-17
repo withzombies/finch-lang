@@ -49,7 +49,7 @@ impl NodeIdGen {
     /// Allocates and returns the next unique [`NodeId`].
     pub fn next_id(&mut self) -> NodeId {
         let id = NodeId(self.next);
-        self.next = self.next.checked_add(1).expect("AST NodeId overflow");
+        self.next = self.next.saturating_add(1);
         id
     }
 }
@@ -118,4 +118,17 @@ pub struct SourceFile {
     pub file: FileId,
     pub decls: Vec<Decl>,
     pub span: Span,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_id_gen_saturates_without_panicking() {
+        let mut id_gen = NodeIdGen { next: u32::MAX - 1 };
+        assert_eq!(id_gen.next_id(), NodeId(u32::MAX - 1));
+        assert_eq!(id_gen.next_id(), NodeId::DUMMY);
+        assert_eq!(id_gen.next_id(), NodeId::DUMMY);
+    }
 }

@@ -198,7 +198,7 @@ impl<'src> Parser<'src> {
             TokenKind::Gt => Some(self.bump().span),
             TokenKind::GtGt => {
                 let full = self.bump().span;
-                let mid = BytePos(full.start.0 + 1);
+                let mid = BytePos(full.start.0.saturating_add(1).min(full.end.0));
                 let first = Span::new(full.file, full.start, mid);
                 let second = Span::new(full.file, mid, full.end);
                 self.pending_gt = Some(second);
@@ -248,13 +248,21 @@ impl<'src> Parser<'src> {
         self.expect(&TokenKind::Kw(kw), bag)
     }
 
-    /// Consumes an identifier token, returning a spanned [`Ident`].
-    pub(crate) fn expect_ident(&mut self, bag: &mut DiagnosticBag) -> Option<Ident> {
+    /// Consumes an identifier token if present, returning a spanned [`Ident`].
+    pub(crate) fn eat_ident(&mut self) -> Option<Ident> {
         if let TokenKind::Ident(_) = self.cur_kind() {
             let tok = self.bump();
             if let TokenKind::Ident(name) = tok.kind {
                 return Some(Ident::new(name, tok.span));
             }
+        }
+        None
+    }
+
+    /// Consumes an identifier token, returning a spanned [`Ident`].
+    pub(crate) fn expect_ident(&mut self, bag: &mut DiagnosticBag) -> Option<Ident> {
+        if let Some(ident) = self.eat_ident() {
+            return Some(ident);
         }
         let span = self.cur_span();
         let found = self.cur_kind().describe();

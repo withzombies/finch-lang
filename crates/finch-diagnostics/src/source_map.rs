@@ -100,10 +100,10 @@ impl SourceFile {
     pub fn line_col(&self, pos: BytePos) -> LineCol {
         let byte_offset = pos.to_usize().min(self.source.len());
         let line_idx = self.line_index(BytePos(byte_offset as u32));
-        let line_start = self.line_starts[line_idx] as usize;
+        let line_start = self.line_starts.get(line_idx).copied().unwrap_or(0) as usize;
         let rel = byte_offset.saturating_sub(line_start);
 
-        let line_slice = &self.source[line_start..];
+        let line_slice = self.source.get(line_start..).unwrap_or("");
         let mut col = 1usize;
         for (char_idx, ch) in line_slice.char_indices() {
             if ch == '\n' || char_idx + ch.len_utf8() > rel {
@@ -127,9 +127,10 @@ impl SourceFile {
             .map(|&b| b as usize)
             .unwrap_or(self.source.len());
         let mut end = raw_end;
-        if end > start && self.source.as_bytes()[end - 1] == b'\n' {
+        let bytes = self.source.as_bytes();
+        if end > start && bytes.get(end - 1) == Some(&b'\n') {
             end -= 1;
-            if end > start && self.source.as_bytes()[end - 1] == b'\r' {
+            if end > start && bytes.get(end - 1) == Some(&b'\r') {
                 end -= 1;
             }
         }
@@ -302,5 +303,46 @@ mod tests {
             sm.get(f0).unwrap().slice(Span::from_offsets(f1, 5, 6)),
             None
         );
+    }
+
+    #[test]
+    fn out_of_bounds_inverted_and_empty_file_spans_never_panic() {
+        let mut sm = SourceMap::new();
+        let empty = sm.add_file("empty.finch", "");
+        let nonempty = sm.add_file("short.finch", "let café = 1\n");
+
+        // Empty file queries with huge offsets
+        let empty_file = sm.get(empty).unwrap();
+        assert_eq!(empty_file.line_count(), 1);
+        assert_eq!(empty_file.line_text(0), Some(""));
+        assert_eq!(empty_file.line_text(1), None);
+        assert_eq!(
+            empty_file.line_col(BytePos(u32::MAX)),
+            LineCol { line: 1, col: 1 }
+        );
+        assert_eq!(sm.snippet(Span::from_offsets(empty, 0, 100)), None);
+        assert_eq!(sm.snippet(Span::from_offsets(empty, 50, u32::MAX)), None);
+
+        // Non-empty file queries with out-of-bounds and manually inverted spans
+        let oob = Span::from_offsets(nonempty, 1_000, 2_000);
+        assert_eq!(sm.snippet(oob), None);
+        assert_eq!(
+            sm.lookup_line_col(nonempty, BytePos(u32::MAX)),
+            Some(LineCol { line: 2, col: 1 })
+        );
+
+        let inverted = Span {
+            file: nonempty,
+            start: BytePos(10),
+            end: BytePos(2),
+        };
+        assert_eq!(inverted.len(), 0);
+        assert_eq!(sm.snippet(inverted), None);
+
+        // Unknown file id never panics
+        let unknown = FileId::new(999);
+        assert!(sm.get(unknown).is_none());
+        assert_eq!(sm.lookup_line_col(unknown, BytePos(0)), None);
+        assert_eq!(sm.snippet(Span::from_offsets(unknown, 0, 5)), None);
     }
 }

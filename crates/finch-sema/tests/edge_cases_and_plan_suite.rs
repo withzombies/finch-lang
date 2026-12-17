@@ -1350,3 +1350,31 @@ impl Token {
         "field `hidden` of class `Vault` is private",
     );
 }
+
+#[test]
+fn sema_recovers_without_panicking_on_malformed_ast_and_broken_programs() {
+    let malformed_programs = [
+        // Malformed pattern + match recovery
+        "func f(_ x: Int) { match x { Foo. => {} } }",
+        // Broken scoped calls (missing args, wrong arity)
+        "func f() { scoped(); scoped(1); scoped { 1 } }",
+        // Broken generic / trait / impl / assoc type definitions
+        "trait T { associatedtype Item; func get() -> Self.Item }\nimpl T for Unknown { func get() -> Missing {} }",
+        // Duplicate definitions & cyclic aliases
+        "struct A { let x: B }\nstruct A { let z: Int }\nstruct B { let y: A }\ntypealias Loop = Loop\nfunc useLoop(_ v: Loop) -> Int { return v }",
+        // Missing bodies, malformed calls, closures, and labels
+        "func f<T>(_ x: T, _ cb: (T) -> Int) -> Int { return cb(x) }\nfunc g() { let _ = f(1, { a, b in unknown(a, ) }) }",
+        // Existential method call & ambiguous trait methods
+        "trait T1 { func m() -> Int }\ntrait T2 { func m() -> Int }\nstruct S {}\nimpl T1 for S { func m() -> Int { 1 } }\nimpl T2 for S { func m() -> Int { 2 } }\nfunc g(_ s: S) -> Int { s.m() }",
+        // Truncated syntax fed all the way through sema
+        "pub struct Broken: Encode, Debug, Unknown { let x: ; var y = }\nfunc main() { par let a = ; let b = (fetch()?). }",
+    ];
+
+    for src in malformed_programs {
+        let out = check_source("malformed.finch", src);
+        assert!(
+            !out.is_ok(),
+            "expected diagnostics on malformed program:\n{src}"
+        );
+    }
+}

@@ -566,14 +566,13 @@ impl<'src> Parser<'src> {
                 continue;
             };
 
-            if is_weak && !is_class {
+            if let Some(ws) = weak_span
+                && !is_class
+            {
                 bag.emit(
                     Diagnostic::error("`weak` properties are only allowed on `class` declarations")
                         .with_code("E0105")
-                        .with_primary_label(
-                            weak_span.expect("is_weak"),
-                            "`struct` cannot declare a `weak` field",
-                        ),
+                        .with_primary_label(ws, "`struct` cannot declare a `weak` field"),
                 );
             }
 
@@ -593,14 +592,11 @@ impl<'src> Parser<'src> {
                             .with_primary_label(member_start, "use `var` for computed properties"),
                     );
                 }
-                if is_weak {
+                if let Some(ws) = weak_span {
                     bag.emit(
                         Diagnostic::error("computed properties cannot be declared `weak`")
                             .with_code("E0105")
-                            .with_primary_label(
-                                weak_span.expect("is_weak"),
-                                "remove `weak` from computed property",
-                            ),
+                            .with_primary_label(ws, "remove `weak` from computed property"),
                     );
                 }
                 let body = self.parse_block(bag);

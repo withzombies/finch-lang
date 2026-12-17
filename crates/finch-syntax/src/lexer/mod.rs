@@ -48,20 +48,17 @@ fn lex_loop(
     loop {
         let (has_ws, has_nl) = skip_whitespace_and_comments(cursor, out, bag);
 
-        if cursor.is_eof() {
-            let p = cursor.pos();
+        let start = cursor.pos();
+        let Some(ch) = cursor.peek() else {
             if stop_at_interp_rparen {
                 bag.emit(
                     Diagnostic::error("unterminated string interpolation; expected `)`")
                         .with_code("E0003")
-                        .with_primary_label(cursor.span(p, p), "missing `)`"),
+                        .with_primary_label(cursor.span(start, start), "missing `)`"),
                 );
             }
-            return cursor.span(p, p);
-        }
-
-        let start = cursor.pos();
-        let ch = cursor.peek().expect("checked non-eof");
+            return cursor.span(start, start);
+        };
 
         // Handle closing `)` of string interpolation
         if stop_at_interp_rparen && ch == ')' && paren_depth == 0 {

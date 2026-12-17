@@ -5976,11 +5976,16 @@ impl<'a> FnChecker<'a> {
         let trait_hits =
             lookup_trait_method_on_ty(self.ctx, &rec_ty, &method.name, arg_labels, &self.where_env);
         if trait_hits.len() == 1 {
-            let (conf_id, trait_def, mdef, mapping) = trait_hits.into_iter().next().unwrap();
+            let Some((conf_id, trait_def, mdef, mapping)) = trait_hits.into_iter().next() else {
+                return HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                };
+            };
             let is_existential = matches!(rec_ty, Ty::Existential { .. });
-            if is_existential {
+            if is_existential && let Some(msig) = self.ctx.funcs.get(&mdef).cloned() {
                 let tname = self.ctx.def_name(trait_def);
-                let msig = self.ctx.funcs[&mdef].clone();
                 if !check_existential_object_safety(&msig, &tname, span, self.bag) {
                     return HirExpr {
                         kind: HirExprKind::Error,
@@ -6616,7 +6621,11 @@ impl<'a> FnChecker<'a> {
         // 5. Validate all argument types against final substituted parameter types!
         let mut hargs = Vec::with_capacity(args.len());
         for (ai, &pi) in param_mapping.iter().enumerate() {
-            let ha = checked_args[ai].take().unwrap();
+            let ha = checked_args[ai].take().unwrap_or_else(|| HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span: args.get(ai).map_or(span, |a| a.span),
+            });
             let raw_pty = &sig.params[pi].ty;
             let final_pty = self
                 .where_env

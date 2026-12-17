@@ -1170,8 +1170,10 @@ impl<'a> RegionChecker<'a> {
                         if *def_id == WellKnown::Scoped.def_id()
                             || *def_id == WellKnown::ScopedAcquire.def_id()
                 );
-                if is_prelude_scoped && args.len() >= 2 {
-                    let on_exit_arg = args.last().unwrap();
+                if is_prelude_scoped
+                    && args.len() >= 2
+                    && let Some(on_exit_arg) = args.last()
+                {
                     let mut protected = Vec::new();
                     if let HirExprKind::Closure { captures, .. } = &on_exit_arg.kind {
                         for cap in captures {

@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use finch_syntax::ast::visit::{Visitor, walk_expr};
 use finch_syntax::ast::*;
 use finch_syntax::{DiagnosticBag, FileId, parse_source};
@@ -1136,4 +1143,67 @@ func run() -> Result<String, AppError> {
 "###;
     let ast = parse_ok(src);
     assert_eq!(ast.decls.len(), 6);
+}
+
+#[test]
+fn panic_free_recovery_on_malformed_tokens_and_ast_edge_cases() {
+    use finch_diagnostics::Span;
+    use finch_syntax::lexer::token::{Token, TokenKind};
+    use finch_syntax::parser::Parser;
+
+    let malformed_sources = [
+        // Qualified enum pattern with trailing dot and no case name (previously panicked!)
+        "func f(_ x: Int) { match x { Foo. => {} } }",
+        "func f(_ x: Int) { match x { Foo.Bar. => {} } }",
+        "func f(_ x: Int) { match x { Foo.(1) => {} } }",
+        // Malformed conditional compilation directives
+        "#if\n#elseif\n#else extra tokens here\n#endif trailing tokens",
+        "#if os(Windows) && (\nfunc f() {}\n",
+        "#else\n#endif\n#elseif arch(arm64)",
+        // Unterminated strings, raw strings, interpolations, block comments
+        "func f() { let s = \"hello \\(1 + 2 }",
+        "func f() { let s = #\"unterminated \\#(x }",
+        "func f() { /* nested /* unterminated",
+        // Malformed tuples, types, closures, weak fields, selectors
+        "struct S { weak var x: Int { 1 } }",
+        "func f(_ a: (x: , : Int), _ b: ()) -> (->) { (label: ) }",
+        "func f() { foo { (x: , ) -> in } label: { }",
+        "func f() { x.m(_::) }",
+        "func f() { let a: A<B<C>> = 1; let b: A<B< }",
+        // Truncated/garbage token soup
+        "@ # $ % ^ & * ( ) [ ] { } < > << >> ..< ... => -> ?? ?.",
+    ];
+
+    for src in malformed_sources {
+        let mut bag = DiagnosticBag::new();
+        let _ast = parse_source(FileId::new(0), src, &mut bag);
+        assert!(
+            bag.has_errors(),
+            "expected diagnostics on malformed input:\n{src}"
+        );
+    }
+
+    // Synthetic 0-width `>>` token fed directly to Parser::eat_gt via nested generics must not panic.
+    let file = FileId::new(0);
+    let tokens = vec![
+        Token::new(
+            TokenKind::Kw(finch_syntax::lexer::token::Keyword::Typealias),
+            Span::DUMMY,
+            false,
+            false,
+        ),
+        Token::new(TokenKind::Ident("T".into()), Span::DUMMY, true, false),
+        Token::new(TokenKind::Eq, Span::DUMMY, true, false),
+        Token::new(TokenKind::Ident("A".into()), Span::DUMMY, true, false),
+        Token::new(TokenKind::Lt, Span::DUMMY, false, false),
+        Token::new(TokenKind::Ident("B".into()), Span::DUMMY, false, false),
+        Token::new(TokenKind::Lt, Span::DUMMY, false, false),
+        Token::new(TokenKind::Ident("C".into()), Span::DUMMY, false, false),
+        Token::new(TokenKind::GtGt, Span::DUMMY, false, false),
+        Token::new(TokenKind::Eof, Span::DUMMY, false, false),
+    ];
+    let mut bag = DiagnosticBag::new();
+    let mut parser = Parser::new(file, "", tokens);
+    let _ast = parser.parse_source_file(&mut bag);
+    assert!(!bag.has_errors());
 }

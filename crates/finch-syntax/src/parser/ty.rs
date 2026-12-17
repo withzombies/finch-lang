@@ -132,10 +132,9 @@ impl<'src> Parser<'src> {
             loop {
                 let elem_start = self.cur_span();
                 // Check for labeled tuple element `label: Type`
-                let label = if Self::is_label_name(self.cur_kind())
-                    && self.peek_nth(1).kind == TokenKind::Colon
+                let label = if self.peek_nth(1).kind == TokenKind::Colon
+                    && let Some(lbl) = self.eat_label_ident()
                 {
-                    let lbl = self.eat_label_ident().expect("checked label");
                     self.bump(); // ':'
                     has_label = true;
                     Some(lbl)
@@ -191,8 +190,11 @@ impl<'src> Parser<'src> {
         }
 
         // Single unlabeled parenthesized type `(T)` unwraps to `T` (e.g. `(any Scored)?`, `((Int) -> Int)?`)
-        if elems.len() == 1 && !has_label {
-            let mut inner = elems.pop().expect("len == 1").ty;
+        if elems.len() == 1
+            && !has_label
+            && let Some(elem) = elems.pop()
+        {
+            let mut inner = elem.ty;
             inner.span = start.merge_or_self(end);
             return inner;
         }

@@ -302,10 +302,9 @@ impl<'src> Parser<'src> {
 
         loop {
             let elem_start = self.cur_span();
-            let label = if Self::is_label_name(self.cur_kind())
-                && self.peek_nth(1).kind == TokenKind::Colon
+            let label = if self.peek_nth(1).kind == TokenKind::Colon
+                && let Some(lbl) = self.eat_label_ident()
             {
-                let lbl = self.eat_label_ident().expect("checked label");
                 self.bump(); // ':'
                 has_label = true;
                 Some(lbl)
@@ -337,11 +336,14 @@ impl<'src> Parser<'src> {
         self.grouping_depth = self.grouping_depth.saturating_sub(1);
         self.allow_trailing_closure = prev_allow;
 
-        if elems.len() == 1 && !has_comma && !has_label {
-            let inner = elems.pop().expect("len == 1").value;
+        if elems.len() == 1
+            && !has_comma
+            && !has_label
+            && let Some(inner_elem) = elems.pop()
+        {
             Expr {
                 id: self.next_id(),
-                kind: ExprKind::Grouped(Box::new(inner)),
+                kind: ExprKind::Grouped(Box::new(inner_elem.value)),
                 span: start.merge_or_self(end),
             }
         } else {
@@ -748,13 +750,14 @@ impl<'src> Parser<'src> {
                 TokenKind::Kw(Keyword::Underscore) => {
                     labels.push(SelectorLabel::Unnamed(tok.span));
                 }
-                _ if Self::is_label_name(&tok.kind) => {
-                    let label_str = match &tok.kind {
-                        TokenKind::Ident(s) => s.clone(),
-                        TokenKind::Kw(kw) => kw.as_str().to_string(),
-                        _ => unreachable!(),
-                    };
-                    labels.push(SelectorLabel::Named(Ident::new(label_str, tok.span)));
+                TokenKind::Ident(s) if Self::is_label_name(&tok.kind) => {
+                    labels.push(SelectorLabel::Named(Ident::new(s.clone(), tok.span)));
+                }
+                TokenKind::Kw(kw) if Self::is_label_name(&tok.kind) => {
+                    labels.push(SelectorLabel::Named(Ident::new(
+                        kw.as_str().to_string(),
+                        tok.span,
+                    )));
                 }
                 _ => return None,
             }
@@ -796,10 +799,9 @@ impl<'src> Parser<'src> {
         if !self.at(&TokenKind::RParen) && !self.at_eof() {
             loop {
                 let arg_start = self.cur_span();
-                let label = if Self::is_label_name(self.cur_kind())
-                    && self.peek_nth(1).kind == TokenKind::Colon
+                let label = if self.peek_nth(1).kind == TokenKind::Colon
+                    && let Some(lbl) = self.eat_label_ident()
                 {
-                    let lbl = self.eat_label_ident().expect("checked label");
                     self.bump(); // ':'
                     Some(lbl)
                 } else {

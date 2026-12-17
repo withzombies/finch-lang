@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+
 use finch_syntax::ast::*;
 use finch_syntax::lexer::token::TokenKind;
 use finch_syntax::{DiagnosticBag, FileId, TargetEnv, lex, parse_source, parse_with_target};
