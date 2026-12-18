@@ -73,7 +73,9 @@ func transferLabel(_ decision: Transfer) -> String {
 
 func moveOne(_ source: Mutex<Int>, to destination: Mutex<Int>) -> Transfer {
     return sync.withLocks(source, destination) { from, to in
-        if from == 0 { return ((from, to), .empty) }
+        guard from > 0 else {
+            return ((from, to), .empty)
+        }
         return ((from - 1, to + 1), .moved)
     }
 }
@@ -84,7 +86,9 @@ func moveAndRecord(
     log: Mutex<[String]>
 ) -> Transfer {
     return sync.withLocks(source, destination, log) { from, to, entries in
-        if from == 0 { return ((from, to, entries), .empty) }
+        guard from > 0 else {
+            return ((from, to, entries), .empty)
+        }
         let updated = entries.appending("Moved one item")
         return ((from - 1, to + 1, updated), .moved)
     }

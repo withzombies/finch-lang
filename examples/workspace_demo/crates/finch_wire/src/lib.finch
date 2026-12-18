@@ -29,6 +29,12 @@ pub func buildFrame(
     )
 }
 
+pub struct WireBatch: Encode, Decode, Debug, Equatable {
+    pub let frames: [WireFrame]
+    pub let tagsByService: [String: String]
+    pub let avgLatencyMs: Float64
+}
+
 pub func encodeFrame(_ frame: WireFrame) -> Result<String, JsonError> {
     return json.encode(frame)
 }
@@ -41,22 +47,29 @@ pub func decodeFrame(_ payload: String) -> Result<WireFrame, JsonError> {
 func testWireFrameRoundTrip() {
     let summary = agg.summarizeValues([6, 14, 22])
     let hist = finch_metrics.Histogram.fromLatencies([6, 14, 22], fastLimit: 10, slowLimit: 100)
-    let tags = finch_metrics.TagSet.empty().adding("prod").adding("us-west")
+    let tags = finch_metrics.TagSet.empty()
+        .adding("prod")
+        .adding("us-west")
     let frame = buildFrame(service: "edge", tags: tags, summary: summary, histogram: hist)
 
-    let encoded = encodeFrame(frame).unwrapOr("")
+    let encoded = encodeFrame(frame).ok() ?? ""
     #expect(!encoded.isEmpty)
 
-    let decoded = decodeFrame(encoded)
-    match decoded {
-        case let .ok(parsed) => {
-            #expect(parsed == frame)
-            #expect(parsed.service == "edge")
-            #expect(parsed.totalMillis == 42)
-            #expect(parsed.peakMillis == 22)
-        }
-        case .err(_) => {
-            #expect(false)
-        }
+    let decoded = decodeFrame(encoded).ok()
+    #expect(decoded == .some(frame))
+    guard let parsed = decoded else {
+        return
     }
+    #expect(parsed.service == "edge")
+    #expect(parsed.totalMillis == 42)
+    #expect(parsed.peakMillis == 22)
+
+    let batch = WireBatch(
+        frames: [frame],
+        tagsByService: ["edge": frame.tags],
+        avgLatencyMs: 14.0
+    )
+    let batchJson = json.encode(batch).ok() ?? ""
+    let parsedBatch: Result<WireBatch, JsonError> = json.decode(batchJson)
+    #expect(parsedBatch.ok() == .some(batch))
 }

@@ -13,8 +13,7 @@ func ping(_ socket: Socket) -> Result<Int, IOError> {
     return .ok(reply)
 }
 
-func runServerSession(_ listener: Listener) -> Result<String, IOError> {
-    let server = listener.accept()?
+func handleServerSocket(_ server: Socket) -> Result<String, IOError> {
     var received = ""
     let res: Result<Void, IOError> = scoped {
         let pingLine = server.readLine()?
@@ -29,6 +28,15 @@ func runServerSession(_ listener: Listener) -> Result<String, IOError> {
     }
     res?
     return .ok(received)
+}
+
+func runServerSession(_ listener: Listener) -> Result<String, IOError> {
+    var outcome: Result<String, IOError> = .err(.closed)
+    for server in listener.connections() {
+        outcome = handleServerSocket(server)
+        break
+    }
+    return outcome
 }
 
 func runClientSession(_ port: Int) -> Result<(Int, String), IOError> {
@@ -69,10 +77,10 @@ func runTcpPingPong() -> Result<Void, IOError> {
 }
 
 func openSampleFile() -> Result<File, IOError> {
-    return match io.File.open("finch_io_demo.tmp") {
-        case let .ok(f) => .ok(f)
-        case .err(_) => io.File.open("/etc/hosts")
+    if let local = io.File.open("finch_io_demo.tmp").ok() {
+        return .ok(local)
     }
+    return io.File.open("/etc/hosts")
 }
 
 func runFilePositionalDemo() -> Result<Void, IOError> {

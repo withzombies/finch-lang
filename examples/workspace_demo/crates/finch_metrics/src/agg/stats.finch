@@ -17,13 +17,13 @@ impl RollingSummary {
 }
 
 pub func summarizeValues(_ values: [Int]) -> RollingSummary {
-    if values.count == 0 {
+    guard let first = values.first else {
         return RollingSummary(count: 0, total: 0, min: 0, max: 0)
     }
     var count = 0
     var total = 0
-    var minVal = values[0]
-    var maxVal = values[0]
+    var minVal = first
+    var maxVal = first
     for v in values {
         count += 1
         total += v

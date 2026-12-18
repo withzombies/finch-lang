@@ -1,6 +1,9 @@
 /// Generic traits with default methods & `any Trait`, custom `Iterable`/`Cursor`,
 /// UTF-8 `String` equality/NFC/graphemes/checked byte slicing, `Array`,
-/// `Dictionary`/`Map`, and `Set` (`guide/src/traits-and-generics.md`, `guide/src/strings-and-collections.md`).
+/// `Dictionary`/`Map`, `Set`, `Hasher()`, `.stream()`, `.parReduce`, and
+/// `sync.ConcurrentMap<K, V>.new()` (`guide/src/traits-and-generics.md`, `guide/src/strings-and-collections.md`).
+
+import sync
 
 trait Scored {
     func points() -> Int
@@ -124,7 +127,9 @@ func main() {
     let doubled = nums.map { n in n * 2 }
     let big = doubled.filter { n in n >= 6 }
     let parsed = nums.compactMap { n in
-        if n > 2 { return .some(n * 10) }
+        if n > 2 {
+            return .some(n * 10)
+        }
         return nil
     }
     let total = nums.reduce(0) { acc, n in acc + n }
@@ -173,4 +178,33 @@ func main() {
     print("set union: \(formatIntArray(u))")
     print("set intersection: \(formatIntArray(inter))")
     print("set subtracting: \(formatIntArray(diff))")
+
+    // 7. `Hasher()`, `.stream()`, `.parReduce`, and RHS generic `Type<T>.new()`.
+    verifyModernCollections()
+}
+
+func verifyModernCollections() {
+    let h1 = Hasher()
+    h1.combine("finch")
+    h1.combine(42)
+    let h2 = Hasher()
+    h2.combine("finch")
+    h2.combine(42)
+    assert(h1.finish() == h2.finish())
+
+    let streamTotal = [1, 2, 3, 4, 5]
+        .stream()
+        .map { n in n * 2 }
+        .parReduce(limit: 4, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
+    assert(streamTotal == 30)
+
+    let concurrent = sync.ConcurrentMap<String, Int>.new()
+    _ = concurrent.set("local", 4)
+    _ = concurrent.upsert("remote", default: { 8 }, update: { v in v + 1 })
+    assert(concurrent.count() == 2 && concurrent.get("local") == .some(4))
+}
+
+@Test
+func testModernCollectionsAndHasher() {
+    verifyModernCollections()
 }

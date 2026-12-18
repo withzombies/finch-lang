@@ -1,9 +1,11 @@
 /// Multi-client `kqueue` TCP key-value and tag store server showcase.
 ///
 /// Architecture:
-/// - `io.Listener.bind("127.0.0.1:0")` wrapped in `scoped { ... } onExit: { listener.close() }`.
+/// - `io.Listener.bind("127.0.0.1:0")` accepted via `listener.connections()` and wrapped
+///   in `scoped { ... } onExit: { listener.close() }`.
 /// - `Service<KvStore>` actor (`scope.serve`) owning `[String: String]` values,
-///   `[String: Set<String>]` tag sets, and `[String]` audit log, plus an `Atomic<Int>` counter.
+///   `[String: Set<String>]` tag sets, and `[String]` audit log, paired with a lock-striped
+///   `sync.ConcurrentMap<String, String>` read cache and `sync.ConcurrentSet<String>` key tracker.
 /// - Dedicated per-connection green threads spawned by the acceptor for 16 concurrent
 ///   clients (15 multi-command sessions + 1 full-duplex `par let` pipelined session sharing
 ///   one `Socket` across concurrent reader/writer tasks) plus 1 final verifier session.
@@ -100,6 +102,8 @@ func makeStore() -> Result<KvStore, Never> {
 
 struct KvActor {
     let owner: Service<KvStore>
+    let readCache: sync.ConcurrentMap<String, String>
+    let touchedKeys: sync.ConcurrentSet<String>
     let commandCounter: Atomic<Int>
 }
 
@@ -107,17 +111,21 @@ impl KvActor {
     static func start(in scope: Scope) -> Result<KvActor, StartupError<Never>> {
         let owner = Service<KvStore>()
         scope.serve(owner, makeStore)?
-        return .ok(KvActor(owner: owner, commandCounter: Atomic(0)))
+        return .ok(KvActor(
+            owner: owner,
+            readCache: sync.ConcurrentMap<String, String>.new(),
+            touchedKeys: sync.ConcurrentSet<String>.new(),
+            commandCounter: Atomic(0)
+        ))
     }
 
     func execute(_ rawLine: String) -> Result<(String, Bool), ServiceError> {
         let line = rawLine.trimmed()
         let cmdCount = self.commandCounter.add(1)
         let parts = line.split(separator: " ")
-        if parts.isEmpty {
+        guard let op = parts.first else {
             return .ok(("ERR empty", false))
         }
-        let op = parts[0]
         if op == "QUIT" {
             return .ok(("BYE", true))
         }
@@ -125,21 +133,24 @@ impl KvActor {
             let key = parts[1]
             let val = parts[2]
             self.owner.call { store in store.set(key: key, value: val) }?
+            _ = self.readCache.set(key, val)
+            _ = self.touchedKeys.insert(key)
             return .ok(("OK", false))
         }
         if op == "GET" && parts.count >= 2 {
             let key = parts[1]
             let found = self.owner.call { store in store.get(key: key) }?
-            let reply = match found {
-                case let .some(v) => "VAL \(v)"
-                case .none => "MISSING"
+            if let v = found {
+                _ = self.readCache.set(key, v)
+                return .ok(("VAL \(v)", false))
             }
-            return .ok((reply, false))
+            return .ok(("MISSING", false))
         }
         if op == "TAG" && parts.count >= 3 {
             let key = parts[1]
             let tag = parts[2]
             self.owner.call { store in store.addTag(key: key, tag: tag) }?
+            _ = self.touchedKeys.insert(key)
             return .ok(("OK", false))
         }
         if op == "TAGS" && parts.count >= 2 {
@@ -150,6 +161,7 @@ impl KvActor {
         if op == "DEL" && parts.count >= 2 {
             let key = parts[1]
             let deleted = self.owner.call { store in store.delete(key: key) }?
+            _ = self.readCache.remove(key)
             let reply = if deleted { "DELETED" } else { "MISSING" }
             return .ok((reply, false))
         }
@@ -209,10 +221,9 @@ func runServerAcceptor(
     connErrors: Atomic<Int>
 ) -> Result<Int, IOError> {
     let handledConns = Atomic(0)
-    let acceptResult: Result<Void, IOError> = withScope { connScope in
+    withScope { connScope in
         var accepted = 0
-        while accepted < expectedConnections {
-            let clientSocket = listener.accept()?
+        for clientSocket in listener.connections() {
             accepted += 1
             connScope.spawn {
                 match handleConnection(clientSocket, actor: actor, handledConns: handledConns) {
@@ -220,13 +231,11 @@ func runServerAcceptor(
                     case .err(_) => { _ = connErrors.add(1) }
                 }
             }
+            if accepted >= expectedConnections {
+                break
+            }
         }
-        while handledConns.read() < expectedConnections {
-            tasks.yieldNow()
-        }
-        return .ok(())
     }
-    acceptResult?
     return .ok(handledConns.read())
 }
 
@@ -343,41 +352,43 @@ func runVerifierClient(port: Int) -> Result<[String], IOError> {
     return .ok(report)
 }
 
-func runClients(port: Int) -> Result<(Int, String, [String]), IOError> {
+struct ClientSummary {
+    let concurrentClients: Int
+    let pipeSummary: String
+    let verifierLines: [String]
+}
+
+func runClients(port: Int) -> Result<ClientSummary, IOError> {
     let workerDone = Atomic(0)
     let clientErrors = Atomic(0)
     let pipeSummary = Mutex("")
 
     withScope { clientScope in
-        var i = 0
-        while i < 15 {
-            let cid = i
-            i += 1
+        for cid in 0..<15 {
             clientScope.spawn {
-                match runWorkerClient(port: port, clientId: cid) {
-                    case .ok(_) => {}
-                    case .err(_) => { _ = clientErrors.add(1) }
+                if runWorkerClient(port: port, clientId: cid).ok() == nil {
+                    _ = clientErrors.add(1)
                 }
                 _ = workerDone.add(1)
             }
         }
         clientScope.spawn {
-            match runPipelinedDuplexClient(port: port) {
-                case let .ok(text) => {
-                    _ = pipeSummary.update { _ in text }
-                }
-                case .err(_) => { _ = clientErrors.add(1) }
+            if let text = runPipelinedDuplexClient(port: port).ok() {
+                _ = pipeSummary.update { _ in text }
+            } else {
+                _ = clientErrors.add(1)
             }
             _ = workerDone.add(1)
-        }
-        while workerDone.read() < 16 {
-            tasks.yieldNow()
         }
     }
 
     assert(clientErrors.read() == 0)
     let report = runVerifierClient(port: port)?
-    return .ok((workerDone.read(), pipeSummary.read(), report))
+    return .ok(ClientSummary(
+        concurrentClients: workerDone.read(),
+        pipeSummary: pipeSummary.read(),
+        verifierLines: report
+    ))
 }
 
 func runServerAndClients(
@@ -393,18 +404,19 @@ func runServerAndClients(
         actor: actor,
         connErrors: connErrors
     )?
-    par let clientTuple = runClients(port: port)?
+    par let summary = runClients(port: port)?
 
-    let (concurrentClients, pipeSummary, verifierLines) = clientTuple
     assert(serverHandled == 17)
     assert(connErrors.read() == 0)
-    assert(concurrentClients == 16)
+    assert(summary.concurrentClients == 16)
     assert(actor.commandCounter.read() == 133)
+    assert(actor.readCache.count() == 17)
+    assert(actor.touchedKeys.count() >= 17)
 
     print("listener_bound=true")
-    print("connections_handled=\(serverHandled) concurrent_clients=\(concurrentClients)")
-    print("duplex_pipeline=\(pipeSummary)")
-    for line in verifierLines {
+    print("connections_handled=\(serverHandled) concurrent_clients=\(summary.concurrentClients)")
+    print("duplex_pipeline=\(summary.pipeSummary)")
+    for line in summary.verifierLines {
         print(line)
     }
     print("total_commands=\(actor.commandCounter.read())")
