@@ -20,9 +20,9 @@ fn warning_codes(src: &str) -> Vec<String> {
 }
 
 #[test]
-fn catalog_has_ten_unique_rules() {
+fn catalog_has_twelve_unique_rules() {
     let all = LintRule::all();
-    assert_eq!(all.len(), 10);
+    assert_eq!(all.len(), 12);
     for (idx, rule) in all.iter().enumerate() {
         assert_eq!(LintCode::parse(rule.code.code()), Some(rule.code));
         assert_eq!(LintCode::parse(rule.name), Some(rule.code));
@@ -700,4 +700,201 @@ func demo(_ xs: [Int]) -> Int {
     assert!(report.is_clean(), "{}", report.render(ColorMode::Plain));
     assert_eq!(report.files_linted, 1);
     assert_eq!(report.exit_code(true), 0);
+}
+
+#[test]
+fn l0011_prefer_guard_early_return_positive_clean_and_suppressed() {
+    let bad_loop_many_stmts = r#"
+func process(_ xs: [Int]) -> Int {
+    var total = 0
+    for x in xs {
+        if x > 0 {
+            let doubled = x * 2
+            let bumped = doubled + 1
+            total += bumped
+        }
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(bad_loop_many_stmts), vec!["L0011"]);
+
+    let bad_while_nested_cf = r#"
+func scan(_ xs: [Int]) -> Int {
+    var total = 0
+    for x in xs {
+        if x > 0 {
+            if x > 10 {
+                total += x
+            }
+        }
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(bad_while_nested_cf), vec!["L0011"]);
+
+    let bad_double_if_let = r#"
+func unwrapBoth(_ a: Int?, _ b: Int?) -> Int {
+    if let x = a {
+        if let y = b {
+            return x + y
+        }
+    }
+    return 0
+}
+"#;
+    assert_eq!(warning_codes(bad_double_if_let), vec!["L0011"]);
+
+    // Double `if let` at end of loop should emit a single L0011, not two.
+    let bad_double_if_let_in_loop = r#"
+func sumBoth(_ xs: [Int?], _ fallback: Int?) -> Int {
+    var total = 0
+    for item in xs {
+        if let x = item {
+            if let y = fallback {
+                total += x + y
+            }
+        }
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(bad_double_if_let_in_loop), vec!["L0011"]);
+
+    let clean = r#"
+func ok(_ xs: [Int], _ a: Int?, _ b: Int?) -> Int {
+    guard let x = a else {
+        return 0
+    }
+    guard let y = b else {
+        return 0
+    }
+    var total = x + y
+    for item in xs {
+        if item > 0 {
+            let next = item + 1
+            total += next
+        }
+    }
+    for item in xs {
+        if item > 0 {
+            let p = item + 1
+            let q = p + 1
+            total += q
+        } else {
+            total -= 1
+        }
+    }
+    for item in xs {
+        if item > 0 {
+            let p = item + 1
+            let q = p + 1
+            total += q
+        }
+        print(item)
+    }
+    if let u = a {
+        print(u)
+        if let v = b {
+            total += v
+        }
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed_name = r#"
+func process(_ xs: [Int]) -> Int {
+    var total = 0
+    for x in xs {
+        // finch-lint: allow(prefer-guard-early-return)
+        if x > 0 {
+            let a = x + 1
+            let b = a + 1
+            total += b
+        }
+    }
+    return total
+}
+"#;
+    assert_eq!(warning_codes(suppressed_name), Vec::<String>::new());
+
+    let suppressed_code = r#"
+func unwrapBoth(_ a: Int?, _ b: Int?) -> Int {
+    // finch-lint: allow(L0011)
+    if let x = a {
+        if let y = b {
+            return x + y
+        }
+    }
+    return 0
+}
+"#;
+    assert_eq!(warning_codes(suppressed_code), Vec::<String>::new());
+}
+
+#[test]
+fn l0012_single_line_if_else_statement_positive_clean_and_suppressed() {
+    let bad = r#"
+func count(_ isHtml: Bool, _ n: Int) -> Int {
+    var pages = 0
+    var assets = 0
+    if isHtml { pages += 1 } else { assets += 1 }
+    if n == 0 { pages += 1 } else if n < 0 { assets += 1 } else { pages += 2 }
+    return pages + assets
+}
+
+func singleVoidStmt(_ flag: Bool) {
+    if flag { print("yes") } else { print("no") }
+}
+"#;
+    assert_eq!(warning_codes(bad), vec!["L0012", "L0012", "L0012"]);
+
+    let clean = r#"
+func exprPositions(_ ok: Bool, _ a: Int, _ b: Int) -> Int {
+    let tag = if ok { "OK " } else { "ERR" }
+    print(tag)
+    var chosen = 0
+    chosen = if ok { a } else { b }
+    if ok {
+        chosen += 1
+    } else {
+        chosen -= 1
+    }
+    return if chosen > 0 { chosen } else { 0 }
+}
+
+func tailExpr(_ ok: Bool) -> Int {
+    if ok { 1 } else { 2 }
+}
+
+func matchArmTail(_ n: Int, _ ok: Bool) -> Int {
+    return match n {
+        case 0 => { if ok { 1 } else { 2 } }
+        case _ => 0
+    }
+}
+
+func noElse(_ ok: Bool) {
+    if ok { print("only then") }
+}
+"#;
+    assert_eq!(warning_codes(clean), Vec::<String>::new());
+
+    let suppressed_name = r#"
+func f(_ ok: Bool) {
+    // finch-lint: allow(single-line-if-else-statement)
+    if ok { print("a") } else { print("b") }
+}
+"#;
+    assert_eq!(warning_codes(suppressed_name), Vec::<String>::new());
+
+    let suppressed_code = r#"
+func f(_ ok: Bool) {
+    if ok { print("a") } else { print("b") } // finch-lint: allow(L0012)
+}
+"#;
+    assert_eq!(warning_codes(suppressed_code), Vec::<String>::new());
 }
