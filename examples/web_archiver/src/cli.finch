@@ -3,13 +3,13 @@ import uri
 
 /// Parsed command-line configuration for the concurrent website archiver.
 pub struct ArchiveConfig: Equatable, Debug {
-    pub let seedUrl: String
-    pub let outDir: String
-    pub let maxPages: Int
-    pub let maxDepth: Int
-    pub let concurrency: Int
-    pub let gzip: Bool
-    pub let showHelp: Bool
+    pub let seedUrl: String = "https://www.iana.org/domains/reserved"
+    pub let outDir: String = ""
+    pub let maxPages: Int = 1000
+    pub let maxDepth: Int = 64
+    pub let concurrency: Int = 0
+    pub let gzip: Bool = false
+    pub let showHelp: Bool = false
 }
 
 /// Errors produced when parsing CLI arguments.
@@ -35,58 +35,20 @@ impl CliError {
 
 /// Returns the default configuration used when running `finch run` with no flags.
 pub func defaultConfig() -> ArchiveConfig {
-    ArchiveConfig(
-        seedUrl: "https://www.iana.org/domains/reserved",
-        outDir: "",
-        maxPages: 1000,
-        maxDepth: 64,
-        concurrency: 0,
-        gzip: false,
-        showHelp: false
-    )
+    ArchiveConfig()
 }
 
 /// Builds the declarative `cli.Command` specification for `web_archiver`.
 pub func cliApp() -> cli.Command {
-    let defaults = defaultConfig()
+    let d = defaultConfig()
     return cli.Command.new("web_archiver")
         .about("Concurrent Website Archiver CLI (Finch)")
-        .arg(cli.Arg.optional(
-            "seed_url",
-            default: defaults.seedUrl,
-            help: "Starting http:// or https:// URL (default: \(defaults.seedUrl))"
-        ))
-        .option(cli.Opt.string(
-            "out",
-            default: defaults.outDir,
-            valueName: "dir",
-            help: "Output directory (default: fresh folder in system temp dir)"
-        ))
-        .option(cli.Opt.int(
-            "max-pages",
-            default: defaults.maxPages,
-            nonNegative: true,
-            valueName: "n",
-            help: "Maximum in-scope HTML pages; 0 = unlimited (default: \(defaults.maxPages))"
-        ))
-        .option(cli.Opt.int(
-            "max-depth",
-            default: defaults.maxDepth,
-            nonNegative: true,
-            valueName: "d",
-            help: "Maximum page link traversal depth from seed (default: \(defaults.maxDepth))"
-        ))
-        .option(cli.Opt.int(
-            "concurrency",
-            default: defaults.concurrency,
-            nonNegative: true,
-            valueName: "k",
-            help: "Max in-flight fetches; 0 = unbounded green threads (default: \(defaults.concurrency))"
-        ))
-        .flag(cli.Flag.bool(
-            "gzip",
-            help: "Also save a .gz copy of every archived file"
-        ))
+        .arg(cli.Arg.optional("seed_url", default: d.seedUrl, help: "Starting http:// or https:// URL (default: \(d.seedUrl))"))
+        .option(cli.Opt.string("out", default: d.outDir, valueName: "dir", help: "Output directory (default: fresh folder in system temp dir)"))
+        .option(cli.Opt.int("max-pages", default: d.maxPages, nonNegative: true, valueName: "n", help: "Maximum in-scope HTML pages; 0 = unlimited (default: \(d.maxPages))"))
+        .option(cli.Opt.int("max-depth", default: d.maxDepth, nonNegative: true, valueName: "d", help: "Maximum page link traversal depth (default: \(d.maxDepth))"))
+        .option(cli.Opt.int("concurrency", default: d.concurrency, nonNegative: true, valueName: "k", help: "Max in-flight fetches; 0 = unbounded (default: \(d.concurrency))"))
+        .flag(cli.Flag.bool("gzip", help: "Also save a .gz copy of every archived file"))
 }
 
 /// Returns formatted CLI usage text.
@@ -124,7 +86,7 @@ func configFromMatches(_ matches: cli.Matches) -> Result<ArchiveConfig, CliError
     ))
 }
 
-/// Parses CLI arguments *excluding* `argv[0]` (the program name).
+/// Parses CLI arguments excluding `argv[0]`.
 pub func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, CliError> {
     let matches = cliApp().parseArgs(args).mapError { err in mapCliError(err) }?
     return configFromMatches(matches)

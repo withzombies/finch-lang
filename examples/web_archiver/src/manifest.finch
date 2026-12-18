@@ -43,33 +43,20 @@ pub struct ManifestSummary: Equatable, Debug, Encode, Decode {
     pub let maxLatencyMs: Int
 }
 
-func insertEntrySql() -> String {
-    [
-        "INSERT INTO archived_entries (",
-        "url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, net_ms, cpu_ms, disk_ms, archived_at, gzipped, ok",
-        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-    ].join("")
-}
+let insertEntrySql = "INSERT INTO archived_entries (url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, net_ms, cpu_ms, disk_ms, archived_at, gzipped, ok) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
 
-func entryParams(_ entry: ArchivedEntry) -> [sql.SqlValue] {
-    let gzFlag = if entry.gzipped { 1 } else { 0 }
-    let okFlag = if entry.ok { 1 } else { 0 }
-    return [
-        .text(entry.url),
-        .text(entry.localPath),
-        .int(entry.status),
-        .text(entry.httpVersion),
-        .text(entry.contentType),
-        .int(entry.depth),
-        .int(entry.bytes),
-        .text(entry.sha256),
-        .int(entry.latencyMs),
-        .int(entry.netMs),
-        .int(entry.cpuMs),
-        .int(entry.diskMs),
-        .text(entry.archivedAt),
-        .int(gzFlag),
-        .int(okFlag),
+let schemaSql = "CREATE TABLE IF NOT EXISTS archived_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, local_path TEXT NOT NULL, status INTEGER NOT NULL, http_version TEXT NOT NULL, content_type TEXT NOT NULL, depth INTEGER NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, latency_ms INTEGER NOT NULL, net_ms INTEGER NOT NULL DEFAULT 0, cpu_ms INTEGER NOT NULL DEFAULT 0, disk_ms INTEGER NOT NULL DEFAULT 0, archived_at TEXT NOT NULL, gzipped INTEGER NOT NULL, ok INTEGER NOT NULL)"
+
+let summarySql = "SELECT COUNT(*) AS total_entries, COALESCE(SUM(ok), 0) AS ok_count, COALESCE(SUM(CASE WHEN http_version = 'HTTP/2' THEN 1 ELSE 0 END), 0) AS http2_count, COALESCE(SUM(bytes), 0) AS total_bytes, COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 END) AS unique_digests, COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0) AS avg_latency_ms, COALESCE(MIN(latency_ms), 0) AS min_latency_ms, COALESCE(MAX(latency_ms), 0) AS max_latency_ms FROM archived_entries"
+
+let selectAllSql = "SELECT url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, net_ms, cpu_ms, disk_ms, archived_at, gzipped, ok FROM archived_entries ORDER BY id ASC"
+
+func entryParams(_ e: ArchivedEntry) -> [sql.SqlValue] {
+    [
+        .text(e.url), .text(e.localPath), .int(e.status), .text(e.httpVersion),
+        .text(e.contentType), .int(e.depth), .int(e.bytes), .text(e.sha256),
+        .int(e.latencyMs), .int(e.netMs), .int(e.cpuMs), .int(e.diskMs),
+        .text(e.archivedAt), .int(if e.gzipped { 1 } else { 0 }), .int(if e.ok { 1 } else { 0 }),
     ]
 }
 
@@ -80,64 +67,25 @@ pub struct ManifestStore<DB: sql.SqlExecutor> {
 
 impl<DB: sql.SqlExecutor> ManifestStore<DB> {
     pub func initSchema() -> Result<Void, sql.SqlError> {
-        let ddl = [
-            "CREATE TABLE IF NOT EXISTS archived_entries (",
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, ",
-            "url TEXT NOT NULL, ",
-            "local_path TEXT NOT NULL, ",
-            "status INTEGER NOT NULL, ",
-            "http_version TEXT NOT NULL, ",
-            "content_type TEXT NOT NULL, ",
-            "depth INTEGER NOT NULL, ",
-            "bytes INTEGER NOT NULL, ",
-            "sha256 TEXT NOT NULL, ",
-            "latency_ms INTEGER NOT NULL, ",
-            "net_ms INTEGER NOT NULL DEFAULT 0, ",
-            "cpu_ms INTEGER NOT NULL DEFAULT 0, ",
-            "disk_ms INTEGER NOT NULL DEFAULT 0, ",
-            "archived_at TEXT NOT NULL, ",
-            "gzipped INTEGER NOT NULL, ",
-            "ok INTEGER NOT NULL)",
-        ].join("")
-        let _ = sql.exec(self.db, ddl)?
+        let _ = sql.exec(self.db, schemaSql)?
         return .ok(())
     }
 
     pub func insert(_ entry: ArchivedEntry) -> Result<Void, sql.SqlError> {
-        let _ = sql.exec(self.db, insertEntrySql(), params: entryParams(entry))?
+        let _ = sql.exec(self.db, insertEntrySql, params: entryParams(entry))?
         return .ok(())
     }
 
-    pub func insertAll(_ entries: [ArchivedEntry]) -> Result<Int, sql.SqlError> {
-        self.insertBatch(entries)
-    }
-
     pub func insertBatch(_ entries: [ArchivedEntry]) -> Result<Int, sql.SqlError> {
-        let paramRows: [[sql.SqlValue]] = entries.map { entry in entryParams(entry) }
-        return sql.execBatch(self.db, insertEntrySql(), batch: paramRows)
+        let rows: [[sql.SqlValue]] = entries.map { entry in entryParams(entry) }
+        return sql.execBatch(self.db, insertEntrySql, batch: rows)
     }
 
     pub func summary() -> Result<ManifestSummary, sql.SqlError> {
-        let query = [
-            "SELECT ",
-            "COUNT(*) AS total_entries, ",
-            "COALESCE(SUM(ok), 0) AS ok_count, ",
-            "COALESCE(SUM(CASE WHEN http_version = 'HTTP/2' THEN 1 ELSE 0 END), 0) AS http2_count, ",
-            "COALESCE(SUM(bytes), 0) AS total_bytes, ",
-            "COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 END) AS unique_digests, ",
-            "COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0) AS avg_latency_ms, ",
-            "COALESCE(MIN(latency_ms), 0) AS min_latency_ms, ",
-            "COALESCE(MAX(latency_ms), 0) AS max_latency_ms ",
-            "FROM archived_entries",
-        ].join("")
-        return sql.queryOneDecoded(self.db, query)
+        sql.queryOneDecoded(self.db, summarySql)
     }
 
     pub func all() -> Result<[ArchivedEntry], sql.SqlError> {
-        let query = [
-            "SELECT url, local_path, status, http_version, content_type, depth, bytes, sha256, latency_ms, net_ms, cpu_ms, disk_ms, archived_at, gzipped, ok ",
-            "FROM archived_entries ORDER BY id ASC",
-        ].join("")
-        return sql.queryAllDecoded(self.db, query)
+        sql.queryAllDecoded(self.db, selectAllSql)
     }
 }

@@ -15,22 +15,16 @@ func levelBadge(_ level: log.Level, useColor: Bool) -> String {
             .dim()
             .fg(.white)
             .paint("[· TRACE]", enabled: useColor)
-        case .debug => term.badge("◆ DEBUG", color: .cyan, bold: true, enabled: useColor)
-        case .info => term.badge("● INFO ", color: .green, bold: true, enabled: useColor)
-        case .warn => term.badge("▲ WARN ", color: .yellow, bold: true, enabled: useColor)
-        case .error => term.badge("✖ ERROR", color: .red, bold: true, enabled: useColor)
+        case .debug => term.badge("◆ DEBUG", color: .cyan, enabled: useColor)
+        case .info => term.badge("● INFO ", color: .green, enabled: useColor)
+        case .warn => term.badge("▲ WARN ", color: .yellow, enabled: useColor)
+        case .error => term.badge("✖ ERROR", color: .red, enabled: useColor)
     }
 }
 
 func formatAttrValue(_ value: log.AttrValue) -> String {
     match value {
-        case let .text(s) => {
-            if s.contains(" ") {
-                "\"\(s)\""
-            } else {
-                s
-            }
-        }
+        case let .text(s) => if s.contains(" ") { "\"\(s)\"" } else { s }
         case let .int(n) => "\(n)"
         case let .float(f) => "\(f)"
         case let .flag(b) => if b { "true" } else { "false" }
@@ -39,8 +33,7 @@ func formatAttrValue(_ value: log.AttrValue) -> String {
     }
 }
 
-/// Custom `log.LogFormatter` rendering colored ANSI/Unicode severity badges, UTC timestamps,
-/// target names, messages, and structured `key=value` attributes.
+/// Custom `log.LogFormatter` rendering styled severity badges, UTC timestamps, and `key=value` attrs.
 pub struct ArchiverLogFormatter: Equatable, Debug {
     pub let useColor: Bool = true
     pub let showTimestamp: Bool = true
@@ -49,11 +42,11 @@ pub struct ArchiverLogFormatter: Equatable, Debug {
 
 impl ArchiverLogFormatter {
     pub static func color() -> ArchiverLogFormatter {
-        ArchiverLogFormatter(useColor: true, showTimestamp: true, fixedTimestamp: nil)
+        ArchiverLogFormatter()
     }
 
     pub static func plain() -> ArchiverLogFormatter {
-        ArchiverLogFormatter(useColor: false, showTimestamp: true, fixedTimestamp: nil)
+        ArchiverLogFormatter(useColor: false)
     }
 }
 
@@ -78,7 +71,7 @@ impl log.LogFormatter for ArchiverLogFormatter {
     }
 }
 
-/// Prints the archived resource table, manifest summary, and concurrency span waterfall.
+/// Prints the archived resource table, manifest summary, stage breakdown, and concurrency waterfall.
 pub func printArchiveReport(
     _ report: ArchiveReport,
     config: ArchiveConfig,
@@ -86,56 +79,58 @@ pub func printArchiveReport(
     spans: [trace.CompletedSpan]
 ) {
     let divider = term.rule(80)
+    let rows: [[String]] = report.entries.map { entry in
+        let gz = if entry.gzipped { " [gz]" } else { "" }
+        let path = if entry.localPath.isEmpty {
+            "(not saved)"
+        } else {
+            fmt.column(entry.localPath, width: 34)
+        }
+        return [
+            if entry.ok { "OK" } else { "ERR" },
+            "\(entry.status)",
+            entry.httpVersion,
+            "d\(entry.depth)",
+            fmt.bytes(entry.bytes),
+            fmt.durationMs(entry.latencyMs),
+            "\(path)\(gz)",
+        ]
+    }
     print("")
     print(term.bold("Archived Resources"))
-    print(divider)
-    for entry in report.entries {
-        let tag = if entry.ok { "OK " } else { "ERR" }
-        let gzTag = if entry.gzipped { " [gz]" } else { "" }
-        let pathLabel = if entry.localPath.isEmpty { "(not saved)" } else { entry.localPath }
-        let cols = [
-            tag, " ", fmt.padLeft("\(entry.status)", width: 3), " ",
-            fmt.column(entry.httpVersion, width: 8), " d\(entry.depth) ",
-            fmt.padLeft(fmt.bytes(entry.bytes), width: 9), " ",
-            fmt.padLeft("\(entry.latencyMs)ms", width: 6), "  ",
-            fmt.column(pathLabel, width: 34), gzTag,
-        ]
-        print(cols.join(""))
-    }
+    print(fmt.renderTable(
+        headers: ["ST", "CODE", "PROTO", "D", "SIZE", "TIME", "PATH"],
+        rows: rows,
+        alignments: [.left, .right, .left, .right, .right, .right, .left]
+    ))
 
     let s = report.summary
     let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
     print("")
     print(term.bold("Archive Summary (SQLite + JSON Manifest)"))
     print(divider)
-    print("  output_dir:     \(report.outDir)")
-    print("  manifest_db:    \(report.manifestDbPath)")
-    print("  manifest_json:  \(report.manifestJsonPath)")
-    print("  entries:        total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
-    print("  payload:        total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
-    print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
-    print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
-    print("  audit_logs:     \(auditCount) records captured (redacted fanout)")
+    print("  \(term.padVisibleRight(term.dim("output_dir:"), width: 16))\(report.outDir)")
+    print("  \(term.padVisibleRight(term.dim("manifest_db:"), width: 16))\(report.manifestDbPath)")
+    print("  \(term.padVisibleRight(term.dim("manifest_json:"), width: 16))\(report.manifestJsonPath)")
+    print("  \(term.padVisibleRight(term.dim("entries:"), width: 16))total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
+    print("  \(term.padVisibleRight(term.dim("payload:"), width: 16))total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
+    print("  \(term.padVisibleRight(term.dim("latency:"), width: 16))avg=\(fmt.durationMs(s.avgLatencyMs))  min=\(fmt.durationMs(s.minLatencyMs))  max=\(fmt.durationMs(s.maxLatencyMs))  wall=\(fmt.durationMs(report.wallClockMs))")
+    print("  \(term.padVisibleRight(term.dim("concurrency:"), width: 16))limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
+    print("  \(term.padVisibleRight(term.dim("audit_logs:"), width: 16))\(auditCount) records captured (redacted fanout)")
 
     var totalNetMs = 0
     var totalCpuMs = 0
     var totalDiskMs = 0
     var timedCount = 0
     for entry in report.entries {
-        guard entry.ok else {
-            continue
-        }
+        guard entry.ok else { continue }
         totalNetMs += entry.netMs
         totalCpuMs += entry.cpuMs
         totalDiskMs += entry.diskMs
         timedCount += 1
     }
     let totalStageMs = totalNetMs + totalCpuMs + totalDiskMs
-    let stageDenom = if totalStageMs > 0 { totalStageMs } else { 1 }
     let fileDenom = if timedCount > 0 { timedCount } else { 1 }
-    let netPct = (totalNetMs * 100) / stageDenom
-    let cpuPct = (totalCpuMs * 100) / stageDenom
-    let diskPct = (totalDiskMs * 100) / stageDenom
     let bottleneck = if totalNetMs >= totalCpuMs && totalNetMs >= totalDiskMs {
         "NETWORK-LIMITED"
     } else if totalCpuMs >= totalDiskMs {
@@ -143,30 +138,36 @@ pub func printArchiveReport(
     } else {
         "STORAGE-LIMITED"
     }
+    let stageRows = [
+        ["network (HTTP/TLS)", fmt.durationMs(totalNetMs), fmt.percent(totalNetMs, totalStageMs), fmt.durationMs(totalNetMs / fileDenom)],
+        ["cpu (parse/hash/gz)", fmt.durationMs(totalCpuMs), fmt.percent(totalCpuMs, totalStageMs), fmt.durationMs(totalCpuMs / fileDenom)],
+        ["storage (disk I/O)", fmt.durationMs(totalDiskMs), fmt.percent(totalDiskMs, totalStageMs), fmt.durationMs(totalDiskMs / fileDenom)],
+    ]
     print("")
     print(term.bold("Pipeline Stage Breakdown (task-ms summed across all green threads)"))
-    print(divider)
-    print("  network (HTTP/TLS):   \(fmt.padLeft("\(totalNetMs)ms", width: 8)) (\(fmt.padLeft("\(netPct)", width: 2))%)  avg=\(totalNetMs / fileDenom)ms")
-    print("  cpu (parse/hash/gz):  \(fmt.padLeft("\(totalCpuMs)ms", width: 8)) (\(fmt.padLeft("\(cpuPct)", width: 2))%)  avg=\(totalCpuMs / fileDenom)ms")
-    print("  storage (disk I/O):   \(fmt.padLeft("\(totalDiskMs)ms", width: 8)) (\(fmt.padLeft("\(diskPct)", width: 2))%)  avg=\(totalDiskMs / fileDenom)ms")
-    print("  bottleneck:           \(bottleneck)")
+    print(fmt.renderTable(
+        headers: ["STAGE", "TOTAL", "SHARE", "AVG"],
+        rows: stageRows,
+        alignments: [.left, .right, .right, .right]
+    ))
+    print("  bottleneck: \(term.bold(bottleneck))")
     print("")
     print(renderSpanWaterfall(spans, width: 42, useUnicode: true))
 }
 
 func spanIntAttr(_ span: trace.CompletedSpan, _ key: String) -> Int? {
     for attr in span.attrs {
-        guard attr.key == key else {
-            continue
-        }
+        guard attr.key == key else { continue }
         match attr.value {
-            case let .int(n) => {
-                return .some(n)
-            }
+            case let .int(n) => { return .some(n) }
             case _ => {}
         }
     }
     return nil
+}
+
+func hasParentSpan(_ id: trace.SpanId?) -> Bool {
+    id != nil
 }
 
 struct SpanRow {
@@ -179,26 +180,7 @@ struct SpanRow {
     let traceHex: String
 }
 
-func hasParentSpan(_ id: trace.SpanId?) -> Bool {
-    id != nil
-}
-
-func isSpanError(_ status: trace.SpanStatus) -> Bool {
-    match status {
-        case .error(_) => true
-        case _ => false
-    }
-}
-
-func sortSpanRows(_ rows: [SpanRow]) -> [SpanRow] {
-    rows.sorted(by: { a, b in
-        a.startUnit < b.startUnit || (a.startUnit == b.startUnit && !a.isChild && b.isChild)
-    })
-}
-
 /// Renders a Unicode/ASCII concurrency span waterfall for `spans`.
-/// Uses wall-clock `start_ms`/`duration_ms` attributes when present, falling back to
-/// `CompletedSpan.startMicros`/`durationMicros`.
 pub func renderSpanWaterfall(
     _ spans: [trace.CompletedSpan],
     width: Int = 42,
@@ -208,7 +190,6 @@ pub func renderSpanWaterfall(
         return "(no spans recorded)"
     }
     let barWidth = if width < 10 { 10 } else { width }
-
     var hasWallMs = false
     for s in spans {
         if spanIntAttr(s, "start_ms") != nil && spanIntAttr(s, "duration_ms") != nil {
@@ -220,9 +201,9 @@ pub func renderSpanWaterfall(
     var rawRows: [SpanRow] = []
     var minStart = 0
     var maxEnd = 0
-    var first = true
     var childSum = 0
     var rootDuration = 0
+    var first = true
 
     for s in spans {
         let start = if hasWallMs {
@@ -242,12 +223,8 @@ pub func renderSpanWaterfall(
             maxEnd = end
             first = false
         } else {
-            if start < minStart {
-                minStart = start
-            }
-            if end > maxEnd {
-                maxEnd = end
-            }
+            if start < minStart { minStart = start }
+            if end > maxEnd { maxEnd = end }
         }
         let isChild = hasParentSpan(s.parentSpanId)
         if isChild {
@@ -255,18 +232,19 @@ pub func renderSpanWaterfall(
         } else if dur > rootDuration {
             rootDuration = dur
         }
+        let isError = match s.status {
+            case .error(_) => true
+            case _ => false
+        }
         rawRows = rawRows.appending(SpanRow(
-            name: s.name,
-            isChild: isChild,
-            startUnit: start,
-            durationUnit: dur,
-            isError: isSpanError(s.status),
-            spanHex: s.context.spanId.toHex(),
-            traceHex: s.context.traceId.toHex()
+            name: s.name, isChild: isChild, startUnit: start, durationUnit: dur,
+            isError: isError, spanHex: s.context.spanId.toHex(), traceHex: s.context.traceId.toHex()
         ))
     }
 
-    let sorted = sortSpanRows(rawRows)
+    let sorted = rawRows.sorted(by: { a, b in
+        a.startUnit < b.startUnit || (a.startUnit == b.startUnit && !a.isChild && b.isChild)
+    })
     let totalSpan = if maxEnd > minStart { maxEnd - minStart } else { 1 }
     let wallClock = if rootDuration > 0 { rootDuration } else { maxEnd - minStart }
     let fillChar = if useUnicode { "█" } else { "#" }
@@ -275,47 +253,25 @@ pub func renderSpanWaterfall(
     let childPrefix = if useUnicode { "├─ " } else { "|- " }
     let rootPrefix = if useUnicode { "● " } else { "* " }
 
-    var lines: [String] = []
-    let traceIdLabel = sorted[0].traceHex.prefix(16)
-    lines = lines.appending("Concurrency Span Waterfall (trace=\(traceIdLabel)..., total=\(wallClock)\(unitLabel))")
-    let headerParts = [
-        fmt.padRight("SPAN", width: 32),
-        " │",
-        fmt.padRight("0\(unitLabel)", width: barWidth / 2),
-        fmt.padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)),
-        "│ ",
-        fmt.padLeft("DUR", width: 8),
-        "  SPAN_ID",
+    var lines = [
+        "Concurrency Span Waterfall (trace=\(sorted[0].traceHex.prefix(16))..., total=\(wallClock)\(unitLabel))",
+        "\(fmt.padRight("SPAN", width: 32)) │\(fmt.padRight("0\(unitLabel)", width: barWidth / 2))\(fmt.padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)))│ \(fmt.padLeft("DUR", width: 8))  SPAN_ID",
+        "\(term.rule(32))─┼\(term.rule(barWidth))┼\(term.rule(20))",
     ]
-    lines = lines.appending(headerParts.join(""))
-    let topRule = term.rule(32) + "─┼" + term.rule(barWidth) + "┼" + term.rule(20)
-    lines = lines.appending(topRule)
-
     for row in sorted {
-        let offset = row.startUnit - minStart
-        let startCol = (offset * barWidth) / totalSpan
+        let startCol = ((row.startUnit - minStart) * barWidth) / totalSpan
         let clampedStart = if startCol >= barWidth { barWidth - 1 } else { startCol }
         let rawCols = (row.durationUnit * barWidth) / totalSpan
         let spanCols = if rawCols < 1 { 1 } else { rawCols }
-        let barGlyph = if row.isError { errChar } else { fillChar }
         let bar = term.bar(
-            startCol: clampedStart,
-            spanCols: spanCols,
-            width: barWidth,
-            fill: barGlyph,
-            track: trackChar
+            startCol: clampedStart, spanCols: spanCols, width: barWidth,
+            fill: if row.isError { errChar } else { fillChar }, track: trackChar
         )
-        let prefix = if row.isChild { childPrefix } else { rootPrefix }
-        let label = fmt.column(prefix + row.name, width: 32)
-        let durText = fmt.padLeft("\(row.durationUnit)\(unitLabel)", width: 8)
-        lines = lines.appending("\(label) │\(bar)│ \(durText)  \(row.spanHex.prefix(8))")
+        let label = fmt.column("\(if row.isChild { childPrefix } else { rootPrefix })\(row.name)", width: 32)
+        lines = lines.appending("\(label) │\(bar)│ \(fmt.padLeft("\(row.durationUnit)\(unitLabel)", width: 8))  \(row.spanHex.prefix(8))")
     }
-
-    let botRule = term.rule(32) + "─┴" + term.rule(barWidth) + "┴" + term.rule(20)
-    lines = lines.appending(botRule)
     let speedup = if wallClock > 0 { fmt.ratio(childSum, wallClock) } else { "1.00" }
-    lines = lines.appending(
-        "Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)"
-    )
+    lines = lines.appending("\(term.rule(32))─┴\(term.rule(barWidth))┴\(term.rule(20))")
+    lines = lines.appending("Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)")
     return lines.join("\n")
 }
