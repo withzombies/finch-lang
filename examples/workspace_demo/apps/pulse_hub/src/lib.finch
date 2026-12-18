@@ -4,6 +4,8 @@
 import finch_metrics
 import finch_metrics.agg
 import finch_wire
+import streams
+import tasks
 
 pub struct PulseResult: Equatable, Debug {
     pub let frame: finch_wire.WireFrame
@@ -16,28 +18,26 @@ pub func aggregatePulse(
     primaryLatencies: [Int],
     secondaryLatencies: [Int]
 ) -> PulseResult {
-    let ticks = Atomic(0)
-    let _ = withScope { scope in
-        scope.spawn {
-            _ = ticks.add(primaryLatencies.count)
-        }
-        scope.spawn {
-            _ = ticks.add(secondaryLatencies.count)
+    let ticks = tasks.Combinable<Int>.of(0)
+    tasks.withPool(limit: 4) {
+        withScope { scope in
+            scope.spawn {
+                ticks.recordAt(0) { acc in acc + primaryLatencies.count }
+            }
+            scope.spawn {
+                ticks.recordAt(1) { acc in acc + secondaryLatencies.count }
+            }
         }
     }
 
-    var combined: [Int] = []
-    for v in primaryLatencies {
-        combined = combined.appending(v)
-    }
-    for v in secondaryLatencies {
-        combined = combined.appending(v)
-    }
+    let combined = streams.chain(primaryLatencies, secondaryLatencies).toArray()
 
     par let summary = agg.summarizeValues(combined)
     par let hist = finch_metrics.Histogram.fromLatencies(combined, fastLimit: 10, slowLimit: 50)
 
-    let tags = finch_metrics.TagSet.empty().adding("pulse").adding("workspace")
+    let tags = finch_metrics.TagSet.empty()
+        .adding("pulse")
+        .adding("workspace")
     let frame = finch_wire.buildFrame(
         service: service,
         tags: tags,
@@ -52,7 +52,7 @@ pub func aggregatePulse(
 
     return PulseResult(
         frame: frame,
-        workerTicks: ticks.read(),
+        workerTicks: ticks.combine { a, b in a + b },
         weightedScore: weighted
     )
 }

@@ -106,11 +106,31 @@ impl ProfilePatch {
     }
 }
 
-func formatProfile(_ profile: Profile) -> String {
-    return match profile.name {
-        case .none => "nil"
-        case let .some(name) => name
+// 6. Synthesized `Encode, Decode` with `[T]`, `[String: V]`, and `Float64` fields.
+struct ServiceMetrics: Encode, Decode, Debug, Equatable {
+    let regions: [String]
+    let quotas: [String: Int]
+    let latencyMs: Float64
+    let errorRate: Float64
+}
+
+func verifyCollectionAndFloatCodecs() {
+    let metrics = ServiceMetrics(
+        regions: ["us-west", "eu-central"],
+        quotas: ["api": 500, "ingest": 2000],
+        latencyMs: 12.75,
+        errorRate: 0.005
+    )
+    guard let encoded = json.encode(metrics).ok() else {
+        assert(false)
+        return
     }
+    let decoded: Result<ServiceMetrics, JsonError> = json.decode(encoded)
+    assert(decoded.ok() == .some(metrics))
+}
+
+func formatProfile(_ profile: Profile) -> String {
+    return profile.name ?? "nil"
 }
 
 func formatJsonError(_ err: JsonError) -> String {
@@ -224,4 +244,12 @@ func main() {
         case let .err(e) => print("nested_some_nil=ERR:\(formatJsonError(e))")
     }
     print("nested_some_some=\(json.encode(named).unwrapOr("ERR"))")
+
+    // Part 7: Synthesized `[String]`, `[String: Int]`, and `Float64` round-trip.
+    verifyCollectionAndFloatCodecs()
+}
+
+@Test
+func testSynthesizedCollectionAndFloatCodecs() {
+    verifyCollectionAndFloatCodecs()
 }

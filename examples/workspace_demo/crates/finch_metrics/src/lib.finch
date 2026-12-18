@@ -127,7 +127,10 @@ func testGenericWeightedTotal() {
 
 @Test
 func testTagSetDeduplication() {
-    let tags = TagSet.empty().adding("edge").adding("api").adding("edge")
+    let tags = TagSet.empty()
+        .adding("edge")
+        .adding("api")
+        .adding("edge")
     #expect(tags.count() == 2)
     #expect(tags.joined() == "edge,api")
 }

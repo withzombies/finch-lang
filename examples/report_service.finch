@@ -67,7 +67,9 @@ func report(for id: Int, samples: [Int], pool: Pool)
     par let history = pool.previousScore(for: id)?
     par let score = sum(samples)
 
-    guard let history else { return .ok(.missing) }
+    guard let history else {
+        return .ok(.missing)
+    }
     return .ok(.ready(history + score))
 }
 
@@ -101,7 +103,9 @@ func reportCancelsSibling(
     par let score = slowScore(started: started, cleanedUp: cleanedUp)
     par let history = waitThenPreviousScore(for: id, pool: pool, started: started)?
 
-    guard let history else { return .ok(.missing) }
+    guard let history else {
+        return .ok(.missing)
+    }
     return .ok(.ready(history + score))
 }
 

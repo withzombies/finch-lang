@@ -2,36 +2,122 @@
 ///
 /// Exercises:
 /// - `streams.chain` sequential composition across unequal inputs
-/// - `streams.zip` lock-step pairing of heterogeneous arrays
+/// - `streams.zip` lock-step pairing formatted with `fmt.joinMapped`
 /// - `streams.merge` (2-input, collection merge, and enum-wrapped heterogeneous feeds)
-/// - `Array.parMap(limit: 4)` bounded parallel mapping
-/// - `.buffer(capacity: 4)` explicit bounded prefetch with early `break` draining producers
-/// - `.latest()` snapshot replacement stream
+/// - `.stream()` on arrays, sets, and ranges
+/// - `tasks.withPool(limit: 4)` scoped worker pool
+/// - `streams.worklist(..., dedupBy:)` concurrent DAG/graph discovery
+/// - `.tryParMap`, `.parMapOrdered` (exact order) vs `.parMap` (completion order)
+/// - `.parReduce`, `.batched(size:flushAfterMs:)`, `.buffer(capacity:)`, and `.latest()`
 
+import fmt
 import streams
+import tasks
 
 enum FeedEvent: Equatable, Debug {
     case metric(Int)
     case tag(String)
 }
 
+enum PipelineError: Equatable, Debug {
+    case negative(Int)
+}
+
+func verifyAdvancedPipelines() {
+    tasks.withPool(limit: 4) {
+        // 1. `.stream()` on arrays, sets, and ranges.
+        let arraySum = [1, 2, 3, 4]
+            .stream()
+            .parReduce(limit: 2, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
+        assert(arraySum == 10)
+
+        let setSum = Set.from([2, 4, 6])
+            .stream()
+            .parReduce(limit: 2, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
+        assert(setSum == 12)
+
+        let rangeVals = (1...6).stream().toArray()
+        assert(rangeVals == [1, 2, 3, 4, 5, 6])
+
+        // 2. `.parMapOrdered` (preserves exact input order) vs `.parMap` (completion order).
+        let orderedSquares = [1, 2, 3, 4, 5, 6]
+            .stream()
+            .parMapOrdered(limit: 4) { n in n * n }
+            .toArray()
+        assert(orderedSquares == [1, 4, 9, 16, 25, 36])
+
+        let unorderedSum = [1, 2, 3, 4, 5, 6]
+            .stream()
+            .parMap(limit: 4) { n in n * n }
+            .parReduce(limit: 4, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
+        assert(unorderedSum == 91)
+
+        // 3. `.tryParMap` on a fallible stream (short-circuiting / propagating errors cleanly).
+        let inputs: [Result<Int, PipelineError>] = [.ok(2), .ok(4), .ok(6)]
+        let fallibleOutcomes = inputs
+            .stream()
+            .tryParMap(limit: 3) { n in
+                let res: Result<Int, PipelineError> = if n < 0 {
+                    .err(.negative(n))
+                } else {
+                    .ok(n * 10)
+                }
+                return res
+            }
+            .toArray()
+        var fallibleSum = 0
+        for outcome in fallibleOutcomes {
+            if let value = outcome.ok() {
+                fallibleSum += value
+            }
+        }
+        assert(fallibleOutcomes.count == 3 && fallibleSum == 120)
+
+        // 4. `.batched(size:flushAfterMs:)` collects chunks with bounded flush latency.
+        let batches = (1...7)
+            .stream()
+            .batched(size: 3, flushAfterMs: 50)
+            .toArray()
+        assert(batches.count == 3)
+        assert(batches[0] == [1, 2, 3])
+        assert(batches[1] == [4, 5, 6])
+        assert(batches[2] == [7])
+
+        // 5. `streams.worklist(..., dedupBy:)` concurrent fan-out with deduplication.
+        let visited = streams.worklist(
+            seeds: ["a"],
+            dedupBy: { node in node },
+            limit: 4
+        ) { node, feeder in
+            if node == "a" {
+                feeder.pushAll(["b", "c"])
+            } else if node == "b" {
+                feeder.pushAll(["c", "d"])
+            } else if node == "c" {
+                _ = feeder.push("d")
+            }
+            return node
+        }.toArray()
+        assert(visited.count == 4)
+        assert(visited.contains("a") && visited.contains("b") && visited.contains("c") && visited.contains("d"))
+    }
+}
+
 func main() {
     // 1. `streams.chain`: finish left before opening right.
-    var chainedTotal = 0
-    for item in streams.chain([1, 2, 3], [10, 20]) {
-        chainedTotal += item
-    }
+    let chainedTotal = streams.foldStream(
+        streams.chain([1, 2, 3], [10, 20]),
+        initial: 0,
+        combine: { acc, item in acc + item }
+    )
     print("chain_sum=\(chainedTotal)")
 
     // 2. `streams.zip`: pair corresponding elements until either source ends.
     let names = ["Ada", "Lin"]
     let scores = [10, 20, 30]
-    var zippedSummary = ""
-    for (name, score) in streams.zip(names, scores) {
-        if !zippedSummary.isEmpty {
-            zippedSummary = zippedSummary + ","
-        }
-        zippedSummary = zippedSummary + "\(name):\(score)"
+    let zippedPairs = streams.zip(names, scores).toArray()
+    let zippedSummary = fmt.joinMapped(zippedPairs, separator: ",") { pair in
+        "\(pair.0):\(pair.1)"
     }
     print("zip=\(zippedSummary)")
 
@@ -45,15 +131,20 @@ func main() {
     print("merge_two=\(mergedCount):\(mergedSum)")
 
     let multiFeeds = [[2, 4], [6, 8], [10]]
-    var multiSum = 0
-    for item in streams.merge(multiFeeds) {
-        multiSum += item
-    }
+    let multiSum = streams.foldStream(
+        streams.merge(multiFeeds),
+        initial: 0,
+        combine: { acc, item in acc + item }
+    )
     print("merge_many=\(multiSum)")
 
     // 4. Heterogeneous feeds unified into a shared `FeedEvent` enum + bounded pipeline.
-    let metrics = [5, 10].buffer(capacity: 4).map { n in FeedEvent.metric(n) }
-    let tags = ["alpha", "beta"].buffer(capacity: 4).map { s in FeedEvent.tag(s) }
+    let metrics = [5, 10]
+        .buffer(capacity: 4)
+        .map { n in FeedEvent.metric(n) }
+    let tags = ["alpha", "beta"]
+        .buffer(capacity: 4)
+        .map { s in FeedEvent.tag(s) }
     var metricTotal = 0
     var tagCount = 0
     for event in streams.merge(metrics, tags) {
@@ -64,20 +155,19 @@ func main() {
     }
     print("heterogeneous=\(metricTotal):\(tagCount)")
 
-    // 5. `Array.parMap(limit: 4)` bounded worker pool.
-    let batch = [1, 2, 3, 4, 5, 6]
-    let squared = batch.parMap(limit: 4) { n in n * n }
-    var parMapSum = 0
-    for v in squared {
-        parMapSum += v
+    // 5. `tasks.withPool` + `.parMap(limit: 4)` + `.parReduce` bounded worker pool.
+    let parMapSum = tasks.withPool(limit: 4) {
+        return (1...6)
+            .stream()
+            .parMap(limit: 4) { n in n * n }
+            .parReduce(limit: 4, identity: { 0 }, fold: { acc, v in acc + v }, merge: { a, b in a + b })
     }
     print("par_map_sum=\(parMapSum)")
 
     // 6. `.buffer(capacity: 4)` with early `break` cleanly draining producers.
     let buffered = streams.merge([1, 2, 3], [4, 5, 6]).buffer(capacity: 4)
     var taken = 0
-    for item in buffered {
-        let _ = item
+    for _ in buffered {
         taken += 1
         if taken == 3 {
             break
@@ -91,4 +181,12 @@ func main() {
         latestValue = reading
     }
     print("latest=\(latestValue)")
+
+    // 8. Exercise `.stream()`, `worklist(dedupBy:)`, `tryParMap`, `parMapOrdered`, and `batched`.
+    verifyAdvancedPipelines()
+}
+
+@Test
+func testStreamPipelineAdvanced() {
+    verifyAdvancedPipelines()
 }
