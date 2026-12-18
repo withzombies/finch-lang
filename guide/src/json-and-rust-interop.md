@@ -31,6 +31,38 @@ func main() {
 }
 ```
 
+Synthesized `Encode` and `Decode` also work directly on structs and enums containing nested `[T]` arrays (including nested arrays such as `[[Int]]`), `[String: V]` dictionaries, and `Float64` fields:
+
+```finch
+import json
+
+struct MetricEntry: Encode, Decode, Equatable {
+    let name: String
+    let ratio: Float64
+}
+
+struct Snapshot: Encode, Decode, Equatable {
+    let entries: [MetricEntry]
+    let labels: [String: String]
+    let score: Float64
+}
+
+func main() {
+    let snap = Snapshot(
+        entries: [MetricEntry(name: "cache", ratio: 0.75)],
+        labels: ["env": "prod"],
+        score: 9.5
+    )
+    match json.encode(snap) {
+        case let .ok(text) => {
+            let back: Result<Snapshot, JsonError> = json.decode(text)
+            assert(back == .ok(snap))
+        }
+        case .err(_) => assert(false)
+    }
+}
+```
+
 Synthesized `Encode`, `Decode`, and `Debug` include **all** stored fields. If a type holds a secret field (like an `AccessToken`) that must be redacted or omitted from JSON, omit `Encode` or `Debug` from the header and write a handwritten `impl` instead:
 
 ```finch

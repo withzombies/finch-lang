@@ -88,6 +88,25 @@ pub struct Box<T: Equatable>: Equatable {
 }
 ```
 
+### Explicit type arguments on static calls
+
+When constructing an empty generic container or calling a static factory where the element type cannot be inferred from arguments, you can supply `<TypeArgs>` directly on the right-hand side instead of repeating the type name on the `let` binding:
+
+```finch
+import sync
+
+func main() {
+    let seen = sync.ConcurrentSet<String>.new()
+    let index = sync.ConcurrentMap<String, Int>.new()
+    _ = seen.insert("/tmp")
+    _ = index.set("hits", 1)
+    assert(seen.contains("/tmp"))
+    assert(index.get("hits") == .some(1))
+}
+```
+
+Wrong type-argument arity or unsatisfied bounds (such as passing a non-`Send` `class` to `sync.ConcurrentSet`) are rejected at compile time.
+
 ## Associated types and `where` clauses
 
 When a trait determines an output type per implementing type — rather than letting each caller pick a type — declare an `associatedtype`:

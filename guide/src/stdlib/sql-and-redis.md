@@ -19,7 +19,9 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
-| `sql.exec`, `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
+| `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
+| `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
+| `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and integer `0`/`1` (non-zero = `true`) for `Bool` fields, mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
 | `WireStream`, `WireDialer`, `WireTlsPolicy`, `SqlPool<C>` | Shared `Send` transport/proxy/STARTTLS/pooling substrate (`tcp`, `memory`, `socks5`, `httpConnect`, `withTlsUpgrade`). |
 
 ```finch
@@ -43,6 +45,88 @@ func findUser<DB: sql.SqlExecutor>(_ db: DB, id: Int) -> Result<User?, sql.SqlEr
         params: [.int(id)],
         decodeRow: decodeUser
     )
+}
+```
+
+### Batched Execution & Synthesized `Decode`
+
+Instead of writing manual `decodeRow` closures for every query, derive `Decode` on your struct and use `sql.decodeRow`, `row.decode()`, `sql.queryOneDecoded`, or `sql.queryAllDecoded`. Pair them with `sql.execBatch` (or `sql.execBatchTransactional`, which wraps the batch in `sql.withTransaction` and rolls back on failure):
+
+```finch,ignore
+pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError>
+pub func execBatchTransactional<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError>
+pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError>
+pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<T, SqlError>
+pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(_ db: DB, _ query: String, params: [SqlValue] = []) -> Result<[T], SqlError>
+```
+
+```finch
+import sql
+
+struct CrawlRecord: Equatable, Debug, Decode {
+    let id: Int
+    let localPath: String
+    let isCached: Bool
+    let note: String?
+    let retries: Int = 2
+}
+
+func main() {
+    // 1. Batched insert inside a transaction (returns total rowsAffected).
+    let db = sql.MockSqlDb.create()
+    db.expectExec("INSERT INTO crawl", rowsAffected: 1, lastInsertId: .some(1))
+    db.expectExec("INSERT INTO crawl", rowsAffected: 1, lastInsertId: .some(2))
+    let inserted = sql.execBatchTransactional(
+        db,
+        "INSERT INTO crawl (local_path, is_cached) VALUES ($1, $2)",
+        batch: [
+            [.text("/index.html"), .int(1)],
+            [.text("/app.css"), .int(0)],
+        ]
+    )
+    assert(inserted == .ok(2))
+    assert(db.executedSql()[0] == "BEGIN")
+    assert(db.executedSql()[3] == "COMMIT")
+
+    // 2. Direct row decode via decodeRow / row.decode() (snake_case + 0/1 booleans).
+    let row = sql.SqlRow(
+        columns: ["id", "local_path", "is_cached", "note"],
+        values: [.int(7), .text("/index.html"), .int(1), .nullValue]
+    )
+    let fromFn: Result<CrawlRecord, sql.SqlError> = sql.decodeRow(row)
+    let fromMethod: Result<CrawlRecord, sql.SqlError> = row.decode()
+    assert(fromFn == fromMethod)
+
+    // 3. queryOneDecoded & queryAllDecoded.
+    db.expectQuery(
+        "SELECT * FROM crawl WHERE id = $1",
+        columns: ["id", "local_path", "is_cached", "note", "retries"],
+        rows: [[.int(7), .text("/index.html"), .int(1), .text("ok"), .int(5)]]
+    )
+    let one: Result<CrawlRecord, sql.SqlError> = sql.queryOneDecoded(
+        db,
+        "SELECT * FROM crawl WHERE id = $1",
+        params: [.int(7)]
+    )
+    assert(one == .ok(CrawlRecord(id: 7, localPath: "/index.html", isCached: true, note: .some("ok"), retries: 5)))
+
+    db.expectQuery(
+        "SELECT * FROM crawl",
+        columns: ["id", "local_path", "is_cached", "note"],
+        rows: [
+            [.int(1), .text("/a"), .int(0), .nullValue],
+            [.int(2), .text("/b"), .int(1), .text("hit")],
+        ]
+    )
+    let all: Result<[CrawlRecord], sql.SqlError> = sql.queryAllDecoded(db, "SELECT * FROM crawl")
+    match all {
+        case let .ok(items) => {
+            assert(items.count == 2)
+            assert(!items[0].isCached && items[0].retries == 2)
+            assert(items[1].isCached && items[1].note == .some("hit"))
+        }
+        case .err(_) => assert(false)
+    }
 }
 ```
 

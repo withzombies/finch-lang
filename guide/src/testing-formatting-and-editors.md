@@ -84,7 +84,7 @@ Both `book.toml` and `guide/book.toml` also wire `[preprocessor.finch-doctest]` 
 
 ## Formatting code with `finch fmt`
 
-`finch fmt` formats `.finch` source files into canonical Finch style (4-space indentation, consistent operator/label/generic spacing, single trailing newline) while preserving comments (`//`, `///`, nested `/* ... */`), multiline and raw strings, and inactive `#if` conditional compilation branches verbatim.
+`finch fmt` formats `.finch` source files into canonical Finch style (4-space indentation, consistent operator/label/generic spacing — including `impl<T>` with no interior spaces inside `<...>`, fluent multi-line `.method()` chain alignment, multi-line statement-level `if`/`else` blocks, and a single trailing newline) while preserving comments (`//`, `///`, nested `/* ... */`), multiline and raw strings, and inactive `#if` conditional compilation branches verbatim.
 
 ```sh
 # Format the current package in place
@@ -137,6 +137,9 @@ finchc lint --deny-warnings src/main.finch
 | `L0007` | `repeated-compile-in-loop` | Calling `Regex.compile(...)` inside a `for` or `while` loop; hoist compilation outside the loop. |
 | `L0008` | `sequential-work-in-loop` | Calling `client.get`, `client.send`, `http.get`, `http.send`, `compress.gzip`, `filesystem.atomicWriteBytes`, or `fs.atomicWriteBytes` inside a sequential loop (outside `withScope` / `spawn`); consider parallelizing with `withScope` or `streams.parMap`. |
 | `L0009` | `manual-middleware-stack` | Manual 3-layer nested `RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()...))`; prefer `http.resilientClient(userAgent: ...)` or fluent `.withUserAgent(...).withRetries()`. |
+| `L0010` | `deep-nesting` | Control-flow or closure nesting depth exceeding 4; flatten with `guard let`, `?`, or helper functions. |
+| `L0011` | `prefer-guard-early-return` | Trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`. |
+| `L0012` | `single-line-if-else-statement` | Statement-level `if`/`else` written on a single line; format across multiple lines or bind a value with `let x = if ...`. |
 
 ### Suppressing lints inline
 
