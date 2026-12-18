@@ -1,6 +1,8 @@
 import hash
 import http
 import regex
+import strings
+import uri
 
 /// A URL reference extracted from an HTML tag, CSS `url(...)`, or mdBook metadata.
 pub struct ExtractedLink: Equatable, Debug {
@@ -11,47 +13,43 @@ pub struct ExtractedLink: Equatable, Debug {
 
 /// Strips any `#fragment` suffix from `raw`.
 pub func stripFragment(_ raw: String) -> String {
-    if let idx = raw.byteOffset(of: "#") {
-        return raw.slice(utf8: 0..<idx) ?? raw
+    match strings.splitOnce(raw, separator: "#") {
+        case let .some(pair) => pair.0
+        case nil => raw
     }
-    return raw
+}
+
+/// Converts an `http.Url` into a normalized `uri.Uri`.
+func toUri(_ u: http.Url) -> uri.Uri {
+    let scheme = u.scheme.lowercased()
+    let eff = u.effectivePort()
+    let defaultPort = if scheme == "https" { 443 } else { 80 }
+    let port: Int? = if eff == defaultPort { nil } else { .some(eff) }
+    let path = if u.path.isEmpty { "/" } else { u.path }
+    return uri.Uri(
+        scheme: scheme,
+        userinfo: nil,
+        host: u.host.lowercased(),
+        port: port,
+        path: path,
+        query: u.query,
+        fragment: nil
+    )
 }
 
 /// Resolves `.` and `..` path segments inside an absolute URL path.
 pub func normalizePath(_ path: String) -> String {
-    let trailingSlash = path.hasSuffix("/") && path != "/"
-    let parts = path.split(separator: "/")
-    var stack: [String] = []
-    for part in parts {
-        if part.isEmpty || part == "." {
-            continue
-        } else if part == ".." {
-            if !stack.isEmpty {
-                stack = stack.slice(0..<(stack.count - 1))
-            }
-        } else {
-            stack = stack.appending(part)
-        }
-    }
-    if stack.isEmpty {
+    if path.isEmpty {
         return "/"
     }
-    let joined = "/" + stack.join("/")
-    if trailingSlash {
-        return joined + "/"
-    }
-    return joined
+    let rooted = if path.hasPrefix("/") { path } else { "/" + path }
+    let norm = uri.normalizePath(rooted)
+    return if norm.isEmpty { "/" } else { norm }
 }
 
 /// Returns `true` when `a` and `b` share the exact same scheme, lowercased host, and effective port.
 pub func isSameOrigin(_ a: http.Url, _ b: http.Url) -> Bool {
-    if a.scheme.lowercased() != b.scheme.lowercased() {
-        return false
-    }
-    if a.host.lowercased() != b.host.lowercased() {
-        return false
-    }
-    return a.effectivePort() == b.effectivePort()
+    toUri(a).isSameOrigin(toUri(b))
 }
 
 /// Computes the `--no-parent` web-root directory prefix (always starting and ending with `"/"`)
@@ -62,6 +60,10 @@ pub func isSameOrigin(_ a: http.Url, _ b: http.Url) -> Bool {
 /// - `https://withzombies.github.io/finch-lang/stdlib/intro.html` -> `"/finch-lang/stdlib/"`
 /// - `https://www.iana.org/domains/reserved` -> `"/domains/"` (multi-segment extensionless page)
 pub func webRootPrefix(_ seed: http.Url) -> String {
+    webRootPrefixUri(toUri(seed))
+}
+
+func webRootPrefixUri(_ seed: uri.Uri) -> String {
     let norm = normalizePath(seed.path)
     if norm == "/" {
         return "/"
@@ -73,8 +75,7 @@ pub func webRootPrefix(_ seed: http.Url) -> String {
     if parts.isEmpty {
         return "/"
     }
-    let last = parts[parts.count - 1]
-    if segmentHasExtension(last) {
+    if uri.fileExtension(norm) != nil {
         return baseDirectory(norm)
     }
     if parts.count == 1 {
@@ -86,6 +87,10 @@ pub func webRootPrefix(_ seed: http.Url) -> String {
 /// Returns `true` when `candidate`'s normalized path falls inside `webRoot`
 /// (including the bare directory path without its trailing slash).
 pub func isWithinWebRoot(webRoot: String, candidate: http.Url) -> Bool {
+    isWithinWebRootUri(webRoot: webRoot, candidate: toUri(candidate))
+}
+
+func isWithinWebRootUri(webRoot: String, candidate: uri.Uri) -> Bool {
     if webRoot == "/" {
         return true
     }
@@ -101,8 +106,7 @@ pub func urlDedupKey(_ canonicalUrl: String) -> String {
     }
     let suffix = "/index.html"
     if canonicalUrl.hasSuffix(suffix) {
-        let prefixLen = canonicalUrl.utf8.count - suffix.utf8.count
-        return (canonicalUrl.slice(utf8: 0..<prefixLen) ?? canonicalUrl) + "/"
+        return strings.trimSuffix(canonicalUrl, suffix: suffix) + "/"
     }
     return canonicalUrl
 }
@@ -114,68 +118,37 @@ func baseDirectory(_ path: String) -> String {
     if path.hasSuffix("/") {
         return path
     }
-    let parts = path.split(separator: "/")
-    if parts.count <= 2 {
+    let parent = uri.parentPath(path)
+    if parent.isEmpty || parent == "/" {
         return "/"
     }
-    let kept = parts.slice(0..<(parts.count - 1)).filter { p in !p.isEmpty }
-    return if kept.isEmpty { "/" } else { "/" + kept.join("/") + "/" }
+    return parent + "/"
 }
 
-func formatOrigin(_ u: http.Url) -> String {
-    let defaultPort = if u.scheme.lowercased() == "https" { 443 } else { 80 }
-    let eff = u.effectivePort()
-    let scheme = u.scheme.lowercased()
-    let host = u.host.lowercased()
-    if eff == defaultPort {
-        return "\(scheme)://\(host)"
-    }
-    return "\(scheme)://\(host):\(eff)"
-}
-
-func canonicalizeUrl(_ u: http.Url) -> String {
-    let origin = formatOrigin(u)
+func canonicalizeUri(_ u: uri.Uri) -> String {
+    let origin = u.origin()
     let normPath = normalizePath(u.path)
-    guard let q = u.query else { return "\(origin)\(normPath)" }
+    guard let q = u.query else {
+        return "\(origin)\(normPath)"
+    }
     if q.isEmpty {
         return "\(origin)\(normPath)"
     }
     return "\(origin)\(normPath)?\(q)"
 }
 
-func parseCanonicalUrl(_ raw: String) -> String? {
-    if let parsed = http.Url.parse(raw).ok() {
-        return .some(canonicalizeUrl(parsed))
-    }
-    return nil
-}
-
 /// Resolves a raw `href`/`src` reference against `base`, stripping `#fragment` and
 /// normalizing `.` / `..` segments. Returns `nil` for non-HTTP schemes (`mailto:`,
 /// `javascript:`, `data:`, `tel:`) or fragment-only references.
 pub func resolveUrl(_ raw: String, base: http.Url) -> String? {
-    let trimmed = stripFragment(raw.trimmed()).trimmed()
-    if trimmed.isEmpty {
+    resolveUrlUri(raw, base: toUri(base))
+}
+
+func resolveUrlUri(_ raw: String, base: uri.Uri) -> String? {
+    guard let resolved = base.resolveHttp(raw) else {
         return nil
     }
-    let lower = trimmed.lowercased()
-    if lower.hasPrefix("mailto:") || lower.hasPrefix("javascript:") || lower.hasPrefix("data:") || lower.hasPrefix("tel:") {
-        return nil
-    }
-    if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-        return parseCanonicalUrl(trimmed)
-    }
-    if trimmed.hasPrefix("//") {
-        return parseCanonicalUrl("\(base.scheme.lowercased()):\(trimmed)")
-    }
-    let origin = formatOrigin(base)
-    if trimmed.hasPrefix("/") {
-        return parseCanonicalUrl("\(origin)\(trimmed)")
-    }
-    if trimmed.hasPrefix("?") {
-        return .some("\(origin)\(normalizePath(base.path))\(trimmed)")
-    }
-    return parseCanonicalUrl("\(origin)\(baseDirectory(base.path))\(trimmed)")
+    return .some(canonicalizeUri(resolved))
 }
 
 struct HtmlAttr {
@@ -190,12 +163,14 @@ struct CssUrlToken {
 }
 
 func resolveSameOrigin(_ raw: String, base: http.Url) -> String? {
-    guard let resolved = resolveUrl(raw, base: base) else { return nil }
-    guard let parsed = http.Url.parse(resolved).ok() else { return nil }
-    if !isSameOrigin(base, parsed) {
+    let baseUri = toUri(base)
+    guard let resolved = baseUri.resolveHttp(raw) else {
         return nil
     }
-    return .some(resolved)
+    if !baseUri.isSameOrigin(resolved) {
+        return nil
+    }
+    return .some(canonicalizeUri(resolved))
 }
 
 func firstCaptureGroup1(_ text: String, _ re: regex.Regex) -> String? {
@@ -255,10 +230,10 @@ func extractRelValue(_ tag: String, rx: CrawlRegexes) -> String? {
 
 func stripQueryAndFragment(_ raw: String) -> String {
     let noFrag = stripFragment(raw)
-    if let q = noFrag.byteOffset(of: "?") {
-        return noFrag.slice(utf8: 0..<q) ?? noFrag
+    return match strings.splitOnce(noFrag, separator: "?") {
+        case let .some(pair) => pair.0
+        case nil => noFrag
     }
-    return noFrag
 }
 
 func hasLinkAssetExtension(_ rawHref: String) -> Bool {
@@ -444,32 +419,26 @@ pub func extractSearchIndexLinks(_ html: String, base: http.Url, rx: CrawlRegexe
     extractCapturedLinks(html, re: rx.searchIndex, base: base, isAsset: true, unwrapCss: false)
 }
 
-func segmentHasExtension(_ segment: String) -> Bool {
-    if segment.isEmpty || segment == "." || segment == ".." {
-        return false
-    }
-    if let dot = segment.byteOffset(of: ".") {
-        return dot > 0 && dot < segment.utf8.count - 1
-    }
-    return false
-}
-
 /// Maps an archived URL to a clean, collision-safe archive-relative local file path,
 /// stripping `webRoot` for in-root URLs so the archived site lands directly at `--out`
 /// (and placing same-origin assets outside `webRoot` under `_root/...`).
 pub func localPathForUrl(_ url: http.Url, webRoot: String, isHtml: Bool) -> String {
+    localPathForUri(toUri(url), webRoot: webRoot, isHtml: isHtml)
+}
+
+func localPathForUri(_ url: uri.Uri, webRoot: String, isHtml: Bool) -> String {
     let norm = normalizePath(url.path)
     var inRoot = true
     var trimmed = ""
     if webRoot == "/" {
-        trimmed = if norm == "/" { "" } else { norm.dropFirst(1) }
+        trimmed = if norm == "/" { "" } else { strings.trimPrefix(norm, prefix: "/") }
     } else if norm.hasPrefix(webRoot) {
-        trimmed = norm.slice(utf8: webRoot.utf8.count..<norm.utf8.count) ?? ""
+        trimmed = strings.trimPrefix(norm, prefix: webRoot)
     } else if (norm + "/") == webRoot {
         trimmed = ""
     } else {
         inRoot = false
-        trimmed = if norm == "/" { "" } else { norm.dropFirst(1) }
+        trimmed = if norm == "/" { "" } else { strings.trimPrefix(norm, prefix: "/") }
     }
 
     var rel = ""
@@ -477,16 +446,12 @@ pub func localPathForUrl(_ url: http.Url, webRoot: String, isHtml: Bool) -> Stri
         rel = if isHtml { "index.html" } else { "_assets/root.bin" }
     } else if trimmed.hasSuffix("/") {
         rel = trimmed + (if isHtml { "index.html" } else { "index.bin" })
+    } else if uri.fileExtension(trimmed) != nil {
+        rel = trimmed
+    } else if isHtml {
+        rel = trimmed + "/index.html"
     } else {
-        let parts = trimmed.split(separator: "/")
-        let last = if parts.isEmpty { "" } else { parts[parts.count - 1] }
-        if segmentHasExtension(last) {
-            rel = trimmed
-        } else if isHtml {
-            rel = trimmed + "/index.html"
-        } else {
-            rel = "_assets/" + trimmed + ".bin"
-        }
+        rel = "_assets/" + trimmed + ".bin"
     }
     if !inRoot {
         rel = "_root/" + rel
@@ -510,42 +475,13 @@ func appendQueryHash(_ rel: String, query: String?) -> String {
 
 /// Computes a relative link path from `fromFile` (an archive-relative file path) to `toFile`.
 pub func relativePath(from fromFile: String, to toFile: String) -> String {
-    let fromParts = fromFile.split(separator: "/")
-    let toParts = toFile.split(separator: "/")
-    let fromDirs: [String] = if fromParts.count > 1 {
-        fromParts.slice(0..<(fromParts.count - 1)).filter { p in !p.isEmpty }
-    } else {
-        []
-    }
-    let toClean = toParts.filter { p in !p.isEmpty }
-    var common = 0
-    while common < fromDirs.count && common < toClean.count - 1 {
-        if fromDirs[common] == toClean[common] {
-            common += 1
-        } else {
-            break
-        }
-    }
-    var result: [String] = []
-    for _ in 0..<(fromDirs.count - common) {
-        result = result.appending("..")
-    }
-    if common < toClean.count {
-        for part in toClean.slice(common..<toClean.count) {
-            result = result.appending(part)
-        }
-    }
-    return if result.isEmpty { "index.html" } else { result.join("/") }
+    let rel = uri.relativePath(from: fromFile, to: toFile)
+    return if rel.isEmpty || rel == "." { "index.html" } else { rel }
 }
 
 /// Returns the parent directory of `path`, or `""` when `path` has no slash.
 pub func parentDir(_ path: String) -> String {
-    let parts = path.split(separator: "/")
-    if parts.count <= 1 {
-        return ""
-    }
-    let parent = parts.slice(0..<(parts.count - 1)).join("/")
-    return parent
+    uri.parentPath(path)
 }
 
 /// Rewrites `href`/`src` attributes in `html` pointing to archived same-origin URLs

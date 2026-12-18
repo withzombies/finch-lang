@@ -1,14 +1,18 @@
 import compress
 import datetime
+import fmt
 import fs
 import hash
 import http
+import json
 import log
 import sql
 import streams
+import strings
 import sync
 import tasks
 import trace
+import uri
 
 /// A queued URL awaiting fetch in the concurrent worklist.
 struct FrontierItem: Equatable, Debug {
@@ -68,11 +72,9 @@ func isTocScriptUrl(_ url: String) -> Bool {
 }
 
 func shortSpanLabel(_ urlStr: String) -> String {
-    match http.Url.parse(urlStr) {
-        case let .ok(u) => {
-            if u.path.isEmpty { "/" } else { u.path }
-        }
-        case .err(_) => urlStr
+    match uri.parse(urlStr).ok() {
+        case let .some(u) => if u.path.isEmpty { "/" } else { u.path }
+        case nil => urlStr
     }
 }
 
@@ -100,7 +102,7 @@ struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: l
     let logger: log.Logger<S>
     let tracer: trace.Tracer<E, trace.AlwaysOnSampler>
     let parent: trace.SpanContext
-    let seedUrl: http.Url
+    let seedUri: uri.Uri
     let webRoot: String
     let maxDepth: Int
     let rx: CrawlRegexes
@@ -110,7 +112,7 @@ struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: l
 
 struct CrawlPlan {
     let canonicalSeed: String
-    let seedUrl: http.Url
+    let seedUri: uri.Uri
     let webRoot: String
     let config: ArchiveConfig
     let manifestDbPath: String
@@ -118,8 +120,14 @@ struct CrawlPlan {
     let startMs: Int
 }
 
+struct PipelineOutput {
+    let fetched: [FetchedResource]
+    let insertedRows: Int
+}
+
 struct CrawlOutput {
     let fetched: [FetchedResource]
+    let insertedRows: Int
     let peakConcurrency: Int
 }
 
@@ -194,19 +202,21 @@ struct PreparedStage {
 }
 
 func computeLocalPath(_ urlStr: String, webRoot: String, isAsset: Bool) -> String {
-    if let parsed = http.Url.parse(urlStr).ok() {
-        return localPathForUrl(parsed, webRoot: webRoot, isHtml: !isAsset)
+    match uri.parse(urlStr).ok() {
+        case let .some(parsed) => localPathForUri(parsed, webRoot: webRoot, isHtml: !isAsset)
+        case nil => "_assets/unknown.bin"
     }
-    return "_assets/unknown.bin"
 }
 
 func recordAcceptedAliases(_ paths: sync.ConcurrentMap<String, String>, url u: String, localPath lp: String) {
     let _ = paths.insertIfAbsent(u, lp)
-    guard !u.contains("?") else { return }
+    guard !u.contains("?") else {
+        return
+    }
     if u.hasSuffix("/") {
         let _ = paths.insertIfAbsent(u + "index.html", lp)
     } else if u.hasSuffix("/index.html") {
-        let dirUrl = (u.slice(utf8: 0..<(u.utf8.count - 11)) ?? u) + "/"
+        let dirUrl = strings.trimSuffix(u, suffix: "/index.html") + "/"
         let _ = paths.insertIfAbsent(dirUrl, lp)
     }
 }
@@ -252,14 +262,16 @@ func resolveAcceptedPaths(_ paths: sync.ConcurrentMap<String, String>, lookup: [
     return resolved
 }
 
-func matchesWebRoot(_ candidate: http.Url, webRoot: String?) -> Bool {
-    guard let root = webRoot else { return true }
-    return isWithinWebRoot(webRoot: root, candidate: candidate)
+func matchesWebRoot(_ candidate: uri.Uri, webRoot: String?) -> Bool {
+    guard let root = webRoot else {
+        return true
+    }
+    return isWithinWebRootUri(webRoot: root, candidate: candidate)
 }
 
 func appendSameOrigin(
     _ links: [ExtractedLink],
-    seedUrl: http.Url,
+    seedUri: uri.Uri,
     depth: Int,
     isAsset: Bool,
     webRoot: String?,
@@ -267,9 +279,15 @@ func appendSameOrigin(
 ) -> [FrontierItem] {
     var out = queue
     for link in links {
-        guard let candidate = http.Url.parse(link.resolved).ok() else { continue }
-        guard isSameOrigin(seedUrl, candidate) else { continue }
-        guard matchesWebRoot(candidate, webRoot: webRoot) else { continue }
+        guard let candidate = uri.parse(link.resolved).ok() else {
+            continue
+        }
+        guard seedUri.isSameOrigin(candidate) else {
+            continue
+        }
+        guard matchesWebRoot(candidate, webRoot: webRoot) else {
+            continue
+        }
         out = out.appending(FrontierItem(url: link.resolved, depth: depth, isAsset: isAsset))
     }
     return out
@@ -295,14 +313,14 @@ func collectHtmlCandidates<T: http.HttpTransport & Send, FS: fs.FileSystem & Sen
     for link in extractLinks(bodyText, base: baseUrl, rx: ctx.rx) {
         lookup = lookup.appending(link.resolved)
         if link.isAsset {
-            toQueue = appendSameOrigin([link], seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
+            toQueue = appendSameOrigin([link], seedUri: ctx.seedUri, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
         } else if item.depth < ctx.maxDepth {
-            toQueue = appendSameOrigin([link], seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: toQueue)
+            toQueue = appendSameOrigin([link], seedUri: ctx.seedUri, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: toQueue)
         }
     }
     let searchLinks = extractSearchIndexLinks(bodyText, base: baseUrl, rx: ctx.rx)
     lookup = appendLookupUrls(searchLinks, into: lookup)
-    toQueue = appendSameOrigin(searchLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
+    toQueue = appendSameOrigin(searchLinks, seedUri: ctx.seedUri, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)
     return LinkCandidates(toQueue: toQueue, lookup: lookup)
 }
 
@@ -322,14 +340,14 @@ func collectCandidates<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S
     if kind.isCss {
         let cssLinks = extractCssUrls(bodyText, base: baseUrl, rx: ctx.rx)
         return LinkCandidates(
-            toQueue: appendSameOrigin(cssLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: emptyQueue),
+            toQueue: appendSameOrigin(cssLinks, seedUri: ctx.seedUri, depth: nextDepth, isAsset: true, webRoot: nil, into: emptyQueue),
             lookup: appendLookupUrls(cssLinks, into: emptyLookup)
         )
     }
     if kind.isTocJs && item.depth < ctx.maxDepth {
         let tocLinks = extractTocJsLinks(bodyText, base: baseUrl, rx: ctx.rx)
         return LinkCandidates(
-            toQueue: appendSameOrigin(tocLinks, seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: emptyQueue),
+            toQueue: appendSameOrigin(tocLinks, seedUri: ctx.seedUri, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: emptyQueue),
             lookup: emptyLookup
         )
     }
@@ -382,10 +400,9 @@ func classifyResource(_ item: FrontierItem, contentType: String, webRoot: String
     let html = classifyIsHtml(item, contentType: contentType)
     let css = !html && isCssResource(contentType, url: item.url)
     let tocJs = !html && !css && isTocScriptUrl(item.url)
-    let localPath = if let parsed = http.Url.parse(item.url).ok() {
-        localPathForUrl(parsed, webRoot: webRoot, isHtml: html)
-    } else {
-        "_assets/unknown.bin"
+    let localPath = match uri.parse(item.url).ok() {
+        case let .some(parsed) => localPathForUri(parsed, webRoot: webRoot, isHtml: html)
+        case nil => "_assets/unknown.bin"
     }
     return ResourceKind(localPath: localPath, isHtml: html, isCss: css, isTocJs: tocJs)
 }
@@ -403,7 +420,7 @@ func logResourceEntry<S: log.LogSink>(_ logger: log.Logger<S>, level: log.Level,
     logger.log(level, "saved \(label)", attrs: [
         log.Attr.int("status", entry.status),
         log.Attr.str("proto", entry.httpVersion),
-        log.Attr.str("bytes", formatBytes(entry.bytes)),
+        log.Attr.str("bytes", fmt.bytes(entry.bytes)),
         log.Attr.str("net", "\(entry.netMs)ms"),
         log.Attr.str("cpu", "\(entry.cpuMs)ms"),
         log.Attr.str("disk", "\(entry.diskMs)ms"),
@@ -538,16 +555,17 @@ func fetchStage<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.L
     ctx: CrawlContext<T, FS, S, E>,
     item: FrontierItem,
     feeder: streams.Feeder<FrontierItem>
-) -> FetchedStage {
+) -> Result<FetchedStage, String> {
     let active = ctx.activeFetches.add(1)
     if active > ctx.peakInFlight.read() {
         let _ = ctx.peakInFlight.update { old in if active > old { active } else { old } }
     }
-    return scoped {
+    let stage = scoped {
         runFetchOnce(ctx: ctx, item: item, feeder: feeder)
     } onExit: {
         let _ = ctx.activeFetches.add(-1)
     }
+    return .ok(stage)
 }
 
 func rewriteTextBytes(
@@ -694,10 +712,10 @@ func writePreparedItem<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S
 /// logs completion, and exports the finished trace span.
 func writeStage<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
     ctx: CrawlContext<T, FS, S, E>,
-    stageRes: Result<PreparedStage, String>
+    stage: PreparedStage
 ) -> Result<FetchedResource, String> {
-    let stage = stageRes?
-    match stage.outcome {
+    let outcome = stage.outcome
+    match outcome {
         case let .failed(res, errMsg) => {
             finishUrlSpan(tracer: ctx.tracer, parent: ctx.parent, span: stage.span, status: .error(errMsg))
             return .ok(res)
@@ -711,8 +729,9 @@ func writeStage<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.L
 func consumeBatches<DB: sql.SqlExecutor>(
     _ pipeline: Stream<Result<FetchedResource, String>>,
     store: ManifestStore<DB>
-) -> Result<[FetchedResource], String> {
+) -> Result<PipelineOutput, String> {
     var fetched: [FetchedResource] = []
+    var insertedRows = 0
     for batch in pipeline.batched(size: 50, flushAfterMs: 100) {
         var entries: [ArchivedEntry] = []
         for outcome in batch {
@@ -721,10 +740,10 @@ func consumeBatches<DB: sql.SqlExecutor>(
             entries = entries.appending(resource.entry)
         }
         if !entries.isEmpty {
-            store.insertBatch(entries).mapError { e in "failed to insert manifest rows: \(e)" }?
+            insertedRows += store.insertBatch(entries).mapError { e in "failed to insert manifest rows: \(e)" }?
         }
     }
-    return .ok(fetched)
+    return .ok(PipelineOutput(fetched: fetched, insertedRows: insertedRows))
 }
 
 func runPipeline<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
@@ -732,22 +751,18 @@ func runPipeline<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql
     store: ManifestStore<DB>,
     seedUrl: String,
     concurrency: Int
-) -> Result<[FetchedResource], String> {
+) -> Result<PipelineOutput, String> {
     let seedItem = FrontierItem(url: seedUrl, depth: 0, isAsset: false)
     let _ = tryAdmitUrl(seedItem, ctx: ctx)
     return tasks.withPool(limit: concurrency) {
-        let fetched = streams.worklist(
+        let written = streams.worklist(
             seeds: [seedItem],
             dedupBy: { item in urlDedupKey(item.url) }
         ) { item, feeder in
             fetchStage(ctx: ctx, item: item, feeder: feeder)
         }
-        let prepared = fetched.parMap { stage in
-            prepareStage(ctx: ctx, stage: stage)
-        }
-        let written = prepared.parMap { stageRes in
-            writeStage(ctx: ctx, stageRes: stageRes)
-        }
+            .tryParMap { stage in prepareStage(ctx: ctx, stage: stage) }
+            .tryParMap { stage in writeStage(ctx: ctx, stage: stage) }
         return consumeBatches(written, store: store)
     }
 }
@@ -783,15 +798,15 @@ func runStreamingCrawl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, D
     let config = plan.config
     return tracer.withSpan(name: "archive.crawl") { root in
         recordCrawlStart(root, logger: logger, plan: plan)
-        let seenDirs: sync.ConcurrentSet<String> = sync.ConcurrentSet.new()
-        let acceptedPaths: sync.ConcurrentMap<String, String> = sync.ConcurrentMap.new()
+        let seenDirs = sync.ConcurrentSet<String>.new()
+        let acceptedPaths = sync.ConcurrentMap<String, String>.new()
         let ctx = CrawlContext(
             client: client, filesystem: filesystem,
             seenDirs: seenDirs, acceptedPaths: acceptedPaths,
             pagesScheduled: sync.Atomic(0), maxPages: config.maxPages,
             outDir: config.outDir, gzip: config.gzip,
             logger: logger, tracer: tracer, parent: root.context,
-            seedUrl: plan.seedUrl, webRoot: plan.webRoot,
+            seedUri: plan.seedUri, webRoot: plan.webRoot,
             maxDepth: config.maxDepth, rx: plan.rx,
             activeFetches: sync.Atomic(0), peakInFlight: Mutex(0)
         )
@@ -804,9 +819,9 @@ func runStreamingCrawl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, D
                 root.setStatus(.error(msg))
                 return .err(msg)
             }
-            case let .ok(fetched) => {
+            case let .ok(output) => {
                 root.setStatus(.ok)
-                return .ok(CrawlOutput(fetched: fetched, peakConcurrency: peak))
+                return .ok(CrawlOutput(fetched: output.fetched, insertedRows: output.insertedRows, peakConcurrency: peak))
             }
         }
     }
@@ -825,7 +840,7 @@ pub struct ArchiveRunOptions: Equatable, Debug {
     pub let manifestDbPath: String
 }
 
-/// Runs a full 3-stage streaming archive pipeline (`worklist` -> `parMap` -> `parMap` -> `batched`),
+/// Runs a full 3-stage streaming archive pipeline (`worklist` -> `tryParMap` -> `tryParMap` -> `batched`),
 /// rewrites HTML and CSS references for offline browsing in parallel, saves optional `.gz` copies,
 /// and records every entry in SQLite and JSON.
 pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
@@ -837,9 +852,12 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
     tracer: trace.Tracer<E, trace.AlwaysOnSampler>
 ) -> Result<ArchiveReport, String> {
     let config = options.config
-    let seedParsed = http.Url.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
-    let canonicalSeed = resolveUrl(config.seedUrl, base: seedParsed) ?? config.seedUrl
-    let canonicalSeedUrl = http.Url.parse(canonicalSeed).unwrapOr(seedParsed)
+    let seedParsed = uri.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
+    if !seedParsed.isHttp() || seedParsed.host.isEmpty {
+        return .err("invalid seed URL: \(config.seedUrl)")
+    }
+    let canonicalSeed = canonicalizeUri(seedParsed)
+    let canonicalSeedUri = uri.parse(canonicalSeed).unwrapOr(seedParsed)
     let rx = CrawlRegexes.compile().mapError { e in "failed to compile crawl regexes: \(e)" }?
 
     filesystem.createDirAll(config.outDir).mapError { e in "failed to create output directory '\(config.outDir)': \(e)" }?
@@ -847,8 +865,8 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
 
     let plan = CrawlPlan(
         canonicalSeed: canonicalSeed,
-        seedUrl: canonicalSeedUrl,
-        webRoot: webRootPrefix(canonicalSeedUrl),
+        seedUri: canonicalSeedUri,
+        webRoot: webRootPrefixUri(canonicalSeedUri),
         config: config,
         manifestDbPath: options.manifestDbPath,
         rx: rx,
@@ -879,9 +897,17 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
         if !entry.ok || entry.localPath.isEmpty {
             continue
         }
-        if item.isHtml { pagesSaved += 1 } else { assetsSaved += 1 }
+        if item.isHtml {
+            pagesSaved += 1
+        } else {
+            assetsSaved += 1
+        }
         if !entry.sha256.isEmpty {
-            if seenDigests.containsKey(entry.sha256) { deduplicatedCount += 1 } else { seenDigests[entry.sha256] = true }
+            if seenDigests.containsKey(entry.sha256) {
+                deduplicatedCount += 1
+            } else {
+                seenDigests[entry.sha256] = true
+            }
         }
         totalBytes += entry.bytes
     }
@@ -898,7 +924,7 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
         totalBytes: totalBytes,
         entries: finalEntries
     )
-    let manifestJsonText = encodeManifestJson(manifestObj).mapError { e in "failed to encode manifest.json: \(e)" }?
+    let manifestJsonText = json.encode(manifestObj).mapError { e in "failed to encode manifest.json: \(e)" }?
     let manifestJsonPath = joinPath(config.outDir, "manifest.json")
     filesystem.atomicWriteString(manifestJsonPath, manifestJsonText).mapError { e in "failed to write manifest.json: \(e)" }?
 
@@ -907,6 +933,7 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSin
 
     logger.info("archive complete", attrs: [
         log.Attr.int("entries", finalEntries.count),
+        log.Attr.int("inserted_rows", crawl.insertedRows),
         log.Attr.int("pages", pagesSaved),
         log.Attr.int("assets", assetsSaved),
         log.Attr.int("peak_concurrency", crawl.peakConcurrency),

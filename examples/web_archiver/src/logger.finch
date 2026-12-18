@@ -1,5 +1,7 @@
 import datetime
+import fmt
 import log
+import term
 import trace
 
 /// Returns the current wall-clock Unix timestamp in whole milliseconds.
@@ -7,96 +9,17 @@ pub func nowEpochMillis() -> Int {
     datetime.Instant.now().toEpochMillis().unwrapOr(0)
 }
 
-/// Formats `numerator / denominator` to two decimal places (e.g. `"2.45"`).
-pub func formatRatio2(_ numerator: Int, _ denominator: Int) -> String {
-    if denominator <= 0 {
-        return "1.00"
-    }
-    let scaled = (numerator * 100) / denominator
-    let whole = scaled / 100
-    let frac = scaled % 100
-    let fracStr = if frac < 10 { "0\(frac)" } else { "\(frac)" }
-    return "\(whole).\(fracStr)"
-}
-
-/// Formats a byte count cleanly (e.g. `"512 B"`, `"14.2 KB"`, `"1.8 MB"`).
-pub func formatBytes(_ n: Int) -> String {
-    if n < 1024 {
-        return "\(n) B"
-    }
-    if n < 1048576 {
-        let kb10 = (n * 10) / 1024
-        return "\(kb10 / 10).\(kb10 % 10) KB"
-    }
-    let mb10 = (n * 10) / 1048576
-    return "\(mb10 / 10).\(mb10 % 10) MB"
-}
-
-/// Pads `text` on the right with ASCII spaces to `width`, truncating with `"..."` if longer.
-pub func padRight(_ text: String, width: Int) -> String {
-    if width <= 0 {
-        return ""
-    }
-    if text.count == width {
-        return text
-    }
-    if text.count > width {
-        if width <= 3 {
-            return text.prefix(width)
-        }
-        return text.prefix(width - 3) + "..."
-    }
-    return text + " ".repeating(width - text.count)
-}
-
-/// Pads `text` on the left with ASCII spaces to `width`.
-pub func padLeft(_ text: String, width: Int) -> String {
-    if text.count >= width {
-        return text
-    }
-    return " ".repeating(width - text.count) + text
-}
-
-func ansiEscape() -> String {
-    "\u{001B}["
-}
-
 func levelBadge(_ level: log.Level, useColor: Bool) -> String {
-    let raw = match level {
-        case .trace => "· TRACE"
-        case .debug => "◆ DEBUG"
-        case .info => "● INFO "
-        case .warn => "▲ WARN "
-        case .error => "✖ ERROR"
+    match level {
+        case .trace => term.Style.new()
+            .dim()
+            .fg(.white)
+            .paint("[· TRACE]", enabled: useColor)
+        case .debug => term.badge("◆ DEBUG", color: .cyan, bold: true, enabled: useColor)
+        case .info => term.badge("● INFO ", color: .green, bold: true, enabled: useColor)
+        case .warn => term.badge("▲ WARN ", color: .yellow, bold: true, enabled: useColor)
+        case .error => term.badge("✖ ERROR", color: .red, bold: true, enabled: useColor)
     }
-    if !useColor {
-        return "[\(raw)]"
-    }
-    let esc = ansiEscape()
-    let code = match level {
-        case .trace => "2;37"
-        case .debug => "1;36"
-        case .info => "1;32"
-        case .warn => "1;33"
-        case .error => "1;31"
-    }
-    return "\(esc)\(code)m[\(raw)]\(esc)0m"
-}
-
-func dimText(_ text: String, useColor: Bool) -> String {
-    if !useColor {
-        return text
-    }
-    let esc = ansiEscape()
-    return "\(esc)2m\(text)\(esc)0m"
-}
-
-func boldText(_ text: String, useColor: Bool) -> String {
-    if !useColor {
-        return text
-    }
-    let esc = ansiEscape()
-    return "\(esc)1m\(text)\(esc)0m"
 }
 
 func formatAttrValue(_ value: log.AttrValue) -> String {
@@ -136,17 +59,20 @@ impl ArchiverLogFormatter {
 
 impl log.LogFormatter for ArchiverLogFormatter {
     func format(_ record: log.LogRecord) -> String {
+        let useColor = self.useColor
         var parts: [String] = []
         if self.showTimestamp {
             let ts = self.fixedTimestamp ?? datetime.Instant.now().toRfc3339()
-            parts = parts.appending(dimText(ts, useColor: self.useColor))
+            parts = parts.appending(term.dim(ts, enabled: useColor))
         }
-        parts = parts.appending(levelBadge(record.level, useColor: self.useColor))
-        parts = parts.appending(dimText("[\(record.target)]", useColor: self.useColor))
-        parts = parts.appending(boldText(record.message, useColor: self.useColor))
-        for attr in record.attrs {
-            let k = dimText(attr.key + "=", useColor: self.useColor)
-            parts = parts.appending(k + formatAttrValue(attr.value))
+        parts = parts.appending(levelBadge(record.level, useColor: useColor))
+        parts = parts.appending(term.dim("[\(record.target)]", enabled: useColor))
+        parts = parts.appending(term.bold(record.message, enabled: useColor))
+        if !record.attrs.isEmpty {
+            let attrs = fmt.joinMapped(record.attrs, separator: " ") { attr in
+                term.dim("\(attr.key)=", enabled: useColor) + formatAttrValue(attr.value)
+            }
+            parts = parts.appending(attrs)
         }
         return parts.join(" ")
     }
@@ -159,19 +85,20 @@ pub func printArchiveReport(
     auditCount: Int,
     spans: [trace.CompletedSpan]
 ) {
+    let divider = term.rule(80)
     print("")
-    print("Archived Resources")
-    print("--------------------------------------------------------------------------------")
+    print(term.bold("Archived Resources"))
+    print(divider)
     for entry in report.entries {
         let tag = if entry.ok { "OK " } else { "ERR" }
         let gzTag = if entry.gzipped { " [gz]" } else { "" }
         let pathLabel = if entry.localPath.isEmpty { "(not saved)" } else { entry.localPath }
         let cols = [
-            tag, " ", padLeft("\(entry.status)", width: 3), " ",
-            padRight(entry.httpVersion, width: 8), " d\(entry.depth) ",
-            padLeft(formatBytes(entry.bytes), width: 9), " ",
-            padLeft("\(entry.latencyMs)ms", width: 6), "  ",
-            padRight(pathLabel, width: 34), gzTag,
+            tag, " ", fmt.padLeft("\(entry.status)", width: 3), " ",
+            fmt.column(entry.httpVersion, width: 8), " d\(entry.depth) ",
+            fmt.padLeft(fmt.bytes(entry.bytes), width: 9), " ",
+            fmt.padLeft("\(entry.latencyMs)ms", width: 6), "  ",
+            fmt.column(pathLabel, width: 34), gzTag,
         ]
         print(cols.join(""))
     }
@@ -179,13 +106,13 @@ pub func printArchiveReport(
     let s = report.summary
     let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
     print("")
-    print("Archive Summary (SQLite + JSON Manifest)")
-    print("--------------------------------------------------------------------------------")
+    print(term.bold("Archive Summary (SQLite + JSON Manifest)"))
+    print(divider)
     print("  output_dir:     \(report.outDir)")
     print("  manifest_db:    \(report.manifestDbPath)")
     print("  manifest_json:  \(report.manifestJsonPath)")
     print("  entries:        total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
-    print("  payload:        total=\(formatBytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
+    print("  payload:        total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
     print("  latency:        avg=\(s.avgLatencyMs)ms  min=\(s.minLatencyMs)ms  max=\(s.maxLatencyMs)ms  wall=\(report.wallClockMs)ms")
     print("  concurrency:    limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
     print("  audit_logs:     \(auditCount) records captured (redacted fanout)")
@@ -195,12 +122,13 @@ pub func printArchiveReport(
     var totalDiskMs = 0
     var timedCount = 0
     for entry in report.entries {
-        if entry.ok {
-            totalNetMs += entry.netMs
-            totalCpuMs += entry.cpuMs
-            totalDiskMs += entry.diskMs
-            timedCount += 1
+        guard entry.ok else {
+            continue
         }
+        totalNetMs += entry.netMs
+        totalCpuMs += entry.cpuMs
+        totalDiskMs += entry.diskMs
+        timedCount += 1
     }
     let totalStageMs = totalNetMs + totalCpuMs + totalDiskMs
     let stageDenom = if totalStageMs > 0 { totalStageMs } else { 1 }
@@ -216,11 +144,11 @@ pub func printArchiveReport(
         "STORAGE-LIMITED"
     }
     print("")
-    print("Pipeline Stage Breakdown (task-ms summed across all green threads)")
-    print("--------------------------------------------------------------------------------")
-    print("  network (HTTP/TLS):   \(padLeft("\(totalNetMs)ms", width: 8)) (\(padLeft("\(netPct)", width: 2))%)  avg=\(totalNetMs / fileDenom)ms")
-    print("  cpu (parse/hash/gz):  \(padLeft("\(totalCpuMs)ms", width: 8)) (\(padLeft("\(cpuPct)", width: 2))%)  avg=\(totalCpuMs / fileDenom)ms")
-    print("  storage (disk I/O):   \(padLeft("\(totalDiskMs)ms", width: 8)) (\(padLeft("\(diskPct)", width: 2))%)  avg=\(totalDiskMs / fileDenom)ms")
+    print(term.bold("Pipeline Stage Breakdown (task-ms summed across all green threads)"))
+    print(divider)
+    print("  network (HTTP/TLS):   \(fmt.padLeft("\(totalNetMs)ms", width: 8)) (\(fmt.padLeft("\(netPct)", width: 2))%)  avg=\(totalNetMs / fileDenom)ms")
+    print("  cpu (parse/hash/gz):  \(fmt.padLeft("\(totalCpuMs)ms", width: 8)) (\(fmt.padLeft("\(cpuPct)", width: 2))%)  avg=\(totalCpuMs / fileDenom)ms")
+    print("  storage (disk I/O):   \(fmt.padLeft("\(totalDiskMs)ms", width: 8)) (\(fmt.padLeft("\(diskPct)", width: 2))%)  avg=\(totalDiskMs / fileDenom)ms")
     print("  bottleneck:           \(bottleneck)")
     print("")
     print(renderSpanWaterfall(spans, width: 42, useUnicode: true))
@@ -228,9 +156,13 @@ pub func printArchiveReport(
 
 func spanIntAttr(_ span: trace.CompletedSpan, _ key: String) -> Int? {
     for attr in span.attrs {
-        guard attr.key == key else { continue }
+        guard attr.key == key else {
+            continue
+        }
         match attr.value {
-            case let .int(n) => { return .some(n) }
+            case let .int(n) => {
+                return .some(n)
+            }
             case _ => {}
         }
     }
@@ -310,8 +242,12 @@ pub func renderSpanWaterfall(
             maxEnd = end
             first = false
         } else {
-            if start < minStart { minStart = start }
-            if end > maxEnd { maxEnd = end }
+            if start < minStart {
+                minStart = start
+            }
+            if end > maxEnd {
+                maxEnd = end
+            }
         }
         let isChild = hasParentSpan(s.parentSpanId)
         if isChild {
@@ -343,16 +279,16 @@ pub func renderSpanWaterfall(
     let traceIdLabel = sorted[0].traceHex.prefix(16)
     lines = lines.appending("Concurrency Span Waterfall (trace=\(traceIdLabel)..., total=\(wallClock)\(unitLabel))")
     let headerParts = [
-        padRight("SPAN", width: 32),
+        fmt.padRight("SPAN", width: 32),
         " │",
-        padRight("0\(unitLabel)", width: barWidth / 2),
-        padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)),
+        fmt.padRight("0\(unitLabel)", width: barWidth / 2),
+        fmt.padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)),
         "│ ",
-        padLeft("DUR", width: 8),
+        fmt.padLeft("DUR", width: 8),
         "  SPAN_ID",
     ]
     lines = lines.appending(headerParts.join(""))
-    let topRule = "─".repeating(32) + "─┼" + "─".repeating(barWidth) + "┼" + "─".repeating(20)
+    let topRule = term.rule(32) + "─┼" + term.rule(barWidth) + "┼" + term.rule(20)
     lines = lines.appending(topRule)
 
     for row in sorted {
@@ -361,21 +297,23 @@ pub func renderSpanWaterfall(
         let clampedStart = if startCol >= barWidth { barWidth - 1 } else { startCol }
         let rawCols = (row.durationUnit * barWidth) / totalSpan
         let spanCols = if rawCols < 1 { 1 } else { rawCols }
-        let maxCols = barWidth - clampedStart
-        let clampedCols = if spanCols > maxCols { maxCols } else { spanCols }
-        let trailing = barWidth - clampedStart - clampedCols
         let barGlyph = if row.isError { errChar } else { fillChar }
-        let bar = trackChar.repeating(clampedStart) + barGlyph.repeating(clampedCols) + trackChar.repeating(trailing)
+        let bar = term.bar(
+            startCol: clampedStart,
+            spanCols: spanCols,
+            width: barWidth,
+            fill: barGlyph,
+            track: trackChar
+        )
         let prefix = if row.isChild { childPrefix } else { rootPrefix }
-        let label = padRight(prefix + row.name, width: 32)
-        let durText = padLeft("\(row.durationUnit)\(unitLabel)", width: 8)
+        let label = fmt.column(prefix + row.name, width: 32)
+        let durText = fmt.padLeft("\(row.durationUnit)\(unitLabel)", width: 8)
         lines = lines.appending("\(label) │\(bar)│ \(durText)  \(row.spanHex.prefix(8))")
     }
 
-    let botRule = "─".repeating(32) + "─┴" + "─".repeating(barWidth) + "┴" + "─".repeating(20)
+    let botRule = term.rule(32) + "─┴" + term.rule(barWidth) + "┴" + term.rule(20)
     lines = lines.appending(botRule)
-    let denom = if wallClock > 0 { wallClock } else { 1 }
-    let speedup = formatRatio2(childSum, denom)
+    let speedup = if wallClock > 0 { fmt.ratio(childSum, wallClock) } else { "1.00" }
     lines = lines.appending(
         "Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)"
     )
