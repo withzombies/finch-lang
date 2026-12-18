@@ -7320,6 +7320,42 @@ impl<'a> FnChecker<'a> {
         )
     }
 
+    fn const_value_to_hir_expr(cv: &crate::hir::ConstValue, ty: Ty, span: Span) -> HirExpr {
+        use crate::hir::ConstValue;
+        let kind = match cv {
+            ConstValue::Void => HirExprKind::Tuple(vec![]),
+            ConstValue::Bool(b) => HirExprKind::BoolLit(*b),
+            ConstValue::Int { kind, value } => HirExprKind::IntLit {
+                value: *value,
+                kind: *kind,
+            },
+            ConstValue::FloatBits(bits) => HirExprKind::FloatLit(f64::from_bits(*bits)),
+            ConstValue::String(s) => HirExprKind::StringLit(s.clone()),
+            ConstValue::Nil => HirExprKind::NilLit,
+            ConstValue::Tuple(items) => {
+                let elem_tys = match &ty {
+                    Ty::Tuple(fields) => fields.iter().map(|f| f.ty.clone()).collect::<Vec<_>>(),
+                    _ => vec![Ty::Void; items.len()],
+                };
+                HirExprKind::Tuple(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| {
+                            Self::const_value_to_hir_expr(
+                                item,
+                                elem_tys.get(i).cloned().unwrap_or(Ty::Void),
+                                span,
+                            )
+                        })
+                        .collect(),
+                )
+            }
+            _ => HirExprKind::Error,
+        };
+        HirExpr { kind, ty, span }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_call_with_sig(
         &mut self,
@@ -7433,6 +7469,49 @@ impl<'a> FnChecker<'a> {
                 }
             }
             hargs.push(ha);
+        }
+
+        // 5b. Materialize omitted middle/trailing default parameters in parameter order
+        //     for non-variadic user/stdlib functions so middle defaults never shift
+        //     later arguments' parameter slots during MIR lowering.
+        let is_non_builtin_direct = match &target {
+            CallTarget::Direct { def_id, .. } => WellKnown::from_def_id(*def_id).is_none(),
+            _ => false,
+        };
+        if is_non_builtin_direct
+            && hargs.len() < sig.params.len()
+            && !sig.params.last().is_some_and(|p| p.is_variadic)
+        {
+            let mut full_hargs: Vec<Option<HirExpr>> = vec![None; sig.params.len()];
+            for (ha, &pi) in hargs.into_iter().zip(param_mapping.iter()) {
+                if pi < full_hargs.len() {
+                    full_hargs[pi] = Some(ha);
+                }
+            }
+            let mut ordered = Vec::with_capacity(sig.params.len());
+            for (pi, slot) in full_hargs.into_iter().enumerate() {
+                if let Some(ha) = slot {
+                    ordered.push(ha);
+                } else {
+                    let p = &sig.params[pi];
+                    let pty = self
+                        .where_env
+                        .normalize(self.ctx, &p.ty.substitute(&subst, self_ty));
+                    let default_hir = if let Some(dexpr) = &p.default_expr {
+                        self.check_expr(dexpr, Some(&pty))
+                    } else if let Some(cv) = &p.default_const {
+                        Self::const_value_to_hir_expr(cv, pty, span)
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Error,
+                            ty: pty,
+                            span,
+                        }
+                    };
+                    ordered.push(default_hir);
+                }
+            }
+            hargs = ordered;
         }
 
         // 6. Verify every generic parameter of `sig` was resolved (catching unannotated

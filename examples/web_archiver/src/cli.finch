@@ -58,14 +58,12 @@ pub func cliApp() -> cli.Command {
         ))
         .option(cli.Opt.string(
             "out",
-            short: "",
             default: defaults.outDir,
             valueName: "dir",
             help: "Output directory (default: fresh folder in system temp dir)"
         ))
         .option(cli.Opt.int(
             "max-pages",
-            short: "",
             default: defaults.maxPages,
             nonNegative: true,
             valueName: "n",
@@ -73,7 +71,6 @@ pub func cliApp() -> cli.Command {
         ))
         .option(cli.Opt.int(
             "max-depth",
-            short: "",
             default: defaults.maxDepth,
             nonNegative: true,
             valueName: "d",
@@ -81,7 +78,6 @@ pub func cliApp() -> cli.Command {
         ))
         .option(cli.Opt.int(
             "concurrency",
-            short: "",
             default: defaults.concurrency,
             nonNegative: true,
             valueName: "k",
@@ -89,7 +85,6 @@ pub func cliApp() -> cli.Command {
         ))
         .flag(cli.Flag.bool(
             "gzip",
-            short: "",
             help: "Also save a .gz copy of every archived file"
         ))
 }
