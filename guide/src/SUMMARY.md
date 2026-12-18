@@ -52,6 +52,10 @@
 - [Pluggable Transports, TLS & HTTP (`io`, `tls`, `http`)](stdlib/tls-and-http.md)
 - [Composable SQL & Redis (`sql`, `sqlite`, `postgres`, `mysql`, `redis`)](stdlib/sql-and-redis.md)
 - [Structured Logging & Distributed Tracing (`log`, `trace`)](stdlib/observability.md)
+- [URIs, Resolution & Paths (`uri`)](stdlib/uri.md)
+- [Command-Line Parsing (`cli`)](stdlib/cli.md)
+- [Text Formatting & Tables (`fmt`)](stdlib/fmt.md)
+- [Terminal Styling & TUI Primitives (`term`)](stdlib/term.md)
 
 # Part VII: Project Walkthroughs
 

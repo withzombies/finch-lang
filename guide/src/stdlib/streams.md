@@ -56,6 +56,9 @@ func main() {
 | `latest` | `func latest() -> Stream<T>` | No (spawns) | Keeps only the single most recent snapshot; a fast producer overwrites unread older values instead of blocking. |
 | `parMap` | `func parMap<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently (bounded by `limit`, `maxInFlight`, and any enclosing [`tasks.Pool`](tasks.md#shared-worker-pools-taskspool--taskswithpool)), yielding results in **completion order** to avoid head-of-line blocking. Requires `T: Send`. |
 | `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently and reorders results through a bounded sliding window so items are yielded in **exact input order**. Requires `T: Send`. |
+| `tryMap` | `func tryMap<U, Ok, E>(_ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | Yes | Lazily transforms `.ok(value)` items with `transform` on the consumer's task; passes `.err(e)` items through unchanged without calling `transform`. |
+| `tryParMap` | `func tryParMap<U: Send, Ok: Send, E: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | No (spawns) | Concurrent, completion-ordered fallible map: invokes `transform` only for `.ok(value)` and forwards upstream `.err(e)` unchanged. |
+| `tryParMapOrdered` | `func tryParMapOrdered<U: Send, Ok: Send, E: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | No (spawns) | Concurrent, input-ordered fallible map: preserves exact input order across both `.ok` and `.err` items. |
 | `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Consumes the stream concurrently across worker partitions initialized with `identity()`, folded with `fold`, and combined via `merge`. Requires `T: Send`. |
 | `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. |
 | `batched` | `func batched(size: Int, flushAfterMs: Int = 0) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size`. When `flushAfterMs > 0`, flushes a non-empty partial batch if `flushAfterMs` milliseconds pass before reaching `size`. Always flushes any remaining partial batch at end of stream. |
@@ -98,6 +101,55 @@ func main() {
     // Size-bounded batching (and optional timeout flushing via flushAfterMs:).
     let chunks = (0..<7).stream().batched(size: 3, flushAfterMs: 100).toArray()
     assert(chunks.count == 3 && chunks[0].count == 3 && chunks[2].count == 1)
+}
+```
+
+### Fallible Pipelines: `.tryMap`, `.tryParMap`, and `.tryParMapOrdered`
+
+When a stream already yields `Result<T, E>`, `.tryMap`, `.tryParMap`, and `.tryParMapOrdered` unwrap `.ok` values before invoking your closure and forward `.err` values straight downstream without boilerplate `let item = res?`:
+
+```finch
+import streams
+
+func main() {
+    let inputs: [Result<Int, String>] = [.ok(2), .err("bad"), .ok(5), .ok(0)]
+
+    // Sequential lazy tryMap: .err passes through untouched.
+    let seq = inputs.stream()
+        .tryMap { n -> Result<Int, String> in
+            if n == 0 {
+                return .err("zero")
+            }
+            return .ok(n * 10)
+        }
+        .toArray()
+    assert(seq == [.ok(20), .err("bad"), .ok(50), .err("zero")])
+
+    // Concurrent input-ordered tryParMapOrdered: preserves order of .ok and .err.
+    let ordered = inputs.stream()
+        .tryParMapOrdered(limit: 4) { n -> Result<Int, String> in
+            return .ok(n + 1)
+        }
+        .toArray()
+    assert(ordered == [.ok(3), .err("bad"), .ok(6), .ok(1)])
+
+    // Concurrent completion-ordered tryParMap: avoids head-of-line blocking.
+    let unordered = inputs.stream()
+        .tryParMap(limit: 2, maxInFlight: 8) { n -> Result<Int, String> in
+            return .ok(n * 2)
+        }
+        .toArray()
+    assert(unordered.count == 4)
+}
+```
+
+**Reject:** Calling `.tryMap`, `.tryParMap`, or `.tryParMapOrdered` on a non-`Result` stream (such as `Stream<Int>`) is rejected at compile time because the receiver must be `Stream<Result<T, E>>`:
+
+```finch,compile_fail
+import streams
+
+func main() {
+    let _ = [1, 2, 3].stream().tryMap { x -> Result<Int, String> in .ok(x) }
 }
 ```
 
