@@ -1,0 +1,954 @@
+/// RFC 3986 URI / URL parsing, inspection, relative resolution (§5.2),
+/// query & percent-encoding helpers, and slash-separated path utilities.
+
+import strings
+
+// ---- Errors ----
+
+/// Failure modes returned by URI parsing, resolution, and percent-decoding.
+pub enum UriError: Equatable, Debug {
+    /// Input string was empty.
+    case empty
+    /// URI scheme was missing or violated `[A-Za-z][A-Za-z0-9+.-]*`.
+    case invalidScheme(String)
+    /// Authority component (such as an IPv6 host bracket) was malformed.
+    case invalidAuthority(String)
+    /// Port component was non-numeric or outside `0...65535`.
+    case invalidPort(String)
+    /// Percent-encoded sequence `%XX` was incomplete, non-hex, or invalid UTF-8.
+    case invalidPercentEncoding(String)
+    /// A relative URI reference was passed where an absolute URI is required.
+    case relativeWithoutBase(String)
+}
+
+impl UriError {
+    /// Returns a human-readable diagnostic message for this error.
+    pub func message() -> String {
+        match self {
+            case .empty => "URI is empty"
+            case let .invalidScheme(s) => "invalid URI scheme '\(s)'"
+            case let .invalidAuthority(a) => "invalid URI authority '\(a)'"
+            case let .invalidPort(p) => "invalid URI port '\(p)'"
+            case let .invalidPercentEncoding(raw) => "invalid percent-encoding in '\(raw)'"
+            case let .relativeWithoutBase(raw) => "relative URI '\(raw)' requires a base URI"
+        }
+    }
+}
+
+impl Display for UriError {
+    func description() -> String {
+        self.message()
+    }
+}
+
+// ---- Core Uri type ----
+
+/// Parsed RFC 3986 URI with normalized scheme and host casing.
+pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
+    pub let scheme: String
+    pub let userinfo: String?
+    pub let host: String
+    pub let port: Int?
+    pub let path: String
+    pub let query: String?
+    pub let fragment: String?
+}
+
+impl Display for Uri {
+    func description() -> String {
+        self.toString()
+    }
+}
+
+/// Internal intermediate holder for parsed authority parts.
+struct ParsedAuthority {
+    let userinfo: String?
+    let host: String
+    let port: Int?
+}
+
+// ---- ASCII / Hex helpers ----
+
+func isAsciiAlpha(_ code: Int) -> Bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+func isAsciiDigit(_ code: Int) -> Bool {
+    code >= 48 && code <= 57
+}
+
+func isSchemeChar(_ code: Int) -> Bool {
+    isAsciiAlpha(code) || isAsciiDigit(code) || code == 43 || code == 45 || code == 46
+}
+
+func isUnreservedByte(_ code: Int) -> Bool {
+    isAsciiAlpha(code) || isAsciiDigit(code) || code == 45 || code == 46 || code == 95 || code == 126
+}
+
+func isValidScheme(_ s: String) -> Bool {
+    let raw = s.utf8.toArray()
+    guard let first = raw.first else {
+        return false
+    }
+    if !isAsciiAlpha(Int(first)) {
+        return false
+    }
+    for b in raw {
+        if !isSchemeChar(Int(b)) {
+            return false
+        }
+    }
+    return true
+}
+
+func shouldLowercaseHost(_ scheme: String) -> Bool {
+    scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss"
+}
+
+func defaultPortForScheme(_ scheme: String) -> Int? {
+    match scheme {
+        case "http" => .some(80)
+        case "ws" => .some(80)
+        case "https" => .some(443)
+        case "wss" => .some(443)
+        case "ftp" => .some(21)
+        case "postgres" => .some(5432)
+        case "postgresql" => .some(5432)
+        case "mysql" => .some(3306)
+        case "redis" => .some(6379)
+        case _ => nil
+    }
+}
+
+func hexUpperDigit(_ nibble: Int) -> String {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    return digits[nibble & 0x0F]
+}
+
+func hexNibble(_ code: Int) -> Int? {
+    if code >= 48 && code <= 57 {
+        return .some(code - 48)
+    }
+    if code >= 65 && code <= 70 {
+        return .some(code - 65 + 10)
+    }
+    if code >= 97 && code <= 102 {
+        return .some(code - 97 + 10)
+    }
+    return nil
+}
+
+func findByte(_ raw: [UInt8], target: Int) -> Int? {
+    var idx = 0
+    for b in raw {
+        if Int(b) == target {
+            return .some(idx)
+        }
+        idx += 1
+    }
+    return nil
+}
+
+func findLastByte(_ raw: [UInt8], target: Int) -> Int? {
+    var idx = 0
+    var found: Int? = nil
+    for b in raw {
+        if Int(b) == target {
+            found = .some(idx)
+        }
+        idx += 1
+    }
+    return found
+}
+
+func findFirstOfThree(_ raw: [UInt8], a: Int, b: Int, c: Int) -> Int? {
+    var idx = 0
+    for byte in raw {
+        let code = Int(byte)
+        if code == a || code == b || code == c {
+            return .some(idx)
+        }
+        idx += 1
+    }
+    return nil
+}
+
+// ---- Percent encoding & decoding ----
+
+/// Percent-encodes `text` preserving RFC 3986 unreserved characters (`A-Za-z0-9-._~`)
+/// and encoding all other UTF-8 bytes as uppercase `%XX`.
+pub func percentEncode(_ text: String) -> String {
+    let raw = text.utf8.toArray()
+    var parts: [String] = []
+    var segStart = 0
+    var idx = 0
+    for b in raw {
+        let code = Int(b)
+        if !isUnreservedByte(code) {
+            if idx > segStart {
+                parts = parts.appending(text.slice(utf8: segStart..<idx) ?? "")
+            }
+            parts = parts.appending("%" + hexUpperDigit(code >> 4) + hexUpperDigit(code))
+            segStart = idx + 1
+        }
+        idx += 1
+    }
+    if segStart < raw.count {
+        parts = parts.appending(text.slice(utf8: segStart..<raw.count) ?? "")
+    }
+    return parts.join("")
+}
+
+func percentDecodeInternal(_ raw: String, plusAsSpace: Bool) -> Result<String, UriError> {
+    let bytes = raw.utf8.toArray()
+    let total = bytes.count
+    var out: [UInt8] = []
+    var pos = 0
+    while pos < total {
+        let code = Int(bytes[pos])
+        if plusAsSpace && code == 43 {
+            out = out.appending(UInt8(32))
+            pos += 1
+        } else if code == 37 {
+            if pos + 2 >= total {
+                return .err(.invalidPercentEncoding(raw))
+            }
+            guard let hi = hexNibble(Int(bytes[pos + 1])) else {
+                return .err(.invalidPercentEncoding(raw))
+            }
+            guard let lo = hexNibble(Int(bytes[pos + 2])) else {
+                return .err(.invalidPercentEncoding(raw))
+            }
+            out = out.appending(UInt8((hi << 4) | lo))
+            pos += 3
+        } else {
+            out = out.appending(bytes[pos])
+            pos += 1
+        }
+    }
+    guard let decoded = strings.fromUtf8(out) else {
+        return .err(.invalidPercentEncoding(raw))
+    }
+    return .ok(decoded)
+}
+
+/// Decodes uppercase or lowercase `%XX` percent-escapes into a UTF-8 `String`.
+pub func percentDecode(_ raw: String) -> Result<String, UriError> {
+    percentDecodeInternal(raw, plusAsSpace: false)
+}
+
+/// Encodes key-value pairs as `key=value&...` with RFC 3986 percent-encoding.
+pub func encodeQuery(_ pairs: [(String, String)]) -> String {
+    var parts: [String] = []
+    for pair in pairs {
+        parts = parts.appending("\(percentEncode(pair.0))=\(percentEncode(pair.1))")
+    }
+    return parts.join("&")
+}
+
+// ---- Authority parsing ----
+
+func parsePortText(_ portText: String) -> Result<Int?, UriError> {
+    if portText.isEmpty {
+        return .ok(nil)
+    }
+    if !strings.isAsciiDigits(portText) {
+        return .err(.invalidPort(portText))
+    }
+    let parsed = strings.parseInt(portText).unwrapOr(-1)
+    if parsed < 0 || parsed > 65535 {
+        return .err(.invalidPort(portText))
+    }
+    return .ok(.some(parsed))
+}
+
+func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, UriError> {
+    var userinfo: String? = nil
+    var hostPort = raw
+    if let atPair = strings.splitOnce(raw, separator: "@") {
+        userinfo = .some(atPair.0)
+        hostPort = atPair.1
+    }
+    if hostPort.hasPrefix("[") {
+        return parseBracketedAuthority(hostPort, userinfo: userinfo, scheme: scheme, raw: raw)
+    }
+    var host = hostPort
+    var port: Int? = nil
+    if let colonPair = strings.splitOnce(hostPort, separator: ":") {
+        if colonPair.1.contains(":") {
+            return .err(.invalidAuthority(raw))
+        }
+        host = colonPair.0
+        port = parsePortText(colonPair.1)?
+    }
+    if shouldLowercaseHost(scheme) {
+        host = host.lowercased()
+    }
+    return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
+}
+
+func parseBracketedAuthority(
+    _ hostPort: String,
+    userinfo: String?,
+    scheme: String,
+    raw: String
+) -> Result<ParsedAuthority, UriError> {
+    let bytes = hostPort.utf8.toArray()
+    guard let closeIdx = findByte(bytes, target: 93) else {
+        return .err(.invalidAuthority(raw))
+    }
+    var host = hostPort.slice(utf8: 0..<(closeIdx + 1)) ?? ""
+    if shouldLowercaseHost(scheme) {
+        host = host.lowercased()
+    }
+    let after = hostPort.slice(utf8: (closeIdx + 1)..<bytes.count) ?? ""
+    if after.isEmpty {
+        return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: nil))
+    }
+    if !after.hasPrefix(":") {
+        return .err(.invalidAuthority(raw))
+    }
+    let portText = strings.trimPrefix(after, prefix: ":")
+    let port = parsePortText(portText)?
+    return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
+}
+
+// ---- URI & Reference parsing ----
+
+struct ParsedReference {
+    let scheme: String
+    let hasAuthority: Bool
+    let userinfo: String?
+    let host: String
+    let port: Int?
+    let path: String
+    let query: String?
+    let fragment: String?
+}
+
+func detectScheme(_ rest: String) -> (String, String)? {
+    let bytes = rest.utf8.toArray()
+    guard let colonIdx = findByte(bytes, target: 58) else {
+        return nil
+    }
+    let candidate = rest.slice(utf8: 0..<colonIdx) ?? ""
+    if candidate.contains("/") || candidate.contains("?") || candidate.contains("#") {
+        return nil
+    }
+    let after = rest.slice(utf8: (colonIdx + 1)..<bytes.count) ?? ""
+    return .some((candidate, after))
+}
+
+func parseRefParts(_ raw: String) -> Result<ParsedReference, UriError> {
+    var rest = raw
+    var fragment: String? = nil
+    if let fragPair = strings.splitOnce(rest, separator: "#") {
+        rest = fragPair.0
+        fragment = .some(fragPair.1)
+    }
+    var query: String? = nil
+    if let queryPair = strings.splitOnce(rest, separator: "?") {
+        rest = queryPair.0
+        query = .some(queryPair.1)
+    }
+    var scheme = ""
+    if let schemePair = detectScheme(rest) {
+        if !isValidScheme(schemePair.0) {
+            return .err(.invalidScheme(schemePair.0))
+        }
+        scheme = schemePair.0.lowercased()
+        rest = schemePair.1
+    }
+    if !rest.hasPrefix("//") {
+        return .ok(ParsedReference(
+            scheme: scheme,
+            hasAuthority: false,
+            userinfo: nil,
+            host: "",
+            port: nil,
+            path: rest,
+            query: query,
+            fragment: fragment
+        ))
+    }
+    let afterSlashes = strings.trimPrefix(rest, prefix: "//")
+    let afterBytes = afterSlashes.utf8.toArray()
+    let authEnd = findByte(afterBytes, target: 47) ?? afterBytes.count
+    let authRaw = afterSlashes.slice(utf8: 0..<authEnd) ?? ""
+    let path = afterSlashes.slice(utf8: authEnd..<afterBytes.count) ?? ""
+    let auth = parseAuthority(authRaw, scheme: scheme)?
+    return .ok(ParsedReference(
+        scheme: scheme,
+        hasAuthority: true,
+        userinfo: auth.userinfo,
+        host: auth.host,
+        port: auth.port,
+        path: path,
+        query: query,
+        fragment: fragment
+    ))
+}
+
+/// Parses an absolute RFC 3986 URI (requiring a valid scheme).
+pub func parse(_ raw: String) -> Result<Uri, UriError> {
+    if raw.isEmpty {
+        return .err(.empty)
+    }
+    let parts = parseRefParts(raw)?
+    if parts.scheme.isEmpty {
+        return .err(.relativeWithoutBase(raw))
+    }
+    return .ok(Uri(
+        scheme: parts.scheme,
+        userinfo: parts.userinfo,
+        host: parts.host,
+        port: parts.port,
+        path: parts.path,
+        query: parts.query,
+        fragment: parts.fragment
+    ))
+}
+
+/// Parses a URI or relative URI reference (`scheme` is `""` for relative references).
+pub func parseReference(_ raw: String) -> Result<Uri, UriError> {
+    let parts = parseRefParts(raw)?
+    return .ok(Uri(
+        scheme: parts.scheme,
+        userinfo: parts.userinfo,
+        host: parts.host,
+        port: parts.port,
+        path: parts.path,
+        query: parts.query,
+        fragment: parts.fragment
+    ))
+}
+
+// ---- Path utilities (RFC 3986 §5.2.4) ----
+
+func dropLastString(_ items: [String]) -> [String] {
+    if items.isEmpty {
+        return []
+    }
+    let keep = items.count - 1
+    var out: [String] = []
+    var idx = 0
+    for item in items {
+        if idx < keep {
+            out = out.appending(item)
+        }
+        idx += 1
+    }
+    return out
+}
+
+func sliceStringsFrom(_ items: [String], start: Int) -> [String] {
+    var out: [String] = []
+    var idx = 0
+    for item in items {
+        if idx >= start {
+            out = out.appending(item)
+        }
+        idx += 1
+    }
+    return out
+}
+
+/// Resolves `.` and `..` dot-segments in `path` following RFC 3986 §5.2.4 semantics.
+pub func normalizePath(_ path: String) -> String {
+    if path.isEmpty {
+        return ""
+    }
+    let leadingSlash = path.hasPrefix("/")
+    let trailingSlash = path.hasSuffix("/")
+    let segments = path.split(separator: "/")
+    var stack: [String] = []
+    var endedWithDot = false
+    for seg in segments {
+        if seg.isEmpty || seg == "." {
+            endedWithDot = seg == "."
+        } else if seg == ".." {
+            endedWithDot = true
+            if !stack.isEmpty && stack[stack.count - 1] != ".." {
+                stack = dropLastString(stack)
+            } else if !leadingSlash {
+                stack = stack.appending("..")
+            }
+        } else {
+            endedWithDot = false
+            stack = stack.appending(seg)
+        }
+    }
+    let joined = stack.join("/")
+    var out = joined
+    if leadingSlash {
+        out = "/" + out
+    }
+    if (trailingSlash || endedWithDot) && !out.isEmpty && !out.hasSuffix("/") {
+        out = out + "/"
+    }
+    return out
+}
+
+/// Returns the parent directory portion of a slash-separated path.
+pub func parentPath(_ path: String) -> String {
+    if path.isEmpty {
+        return ""
+    }
+    let trimmed = if path.count > 1 && path.hasSuffix("/") {
+        strings.trimSuffix(path, suffix: "/")
+    } else {
+        path
+    }
+    let raw = trimmed.utf8.toArray()
+    guard let slashIdx = findLastByte(raw, target: 47) else {
+        return ""
+    }
+    if slashIdx == 0 {
+        return "/"
+    }
+    return trimmed.slice(utf8: 0..<slashIdx) ?? ""
+}
+
+/// Returns the final path segment (excluding any trailing slash).
+pub func fileName(_ path: String) -> String {
+    if path.isEmpty || path == "/" {
+        return ""
+    }
+    let trimmed = strings.trimSuffix(path, suffix: "/")
+    let raw = trimmed.utf8.toArray()
+    guard let slashIdx = findLastByte(raw, target: 47) else {
+        return trimmed
+    }
+    return trimmed.slice(utf8: (slashIdx + 1)..<raw.count) ?? ""
+}
+
+/// Returns the file extension (without leading `.`) of the final path segment, or `nil`.
+pub func fileExtension(_ path: String) -> String? {
+    let name = fileName(path)
+    if name.isEmpty {
+        return nil
+    }
+    let raw = name.utf8.toArray()
+    guard let dotIdx = findLastByte(raw, target: 46) else {
+        return nil
+    }
+    if dotIdx == 0 || dotIdx + 1 >= raw.count {
+        return nil
+    }
+    return name.slice(utf8: (dotIdx + 1)..<raw.count)
+}
+
+func nonEmptySegments(_ path: String) -> [String] {
+    var out: [String] = []
+    for seg in path.split(separator: "/") {
+        if !seg.isEmpty {
+            out = out.appending(seg)
+        }
+    }
+    return out
+}
+
+/// Computes a relative slash-separated path from `fromFile`'s directory to `toFile`.
+pub func relativePath(from fromFile: String, to toFile: String) -> String {
+    let fromDir = parentPath(normalizePath(fromFile))
+    let normTo = normalizePath(toFile)
+    let fromSegs = nonEmptySegments(fromDir)
+    let toSegs = nonEmptySegments(normTo)
+    var common = 0
+    while common < fromSegs.count && common < toSegs.count && fromSegs[common] == toSegs[common] {
+        common += 1
+    }
+    var parts: [String] = []
+    let ups = fromSegs.count - common
+    var upCount = 0
+    while upCount < ups {
+        parts = parts.appending("..")
+        upCount += 1
+    }
+    for seg in sliceStringsFrom(toSegs, start: common) {
+        parts = parts.appending(seg)
+    }
+    if parts.isEmpty {
+        return "."
+    }
+    return parts.join("/")
+}
+
+func mergePaths(baseHasAuthority: Bool, basePath: String, relPath: String) -> String {
+    if baseHasAuthority && basePath.isEmpty {
+        return "/" + relPath
+    }
+    let raw = basePath.utf8.toArray()
+    guard let slashIdx = findLastByte(raw, target: 47) else {
+        return relPath
+    }
+    let prefix = basePath.slice(utf8: 0..<(slashIdx + 1)) ?? ""
+    return prefix + relPath
+}
+
+// ---- Uri methods ----
+
+impl Uri {
+    /// Parses an absolute RFC 3986 URI (requiring a valid scheme).
+    pub static func parse(_ raw: String) -> Result<Uri, UriError> {
+        parse(raw)
+    }
+
+    /// Returns the explicit port, or the standard default port for known schemes.
+    pub func effectivePort() -> Int? {
+        if self.port != nil {
+            return self.port
+        }
+        return defaultPortForScheme(self.scheme)
+    }
+
+    /// Formats the authority (`[userinfo@]host[:port]`), or `""` when absent.
+    pub func authority() -> String {
+        if self.host.isEmpty && self.userinfo == nil && self.port == nil {
+            return ""
+        }
+        var out = ""
+        if let ui = self.userinfo {
+            out = out + ui + "@"
+        }
+        out = out + self.host
+        if let p = self.port {
+            out = out + ":\(p)"
+        }
+        return out
+    }
+
+    /// Returns the normalized origin (`"https://example.com"` or `"https://example.com:8443"`),
+    /// omitting the port when it matches the scheme's default.
+    pub func origin() -> String {
+        if self.scheme.isEmpty || self.host.isEmpty {
+            return ""
+        }
+        let eff = self.effectivePort()
+        let defPort = defaultPortForScheme(self.scheme)
+        if let p = eff {
+            if defPort != .some(p) {
+                return "\(self.scheme)://\(self.host):\(p)"
+            }
+        }
+        return "\(self.scheme)://\(self.host)"
+    }
+
+    /// Returns `true` when `self` and `other` share the same scheme, host, and effective port.
+    pub func isSameOrigin(_ other: Uri) -> Bool {
+        self.scheme == other.scheme &&
+            self.host.lowercased() == other.host.lowercased() &&
+            self.effectivePort() == other.effectivePort()
+    }
+
+    /// Returns `true` for `http` and `https` URIs.
+    pub func isHttp() -> Bool {
+        self.scheme == "http" || self.scheme == "https"
+    }
+
+    /// Returns a copy with `fragment` cleared.
+    pub func withoutFragment() -> Uri {
+        self.copy(fragment: nil)
+    }
+
+    /// Returns a copy with both `query` and `fragment` cleared.
+    pub func withoutQueryAndFragment() -> Uri {
+        self.copy(query: nil, fragment: nil)
+    }
+
+    /// Returns a copy with `path` replaced.
+    pub func withPath(_ path: String) -> Uri {
+        self.copy(path: path)
+    }
+
+    /// Returns a copy with `query` replaced.
+    pub func withQuery(_ query: String?) -> Uri {
+        self.copy(query: query)
+    }
+
+    /// Serializes this URI back to its RFC 3986 string representation.
+    pub func toString() -> String {
+        var out = ""
+        if !self.scheme.isEmpty {
+            out = out + self.scheme + ":"
+        }
+        let auth = self.authority()
+        if !auth.isEmpty || self.isHttp() || self.scheme == "ws" || self.scheme == "wss" {
+            out = out + "//" + auth
+        }
+        out = out + self.path
+        if let q = self.query {
+            out = out + "?" + q
+        }
+        if let f = self.fragment {
+            out = out + "#" + f
+        }
+        return out
+    }
+
+    /// Resolves `reference` against `self` following RFC 3986 §5.2.
+    pub func resolve(_ reference: String) -> Result<Uri, UriError> {
+        let ref = parseRefParts(reference)?
+        if !ref.scheme.isEmpty {
+            return .ok(Uri(
+                scheme: ref.scheme,
+                userinfo: ref.userinfo,
+                host: ref.host,
+                port: ref.port,
+                path: normalizePath(ref.path),
+                query: ref.query,
+                fragment: ref.fragment
+            ))
+        }
+        if ref.hasAuthority {
+            let normHost = if shouldLowercaseHost(self.scheme) { ref.host.lowercased() } else { ref.host }
+            return .ok(Uri(
+                scheme: self.scheme,
+                userinfo: ref.userinfo,
+                host: normHost,
+                port: ref.port,
+                path: normalizePath(ref.path),
+                query: ref.query,
+                fragment: ref.fragment
+            ))
+        }
+        if ref.path.isEmpty {
+            let nextQuery: String? = if ref.query != nil { ref.query } else { self.query }
+            return .ok(Uri(
+                scheme: self.scheme,
+                userinfo: self.userinfo,
+                host: self.host,
+                port: self.port,
+                path: self.path,
+                query: nextQuery,
+                fragment: ref.fragment
+            ))
+        }
+        let merged = if ref.path.hasPrefix("/") {
+            ref.path
+        } else {
+            mergePaths(baseHasAuthority: !self.authority().isEmpty, basePath: self.path, relPath: ref.path)
+        }
+        return .ok(Uri(
+            scheme: self.scheme,
+            userinfo: self.userinfo,
+            host: self.host,
+            port: self.port,
+            path: normalizePath(merged),
+            query: ref.query,
+            fragment: ref.fragment
+        ))
+    }
+
+    /// Convenience resolver for HTML/CSS links: trims whitespace, drops `#fragment`,
+    /// rejects empty, fragment-only, and non-HTTP(S) references, and returns the
+    /// normalized resolved HTTP(S) URI or `nil`.
+    pub func resolveHttp(_ reference: String) -> Uri? {
+        let trimmed = reference.trimmed()
+        if trimmed.isEmpty || trimmed.hasPrefix("#") {
+            return nil
+        }
+        let withoutFrag = match strings.splitOnce(trimmed, separator: "#") {
+            case let .some(pair) => pair.0
+            case nil => trimmed
+        }
+        if withoutFrag.isEmpty {
+            return nil
+        }
+        let lower = withoutFrag.lowercased()
+        if lower.hasPrefix("mailto:") ||
+            lower.hasPrefix("javascript:") ||
+            lower.hasPrefix("data:") ||
+            lower.hasPrefix("tel:") ||
+            lower.hasPrefix("blob:")
+        {
+            return nil
+        }
+        return match self.resolve(withoutFrag) {
+            case let .ok(resolved) => if resolved.isHttp() { .some(resolved) } else { nil }
+            case .err(_) => nil
+        }
+    }
+
+    /// Parses `query` into percent-decoded `(key, value)` pairs (`+` decoded as space).
+    pub func queryPairs() -> [(String, String)] {
+        guard let q = self.query else {
+            return []
+        }
+        if q.isEmpty {
+            return []
+        }
+        var out: [(String, String)] = []
+        for entry in q.split(separator: "&") {
+            if entry.isEmpty {
+                continue
+            }
+            if let pair = strings.splitOnce(entry, separator: "=") {
+                let k = percentDecodeInternal(pair.0, plusAsSpace: true).unwrapOr(pair.0)
+                let v = percentDecodeInternal(pair.1, plusAsSpace: true).unwrapOr(pair.1)
+                out = out.appending((k, v))
+            } else {
+                let k = percentDecodeInternal(entry, plusAsSpace: true).unwrapOr(entry)
+                out = out.appending((k, ""))
+            }
+        }
+        return out
+    }
+
+    /// Returns the first decoded value for query parameter `key`, or `nil`.
+    pub func queryParam(_ key: String) -> String? {
+        for pair in self.queryPairs() {
+            if pair.0 == key {
+                return .some(pair.1)
+            }
+        }
+        return nil
+    }
+}
+
+// ---- Tests ----
+
+@Test
+func uriParseFullAndInspect() {
+    match Uri.parse("HTTPS://User:Pass@Example.COM:8443/docs/index.html?q=hello+world&lang=en#top") {
+        case let .ok(u) => {
+            #expect(u.scheme == "https")
+            #expect(u.userinfo == .some("User:Pass"))
+            #expect(u.host == "example.com")
+            #expect(u.port == .some(8443))
+            #expect(u.effectivePort() == .some(8443))
+            #expect(u.path == "/docs/index.html")
+            #expect(u.query == .some("q=hello+world&lang=en"))
+            #expect(u.fragment == .some("top"))
+            #expect(u.authority() == "User:Pass@example.com:8443")
+            #expect(u.origin() == "https://example.com:8443")
+            #expect(u.isHttp())
+            #expect(u.queryParam("q") == .some("hello world"))
+            #expect(u.queryParam("lang") == .some("en"))
+            #expect(u.queryParam("missing") == nil)
+            #expect(u.withoutFragment().fragment == nil)
+            #expect(u.withoutQueryAndFragment().query == nil)
+            #expect(u.withPath("/v2").path == "/v2")
+            #expect(u.withQuery(.some("a=1")).query == .some("a=1"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func uriDefaultPortsIpv6AndOrigin() {
+    let a = parse("https://example.com:443/a")
+    let b = parse("https://EXAMPLE.COM/b")
+    let c = parse("http://[::1]:8080/ping")
+    match a {
+        case let .ok(ua) => {
+            #expect(ua.origin() == "https://example.com")
+            match b {
+                case let .ok(ub) => {
+                    #expect(ua.isSameOrigin(ub))
+                    #expect(ub.effectivePort() == .some(443))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match c {
+        case let .ok(uc) => {
+            #expect(uc.host == "[::1]")
+            #expect(uc.port == .some(8080))
+            #expect(uc.origin() == "http://[::1]:8080")
+            #expect(uc.toString() == "http://[::1]:8080/ping")
+        }
+        case .err(_) => #expect(false)
+    }
+    match parse("postgres://db.internal/app") {
+        case let .ok(pg) => {
+            #expect(pg.effectivePort() == .some(5432))
+            #expect(!pg.isHttp())
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func uriParseErrors() {
+    #expect(parse("") == .err(.empty))
+    #expect(parse("relative/path").isErr)
+    #expect(parse("1bad://example.com").isErr)
+    #expect(parse("http://[::1/bad").isErr)
+    #expect(parse("http://example.com:99999/").isErr)
+    #expect(parse("http://example.com:abc/").isErr)
+}
+
+@Test
+func uriResolveAndResolveHttp() {
+    match parse("https://example.com/a/b/c?x=1#old") {
+        case let .ok(base) => {
+            match base.resolve("d/e") {
+                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/d/e")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("../g") {
+                case let .ok(r) => #expect(r.toString() == "https://example.com/a/g")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("/abs/path") {
+                case let .ok(r) => #expect(r.toString() == "https://example.com/abs/path")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("//cdn.example.com/lib.js") {
+                case let .ok(r) => #expect(r.toString() == "https://cdn.example.com/lib.js")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("?y=2") {
+                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/c?y=2")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("#sec") {
+                case let .ok(r) => #expect(r.toString() == "https://example.com/a/b/c?x=1#sec")
+                case .err(_) => #expect(false)
+            }
+            match base.resolve("http://other.test/./x/../y") {
+                case let .ok(r) => #expect(r.toString() == "http://other.test/y")
+                case .err(_) => #expect(false)
+            }
+            #expect(base.resolveHttp("  ") == nil)
+            #expect(base.resolveHttp("#section") == nil)
+            #expect(base.resolveHttp("mailto:a@b.com") == nil)
+            #expect(base.resolveHttp("javascript:void(0)") == nil)
+            #expect(base.resolveHttp("data:text/plain,hi") == nil)
+            #expect(base.resolveHttp("tel:+1234") == nil)
+            #expect(base.resolveHttp("blob:https://example.com/1") == nil)
+            #expect(base.resolveHttp("ftp://files.example.com/a") == nil)
+            match base.resolveHttp("  ../page.html#frag ") {
+                case let .some(r) => #expect(r.toString() == "https://example.com/a/page.html")
+                case nil => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func uriPercentEncodingAndPathHelpers() {
+    let encoded = percentEncode("hello world/caf\u{E9}")
+    #expect(encoded == "hello%20world%2Fcaf%C3%A9")
+    #expect(percentDecode(encoded) == .ok("hello world/caf\u{E9}"))
+    #expect(percentDecode("%ZZ").isErr)
+    #expect(percentDecode("%2").isErr)
+    #expect(encodeQuery([("a b", "1&2"), ("k", "v")]) == "a%20b=1%262&k=v")
+
+    #expect(normalizePath("/a/b/../c/./d") == "/a/c/d")
+    #expect(normalizePath("/../../a") == "/a")
+    #expect(normalizePath("a/b/..") == "a/")
+    #expect(parentPath("/a/b/c.txt") == "/a/b")
+    #expect(parentPath("/a") == "/")
+    #expect(fileName("/a/b/c.txt") == "c.txt")
+    #expect(fileName("/") == "")
+    #expect(fileExtension("/a/b/archive.tar.gz") == .some("gz"))
+    #expect(fileExtension("/a/.hidden") == nil)
+    #expect(fileExtension("/a/README") == nil)
+    #expect(relativePath(from: "/docs/a/index.html", to: "/docs/b/style.css") == "../b/style.css")
+    #expect(relativePath(from: "/docs/index.html", to: "/docs/app.js") == "app.js")
+}

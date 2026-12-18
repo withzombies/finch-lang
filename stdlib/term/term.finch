@@ -1,0 +1,361 @@
+/// Terminal ANSI colors, composable `Style` builders, ANSI-aware layout helpers,
+/// and lightweight TUI bar / progress primitives.
+
+import strings
+
+// ---- Colors ----
+
+/// Terminal foreground or background color.
+pub enum Color: Equatable, Debug {
+    case defaultColor
+    case black
+    case red
+    case green
+    case yellow
+    case blue
+    case magenta
+    case cyan
+    case white
+    case brightBlack
+    case brightRed
+    case brightGreen
+    case brightYellow
+    case brightBlue
+    case brightMagenta
+    case brightCyan
+    case brightWhite
+    case ansi256(Int)
+    case rgb(Int, Int, Int)
+}
+
+func fgCode(_ color: Color) -> String {
+    match color {
+        case .defaultColor => ""
+        case .black => "30"
+        case .red => "31"
+        case .green => "32"
+        case .yellow => "33"
+        case .blue => "34"
+        case .magenta => "35"
+        case .cyan => "36"
+        case .white => "37"
+        case .brightBlack => "90"
+        case .brightRed => "91"
+        case .brightGreen => "92"
+        case .brightYellow => "93"
+        case .brightBlue => "94"
+        case .brightMagenta => "95"
+        case .brightCyan => "96"
+        case .brightWhite => "97"
+        case let .ansi256(n) => "38;5;\(n)"
+        case let .rgb(r, g, b) => "38;2;\(r);\(g);\(b)"
+    }
+}
+
+func bgCode(_ color: Color) -> String {
+    match color {
+        case .defaultColor => ""
+        case .black => "40"
+        case .red => "41"
+        case .green => "42"
+        case .yellow => "43"
+        case .blue => "44"
+        case .magenta => "45"
+        case .cyan => "46"
+        case .white => "47"
+        case .brightBlack => "100"
+        case .brightRed => "101"
+        case .brightGreen => "102"
+        case .brightYellow => "103"
+        case .brightBlue => "104"
+        case .brightMagenta => "105"
+        case .brightCyan => "106"
+        case .brightWhite => "107"
+        case let .ansi256(n) => "48;5;\(n)"
+        case let .rgb(r, g, b) => "48;2;\(r);\(g);\(b)"
+    }
+}
+
+// ---- Style ----
+
+/// Immutable, fluent ANSI SGR text style.
+pub struct Style: Equatable, Debug {
+    let fgColor: Color
+    let bgColor: Color
+    let isBold: Bool
+    let isDim: Bool
+    let isItalic: Bool
+    let isUnderline: Bool
+    let isInverse: Bool
+}
+
+impl Style {
+    /// Creates an empty style with no ANSI attributes.
+    pub static func new() -> Style {
+        Style(
+            fgColor: .defaultColor,
+            bgColor: .defaultColor,
+            isBold: false,
+            isDim: false,
+            isItalic: false,
+            isUnderline: false,
+            isInverse: false
+        )
+    }
+
+    /// Sets the foreground color.
+    pub func fg(_ color: Color) -> Style {
+        self.copy(fgColor: color)
+    }
+
+    /// Sets the background color.
+    pub func bg(_ color: Color) -> Style {
+        self.copy(bgColor: color)
+    }
+
+    /// Enables bold weight.
+    pub func bold() -> Style {
+        self.copy(isBold: true)
+    }
+
+    /// Enables dim / faint intensity.
+    pub func dim() -> Style {
+        self.copy(isDim: true)
+    }
+
+    /// Enables italic text.
+    pub func italic() -> Style {
+        self.copy(isItalic: true)
+    }
+
+    /// Enables underline.
+    pub func underline() -> Style {
+        self.copy(isUnderline: true)
+    }
+
+    /// Enables inverse video.
+    pub func inverse() -> Style {
+        self.copy(isInverse: true)
+    }
+
+    /// Wraps `text` in ANSI SGR escape sequences when `enabled` is `true` and attributes are set.
+    pub func paint(_ text: String, enabled: Bool = true) -> String {
+        if !enabled {
+            return text
+        }
+        var codes: [String] = []
+        if self.isBold {
+            codes = codes.appending("1")
+        }
+        if self.isDim {
+            codes = codes.appending("2")
+        }
+        if self.isItalic {
+            codes = codes.appending("3")
+        }
+        if self.isUnderline {
+            codes = codes.appending("4")
+        }
+        if self.isInverse {
+            codes = codes.appending("7")
+        }
+        let fg = fgCode(self.fgColor)
+        if !fg.isEmpty {
+            codes = codes.appending(fg)
+        }
+        let bg = bgCode(self.bgColor)
+        if !bg.isEmpty {
+            codes = codes.appending(bg)
+        }
+        if codes.isEmpty {
+            return text
+        }
+        return "\u{001B}[\(codes.join(";"))m\(text)\u{001B}[0m"
+    }
+}
+
+// ---- Shorthand helpers ----
+
+/// Renders `text` in bold when `enabled`.
+pub func bold(_ text: String, enabled: Bool = true) -> String {
+    Style.new().bold().paint(text, enabled: enabled)
+}
+
+/// Renders `text` dimmed when `enabled`.
+pub func dim(_ text: String, enabled: Bool = true) -> String {
+    Style.new().dim().paint(text, enabled: enabled)
+}
+
+/// Renders `text` underlined when `enabled`.
+pub func underline(_ text: String, enabled: Bool = true) -> String {
+    Style.new().underline().paint(text, enabled: enabled)
+}
+
+/// Renders `text` in red when `enabled`.
+pub func red(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.red).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in green when `enabled`.
+pub func green(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.green).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in yellow when `enabled`.
+pub func yellow(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.yellow).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in blue when `enabled`.
+pub func blue(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.blue).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in magenta when `enabled`.
+pub func magenta(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.magenta).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in cyan when `enabled`.
+pub func cyan(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.cyan).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in bright black (gray) when `enabled`.
+pub func gray(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.brightBlack).paint(text, enabled: enabled)
+}
+
+/// Renders a bracketed badge `"[label]"` styled with `color` and optional bold weight.
+pub func badge(_ label: String, color: Color, bold isBold: Bool = true, enabled: Bool = true) -> String {
+    let base = Style.new().fg(color)
+    let styled = if isBold { base.bold() } else { base }
+    return styled.paint("[\(label)]", enabled: enabled)
+}
+
+// ---- ANSI-aware layout & TUI primitives ----
+
+func isCsiFinalByte(_ code: Int) -> Bool {
+    code >= 0x40 && code <= 0x7E
+}
+
+/// Strips ANSI CSI escape sequences (`\u{001B}[...m`) from `text`.
+pub func stripAnsi(_ text: String) -> String {
+    let raw = text.utf8.toArray()
+    let total = raw.count
+    var parts: [String] = []
+    var segStart = 0
+    var pos = 0
+    while pos < total {
+        let code = Int(raw[pos])
+        if code == 0x1B && pos + 1 < total && Int(raw[pos + 1]) == 0x5B {
+            if pos > segStart {
+                parts = parts.appending(text.slice(utf8: segStart..<pos) ?? "")
+            }
+            pos += 2
+            while pos < total && !isCsiFinalByte(Int(raw[pos])) {
+                pos += 1
+            }
+            if pos < total {
+                pos += 1
+            }
+            segStart = pos
+        } else {
+            pos += 1
+        }
+    }
+    if segStart < total {
+        parts = parts.appending(text.slice(utf8: segStart..<total) ?? "")
+    }
+    return parts.join("")
+}
+
+/// Returns the visible grapheme-cluster width of `text` ignoring ANSI escape codes.
+pub func visibleWidth(_ text: String) -> Int {
+    stripAnsi(text).count
+}
+
+/// Pads `text` on the right with ASCII spaces based on `visibleWidth(text)`.
+pub func padVisibleRight(_ text: String, width: Int) -> String {
+    let vis = visibleWidth(text)
+    if vis >= width {
+        return text
+    }
+    return text + strings.repeatString(" ", count: width - vis)
+}
+
+/// Pads `text` on the left with ASCII spaces based on `visibleWidth(text)`.
+pub func padVisibleLeft(_ text: String, width: Int) -> String {
+    let vis = visibleWidth(text)
+    if vis >= width {
+        return text
+    }
+    return strings.repeatString(" ", count: width - vis) + text
+}
+
+/// Renders a horizontal rule of `width` repetitions of `glyph`.
+pub func rule(_ width: Int, glyph: String = "─") -> String {
+    if width <= 0 {
+        return ""
+    }
+    return strings.repeatString(glyph, count: width)
+}
+
+/// Renders a single-line span bar of total `width` where `[startCol, startCol + spanCols)` uses `fill`.
+pub func bar(startCol: Int, spanCols: Int, width: Int, fill: String = "█", track: String = "·") -> String {
+    if width <= 0 {
+        return ""
+    }
+    let clampedStart = if startCol < 0 { 0 } else if startCol > width { width } else { startCol }
+    let endRaw = startCol + spanCols
+    let clampedEnd = if endRaw < clampedStart { clampedStart } else if endRaw > width { width } else { endRaw }
+    let left = strings.repeatString(track, count: clampedStart)
+    let mid = strings.repeatString(fill, count: clampedEnd - clampedStart)
+    let right = strings.repeatString(track, count: width - clampedEnd)
+    return left + mid + right
+}
+
+/// Renders a progress bar for `completed / total` across `width` columns.
+pub func progressBar(completed: Int, total: Int, width: Int = 30, useUnicode: Bool = true) -> String {
+    let fill = if useUnicode { "█" } else { "#" }
+    let track = if useUnicode { "░" } else { "-" }
+    if total <= 0 || completed <= 0 {
+        return bar(startCol: 0, spanCols: 0, width: width, fill: fill, track: track)
+    }
+    if completed >= total {
+        return bar(startCol: 0, spanCols: width, width: width, fill: fill, track: track)
+    }
+    let filled = (completed * width) / total
+    return bar(startCol: 0, spanCols: filled, width: width, fill: fill, track: track)
+}
+
+// ---- Tests ----
+
+@Test
+func termStylesAndShorthands() {
+    let plain = Style.new().paint("hi")
+    #expect(plain == "hi")
+    #expect(red("err", enabled: false) == "err")
+    #expect(red("err") == "\u{001B}[31merr\u{001B}[0m")
+    #expect(bold("ok") == "\u{001B}[1mok\u{001B}[0m")
+    #expect(Style.new().fg(.ansi256(208)).bold().paint("x") == "\u{001B}[1;38;5;208mx\u{001B}[0m")
+    #expect(Style.new().bg(.rgb(10, 20, 30)).paint("y") == "\u{001B}[48;2;10;20;30my\u{001B}[0m")
+    #expect(badge("PASS", color: .green) == "\u{001B}[1;32m[PASS]\u{001B}[0m")
+    #expect(badge("WARN", color: .yellow, bold: false, enabled: false) == "[WARN]")
+}
+
+@Test
+func termAnsiAwareLayoutAndBars() {
+    let colored = "\(green("OK")) \(gray("12ms"))"
+    #expect(stripAnsi(colored) == "OK 12ms")
+    #expect(visibleWidth(colored) == 7)
+    #expect(visibleWidth(padVisibleRight(colored, width: 10)) == 10)
+    #expect(padVisibleRight(colored, width: 10).hasSuffix("   "))
+    #expect(padVisibleLeft(red("9"), width: 3).hasPrefix("  "))
+    #expect(rule(5) == "─────")
+    #expect(bar(startCol: 2, spanCols: 3, width: 8) == "··███···")
+    #expect(bar(startCol: -1, spanCols: 2, width: 4, fill: "#", track: ".") == "#...")
+    #expect(progressBar(completed: 5, total: 10, width: 10) == "█████░░░░░")
+    #expect(progressBar(completed: 1, total: 4, width: 8, useUnicode: false) == "##------")
+    #expect(progressBar(completed: 0, total: 0, width: 4, useUnicode: false) == "----")
+}

@@ -1,0 +1,305 @@
+/// Text alignment, truncation, human-readable quantity formatting, and
+/// auto-sized table rendering (grapheme-cluster count aware).
+
+import strings
+
+// ---- Alignment ----
+
+/// Horizontal text alignment inside a fixed-width cell.
+pub enum Alignment: Equatable, Debug {
+    case left
+    case right
+    case center
+}
+
+/// Repeats `glyph` `count` times (returns `""` when `count <= 0`).
+pub func repeatGlyph(_ glyph: String, count: Int) -> String {
+    if count <= 0 || glyph.isEmpty {
+        return ""
+    }
+    return strings.repeatString(glyph, count: count)
+}
+
+/// Pads `text` on the right with `fill` until its grapheme count reaches `width`.
+pub func padRight(_ text: String, width: Int, fill: String = " ") -> String {
+    strings.padRight(text, toLength: width, with: fill)
+}
+
+/// Pads `text` on the left with `fill` until its grapheme count reaches `width`.
+pub func padLeft(_ text: String, width: Int, fill: String = " ") -> String {
+    strings.padLeft(text, toLength: width, with: fill)
+}
+
+/// Centers `text` inside `width` grapheme clusters using `fill`.
+pub func padCenter(_ text: String, width: Int, fill: String = " ") -> String {
+    if text.count >= width || fill.isEmpty {
+        return text
+    }
+    let total = width - text.count
+    let leftPad = total / 2
+    let rightPad = total - leftPad
+    let leftStr = strings.padRight("", toLength: leftPad, with: fill)
+    let rightStr = strings.padRight("", toLength: rightPad, with: fill)
+    return leftStr + text + rightStr
+}
+
+/// Truncates `text` to at most `width` grapheme clusters, appending `ellipsis` when shortened.
+pub func truncate(_ text: String, width: Int, ellipsis: String = "...") -> String {
+    if width <= 0 {
+        return ""
+    }
+    if text.count <= width {
+        return text
+    }
+    if ellipsis.count >= width {
+        return ellipsis.prefix(width)
+    }
+    return text.prefix(width - ellipsis.count) + ellipsis
+}
+
+/// Formats `text` into an exact `width`-cluster column (left-aligned with `"..."` ellipsis).
+pub func column(_ text: String, width: Int, ellipsis: String = "...") -> String {
+    column(text, width: width, align: .left, ellipsis: ellipsis)
+}
+
+/// Formats `text` into an exact `width`-cluster column: truncates if longer, pads if shorter.
+pub func column(_ text: String, width: Int, align: Alignment, ellipsis: String = "...") -> String {
+    let fitted = truncate(text, width: width, ellipsis: ellipsis)
+    return match align {
+        case .left => padRight(fitted, width: width)
+        case .right => padLeft(fitted, width: width)
+        case .center => padCenter(fitted, width: width)
+    }
+}
+
+// ---- Quantities & numbers ----
+
+func pow10(_ exp: Int) -> Int {
+    var acc = 1
+    var remaining = exp
+    while remaining > 0 {
+        acc = acc * 10
+        remaining -= 1
+    }
+    return acc
+}
+
+func formatScaledDecimal(_ scaled: Int, decimals: Int) -> String {
+    if decimals <= 0 {
+        return "\(scaled)"
+    }
+    let negative = scaled < 0
+    let mag = if negative { -scaled } else { scaled }
+    let factor = pow10(decimals)
+    let whole = mag / factor
+    let frac = mag % factor
+    let fracText = strings.padLeft("\(frac)", toLength: decimals, with: "0")
+    let prefix = if negative { "-" } else { "" }
+    return "\(prefix)\(whole).\(fracText)"
+}
+
+/// Formats a byte count using binary (1024-based) units (`B`, `KB`, `MB`, `GB`, `TB`).
+pub func bytes(_ n: Int) -> String {
+    let negative = n < 0
+    let mag = if negative { -n } else { n }
+    let sign = if negative { "-" } else { "" }
+    if mag < 1024 {
+        return "\(sign)\(mag) B"
+    }
+    let units = ["KB", "MB", "GB", "TB"]
+    var divisor = 1024
+    var chosenUnit = "KB"
+    for u in units {
+        chosenUnit = u
+        let nextDiv = divisor * 1024
+        if mag < nextDiv || u == "TB" {
+            break
+        }
+        divisor = nextDiv
+    }
+    let tenths = (mag * 10 + divisor / 2) / divisor
+    return "\(sign)\(formatScaledDecimal(tenths, decimals: 1)) \(chosenUnit)"
+}
+
+/// Formats a millisecond duration (`"0ms"`, `"42ms"`, `"1.85s"`, `"2m 04s"`).
+pub func durationMs(_ ms: Int) -> String {
+    if ms < 1000 {
+        return "\(ms)ms"
+    }
+    if ms < 60000 {
+        let hundredths = (ms + 5) / 10
+        return "\(formatScaledDecimal(hundredths, decimals: 2))s"
+    }
+    let totalSeconds = (ms + 500) / 1000
+    let minutes = totalSeconds / 60
+    let seconds = totalSeconds % 60
+    let secText = strings.padLeft("\(seconds)", toLength: 2, with: "0")
+    return "\(minutes)m \(secText)s"
+}
+
+/// Formats `numerator / denominator` rounded to `decimals` digits; returns zero when `denominator == 0`.
+pub func ratio(_ numerator: Int, _ denominator: Int, decimals: Int = 2) -> String {
+    if denominator == 0 {
+        return formatScaledDecimal(0, decimals: decimals)
+    }
+    let factor = pow10(decimals)
+    let negative = (numerator < 0 && denominator > 0) || (numerator > 0 && denominator < 0)
+    let absNum = if numerator < 0 { -numerator } else { numerator }
+    let absDen = if denominator < 0 { -denominator } else { denominator }
+    let scaled = (absNum * factor + absDen / 2) / absDen
+    let signed = if negative && scaled != 0 { -scaled } else { scaled }
+    return formatScaledDecimal(signed, decimals: decimals)
+}
+
+/// Formats `(part / total) * 100` with a trailing `%`; returns `"0%"` (or `"0.0%"`) when `total == 0`.
+pub func percent(_ part: Int, _ total: Int, decimals: Int = 0) -> String {
+    "\(ratio(part * 100, total, decimals: decimals))%"
+}
+
+/// Formats an integer with ASCII comma thousands separators (`"1,234,567"`, `"-42,000"`).
+pub func intWithCommas(_ n: Int) -> String {
+    if n == 0 {
+        return "0"
+    }
+    let negative = n < 0
+    let raw = if negative { strings.trimPrefix("\(n)", prefix: "-") } else { "\(n)" }
+    let clusters = raw.utf8.toArray()
+    let total = clusters.count
+    var out: [String] = []
+    var idx = 0
+    while idx < total {
+        if idx > 0 && (total - idx) % 3 == 0 {
+            out = out.appending(",")
+        }
+        out = out.appending(raw.slice(utf8: idx..<(idx + 1)) ?? "")
+        idx += 1
+    }
+    let body = out.join("")
+    if negative {
+        return "-" + body
+    }
+    return body
+}
+
+// ---- Joining & tables ----
+
+/// Maps each element of `items` with `render` and joins the results with `separator`.
+pub func joinMapped<T>(_ items: [T], separator: String = "", _ render: (T) -> String) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(render(item))
+    }
+    return parts.join(separator)
+}
+
+func updateWidths(_ widths: [Int], cells: [String]) -> [Int] {
+    var out = widths
+    while out.count < cells.count {
+        out = out.appending(0)
+    }
+    var updated: [Int] = []
+    var col = 0
+    for w in out {
+        let cellLen = if col < cells.count { cells[col].count } else { 0 }
+        updated = updated.appending(if cellLen > w { cellLen } else { w })
+        col += 1
+    }
+    return updated
+}
+
+func renderTableRow(_ cells: [String], widths: [Int], alignments: [Alignment]) -> String {
+    var parts: [String] = []
+    var col = 0
+    for w in widths {
+        let text = if col < cells.count { cells[col] } else { "" }
+        let align = if col < alignments.count { alignments[col] } else { .left }
+        parts = parts.appending(column(text, width: w, align: align))
+        col += 1
+    }
+    return parts.join("  ")
+}
+
+/// Renders an auto-sized left-aligned table with a Unicode horizontal rule beneath the header.
+pub func renderTable(headers: [String], rows: [[String]]) -> String {
+    let emptyAlign: [Alignment] = []
+    return renderTable(headers: headers, rows: rows, alignments: emptyAlign)
+}
+
+/// Renders an auto-sized aligned table with a Unicode horizontal rule beneath the header.
+pub func renderTable(headers: [String], rows: [[String]], alignments: [Alignment]) -> String {
+    var widths: [Int] = []
+    widths = updateWidths(widths, cells: headers)
+    for row in rows {
+        widths = updateWidths(widths, cells: row)
+    }
+    if widths.isEmpty {
+        return ""
+    }
+    var lines: [String] = []
+    lines = lines.appending(renderTableRow(headers, widths: widths, alignments: alignments))
+    var sepParts: [String] = []
+    for w in widths {
+        sepParts = sepParts.appending(repeatGlyph("─", count: w))
+    }
+    lines = lines.appending(sepParts.join("  "))
+    for row in rows {
+        lines = lines.appending(renderTableRow(row, widths: widths, alignments: alignments))
+    }
+    return lines.join("\n")
+}
+
+// ---- Tests ----
+
+@Test
+func fmtPaddingTruncationAndColumns() {
+    #expect(padRight("hi", width: 5) == "hi   ")
+    #expect(padLeft("42", width: 5, fill: "0") == "00042")
+    #expect(padCenter("ok", width: 6, fill: "-") == "--ok--")
+    #expect(padCenter("a", width: 4) == " a  ")
+    #expect(truncate("hello world", width: 8) == "hello...")
+    #expect(truncate("hello", width: 5) == "hello")
+    #expect(truncate("hello", width: 2) == "..")
+    #expect(column("hi", width: 5, align: .right) == "   hi")
+    #expect(column("abcdefg", width: 5, align: .left) == "ab...")
+    #expect(repeatGlyph("=", count: 4) == "====")
+    #expect(repeatGlyph("=", count: 0) == "")
+}
+
+@Test
+func fmtQuantitiesAndNumbers() {
+    #expect(bytes(0) == "0 B")
+    #expect(bytes(512) == "512 B")
+    #expect(bytes(1536) == "1.5 KB")
+    #expect(bytes(1048576) == "1.0 MB")
+    #expect(durationMs(0) == "0ms")
+    #expect(durationMs(42) == "42ms")
+    #expect(durationMs(1850) == "1.85s")
+    #expect(durationMs(124000) == "2m 04s")
+    #expect(ratio(49, 20) == "2.45")
+    #expect(ratio(5, 0) == "0.00")
+    #expect(ratio(-3, 2, decimals: 1) == "-1.5")
+    #expect(percent(7, 8) == "88%")
+    #expect(percent(7, 8, decimals: 1) == "87.5%")
+    #expect(percent(1, 0) == "0%")
+    #expect(intWithCommas(0) == "0")
+    #expect(intWithCommas(1234567) == "1,234,567")
+    #expect(intWithCommas(-42000) == "-42,000")
+}
+
+@Test
+func fmtJoinMappedAndRenderTable() {
+    let joined = joinMapped([1, 2, 3], separator: ", ") { n in "#\(n)" }
+    #expect(joined == "#1, #2, #3")
+
+    let table = renderTable(
+        headers: ["Name", "Size"],
+        rows: [["a.txt", "12 B"], ["long.bin", "2.0 MB"]],
+        alignments: [.left, .right]
+    )
+    let lines = strings.lines(table)
+    #expect(lines.count == 4)
+    #expect(lines[0] == "Name        Size")
+    #expect(lines[1] == "────────  ──────")
+    #expect(lines[2] == "a.txt       12 B")
+    #expect(lines[3] == "long.bin  2.0 MB")
+}

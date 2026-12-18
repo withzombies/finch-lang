@@ -38,6 +38,8 @@ pub enum SqlError: Equatable, Debug {
     case transaction(String)
     /// The server sent bytes that violate the wire protocol.
     case protocolError(String)
+    /// A row could not be decoded into the target `Decode` type.
+    case decode(String)
     /// The connection or pool has already been closed.
     case closed
 }
@@ -54,6 +56,7 @@ impl Display for SqlError {
             case let .unexpectedRowCount(count) => "expected exactly one row, got \(count)"
             case let .transaction(msg) => "transaction error: \(msg)"
             case let .protocolError(msg) => "protocol error: \(msg)"
+            case let .decode(msg) => "decode error: \(msg)"
             case .closed => "connection closed"
         }
     }
@@ -212,20 +215,20 @@ impl SqlRow {
 
     /// Zero-based index of column `name` (exact match first, then ASCII case-insensitive).
     pub func indexOf(_ name: String) -> Int? {
-        var i = 0
-        while i < self.columns.count {
-            if self.columns[i] == name {
-                return .some(i)
+        var idx = 0
+        for col in self.columns {
+            if col == name {
+                return .some(idx)
             }
-            i += 1
+            idx += 1
         }
         let lowered = name.lowercased()
-        i = 0
-        while i < self.columns.count {
-            if self.columns[i].lowercased() == lowered {
-                return .some(i)
+        idx = 0
+        for col in self.columns {
+            if col.lowercased() == lowered {
+                return .some(idx)
             }
-            i += 1
+            idx += 1
         }
         return nil
     }
@@ -449,6 +452,11 @@ impl SqlRow {
         let b = self.blobAt(index)?
         return .ok(.some(b))
     }
+
+    /// Decodes this row into a `Decode` type using exact column names with `snake_case` fallback.
+    pub func decode<T: Decode>() -> Result<T, SqlError> {
+        decodeRow(self)
+    }
 }
 
 /// Outcome of a statement that does not return rows.
@@ -469,10 +477,10 @@ impl QueryResult {
     /// Builds a result from column names and row cells.
     pub static func fromRows(columns names: [String], rows cells: [[SqlValue]]) -> QueryResult {
         var cols: [SqlColumn] = []
-        var i = 0
-        while i < names.count {
-            cols = cols.appending(SqlColumn(name: names[i], index: i))
-            i += 1
+        var idx = 0
+        for name in names {
+            cols = cols.appending(SqlColumn(name: name, index: idx))
+            idx += 1
         }
         var rows: [SqlRow] = []
         for values in cells {
@@ -571,6 +579,27 @@ func isDigitByte(_ b: Int) -> Bool {
     b >= 48 && b <= 57
 }
 
+func scanQuotedLiteral(_ raw: [UInt8], start: Int, quote: Int, target: SqlDialect) -> Result<Int, SqlError> {
+    let n = raw.count
+    var j = start + 1
+    while j < n {
+        let cur = Int(raw[j])
+        if cur == quote {
+            if j + 1 < n && Int(raw[j + 1]) == quote {
+                j += 2
+                continue
+            }
+            return .ok(j + 1)
+        }
+        if quote == 39 && cur == 92 && target == .mysql && j + 1 < n {
+            j += 2
+            continue
+        }
+        j += 1
+    }
+    return .err(.syntax("unterminated quoted literal starting at byte \(start)"))
+}
+
 /// Rewrites portable `$1, $2` (repeats allowed) or positional `?` placeholders into
 /// `target`'s native syntax. Returns the rewritten SQL plus the zero-based source
 /// parameter index for each native parameter slot, in the order the driver must bind
@@ -591,29 +620,7 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
     while i < n {
         let c = Int(raw[i])
         if c == 39 || c == 34 || c == 96 {
-            // Quoted literal or identifier; doubled quote characters escape themselves.
-            var j = i + 1
-            var closed = false
-            while j < n {
-                if Int(raw[j]) == c {
-                    if j + 1 < n && Int(raw[j + 1]) == c {
-                        j += 2
-                    } else {
-                        closed = true
-                        j += 1
-                        break
-                    }
-                } else if c == 39 && Int(raw[j]) == 92 && target == .mysql && j + 1 < n {
-                    // MySQL treats backslash as an escape inside string literals.
-                    j += 2
-                } else {
-                    j += 1
-                }
-            }
-            if !closed {
-                return .err(.syntax("unterminated quoted literal starting at byte \(i)"))
-            }
-            i = j
+            i = scanQuotedLiteral(raw, start: i, quote: c, target: target)?
         } else if c == 45 && i + 1 < n && Int(raw[i + 1]) == 45 {
             var j = i + 2
             while j < n && Int(raw[j]) != 10 {
@@ -755,6 +762,227 @@ pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String) -> Result<ExecOutcom
 /// Runs a parameterized statement on any executor.
 pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
     db.execute(sqlText, params: params)
+}
+
+/// Executes `query` once for each parameter list in `paramsList`, returning the total
+/// `rowsAffected`. Returns `.ok(0)` without contacting `db` when `paramsList` is empty.
+pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError> {
+    if paramsList.isEmpty {
+        return .ok(0)
+    }
+    var total = 0
+    for params in paramsList {
+        let outcome = exec(db, query, params: params)?
+        total += outcome.rowsAffected
+    }
+    return .ok(total)
+}
+
+/// Executes `execBatch` inside a single `withTransaction`, rolling back on failure.
+pub func execBatchTransactional<DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String,
+    batch paramsList: [[SqlValue]]
+) -> Result<Int, SqlError> {
+    if paramsList.isEmpty {
+        return .ok(0)
+    }
+    return withTransaction(db, body: { conn in
+        execBatch(conn, query, batch: paramsList)
+    })
+}
+
+// ---- Synthesized Decode support for SqlRow ----
+
+enum SqlDecodeTarget {
+    case row(SqlRow)
+    case cell(SqlValue)
+}
+
+func camelCaseToSnakeCase(_ name: String) -> String {
+    let raw = name.utf8.toArray()
+    var parts: [String] = []
+    var segStart = 0
+    var idx = 0
+    for b in raw {
+        let code = Int(b)
+        if code >= 65 && code <= 90 {
+            if idx > segStart {
+                parts = parts.appending(name.slice(utf8: segStart..<idx) ?? "")
+            }
+            if idx > 0 {
+                parts = parts.appending("_")
+            }
+            let ch = name.slice(utf8: idx..<(idx + 1)) ?? ""
+            parts = parts.appending(ch.lowercased())
+            segStart = idx + 1
+        }
+        idx += 1
+    }
+    if segStart < raw.count {
+        parts = parts.appending(name.slice(utf8: segStart..<raw.count) ?? "")
+    }
+    return parts.join("")
+}
+
+func rowValueAt(_ row: SqlRow, _ idx: Int) -> SqlValue? {
+    if idx < 0 || idx >= row.values.count {
+        return nil
+    }
+    return .some(row.values[idx])
+}
+
+func findRowColumnValue(_ row: SqlRow, fieldName: String) -> SqlValue? {
+    var idx = 0
+    for col in row.columns {
+        if col == fieldName {
+            return rowValueAt(row, idx)
+        }
+        idx += 1
+    }
+    let snake = camelCaseToSnakeCase(fieldName)
+    if snake != fieldName {
+        idx = 0
+        for col in row.columns {
+            if col == snake {
+                return rowValueAt(row, idx)
+            }
+            idx += 1
+        }
+    }
+    if let ciIdx = row.indexOf(fieldName) {
+        return rowValueAt(row, ciIdx)
+    }
+    if snake != fieldName {
+        if let ciSnakeIdx = row.indexOf(snake) {
+            return rowValueAt(row, ciSnakeIdx)
+        }
+    }
+    return nil
+}
+
+func mapDecodeError(_ err: DecodeError) -> SqlError {
+    match err {
+        case let .missingKey(k) => .decode("missing column '\(k)'")
+        case let .unknownKey(k) => .decode("unknown column '\(k)'")
+        case let .duplicateKey(k) => .decode("duplicate column '\(k)'")
+        case let .invalidValue(msg) => .decode("invalid value: \(msg)")
+    }
+}
+
+class SqlRowRecordDecoder {
+    let row: SqlRow
+}
+
+impl RecordDecoder for SqlRowRecordDecoder {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let raw = findRowColumnValue(self.row, fieldName: name) else {
+            return .ok(.missing)
+        }
+        let child = SqlValDecoder(target: .cell(raw))
+        let decoded: T = T.decode(from: child)?
+        return .ok(.present(decoded))
+    }
+}
+
+class SqlValDecoder {
+    let target: SqlDecodeTarget
+}
+
+impl Decoder for SqlValDecoder {
+    func record(_ name: String) -> Result<SqlRowRecordDecoder, DecodeError> {
+        match self.target {
+            case let .row(r) => .ok(SqlRowRecordDecoder(row: r))
+            case .cell(_) => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        match self.target {
+            case let .cell(.int(n)) => .ok(n)
+            case _ => .err(.invalidValue("Int"))
+        }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        match self.target {
+            case let .cell(.text(s)) => .ok(s)
+            case _ => .err(.invalidValue("String"))
+        }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        match self.target {
+            case let .cell(.bool(b)) => .ok(b)
+            case let .cell(.int(n)) => .ok(n != 0)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        let isNull = match self.target {
+            case .cell(.nullValue) => true
+            case _ => false
+        }
+        if isNull {
+            return .ok(nil)
+        }
+        let decoded: T = T.decode(from: self)?
+        return .ok(.some(decoded))
+    }
+}
+
+/// Decodes `row` into a `Decode` type using exact column match first, then `camelCase` -> `snake_case`.
+pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError> {
+    let decoder = SqlValDecoder(target: .row(row))
+    let decoded: Result<T, DecodeError> = T.decode(from: decoder)
+    return decoded.mapError { err in mapDecodeError(err) }
+}
+
+/// Executes a parameterless `query` expecting exactly one row and decodes it via `Decode`.
+pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String
+) -> Result<T, SqlError> {
+    let empty: [SqlValue] = []
+    return queryOneDecoded(db, query, params: empty)
+}
+
+/// Executes `query` expecting exactly one row and decodes it via `Decode`.
+pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String,
+    params: [SqlValue]
+) -> Result<T, SqlError> {
+    let result = db.query(query, params: params)?
+    if result.rows.count != 1 {
+        return .err(.unexpectedRowCount(result.rows.count))
+    }
+    return decodeRow(result.rows[0])
+}
+
+/// Executes a parameterless `query` and decodes every returned row via `Decode`.
+pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String
+) -> Result<[T], SqlError> {
+    let empty: [SqlValue] = []
+    return queryAllDecoded(db, query, params: empty)
+}
+
+/// Executes `query` and decodes every returned row via `Decode`.
+pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String,
+    params: [SqlValue]
+) -> Result<[T], SqlError> {
+    let result = db.query(query, params: params)?
+    var out: [T] = []
+    for row in result.rows {
+        let item: T = decodeRow(row)?
+        out = out.appending(item)
+    }
+    return .ok(out)
 }
 
 /// Runs a parameterless query and decodes every row.
@@ -946,26 +1174,22 @@ impl MockSqlDb {
 
     func take(_ sqlText: String, params: [SqlValue]) -> MockSqlReply? {
         self.history = self.history.appending(MockSqlCall(sql: sqlText, params: params))
-        var i = 0
-        while i < self.expectations.count {
-            let e = self.expectations[i]
-            if sqlText.contains(e.fragment) {
-                if !e.persistent {
-                    var rest: [MockSqlExpectation] = []
-                    var k = 0
-                    while k < self.expectations.count {
-                        if k != i {
-                            rest = rest.appending(self.expectations[k])
-                        }
-                        k += 1
-                    }
-                    self.expectations = rest
+        var rest: [MockSqlExpectation] = []
+        var matched: MockSqlReply? = nil
+        var found = false
+        for e in self.expectations {
+            if !found && sqlText.contains(e.fragment) {
+                matched = .some(e.reply)
+                found = true
+                if e.persistent {
+                    rest = rest.appending(e)
                 }
-                return .some(e.reply)
+            } else {
+                rest = rest.appending(e)
             }
-            i += 1
         }
-        return nil
+        self.expectations = rest
+        return matched
     }
 }
 
@@ -1275,10 +1499,7 @@ pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
     if host.hasPrefix("[") && host.hasSuffix("]") {
         host = host.slice(utf8: 1..<(host.utf8.count - 1)) ?? host
     }
-    let port = match strings.parseInt(portText) {
-        case let .ok(p) => p
-        case .err(_) => -1
-    }
+    let port = strings.parseInt(portText).unwrapOr(-1)
     if port < 0 || port > 65535 {
         return .err(.other("invalid port in endpoint '\(endpoint)'"))
     }
@@ -1295,10 +1516,7 @@ func parseIpv4(_ host: String) -> [UInt8]? {
         if p.isEmpty || p.utf8.count > 3 {
             return nil
         }
-        let v = match strings.parseInt(p) {
-            case let .ok(x) => x
-            case .err(_) => -1
-        }
+        let v = strings.parseInt(p).unwrapOr(-1)
         if v < 0 || v > 255 {
             return nil
         }
@@ -2743,6 +2961,14 @@ func sqlMemoryNetworkDialAcceptAndRefuse() {
     #expect(dialer.dial("db:5432").isErr)
 }
 
+func handleEchoConn(_ conn: WireStream) {
+    match conn.readLine() {
+        case let .ok(line) => { let _ = conn.writeText("echo:\(line)\n") }
+        case .err(_) => {}
+    }
+    conn.close()
+}
+
 func echoServer(_ listener: WireListener, count: Int) {
     withScope { scope in
         var i = 0
@@ -2750,13 +2976,7 @@ func echoServer(_ listener: WireListener, count: Int) {
             match listener.accept() {
                 case let .ok(conn) => {
                     scope.spawn {
-                        match conn.readLine() {
-                            case let .ok(line) => {
-                                let _ = conn.writeText("echo:\(line)\n")
-                            }
-                            case .err(_) => {}
-                        }
-                        conn.close()
+                        handleEchoConn(conn)
                     }
                 }
                 case .err(_) => {
@@ -2878,29 +3098,22 @@ func sqlChainedProxiesAndUpgradeOnConnect() {
             runSocks5Proxy(proxy, upstream: direct, count: 1)
         }
         scope.spawn {
-            match upstream.accept() {
-                case let .ok(raw) => {
-                    match XorWireUpgrader(key: 0x33).upgradeStream(raw, serverName: "secure-db") {
-                        case let .ok(s) => {
-                            match s.readLine() {
-                                case let .ok(line) => {
-                                    let _ = s.writeText("tls:\(line)\n")
-                                }
-                                case .err(_) => {}
-                            }
-                            s.close()
-                        }
-                        case .err(_) => {}
-                    }
-                }
-                case .err(_) => {}
-            }
+            let _ = handleTlsUpstream(upstream)
         }
         if roundTrip(dialer, "secure-db:5432", "hi") == .ok("tls:hi") {
             _ = ok.add(1)
         }
     }
     #expect(ok.read() == 1)
+}
+
+func handleTlsUpstream(_ upstream: MemoryListener) -> Result<Void, IOError> {
+    let raw = upstream.accept()?
+    let s = XorWireUpgrader(key: 0x33).upgradeStream(raw, serverName: "secure-db")?
+    let line = s.readLine()?
+    let _ = s.writeText("tls:\(line)\n")
+    s.close()
+    return .ok(())
 }
 
 @Test
@@ -3003,4 +3216,113 @@ func sqlGenericRepositoryRunsAgainstMock() {
     #expect(repo.find(3) == .ok(.some(TestAccount(id: 3, owner: "grace", balance: 70))))
     #expect(repo.find(4) == .ok(nil))
     #expect(db.calls()[0].params == [.int(3)])
+}
+
+struct TestCrawlRecord: Decode, Equatable, Debug {
+    let id: Int
+    let localPath: String
+    let http2Count: Int
+    let isCached: Bool
+    let isVerified: Bool
+    let note: String?
+    let retries: Int = 2
+}
+
+@Test
+func sqlExecBatchAndTransactional() {
+    let db = MockSqlDb.create()
+    #expect(execBatch(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
+    #expect(execBatchTransactional(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
+    #expect(db.calls().isEmpty)
+
+    db.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: .some(1))
+    db.expectExec("INSERT INTO t", rowsAffected: 2, lastInsertId: .some(2))
+    let total = execBatch(db, "INSERT INTO t VALUES ($1)", batch: [[.text("a")], [.text("b")]])
+    #expect(total == .ok(3))
+    #expect(db.calls().count == 2)
+
+    let txDb = MockSqlDb.create()
+    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    let txTotal = execBatchTransactional(txDb, "INSERT INTO t VALUES ($1)", batch: [[.int(10)], [.int(20)]])
+    #expect(txTotal == .ok(2))
+    #expect(txDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "COMMIT"])
+
+    let failDb = MockSqlDb.create()
+    failDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    failDb.expectError("INSERT INTO t", error: .constraint("unique"))
+    let failRes = execBatchTransactional(failDb, "INSERT INTO t VALUES ($1)", batch: [[.int(1)], [.int(1)]])
+    #expect(failRes == .err(.constraint("unique")))
+    #expect(failDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "ROLLBACK"])
+}
+
+@Test
+func sqlDecodeRowAndQueryDecoded() {
+    #expect(camelCaseToSnakeCase("localPath") == "local_path")
+    #expect(camelCaseToSnakeCase("http2Count") == "http2_count")
+    #expect(camelCaseToSnakeCase("totalEntries") == "total_entries")
+
+    let row = SqlRow(
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        values: [.int(7), .text("/index.html"), .int(12), .int(1), .int(0), .nullValue]
+    )
+    let expected = TestCrawlRecord(
+        id: 7,
+        localPath: "/index.html",
+        http2Count: 12,
+        isCached: true,
+        isVerified: false,
+        note: nil,
+        retries: 2
+    )
+    let d1: Result<TestCrawlRecord, SqlError> = decodeRow(row)
+    #expect(d1 == .ok(expected))
+    let d2: Result<TestCrawlRecord, SqlError> = row.decode()
+    #expect(d2 == .ok(expected))
+
+    let db = MockSqlDb.create()
+    db.expectQuery(
+        "SELECT * FROM crawl",
+        columns: ["id", "localPath", "http2_count", "is_cached", "is_verified", "note", "retries"],
+        rows: [[.int(8), .text("/a.css"), .int(3), .bool(true), .bool(false), .text("ok"), .int(5)]]
+    )
+    let one: Result<TestCrawlRecord, SqlError> = queryOneDecoded(db, "SELECT * FROM crawl WHERE id = $1", params: [.int(8)])
+    #expect(one == .ok(TestCrawlRecord(
+        id: 8,
+        localPath: "/a.css",
+        http2Count: 3,
+        isCached: true,
+        isVerified: false,
+        note: .some("ok"),
+        retries: 5
+    )))
+
+    db.expectQuery(
+        "SELECT * FROM crawl",
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        rows: [
+            [.int(1), .text("/1"), .int(0), .int(0), .int(1), .nullValue],
+            [.int(2), .text("/2"), .int(4), .int(1), .int(1), .text("two")],
+        ]
+    )
+    let all: Result<[TestCrawlRecord], SqlError> = queryAllDecoded(db, "SELECT * FROM crawl")
+    match all {
+        case let .ok(items) => {
+            #expect(items.count == 2)
+            #expect(items[0].id == 1)
+            #expect(items[1].note == .some("two"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let badRow = SqlRow(
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        values: [.text("nope"), .text("/x"), .int(0), .int(0), .int(0), .nullValue]
+    )
+    let badRes: Result<TestCrawlRecord, SqlError> = decodeRow(badRow)
+    let isDecodeErr = match badRes {
+        case .err(.decode(_)) => true
+        case _ => false
+    }
+    #expect(isDecodeErr)
 }
