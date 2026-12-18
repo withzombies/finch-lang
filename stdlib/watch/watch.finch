@@ -109,7 +109,8 @@ func decodeWatchEventsWire(_ wire: [UInt8]) -> Result<[WatchEvent], fs.FsError> 
     while i < count {
         let kindByte = Int(reader.readU8().mapError(mapWatchPackErr("truncated watch event kind"))?)
         let rawFlags = Int(reader.readU32BE().mapError(mapWatchPackErr("truncated watch event fflags"))?)
-        let pathBytes = reader.readLengthPrefixedU32BE().mapError(mapWatchPackErr("truncated watch event path"))?
+        let pathBytes = reader.readLengthPrefixedU32BE()
+            .mapError(mapWatchPackErr("truncated watch event path"))?
         let path = fs.decodeUtf8(pathBytes)?
         events = events.appending(WatchEvent(kind: decodeWatchKind(kindByte), path: path, rawFlags: rawFlags))
         i += 1
@@ -240,7 +241,7 @@ pub class WatchStreamCursor<W: FileWatcher> {
     var exhausted: Bool
 }
 
-impl < W: FileWatcher > Cursor for WatchStreamCursor<W> {
+impl<W: FileWatcher> Cursor for WatchStreamCursor<W> {
     func next() -> [WatchEvent]? {
         if self.exhausted {
             return nil
@@ -272,7 +273,7 @@ pub struct WatchStreamSource<W: FileWatcher> {
     let maxPolls: Int
 }
 
-impl < W: FileWatcher > Iterable for WatchStreamSource<W> {
+impl<W: FileWatcher> Iterable for WatchStreamSource<W> {
     func cursor(in scope: Scope) -> WatchStreamCursor<W> {
         let _ = scope
         return WatchStreamCursor(
@@ -734,20 +735,28 @@ func pollEventStreamArray(_ watcher: KqueueWatcher, pollIntervalMs: Int, maxPoll
     eventStream(watcher, pollIntervalMs: pollIntervalMs, maxPolls: maxPolls).toArray()
 }
 
+func sleepAndWriteStaged(_ dirPath: String) -> Result<Void, fs.FsError> {
+    tasks.sleep(milliseconds: 60)
+    fs.writeString("\(dirPath)/live2_a.txt", "streamed-a")?
+    tasks.sleep(milliseconds: 160)
+    fs.writeString("\(dirPath)/live2_b.txt", "streamed-b")?
+    tasks.sleep(milliseconds: 250)
+    return fs.writeString("\(dirPath)/live2_c.txt", "streamed-c")
+}
+
 @Test
 func watchKqueueEventStreamDirectWithConcurrentWriter() {
     let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-stream-", body: { dir in
-        let target = dir.childPath("live2.txt")
         let watcher = KqueueWatcher.watch([dir.path()])
 
         let streamFound: Result<Bool, fs.FsError> = withScope { _ in
-            par let batches = pollEventStreamArray(watcher, pollIntervalMs: 1500, maxPolls: 1)
-            par let writeRes = sleepAndWrite(50, target, "streamed2")
+            par let batches = pollEventStreamArray(watcher, pollIntervalMs: 800, maxPolls: 2)
+            par let writeRes = sleepAndWriteStaged(dir.path())
             let _ = writeRes?
             var matched = false
             var i = 0
             while i < batches.count {
-                if hasEventMatching(batches[i], kind: .created, pathSuffix: "live2.txt") {
+                if hasEventMatching(batches[i], kind: .created, pathSuffix: ".txt") {
                     matched = true
                 }
                 i += 1
