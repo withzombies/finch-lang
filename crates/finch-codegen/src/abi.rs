@@ -640,25 +640,35 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         // Runtime Json & Tiny codecs (`finch-rt/src/codec.rs`)
         "rt_codec_json_quote" | "rt_codec_enc_finish" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         "rt_codec_enc_new" => make(&[types::I8], &[PTR_CLIF_TYPE]),
-        "rt_codec_enc_field_end" | "rt_codec_enc_free" | "rt_codec_dec_free" => {
-            make(&[PTR_CLIF_TYPE], &[])
-        }
+        "rt_codec_enc_field_end"
+        | "rt_codec_enc_list_elem"
+        | "rt_codec_enc_free"
+        | "rt_codec_dec_free" => make(&[PTR_CLIF_TYPE], &[]),
         "rt_codec_dec_is_null" => make(&[PTR_CLIF_TYPE], &[types::I8]),
         "rt_codec_rec_field_decoder" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_codec_dec_list_elem" | "rt_codec_dec_map_key" | "rt_codec_dec_map_val" => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
+        }
         "rt_codec_enc_begin_record" | "rt_codec_enc_field_key" | "rt_codec_enc_string" => make(
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[types::I32],
         ),
-        "rt_codec_enc_end_record" | "rt_codec_enc_null" | "rt_codec_dec_check_unknown" => {
-            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32])
-        }
+        "rt_codec_enc_end_record"
+        | "rt_codec_enc_begin_list"
+        | "rt_codec_enc_end_list"
+        | "rt_codec_enc_null"
+        | "rt_codec_dec_check_unknown" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
         "rt_codec_enc_integer" => make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I32]),
+        "rt_codec_enc_float" => make(&[PTR_CLIF_TYPE, types::F64, PTR_CLIF_TYPE], &[types::I32]),
         "rt_codec_enc_boolean" => make(&[PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE], &[types::I32]),
         "rt_codec_parse_json"
         | "rt_codec_parse_tiny"
         | "rt_codec_dec_integer"
+        | "rt_codec_dec_float"
         | "rt_codec_dec_string"
-        | "rt_codec_dec_boolean" => make(
+        | "rt_codec_dec_boolean"
+        | "rt_codec_dec_list_len"
+        | "rt_codec_dec_map_len" => make(
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[types::I32],
         ),
