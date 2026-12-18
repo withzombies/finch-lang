@@ -88,6 +88,7 @@ finch run -- --verbose
 | `finch run` | Builds (if needed) and runs the package binary |
 | `finch test` | Runs all `@Test` unit tests in `src/` and integration tests in `tests/` |
 | `finch fmt` | Formats all `.finch` files in the package in place (`--check` verifies formatting for CI) |
+| `finch lint` | Runs 12 Clippy-style static lint rules (`--deny-warnings` / `-D warnings` fails on warnings) |
 | `finch tree` | Displays the package's Finch and Rust dependency graph |
 | `finch clean` | Removes `target/` and cached build artifacts |
 
@@ -123,6 +124,7 @@ Format the file, verify types, and run the test suite:
 
 ```sh
 finch fmt
+finch lint
 finch check
 finch test
 ```
@@ -148,4 +150,4 @@ finchc check examples/travel_quote.finch
 finchc test my_test.finch
 ```
 
-With the toolchain running, compare Finch with your current language in [Coming from Swift, Go, Ruby, or Python](coming-from.md), or dive straight into the language fundamentals in [Variables, Types, and Control Flow](basics.md).
+With the toolchain running, compare Finch with your current language in [Coming from Swift, Go, Ruby, or Python](coming-from.md), dive into the language fundamentals in [Variables, Types, and Control Flow](basics.md), or jump straight into a real multi-module CLI in [Project: Building a Concurrent Website Archiver](projects/website-archiver.md).

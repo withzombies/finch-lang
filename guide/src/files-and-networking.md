@@ -1,6 +1,6 @@
 # Files and Non-Blocking TCP Networking
 
-Finch's `io` module combines straightforward synchronous-looking code with non-blocking OS event multiplexing (`kqueue` on macOS). When a green thread calls `listener.accept()`, `socket.readLine()`, or `socket.writeAll(...)`, only that green thread parks — the underlying OS threads keep serving other connections.
+Finch's `io` module combines straightforward synchronous-looking code with non-blocking OS event multiplexing (`kqueue` on macOS, `io_uring` on Linux). When a green thread calls `listener.connections()`, `listener.accept()`, `socket.readLine()`, or `socket.writeAll(...)`, only that green thread parks — the underlying OS threads keep serving other connections.
 
 Import `io` to work with files, positional readers, TCP listeners, and TCP sockets:
 
@@ -123,9 +123,11 @@ Look at what `withScope` + `scoped` give this server automatically:
 
 ### Bounded connection concurrency
 
-For long-running servers where you want an upper bound on simultaneous connections, stream accepted sockets directly with `parEach(limit:)`:
+For long-running servers where you want an upper bound on simultaneous connections without writing a manual accept loop, stream accepted sockets directly with `listener.connections().parEach(limit:)`:
 
 ```finch
+import io
+
 func serveBounded(_ listener: Listener) {
     listener.connections().parEach(limit: 128) { socket in
         let _ = scoped {

@@ -114,12 +114,15 @@ let sum = nums.reduce(0) { acc, n in acc + n }
 let sorted = nums.sorted()
 let descending = nums.sorted(by: { a, b in a > b })
 
+let csv = nums.map { n in "\(n)" }.join(", ")
+
+assert(csv == "5, 1, 4, 2, 3")
 assert(nums.contains(4))
 assert(nums.contains(where: { n in n > 4 }))
 assert(nums.allSatisfy { n in n > 0 })
 ```
 
-Other value-returning array methods include `appending(contentsOf:)`, `inserting(_:at:)`, `removing(at:)`, `replacing(at:with:)`, `reversed()`, `flatMap`, `first(where:)`, and `join(_:)` (on `[String]`). For bounded parallel mapping across green threads, see [`Array.parMap(limit:)`](green-threads.md#bounded-parallel-mapping-with-parmap).
+Other value-returning array methods include `appending(contentsOf:)`, `inserting(_:at:)`, `removing(at:)`, `replacing(at:with:)`, `reversed()`, `flatMap`, `first(where:)`, and `join(_:)` (on `[String]`; prefer `.map { ... }.join(...)` or `fmt.joinMapped` over manual index loops). For bounded parallel mapping across green threads, see [collection parallelism](green-threads.md#collection-parallelism-parmap-parmapordered-and-parreduce).
 
 ## Dictionaries (`Dictionary<K, V>` / `Map<K, V>` / `[K: V]`)
 

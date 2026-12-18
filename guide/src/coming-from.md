@@ -10,12 +10,12 @@ If you already write **Swift**, **Go**, **Ruby**, or **Python**, jump straight t
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Compilation & deployment** | AOT native binary | AOT single native binary | Interpreted / JIT VM | Interpreted VM | AOT single native binary (`finch build`) |
 | **Memory management** | ARC + `weak` / `unowned` | Tracing GC | Tracing GC | Refcounting + cycle GC | Deterministic ARC + `weak var` (no tracing pauses) |
-| **Concurrency model** | `async`/`await` + `Task` / `TaskGroup` | Colorless M:N goroutines (`go`) | Threads (GVL), Fibers, Ractors | Threads (GIL), `asyncio` (`async def`/`await`) | Colorless M:N green threads (`par let`, `withScope`) |
+| **Concurrency model** | `async`/`await` + `Task` / `TaskGroup` | Colorless M:N goroutines (`go`) | Threads (GVL), Fibers, Ractors | Threads (GIL), `asyncio` (`async def`/`await`) | Colorless M:N green threads (`par let`, `withScope`, `tasks.withPool`, `streams.worklist`, `.tryParMap`) |
 | **Data-race safety** | `Sendable` + `actor` + isolation | Runtime race detector (`-race`) | Runtime / Ractor isolation | GIL (or manual locking in free-threaded builds) | Compile-time `Send`, task-local classes, `sending`, value-owning `Mutex<T>`, `Service<State>` |
 | **Error handling** | `throws` / `try` / `catch` (and `Result`) | Multi-return `(T, error)` + `if err != nil` | `raise` / `rescue` exceptions | `raise` / `try` / `except` exceptions | Explicit `Result<T, E>` + postfix `?` (no exceptions) |
 | **Nullability** | `T?`, `if let`, `guard let`, `?.`, `??` | Pointers/interfaces can be `nil` | Any value can be `nil` | Any value can be `None` | `T?`, `if let`, `guard let`, `?.`, `??` |
 | **Types & abstraction** | `struct`, `class` (inheritance), `protocol`, `enum` | `struct` (value/pointer), implicit `interface` | Dynamic classes, modules, mixins | Dynamic classes, duck typing, `Protocol` | Value `struct` + `.copy(...)`, flat `class`, explicit `trait` + `impl`, payload `enum` |
-| **Tooling** | `swift build` / `test` | `go build` / `test` / `fmt` | `bundle`, `rspec`/`minitest`, `rubocop` | `uv`/`pip`, `pytest`, `ruff` | Unified `finch` (`new`, `run`, `build`, `test`, `fmt`, `lsp`) |
+| **Tooling** | `swift build` / `test` | `go build` / `test` / `fmt` | `bundle`, `rspec`/`minitest`, `rubocop` | `uv`/`pip`, `pytest`, `ruff` | Unified `finch` (`new`, `run`, `build`, `test`, `fmt`, `lint`, `lsp`) |
 
 ---
 
@@ -68,9 +68,12 @@ func loadSummary(id: Int) async throws -> String {
 **Finch:**
 
 ```finch
+import json
+
 struct Profile: Equatable, Encode, Decode {
     let name: String
-    let retries: Int
+    let tags: [String]
+    let retries: Int = 0
 }
 
 impl Profile {
@@ -80,13 +83,21 @@ impl Profile {
 }
 
 # enum AppError { case failed(String) }
-# func fetchProfile(id: Int) -> Result<Profile, AppError> { .ok(Profile(name: "Ada", retries: 0)) }
+# func fetchProfile(id: Int) -> Result<Profile, AppError> { .ok(Profile(name: "Ada", tags: ["core"])) }
 # func fetchOrderCount(id: Int) -> Result<Int, AppError> { .ok(3) }
 func loadSummary(id: Int) -> Result<String, AppError> {
     par let profile = fetchProfile(id: id)?
     par let count = fetchOrderCount(id: id)?
     return .ok("\(profile.name): \(count) orders")
 }
+# func main() {
+#     let p = Profile(name: "Ada", tags: ["core"]).bumpingRetries()
+#     if let encoded = json.encode(p).ok() {
+#         let decoded: Result<Profile, JsonError> = json.decode(encoded)
+#         assert(decoded == .ok(p))
+#     }
+#     assert(loadSummary(id: 1) == .ok("Ada: 3 orders"))
+# }
 ```
 
 Notice how `loadSummary` stays a plain synchronous-looking function—no `async`, `await`, `try`, or `throws`—while still running `fetchProfile` and `fetchOrderCount` concurrently and cancelling the sibling immediately if either returns `.err`.
@@ -144,6 +155,10 @@ func fetchBoth(ctx context.Context, id int) (Report, error) {
 **Finch:**
 
 ```finch
+import streams
+import sync
+import tasks
+
 # struct User { let name: String }
 # struct Stats { let visits: Int }
 # struct Report { let user: User; let stats: Stats }
@@ -155,9 +170,25 @@ func fetchBoth(_ id: Int) -> Result<Report, AppError> {
     par let stats = getStats(id)?
     return .ok(Report(user: user, stats: stats))
 }
+
+func countReachable(_ seeds: [String]) -> Int {
+    let visits = sync.ConcurrentMap<String, Int>.new()
+    return tasks.withPool(limit: 4) {
+        streams.worklist(seeds: seeds, dedupBy: { u in u }) { url, _ in
+            _ = visits.upsert(url, default: { 1 }, update: { n in n + 1 })
+            return url
+        }
+            .toArray()
+            .count
+    }
+}
+# func main() {
+#     assert(fetchBoth(7).isOk)
+#     assert(countReachable(["/a", "/b", "/a"]) == 2)
+# }
 ```
 
-Both branches run concurrently on green threads, either failure cancels and drains the sibling immediately, and there is no shared mutable `var` across goroutines to guard or forget.
+In `fetchBoth`, both branches run concurrently on green threads, either failure cancels and drains the sibling immediately, and there is no shared mutable `var` across goroutines to guard or forget. For dynamic worker pools and fan-out/fan-in pipelines (replacing Go's channels, `sync.WaitGroup`, and `sync.Map`), `countReachable` composes `tasks.withPool`, `streams.worklist`, and a lock-sharded `sync.ConcurrentMap` with `<K, V>` supplied directly on the right-hand side so the `let` binding is inferred.
 
 ---
 
@@ -184,40 +215,45 @@ Ruby developers love code that reads cleanly from left to right—expressive blo
 **Ruby:**
 
 ```ruby
-def load_active_emails(path)
-  File.open(path) do |file|
-    file.readlines
-      .map(&:strip)
-      .reject(&:empty?)
-      .map { |line| parse_user(line) }
-      .select(&:active?)
-      .map(&:email)
-  end
+require "uri"
+
+def format_active_hosts(raw_urls)
+  raw_urls
+    .map(&:strip)
+    .reject(&:empty?)
+    .filter_map { |line| URI.parse(line) rescue nil }
+    .select { |u| u.is_a?(URI::HTTP) && u.host }
+    .map { |u| u.host.downcase }
+    .join(", ")
 end
 ```
 
 **Finch:**
 
-```finch,no_run
-import io
+```finch
+import cli
+import fmt
+import uri
 
-# struct User { let email: String; let isActive: Bool }
-# func parseUser(_ line: String) -> User? { .some(User(email: line, isActive: true)) }
-func loadActiveEmails(_ path: String) -> Result<[String], IOError> {
-    io.withFile(path, body: { file in
-        let raw = file.readAll()?
-        let emails = raw.lines()
-            .map { line in line.trimmed() }
-            .filter { line in !line.isEmpty }
-            .compactMap { line in parseUser(line) }
-            .filter { user in user.isActive }
-            .map { user in user.email }
-        return .ok(emails)
-    })
+func formatActiveHosts(_ rawUrls: [String]) -> String {
+    let hosts = rawUrls
+        .map { line in line.trimmed() }
+        .filter { line in !line.isEmpty }
+        .compactMap { line in uri.parse(line).ok() }
+        .filter { parsed in parsed.isHttp() }
+        .map { parsed in parsed.host }
+    return fmt.joinMapped(hosts, separator: ", ") { host in host.lowercased() }
 }
+# func main() {
+#     let cmd = cli.Command.new("hosts")
+#         .flag(cli.Flag.bool("unique", short: "u", help: "Deduplicate hosts"))
+#     assert(cmd.parseArgs(["-u"]).isOk)
+#     let out = formatActiveHosts(["  https://Finch.dev/docs ", "", "mailto:a@b", "http://example.com"])
+#     assert(out == "finch.dev, example.com")
+# }
 ```
 
-The block-driven resource management (`io.withFile`) and transformation pipeline read just as fluently as Ruby, while type-checking every step, closing the file deterministically on every exit path, and compiling directly to native machine code.
+Fluent method chains, `Result.ok()` for bridging fallible `uri.parse` into `compactMap`, `fmt.joinMapped`, and declarative `cli.Command` read just as cleanly as Ruby (and `io.withFile` / `scoped` handle block-driven resource cleanup deterministically), while type-checking every step and compiling directly to native machine code.
 
 ---
 
@@ -262,27 +298,44 @@ async def check_endpoints(urls: list[str]) -> list[int]:
 
 ```finch
 import json
+import streams
 import tasks
 
 struct ServiceConfig: Equatable, Debug, Encode, Decode {
     let host: String
     let port: Int = 8080
+    let tags: [String]
+    let weights: [String: Float64]
 }
 
 func loadConfig(_ raw: String) -> Result<ServiceConfig, JsonError> {
     json.decode(raw)
 }
 
-# enum FetchError { case unreachable }
-# func fetchStatus(_ url: String) -> Result<Int, FetchError> { .ok(200) }
-func checkEndpoints(_ urls: [String]) -> Result<[Int], FetchError> {
-    tasks.parMapFallible(urls, limit: 8, transform: { url in
-        fetchStatus(url)
-    })
+# func fetchStatus(_ url: String) -> Result<Int, String> { .ok(200) }
+func checkEndpoints(_ urls: [String]) -> [Result<Int, String>] {
+    tasks.withPool(limit: 8) {
+        urls.stream()
+            .map { url in fetchStatus(url) }
+            .tryParMap { status -> Result<Int, String> in
+                if status >= 500 {
+                    return .err("server error: \(status)")
+                }
+                return .ok(status)
+            }
+            .toArray()
+    }
 }
+# func main() {
+#     let cfg = ServiceConfig(host: "api.local", tags: ["v1"], weights: ["a": 0.5])
+#     if let text = json.encode(cfg).ok() {
+#         assert(loadConfig(text) == .ok(cfg))
+#     }
+#     assert(checkEndpoints(["https://a.test", "https://b.test"]).count == 2)
+# }
 ```
 
-`ServiceConfig` automatically synthesizes strict `json.encode`/`json.decode` (accepting omitted `"port"` because it has a default, and rejecting unknown or duplicate keys), while `tasks.parMapFallible` bounds concurrency to 8 green threads and cancels remaining work on the first error—without `async def`, `await`, or an event-loop runner.
+`ServiceConfig` automatically synthesizes strict `json.encode`/`json.decode` — including `[T]`, `[String: V]`, and `Float64` fields (accepting omitted `"port"` because it has a default, and rejecting unknown or duplicate keys) — while `tasks.withPool` + `.stream().tryParMap` runs concurrent stages under a shared 8-worker limit and forwards upstream `.err` values untouched, without `async def`, `await`, or an event-loop runner.
 
 ---
 

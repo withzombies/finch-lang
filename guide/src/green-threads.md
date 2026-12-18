@@ -27,7 +27,7 @@ Finch gives you four composable tiers of structured concurrency, from fixed fan-
 | :--- | :--- | :--- |
 | `par let` | Fixed, heterogeneous branches (`flight` + `hotel`, `sha256` + `gzip`) | Awaited by binding name; `?` cancels siblings immediately |
 | `Array.parMap` / `parMapOrdered` / `parReduce` | Parallel transforms and reductions over an in-memory collection | `parMap` returns completion order; `parMapOrdered` preserves input order; optional `limit:` |
-| `Stream` pipelines & `streams.worklist` | Multi-stage streaming (`parMap`, `parMapOrdered`, `parReduce`, `batched`) and self-feeding dynamic work (crawlers, graph traversal) | Explicit backpressure (`maxInFlight:`, `buffer(capacity:)`, `latest()`); drains upstream on early exit |
+| `Stream` pipelines & `streams.worklist` | Multi-stage streaming (`parMap`, `tryParMap`, `parMapOrdered`, `parReduce`, `batched`) and self-feeding dynamic work (crawlers, graph traversal) | Explicit backpressure (`maxInFlight:`, `buffer(capacity:)`, `latest()`); drains upstream on early exit |
 | `tasks.Pool` & `tasks.withPool(limit:)` | One shared worker quota across pipeline stages and nested `par let` | Downstream-first priority and deadlock-free inline fallback (even at `limit: 1`) |
 
 ## Structured parallelism with `par let`

@@ -85,6 +85,7 @@ func main() {
 
     let tags = fmt.joinMapped([1, 2, 3], separator: ", ") { n in "#\(n)" }
     assert(tags == "#1, #2, #3")
+    assert(fmt.joinMapped([1, 2, 3]) { n in "\(n)" } == "123")
 
     let table = fmt.renderTable(
         headers: ["Name", "Size"],

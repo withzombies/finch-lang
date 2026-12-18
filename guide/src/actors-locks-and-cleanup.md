@@ -166,11 +166,11 @@ When many green threads read and update a shared deduplication set or lookup cac
 import sync
 
 func main() {
-    let seen: sync.ConcurrentSet<String> = sync.ConcurrentSet.new()
+    let seen = sync.ConcurrentSet<String>.new()
     assert(seen.insert("/out/css"))
     assert(!seen.insert("/out/css"))
 
-    let hits: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.new()
+    let hits = sync.ConcurrentMap<String, Int>.new()
     assert(hits.upsert("/index.html", default: { 1 }, update: { (n: Int) in n + 1 }) == 1)
     assert(hits.upsert("/index.html", default: { 1 }, update: { (n: Int) in n + 1 }) == 2)
     assert(hits.get("/index.html") == .some(2))

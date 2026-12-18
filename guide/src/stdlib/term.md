@@ -79,7 +79,7 @@ func main() {
     assert(warning == "\u{001B}[1;38;5;208mWARN\u{001B}[0m")
     assert(term.red("err", enabled: false) == "err")
     assert(term.badge("PASS", color: .green) == "\u{001B}[1;32m[PASS]\u{001B}[0m")
-    assert(term.badge("INFO", color: .cyan, bold: true, enabled: false) == "[INFO]")
+    assert(term.badge("INFO", color: .cyan, enabled: false) == "[INFO]")
 
     let colored = "\(term.green("OK")) \(term.gray("12ms"))"
     assert(term.stripAnsi(colored) == "OK 12ms")
