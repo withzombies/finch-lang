@@ -132,6 +132,8 @@ pub struct RtCodecEncoder {
     buf: String,
     /// Per-open-record stack of `is_first_field` flags.
     record_stack: Vec<bool>,
+    /// Per-open-list stack of `is_first_elem` flags.
+    list_stack: Vec<bool>,
 }
 
 /// Allocates a new runtime encoder (`is_tiny == 0` for JSON, `1` for Tiny).
@@ -141,6 +143,7 @@ pub extern "C" fn rt_codec_enc_new(is_tiny: u8) -> *mut RtCodecEncoder {
         is_tiny: is_tiny != 0,
         buf: String::new(),
         record_stack: Vec::new(),
+        list_stack: Vec::new(),
     }))
 }
 
@@ -350,6 +353,101 @@ pub unsafe extern "C" fn rt_codec_enc_null(
     ENC_OK
 }
 
+/// Encodes a finite `Float64` value. Rejects `NaN` and `Infinity` (invalid JSON).
+///
+/// # Safety
+/// - `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+/// - `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+pub unsafe extern "C" fn rt_codec_enc_float(
+    enc: *mut RtCodecEncoder,
+    value: f64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    if !value.is_finite() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_encoder_lifecycle_and_null_guards
+        unsafe { write_err_msg(out_err_msg, "non-finite Float64") };
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    let e = unsafe { &mut *enc };
+    if value == 0.0 {
+        e.buf.push_str("0.0");
+    } else {
+        e.buf.push_str(&value.to_string());
+    }
+    ENC_OK
+}
+
+/// Begins encoding a JSON/Tiny array (`[`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+pub unsafe extern "C" fn rt_codec_enc_begin_list(
+    enc: *mut RtCodecEncoder,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    let e = unsafe { &mut *enc };
+    e.buf.push('[');
+    e.list_stack.push(true);
+    ENC_OK
+}
+
+/// Writes the element separator (`,` for non-first elements) before an array item.
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+pub unsafe extern "C" fn rt_codec_enc_list_elem(enc: *mut RtCodecEncoder) {
+    if enc.is_null() {
+        return;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    let e = unsafe { &mut *enc };
+    if let Some(first) = e.list_stack.last_mut() {
+        if !*first {
+            e.buf.push(',');
+        }
+        *first = false;
+    }
+}
+
+/// Ends encoding the current JSON/Tiny array (`]`).
+///
+/// # Safety
+/// `enc` must be null or a live pointer returned by `rt_codec_enc_new`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+pub unsafe extern "C" fn rt_codec_enc_end_list(
+    enc: *mut RtCodecEncoder,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if enc.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    let e = unsafe { &mut *enc };
+    let _ = e.list_stack.pop();
+    e.buf.push(']');
+    ENC_OK
+}
+
 /// Consumes `enc`, frees it, and returns the encoded Finch `String`.
 ///
 /// # Safety
@@ -398,9 +496,9 @@ enum CodecNode {
     Null,
     Bool(bool),
     Int(i64),
-    Float(#[allow(dead_code)] f64),
+    Float(f64),
     Str(String),
-    Array(#[allow(dead_code)] Vec<usize>),
+    Array(Vec<usize>),
     Object {
         /// Optional Tiny record tag name (`None` for JSON).
         type_name: Option<String>,
@@ -1199,6 +1297,223 @@ pub unsafe extern "C" fn rt_codec_dec_boolean(
     }
 }
 
+/// Decodes a `Float64` from `dec` (accepting JSON floating-point or integer numbers).
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_val` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_float(
+    dec: *mut RtCodecHandle,
+    out_val: *mut f64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+        unsafe { write_err_msg(out_err_msg, "Float64") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Float(f)) => {
+            // SAFETY: Caller guarantees `out_val` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_out_slot(out_val, *f) };
+            DEC_OK
+        }
+        Some(CodecNode::Int(n)) => {
+            // SAFETY: Caller guarantees `out_val` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_out_slot(out_val, *n as f64) };
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_err_msg(out_err_msg, "Float64") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Returns the length of a JSON/Tiny array node in `*out_len`, or `DEC_ERR_INVALID_VALUE`.
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_len` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_list_len(
+    dec: *mut RtCodecHandle,
+    out_len: *mut i64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+        unsafe { write_err_msg(out_err_msg, "Array") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Array(elems)) => {
+            // SAFETY: Caller guarantees `out_len` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_out_slot(out_len, elems.len() as i64) };
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_err_msg(out_err_msg, "Array") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Returns an arena-owned child `Decoder` handle for element `index` of a JSON/Tiny array,
+/// or null if out of bounds or not an array.
+///
+/// # Safety
+/// `dec` must be null or a live `RtCodecHandle`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_list_elem(
+    dec: *mut RtCodecHandle,
+    index: i64,
+) -> *mut RtCodecHandle {
+    if dec.is_null() || index < 0 {
+        return std::ptr::null_mut();
+    }
+    let idx = index as usize;
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    let child_idx = match doc.nodes.get(h.index) {
+        Some(CodecNode::Array(elems)) => elems.get(idx).copied(),
+        _ => None,
+    };
+    let Some(cidx) = child_idx else {
+        return std::ptr::null_mut();
+    };
+    let child_ptr = Box::into_raw(Box::new(RtCodecHandle {
+        doc: Arc::clone(&h.doc),
+        index: cidx,
+    }));
+    doc.child_handles.push(OwnedCodecHandle(child_ptr));
+    child_ptr
+}
+
+/// Returns the number of entries in a JSON/Tiny object node when decoding `[String: V]`,
+/// without registering an `OpenedRecord` (so arbitrary map keys are permitted).
+///
+/// # Safety
+/// - `dec` must be a live `RtCodecHandle`.
+/// - `out_len` and `out_err_msg`, if non-null, must point to writable storage.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_map_len(
+    dec: *mut RtCodecHandle,
+    out_len: *mut i64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if dec.is_null() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+        unsafe { write_err_msg(out_err_msg, "Dictionary") };
+        return DEC_ERR_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Object { keys, .. }) => {
+            // SAFETY: Caller guarantees `out_len` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_out_slot(out_len, keys.len() as i64) };
+            DEC_OK
+        }
+        _ => {
+            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+            unsafe { write_err_msg(out_err_msg, "Dictionary") };
+            DEC_ERR_INVALID_VALUE
+        }
+    }
+}
+
+/// Returns the `index`-th key of a JSON/Tiny object node as a newly allocated Finch `String`.
+///
+/// # Safety
+/// `dec` must be null or a live `RtCodecHandle`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_map_key(
+    dec: *mut RtCodecHandle,
+    index: i64,
+) -> *mut BufferHeader {
+    if dec.is_null() || index < 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    let idx = index as usize;
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    match doc.nodes.get(h.index) {
+        Some(CodecNode::Object { keys, .. }) => keys
+            .get(idx)
+            .map_or(EMPTY_BUFFER_HANDLE, |k| alloc_finch_str(k)),
+        _ => EMPTY_BUFFER_HANDLE,
+    }
+}
+
+/// Returns an arena-owned child `Decoder` handle for the `index`-th entry's value in a
+/// JSON/Tiny object node, or null if out of bounds or not an object.
+///
+/// # Safety
+/// `dec` must be null or a live `RtCodecHandle`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_map_val(
+    dec: *mut RtCodecHandle,
+    index: i64,
+) -> *mut RtCodecHandle {
+    if dec.is_null() || index < 0 {
+        return std::ptr::null_mut();
+    }
+    let idx = index as usize;
+    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let h = unsafe { &*dec };
+    let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+    let child_idx = match doc.nodes.get(h.index) {
+        Some(CodecNode::Object { keys, entries, .. }) => {
+            keys.get(idx).and_then(|k| entries.get(k).copied())
+        }
+        _ => None,
+    };
+    let Some(cidx) = child_idx else {
+        return std::ptr::null_mut();
+    };
+    let child_ptr = Box::into_raw(Box::new(RtCodecHandle {
+        doc: Arc::clone(&h.doc),
+        index: cidx,
+    }));
+    doc.child_handles.push(OwnedCodecHandle(child_ptr));
+    child_ptr
+}
+
 /// Returns `1` if `dec` currently points at JSON/Tiny `null`, `0` otherwise.
 ///
 /// # Safety
@@ -1420,6 +1735,80 @@ mod tests {
             crate::arc::header::rt_rc_dec(key_x.cast());
             crate::arc::header::rt_rc_dec(rec_name.cast());
             crate::arc::header::rt_rc_dec(input.cast());
+        }
+    }
+
+    #[test]
+    fn codec_float_list_and_map_round_trip() {
+        let mut err_msg: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
+        // SAFETY: All codec encoder/decoder handles and output slots are valid and freed once.
+        unsafe {
+            let enc = rt_codec_enc_new(0);
+            assert_eq!(rt_codec_enc_begin_list(enc, &mut err_msg), ENC_OK);
+            rt_codec_enc_list_elem(enc);
+            assert_eq!(rt_codec_enc_float(enc, 1.5, &mut err_msg), ENC_OK);
+            rt_codec_enc_list_elem(enc);
+            assert_eq!(rt_codec_enc_float(enc, -0.0, &mut err_msg), ENC_OK);
+            rt_codec_enc_list_elem(enc);
+            assert_eq!(rt_codec_enc_integer(enc, 7, &mut err_msg), ENC_OK);
+            assert_eq!(rt_codec_enc_end_list(enc, &mut err_msg), ENC_OK);
+            assert_eq!(rt_codec_enc_float(enc, f64::INFINITY, &mut err_msg), 0);
+            assert_ne!(err_msg, EMPTY_BUFFER_HANDLE);
+            crate::arc::header::rt_rc_dec(err_msg.cast());
+            err_msg = EMPTY_BUFFER_HANDLE;
+
+            let json = rt_codec_enc_finish(enc);
+            assert_eq!(string_as_str(json), "[1.5,0.0,7]");
+
+            let mut root: *mut RtCodecHandle = std::ptr::null_mut();
+            assert_eq!(rt_codec_parse_json(json, &mut root, &mut err_msg), DEC_OK);
+            let mut len: i64 = -1;
+            assert_eq!(rt_codec_dec_list_len(root, &mut len, &mut err_msg), DEC_OK);
+            assert_eq!(len, 3);
+            assert!(rt_codec_dec_list_elem(root, -1).is_null());
+            assert!(rt_codec_dec_list_elem(root, 3).is_null());
+
+            let mut f0 = 0.0f64;
+            let mut f2 = 0.0f64;
+            assert_eq!(
+                rt_codec_dec_float(rt_codec_dec_list_elem(root, 0), &mut f0, &mut err_msg),
+                DEC_OK
+            );
+            assert_eq!(
+                rt_codec_dec_float(rt_codec_dec_list_elem(root, 2), &mut f2, &mut err_msg),
+                DEC_OK
+            );
+            assert_eq!(f0, 1.5);
+            assert_eq!(f2, 7.0);
+            rt_codec_dec_free(root);
+            crate::arc::header::rt_rc_dec(json.cast());
+
+            let map_json = string_from_str(r#"{"a":2,"b":3.25}"#);
+            let mut mroot: *mut RtCodecHandle = std::ptr::null_mut();
+            assert_eq!(
+                rt_codec_parse_json(map_json, &mut mroot, &mut err_msg),
+                DEC_OK
+            );
+            let mut mlen: i64 = -1;
+            assert_eq!(rt_codec_dec_map_len(mroot, &mut mlen, &mut err_msg), DEC_OK);
+            assert_eq!(mlen, 2);
+            let k0 = rt_codec_dec_map_key(mroot, 0);
+            let k1 = rt_codec_dec_map_key(mroot, 1);
+            assert_eq!(string_as_str(k0), "a");
+            assert_eq!(string_as_str(k1), "b");
+            let mut mv1 = 0.0f64;
+            assert_eq!(
+                rt_codec_dec_float(rt_codec_dec_map_val(mroot, 1), &mut mv1, &mut err_msg),
+                DEC_OK
+            );
+            assert_eq!(mv1, 3.25);
+            assert_eq!(rt_codec_dec_map_key(mroot, 99), EMPTY_BUFFER_HANDLE);
+            assert!(rt_codec_dec_map_val(mroot, -1).is_null());
+            assert_eq!(rt_codec_dec_check_unknown(mroot, &mut err_msg), DEC_OK);
+            rt_codec_dec_free(mroot);
+            crate::arc::header::rt_rc_dec(k0.cast());
+            crate::arc::header::rt_rc_dec(k1.cast());
+            crate::arc::header::rt_rc_dec(map_json.cast());
         }
     }
 }

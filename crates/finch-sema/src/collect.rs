@@ -4499,6 +4499,169 @@ impl SemaContext {
                 trait_def: WellKnown::Send.def_id(),
             }];
         }
+        // Fallible stream pipeline combinators on `Stream<Result<Ok, E>>`:
+        // `tryMap(_:)`, `tryParMap(limit:maxInFlight:_:)`, `tryParMapOrdered(limit:maxInFlight:_:)`.
+        let stm_u = self.alloc_type_param();
+        let stm_ok = self.alloc_type_param();
+        let stm_err = self.alloc_type_param();
+        let stm_u_ty = Ty::Param {
+            id: stm_u,
+            name: "U".to_string(),
+        };
+        let stm_ok_ty = Ty::Param {
+            id: stm_ok,
+            name: "Ok".to_string(),
+        };
+        let stm_err_ty = Ty::Param {
+            id: stm_err,
+            name: "E".to_string(),
+        };
+        self.seed_owner_method(
+            WellKnown::Stream,
+            WellKnown::StreamTryMapMethod,
+            "tryMap",
+            false,
+            vec![
+                HirGenericParam {
+                    id: stm_u,
+                    name: "U".to_string(),
+                    bounds: vec![],
+                },
+                HirGenericParam {
+                    id: stm_ok,
+                    name: "Ok".to_string(),
+                    bounds: vec![],
+                },
+                HirGenericParam {
+                    id: stm_err,
+                    name: "E".to_string(),
+                    bounds: vec![],
+                },
+            ],
+            vec![(
+                None,
+                "transform",
+                Ty::func(
+                    vec![stm_ok_ty.clone()],
+                    Ty::result(stm_u_ty.clone(), stm_err_ty.clone()),
+                ),
+                false,
+                None,
+            )],
+            Ty::well_known_opaque(
+                WellKnown::Stream,
+                vec![Ty::result(stm_u_ty, stm_err_ty.clone())],
+            ),
+            vec![ParamSummary {
+                escapes: true,
+                crosses_task: false,
+                max_invocations: MaxInvocations::Many,
+                ..ParamSummary::default()
+            }],
+            ExitEffectSummary::default(),
+        );
+        if let Some(sig) = self.funcs.get_mut(&WellKnown::StreamTryMapMethod.def_id()) {
+            sig.owner_ty = Some(Ty::well_known_opaque(
+                WellKnown::Stream,
+                vec![Ty::result(stm_ok_ty, stm_err_ty)],
+            ));
+        }
+        for (wk, name) in [
+            (WellKnown::StreamTryParMapMethod, "tryParMap"),
+            (WellKnown::StreamTryParMapOrderedMethod, "tryParMapOrdered"),
+        ] {
+            let u = self.alloc_type_param();
+            let ok = self.alloc_type_param();
+            let err = self.alloc_type_param();
+            let u_ty = Ty::Param {
+                id: u,
+                name: "U".to_string(),
+            };
+            let ok_ty = Ty::Param {
+                id: ok,
+                name: "Ok".to_string(),
+            };
+            let err_ty = Ty::Param {
+                id: err,
+                name: "E".to_string(),
+            };
+            self.seed_owner_method(
+                WellKnown::Stream,
+                wk,
+                name,
+                false,
+                vec![
+                    HirGenericParam {
+                        id: u,
+                        name: "U".to_string(),
+                        bounds: vec![WellKnown::Send.def_id()],
+                    },
+                    HirGenericParam {
+                        id: ok,
+                        name: "Ok".to_string(),
+                        bounds: vec![WellKnown::Send.def_id()],
+                    },
+                    HirGenericParam {
+                        id: err,
+                        name: "E".to_string(),
+                        bounds: vec![WellKnown::Send.def_id()],
+                    },
+                ],
+                vec![
+                    (
+                        Some("limit"),
+                        "limit",
+                        Ty::int(),
+                        false,
+                        Some(ConstValue::Int {
+                            kind: IntKind::Int,
+                            value: 0,
+                        }),
+                    ),
+                    (
+                        Some("maxInFlight"),
+                        "maxInFlight",
+                        Ty::int(),
+                        false,
+                        Some(ConstValue::Int {
+                            kind: IntKind::Int,
+                            value: 0,
+                        }),
+                    ),
+                    (
+                        None,
+                        "transform",
+                        Ty::func(
+                            vec![ok_ty.clone()],
+                            Ty::result(u_ty.clone(), err_ty.clone()),
+                        ),
+                        false,
+                        None,
+                    ),
+                ],
+                Ty::well_known_opaque(WellKnown::Stream, vec![Ty::result(u_ty, err_ty.clone())]),
+                vec![
+                    ParamSummary::default(),
+                    ParamSummary::default(),
+                    ParamSummary {
+                        escapes: true,
+                        crosses_task: true,
+                        max_invocations: MaxInvocations::Many,
+                        trace: vec![format!(
+                            "`Stream.{name}` runs transform concurrently across worker tasks"
+                        )],
+                        ..ParamSummary::default()
+                    },
+                ],
+                stream_spawn.clone(),
+            );
+            if let Some(sig) = self.funcs.get_mut(&wk.def_id()) {
+                sig.owner_ty = Some(Ty::well_known_opaque(
+                    WellKnown::Stream,
+                    vec![Ty::result(ok_ty, err_ty)],
+                ));
+            }
+        }
         let spr_acc = self.alloc_type_param();
         let spr_acc_ty = Ty::Param {
             id: spr_acc,

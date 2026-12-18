@@ -2172,7 +2172,10 @@ fn lower_specialized_runtime_call(
         "rt_codec_enc_begin_record"
         | "rt_codec_enc_field_key"
         | "rt_codec_enc_end_record"
+        | "rt_codec_enc_begin_list"
+        | "rt_codec_enc_end_list"
         | "rt_codec_enc_integer"
+        | "rt_codec_enc_float"
         | "rt_codec_enc_string"
         | "rt_codec_enc_boolean"
         | "rt_codec_enc_null"
@@ -2298,8 +2301,11 @@ fn lower_specialized_runtime_call(
         | "rt_codec_parse_tiny"
         | "rt_codec_dec_record"
         | "rt_codec_dec_integer"
+        | "rt_codec_dec_float"
         | "rt_codec_dec_string"
-        | "rt_codec_dec_boolean" => {
+        | "rt_codec_dec_boolean"
+        | "rt_codec_dec_list_len"
+        | "rt_codec_dec_map_len" => {
             let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let zero64 = fb.ins().iconst(types::I64, 0);

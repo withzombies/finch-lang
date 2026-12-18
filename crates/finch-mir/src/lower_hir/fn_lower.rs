@@ -497,6 +497,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         bb_cancel
     }
 
+    /// Formats `op` of type `ty` into a `String`, routing any `Display`/`Debug`
+    /// call cancellation edge through `make_cancel_block` so active child scopes,
+    /// `par let` scopes, stream cursors, and ambient pools are drained cleanly.
+    pub fn emit_to_string(&mut self, op: Operand, ty: &Ty, span: Span) -> LocalId {
+        let cancel = if !self.cleanup_stack.is_empty()
+            && !matches!(ty, Ty::String | Ty::Int(_) | Ty::Bool)
+        {
+            Some(self.make_cancel_block(span))
+        } else {
+            None
+        };
+        self.ctx
+            .emit_to_string_with_cancel(&mut self.b, op, ty, cancel, span)
+    }
+
     /// Emits a call to a direct MIR function with proper cancellation cleanup edge.
     pub fn emit_direct_call(
         &mut self,

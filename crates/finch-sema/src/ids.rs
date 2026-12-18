@@ -471,6 +471,9 @@ pub enum WellKnown {
     ArrayParReduceMethod = 360,
     StreamParReduceMethod = 361,
     StreamBatchedMethod = 362,
+    StreamTryMapMethod = 363,
+    StreamTryParMapMethod = 364,
+    StreamTryParMapOrderedMethod = 365,
 }
 
 impl WellKnown {
@@ -759,6 +762,9 @@ impl WellKnown {
             360 => Some(Self::ArrayParReduceMethod),
             361 => Some(Self::StreamParReduceMethod),
             362 => Some(Self::StreamBatchedMethod),
+            363 => Some(Self::StreamTryMapMethod),
+            364 => Some(Self::StreamTryParMapMethod),
+            365 => Some(Self::StreamTryParMapOrderedMethod),
             _ => None,
         }
     }
@@ -892,6 +898,8 @@ impl WellKnown {
                 | Self::ArrayParMapOrderedMethod
                 | Self::ArrayParReduceMethod
                 | Self::StreamParReduceMethod
+                | Self::StreamTryParMapMethod
+                | Self::StreamTryParMapOrderedMethod
         )
     }
 }

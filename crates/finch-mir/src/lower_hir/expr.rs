@@ -547,7 +547,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         return Operand::const_void();
                     }
                     let ety = self.resolve_ty(&e.ty);
-                    let str_local = self.ctx.emit_to_string(&mut self.b, op, &ety, e.span);
+                    let str_local = self.emit_to_string(op, &ety, e.span);
                     self.ctx.append_str_local(&mut self.b, acc, str_local, span);
                 }
             }

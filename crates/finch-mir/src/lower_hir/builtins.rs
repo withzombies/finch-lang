@@ -8,7 +8,7 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{DefId, HirExpr, Ty, WellKnown};
 
-use crate::builder::{AcquireSpec, ScopedSpec};
+use crate::builder::{AcquireSpec, MirBuilder, ScopedSpec};
 use crate::ir::{
     AggregateKind, BinaryOp, HandoffArg, HandoffMeta, HandoffMode, LocalId, MirCallee, MirConst,
     MirType, Operand, Place, Rvalue, TrapReason, UnaryOp,
@@ -220,6 +220,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 | WellKnown::ArrayParReduceMethod
                 | WellKnown::StreamParReduceMethod
                 | WellKnown::StreamBatchedMethod
+                | WellKnown::StreamTryMapMethod
+                | WellKnown::StreamTryParMapMethod
+                | WellKnown::StreamTryParMapOrderedMethod
         )
     }
 
@@ -782,6 +785,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::StreamBatchedMethod
             | WellKnown::StreamParMapMethod
             | WellKnown::StreamParMapOrderedMethod
+            | WellKnown::StreamTryMapMethod
+            | WellKnown::StreamTryParMapMethod
+            | WellKnown::StreamTryParMapOrderedMethod
             | WellKnown::StreamParEachMethod
             | WellKnown::FeederPushMethod
             | WellKnown::FeederPushAllMethod
@@ -2100,9 +2106,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Ty::Int(_) | Ty::Bool | Ty::String | Ty::Float64
                 ) && let Some(arg0) = call_args.first()
                 {
-                    let s = self
-                        .ctx
-                        .emit_to_string(&mut self.b, arg0.clone(), concrete_self, span);
+                    let s = self.emit_to_string(arg0.clone(), concrete_self, span);
                     return Some(Operand::move_local(s));
                 }
                 None
@@ -2113,9 +2117,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Ty::Int(_) | Ty::Bool | Ty::String | Ty::Float64
                 ) && let Some(arg0) = call_args.first()
                 {
-                    let s = self
-                        .ctx
-                        .emit_to_string(&mut self.b, arg0.clone(), concrete_self, span);
+                    let s = self.emit_to_string(arg0.clone(), concrete_self, span);
                     return Some(Operand::move_local(s));
                 }
                 None
@@ -2341,7 +2343,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.emit_runtime_call(symbols::RT_PRINT_STR, vec![val], None, span);
             }
             _ => {
-                let str_local = self.ctx.emit_to_string(&mut self.b, val, &arg_ty, span);
+                let str_local = self.emit_to_string(val, &arg_ty, span);
                 self.emit_runtime_call(
                     symbols::RT_PRINT_STR,
                     vec![Operand::move_local(str_local)],
@@ -4452,6 +4454,123 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             span,
         );
         Operand::move_local(out)
+    }
+
+    /// Wraps a `(OkTy) -> Result<U, ErrTy>` closure into a `(Result<OkTy, ErrTy>) -> Result<U, ErrTy>`
+    /// closure that short-circuits `.err(e)` directly and invokes `cb` on `.ok(v)`.
+    fn wrap_try_map_closure(
+        &mut self,
+        cb_op: Operand,
+        cb_ty: &Ty,
+        in_res_ty: &Ty,
+        out_res_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let cb_mty = self.ctx.lower_ty(cb_ty);
+        let in_mty = self.ctx.lower_ty(in_res_ty);
+        let out_mty = self.ctx.lower_ty(out_res_ty);
+        let MirType::Enum(out_eid) = out_mty else {
+            return cb_op;
+        };
+        let (ok_mty, err_mty) = match in_res_ty {
+            Ty::Result { ok, err } => (self.ctx.lower_ty(ok), self.ctx.lower_ty(err)),
+            _ => (MirType::Void, MirType::Void),
+        };
+
+        let env_cid = self
+            .ctx
+            .ensure_closure_env_class(std::slice::from_ref(&cb_mty));
+        let wrap_params = vec![
+            (Some("_env".into()), MirType::Class(env_cid), span),
+            (Some("res".into()), in_mty, span),
+        ];
+        let wrap_sym = format!("$try_map_wrap_{}", self.ctx.fresh_synthetic_id());
+        let wrap_fid = self
+            .ctx
+            .reserve_func(wrap_sym, wrap_params, out_mty.clone(), span);
+        let mut wb = MirBuilder::new(self.ctx.module.functions[wrap_fid.index()].clone());
+        wb.func_mut().is_cancellable = true;
+
+        let env_local = LocalId::new(1);
+        let res_local = LocalId::new(2);
+        let tag = wb.new_temp(MirType::i64(), None, span);
+        wb.assign(tag, Rvalue::Discriminant(Place::local(res_local)), span);
+        let bb_ok = wb.new_block();
+        let bb_err = wb.new_block();
+        wb.switch_int(
+            Operand::move_local(tag),
+            vec![(i128::from(RES_OK_TAG), bb_ok)],
+            bb_err,
+            span,
+        );
+
+        wb.switch_to_block(bb_err);
+        let err_val = wb.new_temp(err_mty, None, span);
+        wb.assign(
+            err_val,
+            Rvalue::Use(Operand::Copy(
+                Place::local(res_local).variant_payload(RES_ERR_TAG, 0),
+            )),
+            span,
+        );
+        wb.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out_eid,
+                    tag: RES_ERR_TAG,
+                },
+                operands: vec![Operand::move_local(err_val)],
+            },
+            span,
+        );
+        wb.ret(span);
+
+        wb.switch_to_block(bb_ok);
+        let ok_val = wb.new_temp(ok_mty, None, span);
+        wb.assign(
+            ok_val,
+            Rvalue::Use(Operand::Copy(
+                Place::local(res_local).variant_payload(RES_OK_TAG, 0),
+            )),
+            span,
+        );
+        let cb_local = wb.new_temp(cb_mty, None, span);
+        wb.assign(
+            cb_local,
+            Rvalue::Use(Operand::Copy(Place::local(env_local).class_field(0))),
+            span,
+        );
+        let bb_done = wb.new_block();
+        let bb_cancel = wb.new_block();
+        wb.call(
+            MirCallee::Closure(Place::local(cb_local)),
+            vec![Operand::move_local(ok_val)],
+            Some(Place::local(LocalId::RETURN_PLACE)),
+            bb_done,
+            None,
+            Some(bb_cancel),
+            false,
+            span,
+        );
+        wb.switch_to_block(bb_done);
+        wb.ret(span);
+        wb.switch_to_block(bb_cancel);
+        wb.propagate_cancel(span);
+        self.ctx.module.functions[wrap_fid.index()] = wb.finish();
+
+        let wrap_ty = Ty::func(vec![in_res_ty.clone()], out_res_ty.clone());
+        let wrap_mty = self.ctx.lower_ty(&wrap_ty);
+        let dest = self.b.new_temp(wrap_mty, Some("try_wrap".into()), span);
+        self.b.assign(
+            dest,
+            Rvalue::AllocClosure {
+                func: wrap_fid,
+                captures: vec![cb_op],
+            },
+            span,
+        );
+        Operand::move_local(dest)
     }
 
     fn ensure_stream_operand(&mut self, op: Operand, ty: &Ty, span: Span) -> Operand {
@@ -8258,6 +8377,93 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.emit_runtime_call(
                     symbols::RT_STREAM_PAR_MAP,
                     vec![up, limit_op, max_op, Operand::const_bool(ordered), cb_op],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamTryMapMethod => {
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream.tryMap receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let cb_op = self.lower_expr(&args[0]);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let rec_resolved = self.resolve_ty(&rec_ty);
+                let in_res_ty = match &rec_resolved {
+                    Ty::Opaque { args: targs, .. } => targs.first().cloned().unwrap_or(Ty::Void),
+                    _ => Ty::Void,
+                };
+                let out_resolved = self.resolve_ty(ret_ty);
+                let out_res_ty = match &out_resolved {
+                    Ty::Opaque { args: targs, .. } => targs.first().cloned().unwrap_or(Ty::Void),
+                    _ => Ty::Void,
+                };
+                let cb_ty = self.resolve_ty(&args[0].ty);
+                let wrapped =
+                    self.wrap_try_map_closure(cb_op, &cb_ty, &in_res_ty, &out_res_ty, span);
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("try_map_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_MAP,
+                    vec![up, wrapped],
+                    Some(Place::local(out)),
+                    span,
+                );
+                Operand::move_local(out)
+            }
+            WellKnown::StreamTryParMapMethod | WellKnown::StreamTryParMapOrderedMethod => {
+                let ordered = wk == WellKnown::StreamTryParMapOrderedMethod;
+                let Some((rec, rec_ty)) = eval_rec else {
+                    return self.internal_error_operand(
+                        "missing Stream.tryParMap receiver",
+                        ret_ty,
+                        span,
+                    );
+                };
+                let (limit_op, max_op, cb_expr) = match args.len() {
+                    1 => (Operand::const_i64(0), Operand::const_i64(0), &args[0]),
+                    2 => (self.lower_expr(&args[0]), Operand::const_i64(0), &args[1]),
+                    _ => (
+                        self.lower_expr(&args[0]),
+                        self.lower_expr(&args[1]),
+                        &args[2],
+                    ),
+                };
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let cb_op = self.lower_expr(cb_expr);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                let rec_resolved = self.resolve_ty(&rec_ty);
+                let in_res_ty = match &rec_resolved {
+                    Ty::Opaque { args: targs, .. } => targs.first().cloned().unwrap_or(Ty::Void),
+                    _ => Ty::Void,
+                };
+                let out_resolved = self.resolve_ty(ret_ty);
+                let out_res_ty = match &out_resolved {
+                    Ty::Opaque { args: targs, .. } => targs.first().cloned().unwrap_or(Ty::Void),
+                    _ => Ty::Void,
+                };
+                let cb_ty = self.resolve_ty(&cb_expr.ty);
+                let wrapped =
+                    self.wrap_try_map_closure(cb_op, &cb_ty, &in_res_ty, &out_res_ty, span);
+                let up = self.ensure_stream_operand(rec, &rec_ty, span);
+                let out = self
+                    .b
+                    .new_temp(out_mty, Some("try_par_map_stream".into()), span);
+                self.emit_runtime_call(
+                    symbols::RT_STREAM_PAR_MAP,
+                    vec![up, limit_op, max_op, Operand::const_bool(ordered), wrapped],
                     Some(Place::local(out)),
                     span,
                 );

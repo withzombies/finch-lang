@@ -4623,6 +4623,7 @@ impl<'a> FnChecker<'a> {
             }
             if let ExprKind::TypeApply { target, type_args } = &receiver.kind
                 && let ExprKind::Ident(ty_ident) = &target.kind
+                && self.lookup_local(&ty_ident.name).is_none()
                 && let Some(tdef) = self.lookup_type_def_unqualified(&ty_ident.name)
             {
                 let recv_targs: Vec<Ty> = type_args
@@ -4654,8 +4655,13 @@ impl<'a> FnChecker<'a> {
                 );
             }
 
-            // C5. Unimported stdlib module call (`streams.merge(...)` or `time.Duration.seconds(5)` without `import`)!
-            let unimported_std_mod = match &receiver.kind {
+            // C5. Unimported stdlib module call (`streams.merge(...)`, `time.Duration.seconds(5)`,
+            // or `sync.ConcurrentSet<String>.new()` without `import`)!
+            let unimported_rec = match &receiver.kind {
+                ExprKind::TypeApply { target, .. } => target.as_ref(),
+                _ => receiver,
+            };
+            let unimported_std_mod = match &unimported_rec.kind {
                 ExprKind::Ident(mod_ident) => Some(mod_ident),
                 ExprKind::FieldAccess {
                     receiver: mod_rec, ..
@@ -4816,10 +4822,9 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        // Case E: `Service<ProfileCache>()`, `Set<Int>()`, `Map<String, Int>()` parsed as `Call { callee: TypeApply { ... }, ... }`
-        if let ExprKind::TypeApply { target, type_args } = &callee.kind
-            && let ExprKind::Ident(ident) = &target.kind
-        {
+        // Case E: `Service<ProfileCache>()`, `Set<Int>()`, `Map<String, Int>()`, `pkg.Box<Int>(...)`
+        // parsed as `Call { callee: TypeApply { ... }, ... }`.
+        if let ExprKind::TypeApply { target, type_args } = &callee.kind {
             let targs: Vec<Ty> = type_args
                 .iter()
                 .map(|te| {
@@ -4836,27 +4841,38 @@ impl<'a> FnChecker<'a> {
                     .0
                 })
                 .collect();
-            if ident.name == "Set" {
-                return self.check_set_ctor(&targs, args, expected, span);
-            }
-            if matches!(ident.name.as_str(), "Dictionary" | "Map") && args.is_empty() {
-                let k = targs.first().cloned().unwrap_or(Ty::Error);
-                let v = targs.get(1).cloned().unwrap_or(Ty::Error);
-                return HirExpr {
-                    kind: HirExprKind::DictLit(vec![]),
-                    ty: Ty::dict(k, v),
-                    span,
-                };
-            }
-            if ident.name == "Array" && args.is_empty() {
-                let elem = targs.first().cloned().unwrap_or(Ty::Error);
-                return HirExpr {
-                    kind: HirExprKind::ArrayLit(vec![]),
-                    ty: Ty::array(elem),
-                    span,
-                };
-            }
-            if let Some(tdef) = self.lookup_type_def_unqualified(&ident.name) {
+            if let ExprKind::FieldAccess {
+                receiver: mod_rec,
+                field: ty_ident,
+            } = &target.kind
+                && let ExprKind::Ident(mod_ident) = &mod_rec.kind
+                && self.lookup_local(&mod_ident.name).is_none()
+                && let Some(target_mid) = self
+                    .ctx
+                    .modules
+                    .get(&self.module_id)
+                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(&tdef) = self
+                    .ctx
+                    .modules
+                    .get(&target_mid)
+                    .and_then(|m| m.types.get(&ty_ident.name))
+            {
+                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "type `{}.{}` is private",
+                            mod_ident.name, ty_ident.name
+                        ))
+                        .with_code("E0216")
+                        .with_primary_label(ty_ident.span, "private type"),
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
                 return self.check_type_construction(
                     tdef,
                     &targs,
@@ -4865,6 +4881,38 @@ impl<'a> FnChecker<'a> {
                     &arg_spans,
                     span,
                 );
+            }
+            if let ExprKind::Ident(ident) = &target.kind {
+                if ident.name == "Set" {
+                    return self.check_set_ctor(&targs, args, expected, span);
+                }
+                if matches!(ident.name.as_str(), "Dictionary" | "Map") && args.is_empty() {
+                    let k = targs.first().cloned().unwrap_or(Ty::Error);
+                    let v = targs.get(1).cloned().unwrap_or(Ty::Error);
+                    return HirExpr {
+                        kind: HirExprKind::DictLit(vec![]),
+                        ty: Ty::dict(k, v),
+                        span,
+                    };
+                }
+                if ident.name == "Array" && args.is_empty() {
+                    let elem = targs.first().cloned().unwrap_or(Ty::Error);
+                    return HirExpr {
+                        kind: HirExprKind::ArrayLit(vec![]),
+                        ty: Ty::array(elem),
+                        span,
+                    };
+                }
+                if let Some(tdef) = self.lookup_type_def_unqualified(&ident.name) {
+                    return self.check_type_construction(
+                        tdef,
+                        &targs,
+                        args,
+                        &arg_labels,
+                        &arg_spans,
+                        span,
+                    );
+                }
             }
         }
 
@@ -5232,6 +5280,13 @@ impl<'a> FnChecker<'a> {
                 fi += 1;
             }
 
+            if !self.check_explicit_type_arg_arity(&s.name, s.generics.len(), targs.len(), span) {
+                return HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                };
+            }
             let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
             for (gp, a) in s.generics.iter().zip(targs.iter()) {
                 subst.insert(gp.id, a.clone());
@@ -5250,6 +5305,7 @@ impl<'a> FnChecker<'a> {
                 .iter()
                 .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
                 .collect();
+            self.check_generic_param_bounds(&s.name, &s.generics, &final_targs, span);
             return HirExpr {
                 kind: HirExprKind::Call {
                     callee: None,
@@ -5294,6 +5350,14 @@ impl<'a> FnChecker<'a> {
             };
             let sig = self.ctx.funcs[&init_def].clone();
             if let Some(mapping) = match_call_labels(&sig, arg_labels) {
+                if !self.check_explicit_type_arg_arity(&c.name, c.generics.len(), targs.len(), span)
+                {
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
                 let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
                 for (gp, a) in c.generics.iter().zip(targs.iter()) {
                     subst.insert(gp.id, a.clone());
@@ -5312,6 +5376,7 @@ impl<'a> FnChecker<'a> {
                     .iter()
                     .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
                     .collect();
+                self.check_generic_param_bounds(&c.name, &c.generics, &final_targs, span);
                 return HirExpr {
                     kind: HirExprKind::Call {
                         callee: None,
@@ -5851,6 +5916,87 @@ impl<'a> FnChecker<'a> {
         None
     }
 
+    fn nominal_generics(&self, tdef: DefId) -> Vec<crate::hir::HirGenericParam> {
+        if let Some(s) = self.ctx.structs.get(&tdef) {
+            return s.generics.clone();
+        }
+        if let Some(c) = self.ctx.classes.get(&tdef) {
+            return c.generics.clone();
+        }
+        if let Some(e) = self.ctx.enums.get(&tdef) {
+            return e.generics.clone();
+        }
+        if let Some(o) = self.ctx.opaques.get(&tdef) {
+            return o.generics.clone();
+        }
+        if let Some(ta) = self.ctx.type_aliases.get(&tdef) {
+            return ta.generics.clone();
+        }
+        Vec::new()
+    }
+
+    fn check_explicit_type_arg_arity(
+        &mut self,
+        type_name: &str,
+        expected: usize,
+        found: usize,
+        span: Span,
+    ) -> bool {
+        if found == 0 || found == expected {
+            return true;
+        }
+        self.bag.emit(
+            Diagnostic::error(format!(
+                "wrong number of generic arguments for `{type_name}`: expected {expected}, found {found}"
+            ))
+            .with_code("E0367")
+            .with_primary_label(span, format!("expected {expected} generic argument(s)")),
+        );
+        false
+    }
+
+    fn check_generic_param_bounds(
+        &mut self,
+        owner_name: &str,
+        generics: &[crate::hir::HirGenericParam],
+        targs: &[Ty],
+        span: Span,
+    ) {
+        for (gp, ty) in generics.iter().zip(targs.iter()) {
+            if ty.is_error() || ty.contains_infer() {
+                continue;
+            }
+            for &req_trait in &gp.bounds {
+                if !satisfies_trait(self.ctx, ty, req_trait, &self.where_env) {
+                    let extra_note = if req_trait == WellKnown::Send.def_id() {
+                        self.explain_non_send(ty)
+                    } else {
+                        None
+                    };
+                    let mut diag = Diagnostic::error(format!(
+                        "type `{}` does not satisfy required bound `{}` for parameter `{}` of `{owner_name}`",
+                        self.ctx.display_ty(ty),
+                        self.ctx.def_name(req_trait),
+                        gp.name,
+                    ))
+                    .with_code("E0368")
+                    .with_primary_label(
+                        span,
+                        format!(
+                            "`{}` does not conform to `{}`",
+                            self.ctx.display_ty(ty),
+                            self.ctx.def_name(req_trait)
+                        ),
+                    );
+                    if let Some(note) = extra_note {
+                        diag = diag.with_note(note);
+                    }
+                    self.bag.emit(diag);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_static_or_enum_call(
         &mut self,
@@ -5868,6 +6014,18 @@ impl<'a> FnChecker<'a> {
         if let Some(einfo) = self.ctx.enums.get(&tdef).cloned()
             && let Some(c) = einfo.cases.iter().find(|c| c.name == member.name)
         {
+            if !self.check_explicit_type_arg_arity(
+                &einfo.name,
+                einfo.generics.len(),
+                recv_targs.len(),
+                span,
+            ) {
+                return HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span,
+                };
+            }
             let mut subst = HashMap::new();
             for (gp, a) in einfo.generics.iter().zip(recv_targs.iter()) {
                 subst.insert(gp.id, a.clone());
@@ -5912,6 +6070,7 @@ impl<'a> FnChecker<'a> {
                 .iter()
                 .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
                 .collect();
+            self.check_generic_param_bounds(&einfo.name, &einfo.generics, &final_args, span);
             let result_ty = if tdef == WellKnown::Result.def_id() {
                 Ty::result(
                     final_args.first().cloned().unwrap_or(Ty::Error),
@@ -5982,18 +6141,46 @@ impl<'a> FnChecker<'a> {
                             .collect(),
                         _ => Vec::new(),
                     };
+                    let owner_generics = self.nominal_generics(tdef);
+                    let expected_owner_arity = if owner_param_ids.is_empty() {
+                        owner_generics.len()
+                    } else {
+                        owner_param_ids.len()
+                    };
+                    if !self.check_explicit_type_arg_arity(
+                        &self.ctx.def_name(tdef),
+                        expected_owner_arity,
+                        recv_targs.len(),
+                        span,
+                    ) {
+                        return HirExpr {
+                            kind: HirExprKind::Error,
+                            ty: Ty::Error,
+                            span,
+                        };
+                    }
                     for ((pid, _), ta) in owner_param_ids.iter().zip(recv_targs.iter()) {
                         subst.insert(*pid, ta.clone());
                     }
                     for (gp, ta) in sig.generics.iter().zip(method_targs.iter()) {
                         subst.insert(gp.id, ta.clone());
                     }
-                    for (pid, pname) in owner_param_ids {
-                        if !sig.generics.iter().any(|g| g.id == pid) {
+                    for (idx, (pid, pname)) in owner_param_ids.into_iter().enumerate() {
+                        let nom_bounds = owner_generics
+                            .get(idx)
+                            .map(|g| g.bounds.as_slice())
+                            .unwrap_or(&[]);
+                        if let Some(existing) = sig.generics.iter_mut().find(|g| g.id == pid) {
+                            for &b in nom_bounds {
+                                if !existing.bounds.contains(&b) {
+                                    existing.bounds.push(b);
+                                }
+                            }
+                        } else {
                             sig.generics.push(crate::hir::HirGenericParam {
                                 id: pid,
                                 name: pname,
-                                bounds: Vec::new(),
+                                bounds: nom_bounds.to_vec(),
                             });
                         }
                     }
@@ -6468,6 +6655,37 @@ impl<'a> FnChecker<'a> {
                             ty: Ty::Error,
                             span,
                         };
+                    }
+                    if matches!(
+                        WellKnown::from_def_id(mdef),
+                        Some(
+                            WellKnown::StreamTryMapMethod
+                                | WellKnown::StreamTryParMapMethod
+                                | WellKnown::StreamTryParMapOrderedMethod
+                        )
+                    ) {
+                        let is_result_stream = matches!(
+                            &rec_ty,
+                            Ty::Opaque { def, args }
+                                if *def == WellKnown::Stream.def_id()
+                                    && matches!(args.first(), Some(Ty::Result { .. }))
+                        );
+                        if !is_result_stream {
+                            self.bag.emit(
+                                Diagnostic::error(format!(
+                                    "method `{}` requires a receiver of type `Stream<Result<T, E>>`, found `{}`",
+                                    method.name,
+                                    self.ctx.display_ty(&rec_ty)
+                                ))
+                                .with_code("E0371")
+                                .with_primary_label(span, "expected `Stream<Result<T, E>>` receiver"),
+                            );
+                            return HirExpr {
+                                kind: HirExprKind::Error,
+                                ty: Ty::Error,
+                                span,
+                            };
+                        }
                     }
                     return self.check_resolved_fn_call(
                         mdef,

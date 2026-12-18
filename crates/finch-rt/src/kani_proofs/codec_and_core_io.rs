@@ -9,8 +9,11 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 use crate::codec::{
-    encoder_buf_len, escape_json_string, is_valid_tiny_ident, read_finch_str, rt_codec_enc_boolean,
-    rt_codec_enc_field_end, rt_codec_enc_free, rt_codec_enc_new, rt_codec_enc_null, write_out_slot,
+    encoder_buf_len, escape_json_string, is_valid_tiny_ident, read_finch_str, rt_codec_dec_float,
+    rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
+    rt_codec_dec_map_val, rt_codec_enc_begin_list, rt_codec_enc_boolean, rt_codec_enc_end_list,
+    rt_codec_enc_field_end, rt_codec_enc_float, rt_codec_enc_free, rt_codec_enc_list_elem,
+    rt_codec_enc_new, rt_codec_enc_null, write_out_slot,
 };
 use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
 use crate::core_io::decode_diag_str;
@@ -149,6 +152,10 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
             0
         );
         assert_eq!(rt_codec_enc_null(null_enc, core::ptr::null_mut()), 0);
+        assert_eq!(rt_codec_enc_begin_list(null_enc, core::ptr::null_mut()), 0);
+        rt_codec_enc_list_elem(null_enc);
+        assert_eq!(rt_codec_enc_end_list(null_enc, core::ptr::null_mut()), 0);
+        assert_eq!(rt_codec_enc_float(null_enc, 1.0, core::ptr::null_mut()), 0);
         rt_codec_enc_free(null_enc);
 
         let enc = rt_codec_enc_new(is_tiny);
@@ -158,6 +165,13 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         rt_codec_enc_field_end(enc);
         let expected_len = (if flag != 0 { 4 } else { 5 }) + 4 + usize::from(is_tiny != 0);
         assert_eq!(encoder_buf_len(&*enc), expected_len);
+        assert_eq!(rt_codec_enc_begin_list(enc, core::ptr::null_mut()), -1);
+        rt_codec_enc_list_elem(enc);
+        assert_eq!(rt_codec_enc_float(enc, 0.0, core::ptr::null_mut()), -1);
+        rt_codec_enc_list_elem(enc);
+        assert_eq!(rt_codec_enc_end_list(enc, core::ptr::null_mut()), -1);
+        assert_eq!(rt_codec_enc_float(enc, f64::NAN, core::ptr::null_mut()), 0);
+        assert_eq!(encoder_buf_len(&*enc), expected_len + 6);
         rt_codec_enc_free(enc);
     }
 }
@@ -197,6 +211,33 @@ pub(super) fn proof_codec_decoder_null_guards_and_handle_ownership() {
         write_out_slot(out_i64, val_i64);
         write_out_slot(out_u8, val_u8);
         write_out_slot(out_ptr, fake_handle);
+        assert_eq!(
+            rt_codec_dec_float(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut()
+            ),
+            3
+        );
+        assert_eq!(
+            rt_codec_dec_list_len(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut()
+            ),
+            3
+        );
+        assert!(rt_codec_dec_list_elem(core::ptr::null_mut(), 0).is_null());
+        assert_eq!(
+            rt_codec_dec_map_len(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut()
+            ),
+            3
+        );
+        assert!(rt_codec_dec_map_key(core::ptr::null_mut(), 0).is_null());
+        assert!(rt_codec_dec_map_val(core::ptr::null_mut(), 0).is_null());
     }
 
     if write_to_null {
