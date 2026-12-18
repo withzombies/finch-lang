@@ -6,6 +6,13 @@ import log
 import sql
 import sqlite
 import trace
+import uri
+
+func parseTestUri(_ raw: String) -> uri.Uri {
+    let parsed = uri.parse(raw)
+    assert(parsed.isOk)
+    return parsed.unwrapOr(uri.Uri(scheme: "https", userinfo: nil, host: "invalid", port: nil, path: "/", query: nil, fragment: nil))
+}
 
 @Test
 func testCliParsingDefaultsAndFlags() {
@@ -72,10 +79,7 @@ func testCliParsingErrors() {
 
 @Test
 func testUrlResolutionAndLocalPaths() {
-    guard let base = http.Url.parse("https://example.com/domains/reserved").ok() else {
-        assert(false)
-        return
-    }
+    let base = parseTestUri("https://example.com/domains/reserved")
     assert(resolveUrl("/static/site.css", base: base) == .some("https://example.com/static/site.css"))
     assert(resolveUrl("about#top", base: base) == .some("https://example.com/domains/about"))
     assert(resolveUrl("../root", base: base) == .some("https://example.com/root"))
@@ -85,15 +89,9 @@ func testUrlResolutionAndLocalPaths() {
 
     assert(localPathForUrl(base, webRoot: "/", isHtml: true) == "domains/reserved/index.html")
     assert(localPathForUrl(base, webRoot: "/domains/", isHtml: true) == "reserved/index.html")
-    guard let rootUrl = http.Url.parse("https://example.com/").ok() else {
-        assert(false)
-        return
-    }
+    let rootUrl = parseTestUri("https://example.com/")
     assert(localPathForUrl(rootUrl, webRoot: "/", isHtml: true) == "index.html")
-    guard let cssUrl = http.Url.parse("https://example.com/static/css/site.css").ok() else {
-        assert(false)
-        return
-    }
+    let cssUrl = parseTestUri("https://example.com/static/css/site.css")
     assert(localPathForUrl(cssUrl, webRoot: "/", isHtml: false) == "static/css/site.css")
     assert(localPathForUrl(cssUrl, webRoot: "/domains/", isHtml: false) == "_root/static/css/site.css")
     assert(relativePath(from: "domains/reserved/index.html", to: "static/css/site.css") == "../../static/css/site.css")
@@ -103,12 +101,13 @@ func testUrlResolutionAndLocalPaths() {
 
 @Test
 func testExtractAndRewriteHtmlLinks() {
-    guard let base = http.Url.parse("https://site.test/docs/guide").ok() else {
+    guard let rx = CrawlRegexes.compile().ok() else {
         assert(false)
         return
     }
+    let base = parseTestUri("https://site.test/docs/guide")
     let html = "<html><head><link rel=\"stylesheet\" href=\"/css/app.css\"><script src=\"/js/app.js\"></script></head><body><img src=\"../img/logo.png\"><a href=\"/about#team\">About</a><a href=\"https://other.test/ext\">Ext</a></body></html>"
-    let links = extractLinks(html, base: base)
+    let links = extractLinks(html, base: base, rx: rx)
     assert(links.count == 4)
     assert(links[0].resolved == "https://site.test/css/app.css")
     assert(links[0].isAsset)
@@ -123,7 +122,7 @@ func testExtractAndRewriteHtmlLinks() {
         "https://site.test/img/logo.png": "img/logo.png",
         "https://site.test/about": "about/index.html",
     ]
-    let rewritten = rewriteHtmlLinks(html, base: base, currentLocalPath: "docs/guide/index.html", urlToLocal: map)
+    let rewritten = rewriteHtmlLinks(html, base: base, currentLocalPath: "docs/guide/index.html", urlToLocal: map, rx: rx)
     assert(rewritten.contains("href=\"../../css/app.css\""))
     assert(rewritten.contains("src=\"../../js/app.js\""))
     assert(rewritten.contains("src=\"../../img/logo.png\""))
@@ -455,16 +454,12 @@ func testRenderSpanWaterfallSpeedup() {
 
 @Test
 func testWebRootPrefixAndBoundaryScoping() {
-    guard let uSlash = http.Url.parse("https://withzombies.github.io/finch-lang/")
-        .ok() else { assert(false); return }
-    guard let uNoSlash = http.Url.parse("https://withzombies.github.io/finch-lang")
-        .ok() else { assert(false); return }
-    guard let uFile = http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html")
-        .ok() else { assert(false); return }
-    guard let uIana = http.Url.parse("https://www.iana.org/domains/reserved")
-        .ok() else { assert(false); return }
-    guard let uRoot1 = http.Url.parse("https://example.com").ok() else { assert(false); return }
-    guard let uRoot2 = http.Url.parse("https://example.com/").ok() else { assert(false); return }
+    let uSlash = parseTestUri("https://withzombies.github.io/finch-lang/")
+    let uNoSlash = parseTestUri("https://withzombies.github.io/finch-lang")
+    let uFile = parseTestUri("https://withzombies.github.io/finch-lang/stdlib/intro.html")
+    let uIana = parseTestUri("https://www.iana.org/domains/reserved")
+    let uRoot1 = parseTestUri("https://example.com")
+    let uRoot2 = parseTestUri("https://example.com/")
 
     assert(webRootPrefix(uSlash) == "/finch-lang/")
     assert(webRootPrefix(uNoSlash) == "/finch-lang/")
@@ -473,16 +468,11 @@ func testWebRootPrefixAndBoundaryScoping() {
     assert(webRootPrefix(uRoot1) == "/")
     assert(webRootPrefix(uRoot2) == "/")
 
-    guard let inChild = http.Url.parse("https://withzombies.github.io/finch-lang/basics.html")
-        .ok() else { assert(false); return }
-    guard let inNested = http.Url.parse("https://withzombies.github.io/finch-lang/stdlib/intro.html")
-        .ok() else { assert(false); return }
-    guard let outSibling = http.Url.parse("https://withzombies.github.io/other-project/page.html")
-        .ok() else { assert(false); return }
-    guard let outPrefix = http.Url.parse("https://withzombies.github.io/finch-lang-extra/page.html")
-        .ok() else { assert(false); return }
-    guard let outIana = http.Url.parse("https://www.iana.org/about")
-        .ok() else { assert(false); return }
+    let inChild = parseTestUri("https://withzombies.github.io/finch-lang/basics.html")
+    let inNested = parseTestUri("https://withzombies.github.io/finch-lang/stdlib/intro.html")
+    let outSibling = parseTestUri("https://withzombies.github.io/other-project/page.html")
+    let outPrefix = parseTestUri("https://withzombies.github.io/finch-lang-extra/page.html")
+    let outIana = parseTestUri("https://www.iana.org/about")
 
     assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uSlash))
     assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uNoSlash))
@@ -502,8 +492,11 @@ func testWebRootPrefixAndBoundaryScoping() {
 
 @Test
 func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
-    guard let base = http.Url.parse("https://withzombies.github.io/finch-lang/")
-        .ok() else { assert(false); return }
+    guard let rx = CrawlRegexes.compile().ok() else {
+        assert(false)
+        return
+    }
+    let base = parseTestUri("https://withzombies.github.io/finch-lang/")
     let html = [
         "<html><head>",
         "<link rel=\"canonical\" href=\"https://withzombies.github.io/finch-lang/\">",
@@ -521,7 +514,7 @@ func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
         "</body></html>",
     ].join("")
 
-    let links = extractLinks(html, base: base)
+    let links = extractLinks(html, base: base, rx: rx)
     assert(links.count == 5)
     assert(links[0].resolved == "https://withzombies.github.io/finch-lang/css/general.css")
     assert(links[0].isAsset)
@@ -534,15 +527,14 @@ func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
     assert(links[4].resolved == "https://withzombies.github.io/finch-lang/index.html")
     assert(!links[4].isAsset)
 
-    let searchLinks = extractSearchIndexLinks(html, base: base)
+    let searchLinks = extractSearchIndexLinks(html, base: base, rx: rx)
     assert(searchLinks.count == 1)
     assert(searchLinks[0].resolved == "https://withzombies.github.io/finch-lang/searchindex-abc.js")
     assert(searchLinks[0].isAsset)
 
-    guard let cssBase = http.Url.parse("https://withzombies.github.io/finch-lang/fonts/fonts.css")
-        .ok() else { assert(false); return }
+    let cssBase = parseTestUri("https://withzombies.github.io/finch-lang/fonts/fonts.css")
     let css = "@font-face { src: url('../fonts/open-sans.woff2') format('woff2'); background: url(\"data:image/svg+xml,abc\"); }"
-    let cssLinks = extractCssUrls(css, base: cssBase)
+    let cssLinks = extractCssUrls(css, base: cssBase, rx: rx)
     assert(cssLinks.count == 1)
     assert(cssLinks[0].resolved == "https://withzombies.github.io/finch-lang/fonts/open-sans.woff2")
     assert(cssLinks[0].isAsset)
@@ -550,14 +542,13 @@ func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
     let cssMap: [String: String] = [
         "https://withzombies.github.io/finch-lang/fonts/open-sans.woff2": "fonts/open-sans.woff2",
     ]
-    let rewrittenCss = rewriteCssUrls(css, base: cssBase, currentLocalPath: "fonts/fonts.css", urlToLocal: cssMap)
+    let rewrittenCss = rewriteCssUrls(css, base: cssBase, currentLocalPath: "fonts/fonts.css", urlToLocal: cssMap, rx: rx)
     assert(rewrittenCss.contains("url('open-sans.woff2')"))
     assert(rewrittenCss.contains("data:image/svg+xml,abc"))
 
-    guard let tocBase = http.Url.parse("https://withzombies.github.io/finch-lang/toc-123.js")
-        .ok() else { assert(false); return }
+    let tocBase = parseTestUri("https://withzombies.github.io/finch-lang/toc-123.js")
     let tocJs = "this.innerHTML = '<ol><li><a href=\"intro.html\">Intro</a></li><li><a href=\"stdlib/io.html\">IO</a></li></ol>';"
-    let tocLinks = extractTocJsLinks(tocJs, base: tocBase)
+    let tocLinks = extractTocJsLinks(tocJs, base: tocBase, rx: rx)
     assert(tocLinks.count == 2)
     assert(tocLinks[0].resolved == "https://withzombies.github.io/finch-lang/intro.html")
     assert(!tocLinks[0].isAsset)

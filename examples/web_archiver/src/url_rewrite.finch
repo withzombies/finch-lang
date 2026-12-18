@@ -1,193 +1,19 @@
 import hash
-import http
 import regex
 import strings
 import uri
 
-/// A URL reference extracted from an HTML tag, CSS `url(...)`, or mdBook metadata.
+/// A same-origin URL reference extracted from HTML, CSS `url(...)`, or mdBook metadata.
 pub struct ExtractedLink: Equatable, Debug {
     pub let raw: String
     pub let resolved: String
     pub let isAsset: Bool
 }
 
-/// Strips any `#fragment` suffix from `raw`.
-pub func stripFragment(_ raw: String) -> String {
-    match strings.splitOnce(raw, separator: "#") {
-        case let .some(pair) => pair.0
-        case nil => raw
-    }
-}
-
-/// Converts an `http.Url` into a normalized `uri.Uri`.
-func toUri(_ u: http.Url) -> uri.Uri {
-    let scheme = u.scheme.lowercased()
-    let eff = u.effectivePort()
-    let defaultPort = if scheme == "https" { 443 } else { 80 }
-    let port: Int? = if eff == defaultPort { nil } else { .some(eff) }
-    let path = if u.path.isEmpty { "/" } else { u.path }
-    return uri.Uri(
-        scheme: scheme,
-        userinfo: nil,
-        host: u.host.lowercased(),
-        port: port,
-        path: path,
-        query: u.query,
-        fragment: nil
-    )
-}
-
-/// Resolves `.` and `..` path segments inside an absolute URL path.
-pub func normalizePath(_ path: String) -> String {
-    if path.isEmpty {
-        return "/"
-    }
-    let rooted = if path.hasPrefix("/") { path } else { "/" + path }
-    let norm = uri.normalizePath(rooted)
-    return if norm.isEmpty { "/" } else { norm }
-}
-
-/// Returns `true` when `a` and `b` share the exact same scheme, lowercased host, and effective port.
-pub func isSameOrigin(_ a: http.Url, _ b: http.Url) -> Bool {
-    toUri(a).isSameOrigin(toUri(b))
-}
-
-/// Computes the `--no-parent` web-root directory prefix (always starting and ending with `"/"`)
-/// for a seed URL:
-/// - `https://example.com` or `https://example.com/` -> `"/"`
-/// - `https://withzombies.github.io/finch-lang/` -> `"/finch-lang/"`
-/// - `https://withzombies.github.io/finch-lang` -> `"/finch-lang/"` (single extensionless segment)
-/// - `https://withzombies.github.io/finch-lang/stdlib/intro.html` -> `"/finch-lang/stdlib/"`
-/// - `https://www.iana.org/domains/reserved` -> `"/domains/"` (multi-segment extensionless page)
-pub func webRootPrefix(_ seed: http.Url) -> String {
-    webRootPrefixUri(toUri(seed))
-}
-
-func webRootPrefixUri(_ seed: uri.Uri) -> String {
-    let norm = normalizePath(seed.path)
-    if norm == "/" {
-        return "/"
-    }
-    if norm.hasSuffix("/") {
-        return norm
-    }
-    let parts = norm.split(separator: "/").filter { p in !p.isEmpty }
-    if parts.isEmpty {
-        return "/"
-    }
-    if uri.fileExtension(norm) != nil {
-        return baseDirectory(norm)
-    }
-    if parts.count == 1 {
-        return "/" + parts[0] + "/"
-    }
-    return baseDirectory(norm)
-}
-
-/// Returns `true` when `candidate`'s normalized path falls inside `webRoot`
-/// (including the bare directory path without its trailing slash).
-pub func isWithinWebRoot(webRoot: String, candidate: http.Url) -> Bool {
-    isWithinWebRootUri(webRoot: webRoot, candidate: toUri(candidate))
-}
-
-func isWithinWebRootUri(webRoot: String, candidate: uri.Uri) -> Bool {
-    if webRoot == "/" {
-        return true
-    }
-    let norm = normalizePath(candidate.path)
-    return norm.hasPrefix(webRoot) || (norm + "/") == webRoot
-}
-
-/// Returns a canonical deduplication key that treats `.../dir/` and `.../dir/index.html`
-/// (without query strings) as the same resource.
-pub func urlDedupKey(_ canonicalUrl: String) -> String {
-    if canonicalUrl.contains("?") {
-        return canonicalUrl
-    }
-    let suffix = "/index.html"
-    if canonicalUrl.hasSuffix(suffix) {
-        return strings.trimSuffix(canonicalUrl, suffix: suffix) + "/"
-    }
-    return canonicalUrl
-}
-
-func baseDirectory(_ path: String) -> String {
-    if path.isEmpty || path == "/" {
-        return "/"
-    }
-    if path.hasSuffix("/") {
-        return path
-    }
-    let parent = uri.parentPath(path)
-    if parent.isEmpty || parent == "/" {
-        return "/"
-    }
-    return parent + "/"
-}
-
-func canonicalizeUri(_ u: uri.Uri) -> String {
-    let origin = u.origin()
-    let normPath = normalizePath(u.path)
-    guard let q = u.query else {
-        return "\(origin)\(normPath)"
-    }
-    if q.isEmpty {
-        return "\(origin)\(normPath)"
-    }
-    return "\(origin)\(normPath)?\(q)"
-}
-
-/// Resolves a raw `href`/`src` reference against `base`, stripping `#fragment` and
-/// normalizing `.` / `..` segments. Returns `nil` for non-HTTP schemes (`mailto:`,
-/// `javascript:`, `data:`, `tel:`) or fragment-only references.
-pub func resolveUrl(_ raw: String, base: http.Url) -> String? {
-    resolveUrlUri(raw, base: toUri(base))
-}
-
-func resolveUrlUri(_ raw: String, base: uri.Uri) -> String? {
-    guard let resolved = base.resolveHttp(raw) else {
-        return nil
-    }
-    return .some(canonicalizeUri(resolved))
-}
-
 struct HtmlAttr {
     let name: String
     let value: String
     let quote: String
-}
-
-struct CssUrlToken {
-    let value: String
-    let quote: String
-}
-
-func resolveSameOrigin(_ raw: String, base: http.Url) -> String? {
-    let baseUri = toUri(base)
-    guard let resolved = baseUri.resolveHttp(raw) else {
-        return nil
-    }
-    if !baseUri.isSameOrigin(resolved) {
-        return nil
-    }
-    return .some(canonicalizeUri(resolved))
-}
-
-func firstCaptureGroup1(_ text: String, _ re: regex.Regex) -> String? {
-    guard let caps = re.captures(text) else { return nil }
-    return caps.textAt(1)
-}
-
-func matchAttrWithQuote(_ tag: String, _ re: regex.Regex, quote: String) -> HtmlAttr? {
-    guard let caps = re.captures(tag) else { return nil }
-    guard let attrName = caps.textAt(1) else { return nil }
-    guard let val = caps.textAt(2) else { return nil }
-    return .some(HtmlAttr(name: attrName, value: val, quote: quote))
-}
-
-func extractAttrValue(_ tag: String, rx: CrawlRegexes) -> HtmlAttr? {
-    if let attr = matchAttrWithQuote(tag, rx.attrDouble, quote: "\"") { return .some(attr) }
-    return matchAttrWithQuote(tag, rx.attrSingle, quote: "'")
 }
 
 /// Pre-compiled regex bundle shared across all worker green threads for a crawl.
@@ -222,27 +48,123 @@ impl CrawlRegexes {
     }
 }
 
-func extractRelValue(_ tag: String, rx: CrawlRegexes) -> String? {
-    if let rel = firstCaptureGroup1(tag, rx.relDouble) { return .some(rel) }
-    if let rel = firstCaptureGroup1(tag, rx.relSingle) { return .some(rel) }
-    return firstCaptureGroup1(tag, rx.relUnquoted)
+func before(_ text: String, separator: String) -> String {
+    guard let pair = strings.splitOnce(text, separator: separator) else { return text }
+    return pair.0
+}
+
+/// Strips any `#fragment` suffix from `raw`.
+pub func stripFragment(_ raw: String) -> String {
+    before(raw, separator: "#")
 }
 
 func stripQueryAndFragment(_ raw: String) -> String {
-    let noFrag = stripFragment(raw)
-    return match strings.splitOnce(noFrag, separator: "?") {
-        case let .some(pair) => pair.0
-        case nil => noFrag
+    before(stripFragment(raw), separator: "?")
+}
+
+/// Resolves `.` and `..` segments inside a rooted URL path.
+pub func normalizePath(_ path: String) -> String {
+    if path.isEmpty {
+        return "/"
     }
+    let rooted = if path.hasPrefix("/") { path } else { "/\(path)" }
+    let norm = uri.normalizePath(rooted)
+    return if norm.isEmpty { "/" } else { norm }
+}
+
+func baseDirectory(_ path: String) -> String {
+    if path.isEmpty || path == "/" {
+        return "/"
+    }
+    if path.hasSuffix("/") {
+        return path
+    }
+    let parent = uri.parentPath(path)
+    return if parent.isEmpty || parent == "/" { "/" } else { "\(parent)/" }
+}
+
+func canonicalizeUri(_ u: uri.Uri) -> String {
+    let base = "\(u.origin())\(normalizePath(u.path))"
+    guard let q = u.query else { return base }
+    return if q.isEmpty { base } else { "\(base)?\(q)" }
+}
+
+/// Computes the `--no-parent` web-root prefix (always starting and ending with `"/"`) for `seed`.
+pub func webRootPrefix(_ seed: uri.Uri) -> String {
+    let norm = normalizePath(seed.path)
+    if norm == "/" || norm.hasSuffix("/") {
+        return norm
+    }
+    let parts = norm.split(separator: "/").filter { p in !p.isEmpty }
+    if parts.isEmpty {
+        return "/"
+    }
+    if uri.fileExtension(norm) == nil && parts.count == 1 {
+        return "/\(parts[0])/"
+    }
+    return baseDirectory(norm)
+}
+
+/// Returns `true` when `candidate`'s normalized path falls inside `webRoot`.
+pub func isWithinWebRoot(webRoot: String, candidate: uri.Uri) -> Bool {
+    if webRoot == "/" {
+        return true
+    }
+    let norm = normalizePath(candidate.path)
+    return norm.hasPrefix(webRoot) || "\(norm)/" == webRoot
+}
+
+/// Returns a canonical deduplication key treating `.../dir/` and `.../dir/index.html` identically.
+pub func urlDedupKey(_ canonicalUrl: String) -> String {
+    if !canonicalUrl.contains("?") && canonicalUrl.hasSuffix("/index.html") {
+        return "\(strings.trimSuffix(canonicalUrl, suffix: "/index.html"))/"
+    }
+    return canonicalUrl
+}
+
+/// Resolves a raw `href`/`src` reference against `base`, returning `nil` for non-HTTP or fragment-only URLs.
+pub func resolveUrl(_ raw: String, base: uri.Uri) -> String? {
+    guard let resolved = base.resolveHttp(raw) else { return nil }
+    return .some(canonicalizeUri(resolved))
+}
+
+func resolveSameOrigin(_ raw: String, base: uri.Uri) -> String? {
+    guard let resolved = base.resolveHttp(raw) else { return nil }
+    if !base.isSameOrigin(resolved) {
+        return nil
+    }
+    return .some(canonicalizeUri(resolved))
+}
+
+func firstCapture(_ text: String, _ re: regex.Regex) -> String? {
+    guard let caps = re.captures(text) else { return nil }
+    return caps.textAt(1)
+}
+
+func extractAttrValue(_ tag: String, rx: CrawlRegexes) -> HtmlAttr? {
+    let patterns = [(rx.attrDouble, "\""), (rx.attrSingle, "'")]
+    for pair in patterns {
+        guard let caps = pair.0.captures(tag) else { continue }
+        guard let name = caps.textAt(1) else { continue }
+        guard let value = caps.textAt(2) else { continue }
+        return .some(HtmlAttr(name: name, value: value, quote: pair.1))
+    }
+    return nil
+}
+
+func extractRelValue(_ tag: String, rx: CrawlRegexes) -> String? {
+    for re in [rx.relDouble, rx.relSingle, rx.relUnquoted] {
+        if let rel = firstCapture(tag, re) {
+            return .some(rel)
+        }
+    }
+    return nil
 }
 
 func hasLinkAssetExtension(_ rawHref: String) -> Bool {
-    let lower = stripQueryAndFragment(rawHref.trimmed()).lowercased()
-    return lower.hasSuffix(".css") || lower.hasSuffix(".ico") || lower.hasSuffix(".svg") || lower.hasSuffix(".png") || lower.hasSuffix(".webp") || lower.hasSuffix(".woff2") || lower.hasSuffix(".woff") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".gif")
-}
-
-func hasTagPrefix(_ lowerTag: String, _ name: String) -> Bool {
-    return lowerTag.hasPrefix("<\(name) ") || lowerTag.hasPrefix("<\(name)\t") || lowerTag.hasPrefix("<\(name)\n") || lowerTag.hasPrefix("<\(name)\r")
+    guard let ext = uri.fileExtension(stripQueryAndFragment(rawHref.trimmed())) else { return false }
+    let e = ext.lowercased()
+    return e == "css" || e == "ico" || e == "svg" || e == "png" || e == "webp" || e == "woff2" || e == "woff" || e == "jpg" || e == "jpeg" || e == "gif"
 }
 
 func shouldFollowLinkTag(_ tag: String, rawHref: String, rx: CrawlRegexes) -> Bool {
@@ -259,204 +181,130 @@ func shouldFollowLinkTag(_ tag: String, rawHref: String, rx: CrawlRegexes) -> Bo
     return hasLinkAssetExtension(rawHref)
 }
 
-func extractHtmlTagLink(_ tag: String, base: http.Url, rx: CrawlRegexes) -> ExtractedLink? {
+func extractHtmlTagLink(_ tag: String, base: uri.Uri, rx: CrawlRegexes) -> ExtractedLink? {
+    guard let rawTag = firstCapture(tag, rx.tag) else { return nil }
     guard let attr = extractAttrValue(tag, rx: rx) else { return nil }
-    let lowerTag = tag.lowercased()
     let attrName = attr.name.lowercased()
-    let isAnchor = hasTagPrefix(lowerTag, "a")
-    let isIframe = hasTagPrefix(lowerTag, "iframe")
-    let isLink = hasTagPrefix(lowerTag, "link")
-    let isScriptOrImg = hasTagPrefix(lowerTag, "script") || hasTagPrefix(lowerTag, "img")
-
-    if isAnchor && attrName != "href" { return nil }
-    if isIframe && attrName != "src" { return nil }
-    if isLink && (attrName != "href" || !shouldFollowLinkTag(tag, rawHref: attr.value, rx: rx)) { return nil }
-    if isScriptOrImg && attrName != "src" { return nil }
-
+    let isAsset: Bool? = match rawTag.lowercased() {
+        case "a" => if attrName == "href" { .some(false) } else { nil }
+        case "iframe" => if attrName == "src" { .some(false) } else { nil }
+        case "link" => if attrName == "href" && shouldFollowLinkTag(tag, rawHref: attr.value, rx: rx) {
+            .some(true)
+        } else {
+            nil
+        }
+        case "script" => if attrName == "src" { .some(true) } else { nil }
+        case "img" => if attrName == "src" { .some(true) } else { nil }
+        case _ => nil
+    }
+    guard let asset = isAsset else { return nil }
     guard let resolved = resolveSameOrigin(attr.value, base: base) else { return nil }
-    return .some(ExtractedLink(raw: attr.value, resolved: resolved, isAsset: !(isAnchor || isIframe)))
+    return .some(ExtractedLink(raw: attr.value, resolved: resolved, isAsset: asset))
 }
 
-/// Uses `regex` to extract `<a>`, `<iframe>`, `<link>`, `<script>`, and `<img>` URL references
-/// from `html`, resolving each against `base` and keeping only same-origin URLs.
-pub func extractLinks(_ html: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = CrawlRegexes.compile().ok() else {
-        let empty: [ExtractedLink] = []
-        return empty
-    }
-    return extractLinks(html, base: base, rx: rx)
-}
-
-/// Extracts `<a>`, `<iframe>`, `<link>`, `<script>`, and `<img>` URL references using pre-compiled `rx`.
-pub func extractLinks(_ html: String, base: http.Url, rx: CrawlRegexes) -> [ExtractedLink] {
-    var out: [ExtractedLink] = []
-    for m in rx.tag.findAll(html, maxMatches: 0) {
-        guard let link = extractHtmlTagLink(m.text, base: base, rx: rx) else { continue }
-        out = out.appending(link)
-    }
-    return out
-}
-
-func unwrapCssUrlToken(_ token: String) -> CssUrlToken {
+func unwrapCssUrlToken(_ token: String) -> (String, String) {
     let trimmed = token.trimmed()
     if trimmed.utf8.count >= 2 {
-        if trimmed.hasPrefix("'") && trimmed.hasSuffix("'") {
-            let inner = trimmed.slice(utf8: 1..<(trimmed.utf8.count - 1)) ?? ""
-            return CssUrlToken(value: inner.trimmed(), quote: "'")
-        }
-        if trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") {
-            let inner = trimmed.slice(utf8: 1..<(trimmed.utf8.count - 1)) ?? ""
-            return CssUrlToken(value: inner.trimmed(), quote: "\"")
+        for q in ["'", "\""] {
+            if trimmed.hasPrefix(q) && trimmed.hasSuffix(q) {
+                let inner = trimmed.slice(utf8: 1..<(trimmed.utf8.count - 1)) ?? ""
+                return (inner.trimmed(), q)
+            }
         }
     }
-    return CssUrlToken(value: trimmed, quote: "")
+    return (trimmed, "")
 }
 
 func extractCapturedLinks(
     _ text: String,
     re: regex.Regex,
-    base: http.Url,
+    base: uri.Uri,
     isAsset: Bool,
     unwrapCss: Bool
 ) -> [ExtractedLink] {
     var out: [ExtractedLink] = []
-    for m in re.findAll(text, maxMatches: 0) {
-        guard let rawToken = firstCaptureGroup1(m.text, re) else { continue }
-        let rawVal = if unwrapCss { unwrapCssUrlToken(rawToken).value } else { rawToken }
+    for m in re.findAll(text) {
+        guard let rawToken = firstCapture(m.text, re) else { continue }
+        let rawVal = if unwrapCss { unwrapCssUrlToken(rawToken).0 } else { rawToken }
         guard let resolved = resolveSameOrigin(rawVal, base: base) else { continue }
         out = out.appending(ExtractedLink(raw: rawVal, resolved: resolved, isAsset: isAsset))
     }
     return out
 }
 
-func rewriteCssMatch(
-    _ matched: String,
-    re: regex.Regex,
-    base: http.Url,
-    currentLocalPath: String,
-    urlToLocal: [String: String]
-) -> String {
-    guard let rawToken = firstCaptureGroup1(matched, re) else { return matched }
-    let unwrapped = unwrapCssUrlToken(rawToken)
-    guard let resolved = resolveUrl(unwrapped.value, base: base) else { return matched }
-    guard let targetLocal = urlToLocal[resolved] else { return matched }
-    let rel = relativePath(from: currentLocalPath, to: targetLocal)
-    return "url(\(unwrapped.quote)\(rel)\(unwrapped.quote))"
-}
-
-/// Extracts same-origin `url(...)` asset references (fonts, images, icons) from CSS text.
-pub func extractCssUrls(_ css: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = CrawlRegexes.compile().ok() else { return [] }
-    return extractCssUrls(css, base: base, rx: rx)
-}
-
-/// Extracts same-origin `url(...)` asset references using pre-compiled `rx`.
-pub func extractCssUrls(_ css: String, base: http.Url, rx: CrawlRegexes) -> [ExtractedLink] {
-    extractCapturedLinks(css, re: rx.cssUrl, base: base, isAsset: true, unwrapCss: true)
-}
-
-/// Rewrites `url(...)` references in CSS pointing to archived same-origin URLs into
-/// relative local paths so fonts and background images load offline.
-pub func rewriteCssUrls(
-    _ css: String,
-    base: http.Url,
-    currentLocalPath: String,
-    urlToLocal: [String: String]
-) -> String {
-    guard let rx = CrawlRegexes.compile().ok() else { return css }
-    return rewriteCssUrls(css, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal, rx: rx)
-}
-
-/// Rewrites `url(...)` references in CSS using pre-compiled `rx`.
-pub func rewriteCssUrls(
-    _ css: String,
-    base: http.Url,
-    currentLocalPath: String,
-    urlToLocal: [String: String],
-    rx: CrawlRegexes
-) -> String {
-    let re = rx.cssUrl
-    let matches = re.findAll(css, maxMatches: 0)
+func rewriteMatches(_ text: String, re: regex.Regex, _ transform: (String) -> String) -> String {
+    let matches = re.findAll(text)
     if matches.isEmpty {
-        return css
+        return text
     }
     var parts: [String] = []
     var cursor = 0
     for m in matches {
         if m.start > cursor {
-            parts = parts.appending(css.slice(utf8: cursor..<m.start) ?? "")
+            parts = parts.appending(text.slice(utf8: cursor..<m.start) ?? "")
         }
-        parts = parts.appending(rewriteCssMatch(
-            m.text, re: re, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal
-        ))
+        parts = parts.appending(transform(m.text))
         cursor = m.end
     }
-    if cursor < css.utf8.count {
-        parts = parts.appending(css.slice(utf8: cursor..<css.utf8.count) ?? "")
+    if cursor < text.utf8.count {
+        parts = parts.appending(text.slice(utf8: cursor..<text.utf8.count) ?? "")
     }
     return parts.join("")
 }
 
-/// Extracts `href="...html"` chapter links embedded inside mdBook `toc*.js` scripts.
-pub func extractTocJsLinks(_ js: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = CrawlRegexes.compile().ok() else { return [] }
-    return extractTocJsLinks(js, base: base, rx: rx)
+/// Extracts same-origin `<a>`, `<iframe>`, `<link>`, `<script>`, and `<img>` URL references.
+pub func extractLinks(_ html: String, base: uri.Uri, rx: CrawlRegexes) -> [ExtractedLink] {
+    var out: [ExtractedLink] = []
+    for m in rx.tag.findAll(html) {
+        guard let link = extractHtmlTagLink(m.text, base: base, rx: rx) else { continue }
+        out = out.appending(link)
+    }
+    return out
 }
 
-/// Extracts `href="...html"` chapter links from mdBook `toc*.js` using pre-compiled `rx`.
-pub func extractTocJsLinks(_ js: String, base: http.Url, rx: CrawlRegexes) -> [ExtractedLink] {
+/// Extracts same-origin `url(...)` asset references from CSS text.
+pub func extractCssUrls(_ css: String, base: uri.Uri, rx: CrawlRegexes) -> [ExtractedLink] {
+    extractCapturedLinks(css, re: rx.cssUrl, base: base, isAsset: true, unwrapCss: true)
+}
+
+/// Extracts `href="...html"` chapter links embedded inside mdBook `toc*.js` scripts.
+pub func extractTocJsLinks(_ js: String, base: uri.Uri, rx: CrawlRegexes) -> [ExtractedLink] {
     extractCapturedLinks(js, re: rx.tocJs, base: base, isAsset: false, unwrapCss: false)
 }
 
 /// Extracts `window.path_to_searchindex_js = "..."` asset references from mdBook HTML pages.
-pub func extractSearchIndexLinks(_ html: String, base: http.Url) -> [ExtractedLink] {
-    guard let rx = CrawlRegexes.compile().ok() else { return [] }
-    return extractSearchIndexLinks(html, base: base, rx: rx)
-}
-
-/// Extracts `window.path_to_searchindex_js = "..."` asset references using pre-compiled `rx`.
-pub func extractSearchIndexLinks(_ html: String, base: http.Url, rx: CrawlRegexes) -> [ExtractedLink] {
+pub func extractSearchIndexLinks(_ html: String, base: uri.Uri, rx: CrawlRegexes) -> [ExtractedLink] {
     extractCapturedLinks(html, re: rx.searchIndex, base: base, isAsset: true, unwrapCss: false)
 }
 
-/// Maps an archived URL to a clean, collision-safe archive-relative local file path,
-/// stripping `webRoot` for in-root URLs so the archived site lands directly at `--out`
-/// (and placing same-origin assets outside `webRoot` under `_root/...`).
-pub func localPathForUrl(_ url: http.Url, webRoot: String, isHtml: Bool) -> String {
-    localPathForUri(toUri(url), webRoot: webRoot, isHtml: isHtml)
-}
-
-func localPathForUri(_ url: uri.Uri, webRoot: String, isHtml: Bool) -> String {
-    let norm = normalizePath(url.path)
-    var inRoot = true
-    var trimmed = ""
-    if webRoot == "/" {
-        trimmed = if norm == "/" { "" } else { strings.trimPrefix(norm, prefix: "/") }
-    } else if norm.hasPrefix(webRoot) {
-        trimmed = strings.trimPrefix(norm, prefix: webRoot)
-    } else if (norm + "/") == webRoot {
-        trimmed = ""
+/// Maps `u` to a collision-safe archive-relative file path, placing out-of-root assets under `_root/`.
+pub func localPathForUrl(_ u: uri.Uri, webRoot: String, isHtml: Bool) -> String {
+    let norm = normalizePath(u.path)
+    let inRoot = webRoot == "/" || norm.hasPrefix(webRoot) || "\(norm)/" == webRoot
+    let trimmed = if !inRoot || webRoot == "/" {
+        strings.trimPrefix(norm, prefix: "/")
+    } else if "\(norm)/" == webRoot {
+        ""
     } else {
-        inRoot = false
-        trimmed = if norm == "/" { "" } else { strings.trimPrefix(norm, prefix: "/") }
+        strings.trimPrefix(norm, prefix: webRoot)
     }
-
-    var rel = ""
-    if trimmed.isEmpty {
-        rel = if isHtml { "index.html" } else { "_assets/root.bin" }
+    let base = if trimmed.isEmpty {
+        if isHtml {
+            "index.html"
+        } else {
+            "_assets/root.bin"
+        }
     } else if trimmed.hasSuffix("/") {
-        rel = trimmed + (if isHtml { "index.html" } else { "index.bin" })
+        trimmed + (if isHtml { "index.html" } else { "index.bin" })
     } else if uri.fileExtension(trimmed) != nil {
-        rel = trimmed
+        trimmed
     } else if isHtml {
-        rel = trimmed + "/index.html"
+        "\(trimmed)/index.html"
     } else {
-        rel = "_assets/" + trimmed + ".bin"
+        "_assets/\(trimmed).bin"
     }
-    if !inRoot {
-        rel = "_root/" + rel
-    }
-    return appendQueryHash(rel, query: url.query)
+    let rel = if inRoot { base } else { "_root/\(base)" }
+    return appendQueryHash(rel, query: u.query)
 }
 
 func appendQueryHash(_ rel: String, query: String?) -> String {
@@ -465,15 +313,13 @@ func appendQueryHash(_ rel: String, query: String?) -> String {
         return rel
     }
     let tag = hash.sha256Hex(q.utf8.toArray()).prefix(8)
-    guard let dot = rel.byteOffset(of: ".") else {
-        return "\(rel)_q_\(tag)"
-    }
+    guard let dot = rel.byteOffset(of: ".") else { return "\(rel)_q_\(tag)" }
     let stem = rel.slice(utf8: 0..<dot) ?? rel
     let ext = rel.slice(utf8: dot..<rel.utf8.count) ?? ""
     return "\(stem)_q_\(tag)\(ext)"
 }
 
-/// Computes a relative link path from `fromFile` (an archive-relative file path) to `toFile`.
+/// Computes a relative link path from `fromFile` to `toFile`.
 pub func relativePath(from fromFile: String, to toFile: String) -> String {
     let rel = uri.relativePath(from: fromFile, to: toFile)
     return if rel.isEmpty || rel == "." { "index.html" } else { rel }
@@ -484,62 +330,39 @@ pub func parentDir(_ path: String) -> String {
     uri.parentPath(path)
 }
 
-/// Rewrites `href`/`src` attributes in `html` pointing to archived same-origin URLs
-/// (present in `urlToLocal`) into relative local paths so the snapshot works offline.
+/// Rewrites `href`/`src` attributes pointing to archived URLs into relative local paths.
 pub func rewriteHtmlLinks(
     _ html: String,
-    base: http.Url,
-    currentLocalPath: String,
-    urlToLocal: [String: String]
-) -> String {
-    guard let rx = CrawlRegexes.compile().ok() else {
-        return html
-    }
-    return rewriteHtmlLinks(html, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal, rx: rx)
-}
-
-func rewriteHtmlTag(
-    _ tag: String,
-    base: http.Url,
+    base: uri.Uri,
     currentLocalPath: String,
     urlToLocal: [String: String],
     rx: CrawlRegexes
 ) -> String {
-    guard let attr = extractAttrValue(tag, rx: rx) else { return tag }
-    if hasTagPrefix(tag.lowercased(), "link") && !shouldFollowLinkTag(tag, rawHref: attr.value, rx: rx) {
-        return tag
-    }
-    guard let resolved = resolveUrl(attr.value, base: base) else { return tag }
-    guard let targetLocal = urlToLocal[resolved] else { return tag }
-    let rel = relativePath(from: currentLocalPath, to: targetLocal)
-    return tag.replacing("\(attr.quote)\(attr.value)\(attr.quote)", with: "\(attr.quote)\(rel)\(attr.quote)")
-}
-
-/// Rewrites `href`/`src` attributes in `html` using pre-compiled `rx`.
-pub func rewriteHtmlLinks(
-    _ html: String,
-    base: http.Url,
-    currentLocalPath: String,
-    urlToLocal: [String: String],
-    rx: CrawlRegexes
-) -> String {
-    let matches = rx.tag.findAll(html, maxMatches: 0)
-    if matches.isEmpty {
-        return html
-    }
-    var parts: [String] = []
-    var cursor = 0
-    for m in matches {
-        if m.start > cursor {
-            parts = parts.appending(html.slice(utf8: cursor..<m.start) ?? "")
+    rewriteMatches(html, re: rx.tag) { tag in
+        guard let attr = extractAttrValue(tag, rx: rx) else { return tag }
+        if tag.lowercased().hasPrefix("<link") && !shouldFollowLinkTag(tag, rawHref: attr.value, rx: rx) {
+            return tag
         }
-        parts = parts.appending(rewriteHtmlTag(
-            m.text, base: base, currentLocalPath: currentLocalPath, urlToLocal: urlToLocal, rx: rx
-        ))
-        cursor = m.end
+        guard let resolved = resolveUrl(attr.value, base: base) else { return tag }
+        guard let targetLocal = urlToLocal[resolved] else { return tag }
+        let rel = relativePath(from: currentLocalPath, to: targetLocal)
+        return tag.replacing("\(attr.quote)\(attr.value)\(attr.quote)", with: "\(attr.quote)\(rel)\(attr.quote)")
     }
-    if cursor < html.utf8.count {
-        parts = parts.appending(html.slice(utf8: cursor..<html.utf8.count) ?? "")
+}
+
+/// Rewrites CSS `url(...)` references pointing to archived URLs into relative local paths.
+pub func rewriteCssUrls(
+    _ css: String,
+    base: uri.Uri,
+    currentLocalPath: String,
+    urlToLocal: [String: String],
+    rx: CrawlRegexes
+) -> String {
+    rewriteMatches(css, re: rx.cssUrl) { matched in
+        guard let rawToken = firstCapture(matched, rx.cssUrl) else { return matched }
+        let (value, quote) = unwrapCssUrlToken(rawToken)
+        guard let resolved = resolveUrl(value, base: base) else { return matched }
+        guard let targetLocal = urlToLocal[resolved] else { return matched }
+        return "url(\(quote)\(relativePath(from: currentLocalPath, to: targetLocal))\(quote))"
     }
-    return parts.join("")
 }
