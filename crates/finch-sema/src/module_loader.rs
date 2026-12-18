@@ -209,6 +209,10 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("mysql", ModuleId::STD_MYSQL),
     ("tls", ModuleId::STD_TLS),
     ("process", ModuleId::STD_PROCESS),
+    ("uri", ModuleId::STD_URI),
+    ("cli", ModuleId::STD_CLI),
+    ("fmt", ModuleId::STD_FMT),
+    ("term", ModuleId::STD_TERM),
 ];
 
 /// Maps well-known standard library module names to reserved [`ModuleId`]s.
@@ -249,6 +253,10 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "mysql" => Some(ModuleId::STD_MYSQL),
         "tls" => Some(ModuleId::STD_TLS),
         "process" => Some(ModuleId::STD_PROCESS),
+        "uri" => Some(ModuleId::STD_URI),
+        "cli" => Some(ModuleId::STD_CLI),
+        "fmt" => Some(ModuleId::STD_FMT),
+        "term" => Some(ModuleId::STD_TERM),
         _ => None,
     }
 }
@@ -418,6 +426,22 @@ pub fn embedded_stdlib_sources(
         "stdlib/process/process.finch",
         include_str!("../../../stdlib/process/process.finch"),
     )];
+    const URI_FILES: &[(&str, &str)] = &[(
+        "stdlib/uri/uri.finch",
+        include_str!("../../../stdlib/uri/uri.finch"),
+    )];
+    const CLI_FILES: &[(&str, &str)] = &[(
+        "stdlib/cli/cli.finch",
+        include_str!("../../../stdlib/cli/cli.finch"),
+    )];
+    const FMT_FILES: &[(&str, &str)] = &[(
+        "stdlib/fmt/fmt.finch",
+        include_str!("../../../stdlib/fmt/fmt.finch"),
+    )];
+    const TERM_FILES: &[(&str, &str)] = &[(
+        "stdlib/term/term.finch",
+        include_str!("../../../stdlib/term/term.finch"),
+    )];
 
     match mid {
         ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
@@ -454,6 +478,10 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_MYSQL => Some(("mysql", MYSQL_FILES)),
         ModuleId::STD_TLS => Some(("tls", TLS_FILES)),
         ModuleId::STD_PROCESS => Some(("process", PROCESS_FILES)),
+        ModuleId::STD_URI => Some(("uri", URI_FILES)),
+        ModuleId::STD_CLI => Some(("cli", CLI_FILES)),
+        ModuleId::STD_FMT => Some(("fmt", FMT_FILES)),
+        ModuleId::STD_TERM => Some(("term", TERM_FILES)),
         _ => None,
     }
 }

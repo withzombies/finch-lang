@@ -158,6 +158,14 @@ impl ModuleId {
     pub const STD_TLS: Self = Self(35);
     /// Reserved module ID for standard library `process`.
     pub const STD_PROCESS: Self = Self(36);
+    /// Reserved module ID for standard library `uri`.
+    pub const STD_URI: Self = Self(37);
+    /// Reserved module ID for standard library `cli`.
+    pub const STD_CLI: Self = Self(38);
+    /// Reserved module ID for standard library `fmt`.
+    pub const STD_FMT: Self = Self(39);
+    /// Reserved module ID for standard library `term`.
+    pub const STD_TERM: Self = Self(40);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }
