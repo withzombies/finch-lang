@@ -1,6 +1,7 @@
 //! Modular lint rule registry and shared emission context.
 
 pub mod booleans;
+pub mod control_flow;
 pub mod loops;
 pub mod matches;
 pub mod mutability;

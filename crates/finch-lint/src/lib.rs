@@ -23,7 +23,7 @@ use finch_syntax::{TargetEnv, ast, parse_with_target};
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0010`).
+/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0012`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintCode {
     /// `never-mutated-var`: `var` local binding never reassigned or mutated.
@@ -46,11 +46,15 @@ pub enum LintCode {
     L0009,
     /// `deep-nesting`: control-flow or closure block nesting depth exceeds 4.
     L0010,
+    /// `prefer-guard-early-return`: trailing loop `if` or nested `if let` flattenable with `guard`.
+    L0011,
+    /// `single-line-if-else-statement`: statement-level `if ... else` compressed onto a single line.
+    L0012,
 }
 
 impl LintCode {
     /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::L0001,
         Self::L0002,
         Self::L0003,
@@ -61,6 +65,8 @@ impl LintCode {
         Self::L0008,
         Self::L0009,
         Self::L0010,
+        Self::L0011,
+        Self::L0012,
     ];
 
     /// Stable code string (e.g. `"L0001"`).
@@ -76,6 +82,8 @@ impl LintCode {
             Self::L0008 => "L0008",
             Self::L0009 => "L0009",
             Self::L0010 => "L0010",
+            Self::L0011 => "L0011",
+            Self::L0012 => "L0012",
         }
     }
 
@@ -92,6 +100,8 @@ impl LintCode {
             Self::L0008 => "sequential-work-in-loop",
             Self::L0009 => "manual-middleware-stack",
             Self::L0010 => "deep-nesting",
+            Self::L0011 => "prefer-guard-early-return",
+            Self::L0012 => "single-line-if-else-statement",
         }
     }
 
@@ -123,6 +133,12 @@ impl LintCode {
             }
             Self::L0010 => {
                 "control-flow or closure nesting depth exceeds 4; flatten with `guard let`, `?`, or helper functions"
+            }
+            Self::L0011 => {
+                "trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`"
+            }
+            Self::L0012 => {
+                "statement-level `if`/`else` written on a single line; format across multiple lines or bind with `let x = if ...`"
             }
         }
     }
@@ -179,7 +195,7 @@ pub struct LintRule {
 
 impl LintRule {
     /// Returns the complete catalog of built-in `finch-lint` rules.
-    pub const fn all() -> [Self; 10] {
+    pub const fn all() -> [Self; 12] {
         [
             LintCode::L0001.rule(),
             LintCode::L0002.rule(),
@@ -191,6 +207,8 @@ impl LintRule {
             LintCode::L0008.rule(),
             LintCode::L0009.rule(),
             LintCode::L0010.rule(),
+            LintCode::L0011.rule(),
+            LintCode::L0012.rule(),
         ]
     }
 }
@@ -395,11 +413,13 @@ pub fn lint_checked_package(
     rules::mutability::check_package(package, &mut ctx);
     rules::matches::check_package(package, &mut ctx);
     rules::booleans::check_package(package, &mut ctx);
+    rules::control_flow::check_package(package, &mut ctx);
 
     // Surface AST passes
     for ast_file in asts.values() {
         rules::loops::check_file(ast_file, &mut ctx);
         rules::nesting::check_file(ast_file, &mut ctx);
+        rules::control_flow::check_file(ast_file, &mut ctx);
         rules::signatures::check_file(ast_file, &mut ctx);
         rules::perf_and_concurrency::check_file(ast_file, &mut ctx);
     }

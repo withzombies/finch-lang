@@ -563,3 +563,167 @@ func f() {
 ";
     assert_eq!(fmt_default(src), expected);
 }
+
+#[test]
+fn formats_generic_impl_headers_without_extra_spaces() {
+    let src = "\
+impl < DB: sql.SqlExecutor > ManifestStore< DB > {
+func open() -> Int {
+return 1
+}
+}
+
+impl < T > Box< T > {
+func get() -> Int {
+return 0
+}
+}
+
+impl < K : Hashable , V : Into< Box< K > > > Map< K , V > {
+func len() -> Int {
+return 0
+}
+}
+
+impl < K : Hashable , V : Into< Box< K >>> Map< K , V > {
+func isEmpty() -> Bool {
+return true
+}
+}
+";
+    let expected = "\
+impl<DB: sql.SqlExecutor> ManifestStore<DB> {
+    func open() -> Int {
+        return 1
+    }
+}
+
+impl<T> Box<T> {
+    func get() -> Int {
+        return 0
+    }
+}
+
+impl<K: Hashable, V: Into<Box<K> > > Map<K, V> {
+    func len() -> Int {
+        return 0
+    }
+}
+
+impl<K: Hashable, V: Into<Box<K>>> Map<K, V> {
+    func isEmpty() -> Bool {
+        return true
+    }
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn expands_statement_single_line_if_else_and_preserves_short_expr_if_else() {
+    let src = "\
+func classify(_ item: Item, _ entry: Entry, _ a: Int, _ b: Int) -> Int {
+    if item.isHtml { pagesSaved += 1 } else { assetsSaved += 1 }
+    if a == 0 { zero() } else if a < 0 { neg() } else { pos() }
+    if a > 0 { if b > 0 { both() } else { onlyA() } } else { neither() }
+    if a > 0 { one() } else { two() } // trailing comment
+    if a == 1 { return 1 }
+    let tag = if entry.ok { \"OK \" } else { \"ERR\" }
+    let veryLongTag = if entry.hasVeryLongBooleanPropertyName { \"first very long branch value\" } else { \"second very long branch value\" }
+    print(tag)
+    print(veryLongTag)
+    return if a > b { a } else { b }
+}
+";
+    let expected = "\
+func classify(_ item: Item, _ entry: Entry, _ a: Int, _ b: Int) -> Int {
+    if item.isHtml {
+        pagesSaved += 1
+    } else {
+        assetsSaved += 1
+    }
+    if a == 0 {
+        zero()
+    } else if a < 0 {
+        neg()
+    } else {
+        pos()
+    }
+    if a > 0 {
+        if b > 0 {
+            both()
+        } else {
+            onlyA()
+        }
+    } else {
+        neither()
+    }
+    if a > 0 {
+        one()
+    } else {
+        two()
+    } // trailing comment
+    if a == 1 { return 1 }
+    let tag = if entry.ok { \"OK \" } else { \"ERR\" }
+    let veryLongTag = if entry.hasVeryLongBooleanPropertyName {
+        \"first very long branch value\"
+    } else {
+        \"second very long branch value\"
+    }
+    print(tag)
+    print(veryLongTag)
+    return if a > b { a } else { b }
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn breaks_and_aligns_long_fluent_dot_method_chains() {
+    let src = "\
+func build(_ item: Item, _ traceparent: String, _ raw: String) {
+    let req = http.Request.get(item.url).withHeader(\"traceparent\", traceparent).withTimeoutMs(10000)
+    let twoLong = http.Request.get(item.veryLongCanonicalEndpointUrlString).withHeader(\"Authorization\", \"Bearer some-very-long-token\")
+    let shortProp = a.b.c.count
+    let shortTwo = http.Url.parse(raw).ok()
+    let shortThree = xs.a(1).b(2).c(3)
+    let inString = \"a.foo(1).bar(2).baz(3).qux(4).quux(5).corge(6).grault(7).garply(8).waldo(9)\"
+    let inArgs = wrap(a.firstLongCall(1).secondLongCall(2).thirdLongCall(3).fourthLongCall(4))
+    let fromCall = makeBuilder(item.url).withHeader(\"X-Trace-Id\", traceparent).withTimeoutMs(5000)
+    print(req)
+    print(twoLong)
+    print(shortProp)
+    print(shortTwo)
+    print(shortThree)
+    print(inString)
+    print(inArgs)
+    print(fromCall)
+}
+";
+    let expected = "\
+func build(_ item: Item, _ traceparent: String, _ raw: String) {
+    let req = http.Request.get(item.url)
+        .withHeader(\"traceparent\", traceparent)
+        .withTimeoutMs(10000)
+    let twoLong = http.Request.get(item.veryLongCanonicalEndpointUrlString)
+        .withHeader(\"Authorization\", \"Bearer some-very-long-token\")
+    let shortProp = a.b.c.count
+    let shortTwo = http.Url.parse(raw).ok()
+    let shortThree = xs.a(1).b(2).c(3)
+    let inString = \"a.foo(1).bar(2).baz(3).qux(4).quux(5).corge(6).grault(7).garply(8).waldo(9)\"
+    let inArgs = wrap(a.firstLongCall(1).secondLongCall(2).thirdLongCall(3).fourthLongCall(4))
+    let fromCall = makeBuilder(item.url)
+        .withHeader(\"X-Trace-Id\", traceparent)
+        .withTimeoutMs(5000)
+    print(req)
+    print(twoLong)
+    print(shortProp)
+    print(shortTwo)
+    print(shortThree)
+    print(inString)
+    print(inArgs)
+    print(fromCall)
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}

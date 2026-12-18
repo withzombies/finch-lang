@@ -606,9 +606,11 @@ fn proof_idempotent_enums_and_match_arms() {
 /// 17. Idempotence on traits, associated types, static trait methods, and `impl` blocks.
 #[cfg_attr(kani, kani::proof)]
 fn proof_idempotent_traits_and_impls() {
-    const SAMPLES: [&str; 2] = [
+    const SAMPLES: [&str; 4] = [
         "trait Decoder {\nassociatedtype Output\nstatic func decode( _ raw : String )->Result< Self , Error >\n}",
         "impl Counter for Box {\nfunc next()->Int{\nreturn 1\n}\n}",
+        "impl < DB : sql.SqlExecutor > ManifestStore< DB > {\nfunc open()->Int{\nreturn 1\n}\n}",
+        "impl < K : Hashable , V : Into< Box< K >>> Map< K , V > {\nfunc len()->Int{\nreturn 0\n}\n}",
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {
@@ -1183,6 +1185,24 @@ fn proof_format_outcome_changed_iff_diff_some() {
     );
 }
 
+/// 41. Idempotence on generic `impl<...>`, expanded single-line `if/else`, and fluent chains.
+#[cfg_attr(kani, kani::proof)]
+fn proof_idempotent_impl_generics_if_else_and_fluent_chains() {
+    const SAMPLES: [&str; 4] = [
+        "impl < T > Box< T > {\nfunc f(){}\n}",
+        "func f(_ a: Bool) {\n    if a { x() } else { y() }\n}",
+        "func f(_ a: Bool) -> Int {\n    let tag = if a { \"OK\" } else { \"ERR\" }\n    return if a { 1 } else { 2 }\n}",
+        "func f() {\n    let r = http.Request.get(url).withHeader(\"traceparent\", tp).withTimeoutMs(10000)\n}",
+    ];
+    let idx = any_usize_below(SAMPLES.len());
+    if let Some(&src) = SAMPLES.get(idx) {
+        kani_assert(
+            check_idempotent_source(src, &FormatConfig::default()),
+            "generic impl / if-else expansion / fluent chain must be idempotent",
+        );
+    }
+}
+
 // ============================================================================
 // Concrete smoke test (runs under `cargo test` AND `cargo +nightly miri test`)
 // ============================================================================
@@ -1238,6 +1258,7 @@ mod smoke_tests {
             proof_unified_diff_distinct_produces_headers_and_hunk();
             proof_unified_diff_arbitrary_inputs_panic_free();
             proof_format_outcome_changed_iff_diff_some();
+            proof_idempotent_impl_generics_if_else_and_fluent_chains();
         }
         SMOKE_STEP.store(0, core::sync::atomic::Ordering::Relaxed);
 
