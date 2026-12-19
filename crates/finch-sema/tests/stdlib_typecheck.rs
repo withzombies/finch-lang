@@ -972,13 +972,28 @@ func main() {
             .contains_key(&finch_sema::ModuleId::STD_POSTGRES)
     );
 
-    // 3. On-demand transitive stdlib loading: importing ONLY `sync` transitively loads `tasks`
-    //    because `stdlib/sync/sync.finch` imports `tasks`, ordering `tasks` before `sync`.
+    // Test-only task helpers must not leak into a production sync import.
+    let sync = assert_ok(
+        "import sync\nfunc main() { let _ = sync.TokenBucket.create(capacity: 3, initial: 2) }",
+    );
+    assert!(
+        sync.package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_SYNC)
+    );
+    assert!(
+        !sync
+            .package
+            .modules
+            .contains_key(&finch_sema::ModuleId::STD_TASKS)
+    );
+
+    // 3. Loading ranges brings in iter first, even with no direct import.
     let transitive_src = r#"
-import sync
+import ranges
 
 func main() {
-    let q = sync.makeBoundedQueue<Int>(capacity: 4)
+    let q = ranges.view([1, 2, 3])
     let _ = q
 }
 "#;
@@ -987,15 +1002,15 @@ func main() {
         transitive
             .package
             .modules
-            .contains_key(&finch_sema::ModuleId::STD_SYNC),
-        "expected STD_SYNC to be loaded"
+            .contains_key(&finch_sema::ModuleId::STD_RANGES),
+        "expected STD_RANGES to be loaded"
     );
     assert!(
         transitive
             .package
             .modules
-            .contains_key(&finch_sema::ModuleId::STD_TASKS),
-        "expected STD_TASKS to be transitively loaded by STD_SYNC"
+            .contains_key(&finch_sema::ModuleId::STD_ITER),
+        "expected STD_ITER to be transitively loaded by STD_RANGES"
     );
     let mut load_bag = finch_diagnostics::DiagnosticBag::new();
     let loaded = finch_sema::module_loader::load_package(
@@ -1007,19 +1022,19 @@ func main() {
         &mut load_bag,
     );
     assert!(!load_bag.has_errors());
-    let tasks_pos = loaded
+    let iter_pos = loaded
         .topo_order
         .iter()
-        .position(|&m| m == finch_sema::ModuleId::STD_TASKS)
-        .expect("STD_TASKS in topo_order");
-    let sync_pos = loaded
+        .position(|&m| m == finch_sema::ModuleId::STD_ITER)
+        .expect("STD_ITER in topo_order");
+    let ranges_pos = loaded
         .topo_order
         .iter()
-        .position(|&m| m == finch_sema::ModuleId::STD_SYNC)
-        .expect("STD_SYNC in topo_order");
+        .position(|&m| m == finch_sema::ModuleId::STD_RANGES)
+        .expect("STD_RANGES in topo_order");
     assert!(
-        tasks_pos < sync_pos,
-        "STD_TASKS must precede STD_SYNC in topological order"
+        iter_pos < ranges_pos,
+        "STD_ITER must precede STD_RANGES in topological order"
     );
 
     // 4. User modules cannot call module-private `rt_*` runtime operations.
