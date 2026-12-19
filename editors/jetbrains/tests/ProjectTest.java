@@ -32,6 +32,7 @@ final class ProjectTest {
         assert model.select("", "parse").packageName().equals("tools");
         assert model.select("client", "").name().equals("demo");
         var build = run.buildForDebug(model.select("client", ""));
+        assert !build.release() && !build.terminal() && build.arguments().isEmpty();
         assert build.parameters(path).equals(List.of("build", "--manifest-path", path.toString(),
                 "-p", "client", "--bin", "demo"));
         reject(() -> model.select("dep", ""));

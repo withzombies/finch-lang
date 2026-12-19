@@ -64,6 +64,29 @@ spaces. The plugin passes them after `--` with no shell expansion. Select
 `finch_agent`. Build and run from the directory containing the specified
 manifest.
 
+## Debug native code
+
+Install [LLDB's debug adapter](https://lldb.llvm.org/use/lldbdap.html)
+as `lldb-dap` on the IDE's `PATH`. On macOS the plugin can also use
+`xcrun lldb-dap` from Xcode. To select a particular executable, set
+`FINCH_LLDB_DAP_BIN` in the IDE environment to its absolute path.
+
+1. Click the margin next to an executable statement in a `.finch` file.
+2. Select the binary in the Finch tool window and click **Debug**, or
+   choose **Debug** for a `finch run` configuration.
+3. In the **Debug** window, inspect the call stack and primitive locals.
+   Use **Step Over**, **Step Into** and **Resume** as usual.
+
+Debug saves edits, runs `finch build` in the debug profile and launches
+the native executable reported by `finch metadata`. It preserves program
+arguments. The release and terminal settings apply to **Run** only.
+Use a current Finch toolchain with DWARF support. For a build error, use
+**Build** to get clickable diagnostics. Stepping follows native threads.
+LLDB has no Finch-specific pretty printers for collections or actors.
+
+The plugin targets the experimental Platform DAP API shipped in the
+2026.3 versions of these IDEs. Rebuild and test after an IDE upgrade.
+
 ## Syntax-only fallback
 
 The installer uses `finch.tmbundle` on older IDEs. `--no-plugin` selects

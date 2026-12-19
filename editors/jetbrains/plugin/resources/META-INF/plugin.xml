@@ -7,11 +7,15 @@
     Write Finch in RustRover and IntelliJ IDEA. Open a <code>finch.toml</code> package
     or workspace, edit Finch sources and follow definitions and usages with
     <code>finch-lsp</code>. Choose binaries and packages in the Finch
-    tool window, then build, run, test, check or lint them.
+    tool window, then build, run, test, check or lint them. Debug with
+    LLDB, native source breakpoints, stepping and variable inspection.
   ]]></description>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lang</depends>
+  <dependencies>
+    <module name="intellij.platform.dap"/>
+  </dependencies>
   <depends optional="true" config-file="finch-lsp.xml">com.intellij.modules.lsp</depends>
   <extensions defaultExtensionNs="com.intellij">
     <fileType name="Finch" language="Finch" extensions="finch" fieldName="INSTANCE"
@@ -28,5 +32,8 @@
     <runLineMarkerContributor language="Finch" implementationClass="org.finchlang.jetbrains.FinchRunMarker"/>
     <toolWindow id="Finch" anchor="right" icon="/icons/finch.svg"
                 factoryClass="org.finchlang.jetbrains.FinchToolWindow"/>
+    <programRunner implementation="org.finchlang.jetbrains.FinchDebugRunner"/>
+    <platform.dap.debugAdapterSupportProvider implementation="org.finchlang.jetbrains.FinchDebugger"/>
+    <xdebugger.breakpointType implementation="org.finchlang.jetbrains.FinchLineBreakpoint"/>
   </extensions>
 </idea-plugin>
