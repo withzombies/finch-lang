@@ -163,3 +163,60 @@ fn registration_without_a_current_finch_task_fails_without_calling_rust() {
     assert_eq!(rt_rust_submit(0, Some(unused)), -1);
     rt_rust_timer_cancel(0);
 }
+#[test]
+fn a_self_waking_future_makes_room_for_an_already_ready_peer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Progress {
+        ran: Arc<AtomicBool>,
+        observed: bool,
+    }
+
+    // SAFETY: The caller holds one Progress record alive until Ready.
+    unsafe extern "C" fn spin(ptr: *mut c_void) -> i32 {
+        // SAFETY: Step has exclusive use of this runtime frame.
+        let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+        let args = frame.args.cast::<Progress>();
+        let create = move || async move {
+            // SAFETY: The caller cannot inspect the record until return.
+            let progress = unsafe { &mut *args };
+            for _ in 0..256 {
+                finch_runtime::yield_now().await;
+                if progress.ran.load(Ordering::Acquire) {
+                    progress.observed = true;
+                    break;
+                }
+            }
+        };
+        // SAFETY: This thunk owns all visits and the unique future type.
+        unsafe { __finch_future::poll(frame, create) }
+    }
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        // Self-waking should make progress without a sysmon timer tick.
+        fairness_quantum: Duration::from_secs(60),
+        ..Default::default()
+    })
+    .unwrap();
+    let (done, result) = mpsc::channel();
+    let owner = rt
+        .spawn(move || {
+            let ran = Arc::new(AtomicBool::new(false));
+            let mut progress = Progress {
+                ran: ran.clone(),
+                observed: false,
+            };
+            let _peer =
+                finch_rt::sched::spawn_current(move || ran.store(true, Ordering::Release)).unwrap();
+            // SAFETY: The Progress object outlives all visits on this worker.
+            let result = unsafe { rt_ffi_call_async(Some(spin), (&raw mut progress).cast()) };
+            done.send((result, progress.observed)).unwrap();
+        })
+        .unwrap();
+    let status = result.recv_timeout(LIMIT).unwrap();
+    assert_eq!(owner.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    assert_eq!(status, (READY, true));
+}

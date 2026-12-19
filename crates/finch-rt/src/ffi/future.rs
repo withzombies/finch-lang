@@ -65,14 +65,17 @@ fn drive(args: *mut c_void, mut invoke: impl FnMut(*mut c_void) -> i32) -> i32 {
             hooks.retire_waiter(&wait);
             return status;
         }
+        // A wake during poll is consumed synchronously by park_waiter.
+        // Remember it so Pending can still give another ready task a turn.
+        let already_notified = !hooks.wait_is_pending(wait);
         let outcome = hooks.park_waiter(&wait, true);
         hooks.retire_waiter(&wait);
         if let WaitResult::Interrupted(_) = outcome {
             return step(&mut frame, 0, invoke);
         }
-        // Self-waking futures can otherwise monopolize a worker without
-        // returning to generated Finch code for its normal fairness poll.
-        if current_task().is_some_and(|task| task.is_yield_requested()) {
+        // Never yield inside poll on the shared native stack. At this
+        // point the native call has returned and the old wait is retired.
+        if already_notified || current_task().is_some_and(|task| task.is_yield_requested()) {
             yield_current_task();
         }
     }
