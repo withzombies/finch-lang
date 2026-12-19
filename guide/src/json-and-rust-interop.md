@@ -168,6 +168,46 @@ let bad: Result<SettingsInput, JsonError> =
     json.decode("{\"port\":443,\"label\":null,\"retrise\":2}")
 ```
 
+### Reading part of an API response
+
+An API can send more fields than your program uses. To keep accepting new
+fields, pass `ignoringUnknownKeys: true` for that decode. This applies to
+nested records too. The ordinary call and an explicit `false` keep the strict
+behavior.
+
+A field's type and its default answer separate questions. `String?` allows
+a JSON `null`. Adding `= nil` also lets the sender omit that key.
+
+```finch
+import json
+
+struct Message: Decode, Equatable {
+    let role: String
+    let content: String? = nil
+}
+
+struct Reply: Decode, Equatable {
+    let messages: [Message]
+}
+
+func main() {
+    let text = #"{"id":"r1","messages":[{"role":"assistant","score":7}]}"#
+    let reply: Result<Reply, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    let expected = Message(role: "assistant", content: nil)
+    precondition(reply == .ok(Reply(messages: [expected])))
+
+    let incomplete = #"{"messages":[{"content":"hello"}]}"#
+    let bad: Result<Reply, JsonError> = json.decode(incomplete, ignoringUnknownKeys: true)
+    precondition(bad == .err(.missingKey("role")))
+}
+```
+
+The decoder skips `id` and `score`, and the missing `content` uses its default.
+**Reject** the second response because `role` has no default. A wrong type,
+a duplicate key or malformed JSON still fails, even if the duplicate or
+syntax error occurs inside an unused field. Use strict decoding for inputs
+such as a configuration file where a misspelled key should be reported.
+
 ## Validated wrappers
 
 To guarantee that decoded values always satisfy your domain invariants, omit `Decode` from the struct header and delegate to your validating factory in a handwritten `impl Decode`:

@@ -132,7 +132,7 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let ([input], [target]) = (args, type_args) else {
+        let ([input, policy @ ..], [target]) = (args, type_args) else {
             return self.internal_error_operand(
                 "expected a checked json.decode<T> call",
                 ret_ty,
@@ -143,6 +143,24 @@ impl FnLowerer<'_, '_> {
         if !self.is_live() {
             return Operand::const_void();
         }
+        // Evaluate both arguments, in order, before parsing or acquiring a
+        // decoder handle. A policy expression may itself return or suspend.
+        let (text, ignore_unknown) = if let [option] = policy {
+            let saved = self.b.new_temp(MirType::String, None, span);
+            self.b.assign(saved, Rvalue::Use(text), span);
+            let flag = self.lower_expr(option);
+            if !self.is_live() {
+                return Operand::const_void();
+            }
+            let saved_flag = self.b.new_temp(MirType::Bool, None, span);
+            self.b.assign(saved_flag, Rvalue::Use(flag), span);
+            (
+                Operand::move_local(saved),
+                Some(Operand::move_local(saved_flag)),
+            )
+        } else {
+            (text, None)
+        };
         let reader = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
         let Some(decode) = self.ctx.resolve_trait_method_func(
             WellKnown::Decode.def_id(),
@@ -195,7 +213,18 @@ impl FnLowerer<'_, '_> {
         self.free_codec_handle(FREE_DECODER, handle, span);
         self.map_codec_error(out, decoded, WellKnown::DecodeError, span);
 
+        // Parsing already checked syntax and duplicates. Only after a
+        // successful Decode can a caller skip the unused-field check.
         self.b.switch_to_block(ok);
+        if let Some(ignore) = ignore_unknown {
+            let accept = self.b.new_block();
+            let strict = self.b.new_block();
+            self.b.switch_int(ignore, vec![(1, accept)], strict, span);
+            self.b.switch_to_block(accept);
+            self.free_codec_handle(FREE_DECODER, handle, span);
+            self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
+            self.b.switch_to_block(strict);
+        }
         let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
         let checked = self.b.new_temp(MirType::Enum(check_ty), None, span);
         self.emit_runtime_call(

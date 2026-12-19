@@ -296,17 +296,30 @@ impl SemaContext {
             )
             .generic(vec![jt]),
         );
-        let (param, ty) = self.type_parameter("T", vec![WellKnown::Decode.def_id()]);
-        self.register_builtin(
-            Owner::Free(ModuleId::STD_JSON),
-            signature(
-                WellKnown::JsonDecode,
-                "decode",
-                vec![arg("text", Ty::String)],
-                Ty::result(ty, Ty::well_known_enum(WellKnown::JsonError, vec![])),
-            )
-            .generic(vec![param]),
-        );
+        // Both forms use the same Decode witness. Only the final check for
+        // unread record fields depends on the optional call-site policy.
+        for (id, params) in [
+            (WellKnown::JsonDecode, vec![arg("text", Ty::String)]),
+            (
+                WellKnown::JsonDecodeIgnoringUnknownKeys,
+                vec![
+                    arg("text", Ty::String),
+                    named("ignoringUnknownKeys", Ty::Bool),
+                ],
+            ),
+        ] {
+            let (param, ty) = self.type_parameter("T", vec![WellKnown::Decode.def_id()]);
+            self.register_builtin(
+                Owner::Free(ModuleId::STD_JSON),
+                signature(
+                    id,
+                    "decode",
+                    params,
+                    Ty::result(ty, Ty::well_known_enum(WellKnown::JsonError, vec![])),
+                )
+                .generic(vec![param]),
+            );
+        }
         // Json.decodeInt(_ text: String) -> Result<Int, JsonError>
         self.register_builtin(
             Owner::Free(ModuleId::STD_JSON),

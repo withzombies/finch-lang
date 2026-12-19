@@ -423,3 +423,52 @@ func codecsJsonUtf8AndEscapedStringRoundTrip() {
         case .err(_) => #expect(false)
     }
 }
+
+// An API may add fields independently at the top level and inside a list.
+struct ApiMessage: Decode, Equatable {
+    let role: String
+    let content: String? = nil
+    let note: String? = .some("default")
+}
+
+struct ApiResponse: Decode, Equatable {
+    let messages: [ApiMessage]
+}
+
+func decodeResponse(_ body: String, allowExtras: Bool) -> Result<ApiResponse, JsonError> {
+    json.decode(body, ignoringUnknownKeys: allowExtras)
+}
+
+@Test
+func unknownKeyPolicyAppliesToNestedRecordsAndKeepsDefaults() {
+    let raw = #"{"messages":[{"role":"assistant","debug":{"bytes":7}},{"role":"user","content":"hi","note":null}]}"#
+    let strict: Result<ApiResponse, JsonError> = json.decode(raw)
+    #expect(strict == .err(.unknownKey("debug")))
+    #expect(decodeResponse(raw, allowExtras: false) == strict)
+    let expected = ApiResponse(messages: [
+        ApiMessage(role: "assistant"),
+        ApiMessage(role: "user", content: .some("hi"), note: nil)
+    ])
+    #expect(decodeResponse(raw, allowExtras: true) == .ok(expected))
+    let empty = #"{"messages":[],"id":"m1"}"#
+    #expect(decodeResponse(empty, allowExtras: true) == .ok(ApiResponse(messages: [])))
+    #expect(decodeResponse(empty, allowExtras: false) == .err(.unknownKey("id")))
+}
+
+@Test
+func ignoringUnknownKeysStillChecksSyntaxDuplicatesAndDeclaredFields() {
+    let missing = #"{"messages":[{"content":null}]}"#
+    #expect(decodeResponse(missing, allowExtras: true) == .err(.missingKey("role")))
+    let wrong = #"{"messages":[{"role":"user","content":1}]}"#
+    #expect(decodeResponse(wrong, allowExtras: true).isErr)
+    let nullRole = #"{"messages":[{"role":null}]}"#
+    #expect(decodeResponse(nullRole, allowExtras: true).isErr)
+    let duplicate = #"{"messages":[],"id":1,"id":2}"#
+    #expect(decodeResponse(duplicate, allowExtras: true) == .err(.duplicateKey("id")))
+    let nested = #"{"messages":[],"extra":{"a":1,"a":2}}"#
+    #expect(decodeResponse(nested, allowExtras: true) == .err(.duplicateKey("a")))
+    let invalid = #"{"messages":[],"extra":{123}}"#
+    #expect(decodeResponse(invalid, allowExtras: true).isErr)
+    let short = #"{"messages":[]}"#
+    #expect(decodeResponse(short + " trailing", allowExtras: true).isErr)
+}

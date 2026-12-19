@@ -175,6 +175,7 @@ import json
 | :--- | :--- | :--- |
 | `json.encode` | `pub func encode<T: Encode>(_ value: T) -> Result<String, JsonError>` | Serializes `value` into strict UTF-8 JSON text. |
 | `json.decode` | `pub func decode<T: Decode>(_ text: String) -> Result<T, JsonError>` | Strictly decodes `text` into `T`, rejecting unknown keys, duplicate keys (including `\uXXXX`-escaped duplicates), invalid types, and trailing tokens. |
+| `json.decode` | `pub func decode<T: Decode>(_ text: String, ignoringUnknownKeys: Bool) -> Result<T, JsonError>` | With `true`, accept unused keys at every record depth. Missing fields still need defaults and `null` still requires an optional. See [reading part of an API response](../json-and-rust-interop.md#reading-part-of-an-api-response). |
 | `json.decodeInt` | `pub func decodeInt(_ text: String) -> Result<Int, JsonError>` | Strictly decodes a standalone JSON integer literal. |
 | `json.quote` | `pub func quote(_ text: String) -> String` | Escapes and wraps `text` as a valid JSON string literal (`"..."`). |
 

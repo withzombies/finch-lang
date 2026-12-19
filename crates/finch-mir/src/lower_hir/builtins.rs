@@ -1463,7 +1463,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Codecs (`json`) ----
             WellKnown::JsonEncode => self.lower_json_encode(args, type_args, ret_ty, span),
-            WellKnown::JsonDecode => self.lower_json_decode(args, type_args, ret_ty, span),
+            WellKnown::JsonDecode | WellKnown::JsonDecodeIgnoringUnknownKeys => {
+                self.lower_json_decode(args, type_args, ret_ty, span)
+            }
             WellKnown::JsonDecodeInt => self.lower_json_decode(args, &[Ty::int()], ret_ty, span),
             WellKnown::JsonQuote => self.lower_json_quote(args, span),
 

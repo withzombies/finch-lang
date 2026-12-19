@@ -582,6 +582,7 @@ well_known! {
     TaskScopedBind = 484,
     TaskScopedRead = 485,
     SignalRegister = 486,
+    JsonDecodeIgnoringUnknownKeys = 487,
 }
 
 impl WellKnown {
