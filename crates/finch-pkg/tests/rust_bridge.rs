@@ -67,6 +67,10 @@ impl Label {
     pub fn finish(self) -> String { self.0.clone() }
 }
 
+pub fn consume(label: Label) -> String { label.finish() }
+pub fn take_label(label: Option<Label>) -> Option<String> { label.map(Label::finish) }
+pub fn append_label(label: &mut Label, other: &Label) { label.append(other.value()); }
+pub fn same_text(a: &Label, b: &Label) -> bool { a.value() == b.value() }
 pub fn maybe_label(text: &str) -> Result<Label, String> {
     if text.is_empty() { Err("missing label".into()) } else { Ok(Label::new(text)) }
 }
@@ -124,6 +128,30 @@ func consumedLabel() {
     precondition(label.finish() == "finch")
 }
 
+func finish(_ label: wire.Label) -> String { label.finish() }
+
+func borrowThenConsume() {
+    let first = wire.Label.new("a")
+    let second = wire.Label.new("b")
+    let alias = first
+    precondition(wire.sameText(alias, first))
+    wire.appendLabel(first, second)
+    precondition(finish(move alias) == "ab")
+    precondition(wire.consume(move second) == "b")
+    precondition(wire.consume(wire.Label.new("fresh")) == "fresh")
+    let optional: wire.Label? = .some(wire.Label.new("nested"))
+    precondition(wire.takeLabel(move optional) == .some("nested"))
+    precondition(wire.takeLabel(nil) == nil)
+}
+
+func workerTransfer() {
+    let a = wire.Label.new("direct")
+    let b = wire.Label.new("forwarded")
+    par let x = wire.consume(move a)
+    par let y = finish(move b)
+    precondition(x == "direct" && y == "forwarded")
+}
+
 func resultLabel() {
     precondition((wire.maybeLabel("").err() ?? "") == "missing label")
     guard let label = wire.maybeLabel("good").ok() else { precondition(false); return }
@@ -140,6 +168,10 @@ func main() {
     precondition(wire.drops() == 2)
     resultLabel()
     precondition(wire.drops() == 3)
+    borrowThenConsume()
+    precondition(wire.drops() == 7)
+    workerTransfer()
+    precondition(wire.drops() == 9)
     print("Rust bridge OK")
 }
 "#;
@@ -169,10 +201,12 @@ version = "0.1.0"
 
 [rust.wire]
 path = "wire"
+send_types = ["Label"]
+blocking = ["Label::finish", "consume", "take_label", "append_label"]
 exports = [
     "join_text", "trim", "head", "echo_bytes", "echo_optional", "split_bytes", "round_trip",
     "scalars", "narrow", "check_text", "drops", "Label::new", "Label::append", "Label::value",
-    "Label::finish", "maybe_label",
+    "Label::finish", "maybe_label", "take_label", "append_label", "same_text", "consume",
 ]
 "#,
     )
@@ -318,4 +352,58 @@ func main() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("Normalized"));
+}
+
+#[test]
+fn consuming_rust_handles_moves_every_alias_and_checks_forwarding_helpers() {
+    let package = project();
+    for (line, error) in [
+        (
+            "par let result = a.finish()\n    print(result)",
+            "cannot share `a`",
+        ),
+        (
+            "par let result = wire.consume(move a)\n    print(result)\n    print(b.value())",
+            "cannot use `b`",
+        ),
+        ("_ = a.finish()\n    print(b.value())", "cannot use `b`"),
+        ("_ = a.finish()\n    print(a.finish())", "cannot use `a`"),
+        ("print(wire.consume(a))", "requires `move`"),
+        ("print(finish(b))", "requires `move`"),
+        ("_ = finish(move a)\n    print(b.value())", "cannot use `b`"),
+        (
+            "_ = wire.consume(move a)\n    print(b.value())",
+            "cannot use `b`",
+        ),
+        ("wire.appendLabel(a, b)", "mutable Rust borrow overlaps"),
+        (
+            "let item: wire.Label? = .some(a)\n    _ = wire.takeLabel(move item)\n    print(b.value())",
+            "cannot use `b`",
+        ),
+    ] {
+        let src = format!(
+            r#"import wire
+func finish(_ label: wire.Label) -> String {{ label.finish() }}
+func main() {{
+    let a = wire.Label.new("one")
+    let b = a
+    {line}
+}}
+"#
+        );
+        fs::write(package.path().join("src/main.finch"), src).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_finch"))
+            .current_dir(package.path())
+            .arg("check")
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && diagnostic.contains(error)
+                && diagnostic.contains("main.finch:"),
+            "checking {line} expected {error}, got {diagnostic}"
+        );
+    }
 }

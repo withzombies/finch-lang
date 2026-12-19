@@ -7,6 +7,8 @@
 //! an old name usable again. Sites and parameter indices form a finite domain
 //! for loops, recursion and conditional aliases.
 
+mod rust_calls;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -722,7 +724,7 @@ impl<'a> Checker<'a> {
                 span,
                 "E0410",
                 Diagnostic::error(format!(
-                    "cannot use `{name}` after its region was transferred with `move`"
+                    "cannot use `{name}` after its region was transferred"
                 ))
                 .with_primary_label(span, format!("use of `{name}` after exclusive transfer"))
                 .with_secondary_label(moved_at, "ownership transferred here"),
@@ -1803,7 +1805,12 @@ impl<'a> Checker<'a> {
             state.arguments.extend(&captures);
             result.extend(captures);
         }
-        let rec = receiver.map(|r| self.expr(r, state)).unwrap_or_default();
+        let mut rust = rust_calls::RustCall::new(self.ctx, target);
+        let rec = match (receiver, &mut rust) {
+            (Some(r), Some(binding)) => binding.receiver(self, r, state),
+            (Some(r), None) => self.expr(r, state),
+            (None, _) => Roots::new(),
+        };
         state.arguments.extend(&rec);
         let wk = def.and_then(WellKnown::from_def_id);
         let concurrent =
@@ -1857,6 +1864,7 @@ impl<'a> Checker<'a> {
                     .filter(|r| !matches!(r, Origin::Borrow(BorrowKind::Traversal, _))),
             );
         } else if !actor
+            && rust.is_none()
             && wk != Some(WellKnown::ScopeServeMethod)
             && summary.is_none_or(|s| s.returns_receiver)
         {
@@ -1971,6 +1979,10 @@ impl<'a> Checker<'a> {
                 }
             }
             let roots = self.expr(arg, state);
+            let position = index + usize::from(receiver.is_some());
+            if let Some(binding) = &mut rust {
+                binding.check_borrow(self, position, arg, &roots);
+            }
             if reduction && !matches!(arg.ty, Ty::Fn { .. }) {
                 supplied.extend(&roots);
             }
@@ -2005,6 +2017,9 @@ impl<'a> Checker<'a> {
             let private = !self.send(&arg.ty) || noncopyable;
             let required = effect.and_then(|p| p.required);
             let needs_move = required.is_some()
+                || rust
+                    .as_ref()
+                    .is_some_and(|binding| binding.consumes(position))
                 || ((actor || channel) && private)
                 || (noncopyable && matches!(target, CallTarget::ClassInit { .. }))
                 || (!channel && !same_turn && param.is_some_and(|p| p.is_sending));
@@ -2034,6 +2049,7 @@ impl<'a> Checker<'a> {
                 self.emit(arg.span, "E0421", diag);
             }
             let unknown = summary.is_none()
+                && rust.is_none()
                 && !aggregate
                 && def.is_none_or(|id| WellKnown::from_def_id(id).is_none());
             let returned = effect.map(|e| e.returned).unwrap_or_else(|| {

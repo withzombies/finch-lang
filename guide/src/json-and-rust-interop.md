@@ -432,6 +432,41 @@ or use a handle after Rust has taken it by value.
 object has no general value conversion. Select an operation returning an
 owned `Widget`, or expose the data the caller needs, such as its name.
 
+### Borrowing and consuming a Rust handle
+
+Suppose a Rust `Label` has `value(&self) -> &str`, `append(&mut self, suffix: &str)`
+and `finish(self) -> String`. The first two methods borrow the label for
+the call. The third takes it apart. A Finch alias refers to the same Rust
+object, so finishing it through one name ends use through all its names.
+
+```finch,ignore
+import wire
+
+func finish(_ label: wire.Label) -> String {
+    label.finish()
+}
+
+func main() {
+    let label = wire.Label.new("bird")
+    let alias = label
+    let before = label.value()
+    alias.append("song")
+    precondition(before == "bird")
+    precondition(finish(move label) == "birdsong")
+}
+```
+
+The returned text is an independent copy. The helper calls `finish(self)`
+on its parameter, so the compiler infers that its caller must transfer a
+named handle with `move`. A fresh `finish(wire.Label.new("bird"))` has no
+other owner and needs no marker. A consuming method uses the ordinary
+`label.finish()` spelling.
+
+**Reject** `alias.value()` after the call to `finish(move label)`, or after
+`label.finish()`. **Reject** passing `label` and `alias` to a single Rust
+function that takes `&mut Label` and `&Label`. Both borrows would be live
+at once. Two shared `&Label` borrows are fine.
+
 ### Designing a public Finch library around Rust
 
 Start with the smallest list of operations you need. If a name or a label
