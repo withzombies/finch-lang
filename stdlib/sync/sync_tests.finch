@@ -1,5 +1,8 @@
 // Locks, semaphores and service calls.
 
+@Test import sync
+@Test import tasks
+
 enum SyncServiceBootError: Equatable, Debug {
     case badConfig
 }
@@ -18,21 +21,6 @@ impl SyncCounterActor {
 
     func snapshot() -> (Int, Int) {
         (self.total, self.calls)
-    }
-}
-
-func transferOne(_ from: Mutex<Int>, _ to: Mutex<Int>) {
-    _ = sync.withLocks(from, to) { vf, vt in
-        ((vf - 1, vt + 1), true)
-    }
-}
-
-func enterSemaphorePeak(_ gate: Semaphore, _ active: Atomic<Int>, _ maxSeen: Mutex<Int>) {
-    gate.withPermit {
-        let cur = active.add(1)
-        _ = maxSeen.update { prev in if cur > prev { cur } else { prev } }
-        tasks.yieldNow()
-        _ = active.add(-1)
     }
 }
 
@@ -147,6 +135,11 @@ func syncWithLocks2And3AndOpposingOrderDeadlockFree() {
     let a = Mutex(100)
     let b = Mutex(100)
     let log = Mutex<[Int]>([])
+    let transferOne: (Mutex<Int>, Mutex<Int>) -> Void = { from, to in
+        _ = sync.withLocks(from, to) { vf, vt in
+            ((vf - 1, vt + 1), true)
+        }
+    }
 
     withScope { scope in
         var i = 0
@@ -217,10 +210,15 @@ func syncSemaphoreWithPermitAndTryWithPermit() {
     let active = Atomic(0)
     let maxSeen = Mutex(0)
     withScope { scope in
-        var i = 0
-        while i < 8 {
-            scope.spawn { enterSemaphorePeak(gate, active, maxSeen) }
-            i += 1
+        for _ in 0..<8 {
+            scope.spawn {
+                gate.withPermit {
+                    let current = active.add(1)
+                    _ = maxSeen.update { prev in if current > prev { current } else { prev } }
+                    tasks.yieldNow()
+                    _ = active.add(-1)
+                }
+            }
         }
     }
     #expect(active.read() == 0)

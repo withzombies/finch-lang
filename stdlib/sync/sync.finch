@@ -2,9 +2,6 @@
 // exchange items without waiting for space. `ActorCell` gives one scoped owner
 // responsibility for a value.
 
-import sync
-import tasks
-
 /// Lock-free one-shot latch guaranteeing at most one caller claims execution.
 pub class OnceFlag {
     let claims: Atomic<Int>
