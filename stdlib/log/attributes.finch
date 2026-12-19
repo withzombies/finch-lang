@@ -1,6 +1,8 @@
 // Build typed key-value pairs with `Attr`. Keeping the values typed lets a JSON
 // formatter preserve numbers and booleans.
 
+import json
+
 /// A named key-value structured attribute attached to a `LogRecord`.
 pub struct Attr: Equatable, Debug {
     pub let key: String
@@ -102,26 +104,11 @@ func formatFloat64(_ value: Float64) -> String {
     return text
 }
 
-func formatFloat64Json(_ value: Float64) -> String {
-    if !value.isFinite { return "null" }
-    return formatFloat64(value)
-}
-
 func formatAttrScalarText(_ value: AttrScalar) -> String {
     match value {
         case let .text(s) => formatTextScalar(s)
         case let .int(n) => "\(n)"
         case let .float(f) => formatFloat64(f)
-        case let .flag(b) => if b { "true" } else { "false" }
-        case .nullValue => "null"
-    }
-}
-
-func formatAttrScalarJson(_ value: AttrScalar) -> String {
-    match value {
-        case let .text(s) => "\"" + escapeJsonString(s) + "\""
-        case let .int(n) => "\(n)"
-        case let .float(f) => formatFloat64Json(f)
         case let .flag(b) => if b { "true" } else { "false" }
         case .nullValue => "null"
     }
@@ -146,27 +133,15 @@ func formatAttrValueText(_ value: AttrValue) -> String {
     }
 }
 
-func needsQuotingInText(_ s: String) -> Bool {
-    if s.isEmpty {
-        return true
-    }
-    let bytes = s.utf8.toArray()
-    var i = 0
-    while i < bytes.count {
-        let b = Int(bytes[i])
-        if b <= 32 || b == 34 || b == 61 || b == 92 {
-            return true
+func formatTextScalar(_ text: String) -> String {
+    if text.isEmpty { return json.quote(text) }
+    let delimiters = "\"=\\".utf8
+    for byte in text.utf8 {
+        if byte <= 0x20 || delimiters.firstIndex(of: byte) != nil {
+            return json.quote(text)
         }
-        i += 1
     }
-    return false
-}
-
-func formatTextScalar(_ s: String) -> String {
-    if needsQuotingInText(s) {
-        return "\"" + escapeJsonString(s) + "\""
-    }
-    return s
+    return text
 }
 
 func formatAttrScalarListDisplay(_ items: [AttrScalar]) -> String {

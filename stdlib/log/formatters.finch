@@ -1,6 +1,8 @@
 // A formatter turns a record into one line. Text and JSON formatters use the same
 // record and choose their own quoting rules.
 
+import json
+
 /// Formats a `LogRecord` into a single output line; must be `Send` for concurrent sinks.
 pub trait LogFormatter: Send {
     /// Convert a record into one line for a sink to emit.
@@ -24,7 +26,8 @@ impl TextFormatter {
     }
 }
 
-/// Strict RFC 8259 JSON-line formatter for machine ingestion and log aggregation pipelines.
+/// Format one JSON object per record. Finite floats retain their precision.
+/// JSON has no representation for infinities or NaN, so those become `null`.
 pub struct JsonLogFormatter: Equatable, Debug {
     pub let includeMetadata: Bool = false
 }
@@ -41,45 +44,11 @@ impl JsonLogFormatter {
     }
 }
 
-/// Escapes `text` according to RFC 8259 JSON string rules, preserving valid UTF-8 sequences.
+/// Escape a JSON string’s contents without the surrounding quotes.
+/// Use `json.quote(text)` when writing a complete JSON value.
 pub func escapeJsonString(_ text: String) -> String {
-    let bytes = text.utf8.toArray()
-    var out = ""
-    var runStart = 0
-    var i = 0
-    while i < bytes.count {
-        let b = Int(bytes[i])
-        var replacement: String? = nil
-        if b == 34 {
-            replacement = .some("\\\"")
-        } else if b == 92 {
-            replacement = .some("\\\\")
-        } else if b == 8 {
-            replacement = .some("\\b")
-        } else if b == 12 {
-            replacement = .some("\\f")
-        } else if b == 10 {
-            replacement = .some("\\n")
-        } else if b == 13 {
-            replacement = .some("\\r")
-        } else if b == 9 {
-            replacement = .some("\\t")
-        } else if b < 32 {
-            replacement = .some(f"\\u{b:04x}")
-        }
-        if let esc = replacement {
-            if runStart < i {
-                out = out + (text.slice(utf8: runStart..<i) ?? "")
-            }
-            out = out + esc
-            runStart = i + 1
-        }
-        i += 1
-    }
-    if runStart < bytes.count {
-        out = out + (text.slice(utf8: runStart..<bytes.count) ?? "")
-    }
-    return out
+    let quoted = json.quote(text)
+    return quoted.slice(utf8: 1..<(quoted.utf8.count - 1)) ?? ""
 }
 
 impl LogFormatter for TextFormatter {
@@ -101,24 +70,41 @@ impl LogFormatter for TextFormatter {
 
 impl LogFormatter for JsonLogFormatter {
     func format(_ record: LogRecord) -> String {
-        var attrEntries: [String] = []
-        for attr in record.attrs {
-            let k = escapeJsonString(attr.key)
-            let v = formatAttrValueJson(attr.value)
-            attrEntries = attrEntries.appending("\"\(k)\":\(v)")
-        }
-        let attrsObj = "{" + attrEntries.join(",") + "}"
-        let levelStr = escapeJsonString(record.level.shortName())
-        let targetStr = escapeJsonString(record.target)
-        let msgStr = escapeJsonString(record.message)
+        var fields = [
+            "\"level\":\(json.quote(record.level.shortName()))",
+            "\"target\":\(json.quote(record.target))",
+            "\"msg\":\(json.quote(record.message))",
+        ]
         if self.includeMetadata {
-            return "{\"level\":\"\(levelStr)\",\"target\":\"\(targetStr)\",\"msg\":\"\(msgStr)\",\"seq\":\(record.sequence),\"elapsed_us\":\(record.elapsedMicros),\"attrs\":\(attrsObj)}"
+            fields = fields.appending("\"seq\":\(record.sequence)")
+            fields = fields.appending("\"elapsed_us\":\(record.elapsedMicros)")
         }
-        return "{\"level\":\"\(levelStr)\",\"target\":\"\(targetStr)\",\"msg\":\"\(msgStr)\",\"attrs\":\(attrsObj)}"
+        var attributes: [String] = []
+        for attr in record.attrs {
+            let key = json.quote(attr.key)
+            let value = formatAttrValueJson(attr.value)
+            attributes = attributes.appending("\(key):\(value)")
+        }
+        fields = fields.appending("\"attrs\":{" + attributes.join(",") + "}")
+        return "{" + fields.join(",") + "}"
     }
 }
 
 // Private helpers
+
+func formatFloat64Json(_ value: Float64) -> String {
+    json.encode(value).unwrapOr("null")
+}
+
+func formatAttrScalarJson(_ value: AttrScalar) -> String {
+    match value {
+        case let .text(s) => json.quote(s)
+        case let .int(n) => "\(n)"
+        case let .float(f) => formatFloat64Json(f)
+        case let .flag(b) => if b { "true" } else { "false" }
+        case .nullValue => "null"
+    }
+}
 
 func formatAttrScalarListJson(_ items: [AttrScalar]) -> String {
     var parts: [String] = []
@@ -130,7 +116,7 @@ func formatAttrScalarListJson(_ items: [AttrScalar]) -> String {
 
 func formatAttrValueJson(_ value: AttrValue) -> String {
     match value {
-        case let .text(s) => "\"" + escapeJsonString(s) + "\""
+        case let .text(s) => json.quote(s)
         case let .int(n) => "\(n)"
         case let .float(f) => formatFloat64Json(f)
         case let .flag(b) => if b { "true" } else { "false" }

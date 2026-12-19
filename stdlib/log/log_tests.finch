@@ -139,8 +139,28 @@ func logJsonFormatterBasicStructuredOutput() {
 }
 
 @Test
+func logJsonFormatterPreservesSmallValuesAndLists() {
+    let record = LogRecord(
+        level: .info,
+        target: "sampler",
+        message: "ready",
+        attrs: [
+            Attr.float("rate", 1e-8),
+            Attr.list("samples", [.float(1.2345678901234567), .float(0.0 / 0.0), .float(1.0 / 0.0)]),
+        ],
+        sequence: 1,
+        elapsedMicros: 0
+    )
+    let line = JsonLogFormatter.compact().format(record)
+    #expect(line.contains("\"rate\":0.00000001"))
+    #expect(line.contains("\"samples\":[1.2345678901234567,null,null]"))
+}
+
+@Test
 func logJsonFormatterRfc8259EscapingAndUtf8() {
     let tricky = "quote=\"hi\" slash=\\ nl=\n cr=\r tab=\t ctrl=\u{0001} bs=\u{0008} ff=\u{000C} emoji=🚀 café"
+    #expect(escapeJsonString("") == "")
+    #expect(escapeJsonString("\u{301}") == "\u{301}")
     let escaped = escapeJsonString(tricky)
     #expect(escaped.contains("\\\"hi\\\""))
     #expect(escaped.contains("slash=\\\\"))

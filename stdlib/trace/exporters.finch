@@ -1,6 +1,8 @@
 // Choose where completed spans go. The in-memory and JSON lines exporters keep
 // records for the caller to inspect.
 
+import json
+
 /// Destination for completed spans; must be `Send` so tracers share across green threads.
 pub trait SpanExporter: Send {
     /// Receive the final snapshot of one completed span. Calls can arrive from
@@ -114,61 +116,33 @@ impl NoopExporter {
     }
 }
 
-/// Formats a `CompletedSpan` as an OpenTelemetry-style strict RFC 8259 JSON line.
+/// Write one OpenTelemetry-style JSON line. Finite floats retain their
+/// precision. Infinities and NaN become `null`.
 pub func formatSpanJsonLine(_ span: CompletedSpan) -> String {
-    let nameStr = escapeJsonString(span.name)
-    let traceHex = span.context.traceId.toHex()
-    let spanHex = span.context.spanId.toHex()
-    let parentJson = match span.parentSpanId {
-        case let .some(pid) => "\"\(pid.toHex())\""
+    let parent = match span.parentSpanId {
+        case let .some(id) => json.quote(id.toHex())
         case .none => "null"
     }
-    let kindStr = span.kind.canonicalName()
-    let statusJson = formatSpanStatusJson(span.status)
-    let attrsJson = formatTraceAttrsJson(span.attrs)
-    let eventsJson = formatSpanEventsJson(span.events)
-    return "{\"name\":\"\(nameStr)\",\"trace_id\":\"\(traceHex)\",\"span_id\":\"\(spanHex)\",\"parent_span_id\":\(parentJson),\"kind\":\"\(kindStr)\",\"start_us\":\(span.startMicros),\"duration_us\":\(span.durationMicros),\"status\":\(statusJson),\"attrs\":\(attrsJson),\"events\":\(eventsJson)}"
+    let fields = [
+        "\"name\":\(json.quote(span.name))",
+        "\"trace_id\":\(json.quote(span.context.traceId.toHex()))",
+        "\"span_id\":\(json.quote(span.context.spanId.toHex()))",
+        "\"parent_span_id\":\(parent)",
+        "\"kind\":\(json.quote(span.kind.canonicalName()))",
+        "\"start_us\":\(span.startMicros)",
+        "\"duration_us\":\(span.durationMicros)",
+        "\"status\":\(formatSpanStatusJson(span.status))",
+        "\"attrs\":\(formatTraceAttrsJson(span.attrs))",
+        "\"events\":\(formatSpanEventsJson(span.events))",
+    ]
+    return "{" + fields.join(",") + "}"
 }
 
-/// Escapes `text` according to RFC 8259 JSON string rules, preserving valid UTF-8 sequences.
+/// Escape a JSON string’s contents without the surrounding quotes.
+/// Use `json.quote(text)` when writing a complete JSON value.
 pub func escapeJsonString(_ text: String) -> String {
-    let bytes = text.utf8.toArray()
-    var out = ""
-    var runStart = 0
-    var i = 0
-    while i < bytes.count {
-        let b = Int(bytes[i])
-        var replacement: String? = nil
-        if b == 34 {
-            replacement = .some("\\\"")
-        } else if b == 92 {
-            replacement = .some("\\\\")
-        } else if b == 8 {
-            replacement = .some("\\b")
-        } else if b == 12 {
-            replacement = .some("\\f")
-        } else if b == 10 {
-            replacement = .some("\\n")
-        } else if b == 13 {
-            replacement = .some("\\r")
-        } else if b == 9 {
-            replacement = .some("\\t")
-        } else if b < 32 {
-            replacement = .some(f"\\u{b:04x}")
-        }
-        if let esc = replacement {
-            if runStart < i {
-                out = out + (text.slice(utf8: runStart..<i) ?? "")
-            }
-            out = out + esc
-            runStart = i + 1
-        }
-        i += 1
-    }
-    if runStart < bytes.count {
-        out = out + (text.slice(utf8: runStart..<bytes.count) ?? "")
-    }
-    return out
+    let quoted = json.quote(text)
+    return quoted.slice(utf8: 1..<(quoted.utf8.count - 1)) ?? ""
 }
 
 impl SpanExporter for InMemoryExporter {
@@ -197,7 +171,7 @@ impl SpanExporter for NoopExporter {
 
 func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
     match value {
-        case let .text(s) => "\"" + escapeJsonString(s) + "\""
+        case let .text(s) => json.quote(s)
         case let .int(n) => "\(n)"
         case let .bool(b) => if b { "true" } else { "false" }
         case let .float(f) => formatFloat64Json(f)
@@ -207,9 +181,9 @@ func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
 func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
     var parts: [String] = []
     for attr in attrs {
-        let k = escapeJsonString(attr.key)
-        let v = formatTraceAttrValueJson(attr.value)
-        parts = parts.appending("\"\(k)\":\(v)")
+        let key = json.quote(attr.key)
+        let value = formatTraceAttrValueJson(attr.value)
+        parts = parts.appending("\(key):\(value)")
     }
     return "{" + parts.join(",") + "}"
 }
@@ -217,10 +191,10 @@ func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
 func formatSpanEventsJson(_ events: [SpanEvent]) -> String {
     var parts: [String] = []
     for ev in events {
-        let n = escapeJsonString(ev.name)
+        let name = json.quote(ev.name)
         let attrsJson = formatTraceAttrsJson(ev.attrs)
         parts = parts.appending(
-            "{\"name\":\"\(n)\",\"offset_us\":\(ev.offsetMicros),\"attrs\":\(attrsJson)}"
+            "{\"name\":\(name),\"offset_us\":\(ev.offsetMicros),\"attrs\":\(attrsJson)}"
         )
     }
     return "[" + parts.join(",") + "]"
@@ -230,21 +204,10 @@ func formatSpanStatusJson(_ status: SpanStatus) -> String {
     match status {
         case .unset => "{\"code\":\"UNSET\"}"
         case .ok => "{\"code\":\"OK\"}"
-        case let .error(msg) => "{\"code\":\"ERROR\",\"message\":\"\(escapeJsonString(msg))\"}"
+        case let .error(msg) => "{\"code\":\"ERROR\",\"message\":\(json.quote(msg))}"
     }
-}
-
-func formatFloat64(_ value: Float64) -> String {
-    if value.isNaN { return "NaN" }
-    var text = f"{value:.6f}"
-    if text == "-0.000000" { return "0.0" }
-    while text.hasSuffix("0") && !text.hasSuffix(".0") {
-        text = text.dropLast(1)
-    }
-    return text
 }
 
 func formatFloat64Json(_ value: Float64) -> String {
-    if !value.isFinite { return "null" }
-    return formatFloat64(value)
+    json.encode(value).unwrapOr("null")
 }

@@ -317,11 +317,13 @@ func logTaskAttributesFollowTheWorkerAndRestoreAfterExit() {
 }
 
 @Test
-func finiteLargeFieldsStayNumericInTextAndJson() {
+func jsonFloatPrecisionIsIndependentOfTextFormatting() {
     #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
     #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
-    #expect(formatFloat64Json(0.00000125) == "0.000001")
-    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64(0.00000125) == "0.000001")
+    #expect(formatFloat64(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.00000125) == "0.00000125")
+    #expect(formatFloat64Json(-0.0000001) == "-0.0000001")
     #expect(formatFloat64Json(0.0 / 0.0) == "null")
     #expect(formatFloat64Json(1.0 / 0.0) == "null")
 }

@@ -105,6 +105,25 @@ func traceJsonLinesExporterOpenTelemetryFormatAndEscaping() {
 }
 
 @Test
+func traceJsonPreservesFloatValuesInSpansAndEvents() {
+    let (tracer, exporter) = jsonLinesTracer(serviceName: "sampler")
+    tracer.withSpan(name: "tick") { span in
+        span.addAttr(TraceAttr.float("rate", 1e-8))
+        span.addEvent("sample", attrs: [
+            TraceAttr.float("weight", 1.2345678901234567),
+            TraceAttr.float("overflow", 1.0 / 0.0),
+        ])
+        span.setStatus(.error("bad \"input\"\n"))
+    }
+    let line = exporter.lines()[0]
+    #expect(line.contains("\"rate\":0.00000001"))
+    #expect(line.contains("\"weight\":1.2345678901234567"))
+    #expect(line.contains("\"overflow\":null"))
+    #expect(line.contains("\"message\":\"bad \\\"input\\\"\\n\""))
+    #expect(escapeJsonString("a\n\"\u{301}") == "a\\n\\\"\u{301}")
+}
+
+@Test
 func traceJsonLinesExporterIncludesParentSpanIdWhenPresent() {
     let jsonExp = JsonLinesExporter.create()
     let tracer = makeTracer(serviceName: "otel", exporter: jsonExp)
@@ -256,11 +275,13 @@ func traceChildrenUseTheCurrentSpanOfTheirOwnTracer() {
 }
 
 @Test
-func finiteLargeFieldsStayNumericInTextAndJson() {
+func jsonFloatPrecisionIsIndependentOfTextFormatting() {
     #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
     #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
-    #expect(formatFloat64Json(0.00000125) == "0.000001")
-    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64(0.00000125) == "0.000001")
+    #expect(formatFloat64(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.00000125) == "0.00000125")
+    #expect(formatFloat64Json(-0.0000001) == "-0.0000001")
     #expect(formatFloat64Json(0.0 / 0.0) == "null")
     #expect(formatFloat64Json(1.0 / 0.0) == "null")
 }
