@@ -41,24 +41,26 @@ when you need a calendar timestamp.
 
 ## Structured Logging (`import log`)
 
-`log` separates log production (`Logger<S: LogSink>`, `Level`, `LogField`, `LogRecord`) from output formatting and delivery (`LogSink: Send`):
+A `Logger<S: LogSink>` checks the severity level, builds a `LogRecord` and sends it to its sink.
 
 | API | Description |
 | :--- | :--- |
 | `Level` | `.trace`, `.debug`, `.info`, `.warn`, `.error` (`Level.parse(_:)`, ordered comparison). |
-| `LogField` | Typed key-value attributes (`LogField.str`, `.int`, `.bool`, `.float`). |
-| `LogSink: Send` | Pluggable sink trait implemented by `TextConsoleSink`, `JsonConsoleSink`, `MemorySink` (thread-safe test capture), and `FilteringSink<Inner>`. |
+| `Attr` | Typed attributes, including `Attr.str`, `.int`, `.bool`, `.float`, `.list` and `.null`. |
+| `LogSink: Send` | Use `ConsoleSink<F>` for formatted lines or `MemorySink` to capture records in a test. `LevelFilterSink<S>` can discard less severe entries. |
 | `makeLogger(sink:target:)` | Creates a structured logger with `.trace`, `.debug`, `.info`, `.warn`, `.error`, and `.withTarget`, `.withAttrs`, `.withAttr`, `.withMinLevel` child scoping. |
 | Convenience aliases & factories | `TextLogger`, `JsonLogger`, `MemoryLogger`, `AuditedConsoleLogger<F>`, plus `consoleLogger`, `jsonLogger`, `memoryLogger`, and `auditedLogger(formatter:target:minLevel:)`. |
 
 ```finch
 import log
 
-func logStartup() -> Int {
-    let pair = log.memoryLogger(target: "server")
-    let logger: log.MemoryLogger = pair.0.withAttrs([log.Attr.str("env", "dev")])
+func main() {
+    let (base, sink) = log.memoryLogger(target: "server")
+    let logger = base.withAttr(log.Attr.str("env", "dev"))
     logger.info("listening")
-    return pair.1.count()
+    precondition(sink.count() == 1)
+    let line = log.TextFormatter.compact().format(sink.records()[0])
+    precondition(line == "INFO [server] listening env=dev")
 }
 ```
 
@@ -90,6 +92,39 @@ func main() {
 }
 ```
 
+### Writing JSON attributes
+
+`log.JsonLogFormatter` and `trace.JsonLinesExporter` keep the precision of
+finite floating-point attributes. They write `null` for NaN or infinity.
+Keys appear in the order they first appeared. The last value for a repeated
+key wins, so an event can override a default without producing duplicate
+JSON keys. This applies separately to each record, span and span event.
+The original records and the text formatter keep every attribute.
+
+```finch
+import json
+import log
+
+struct Sample: Decode {
+    let attrs: [String: Float64]
+}
+
+func main() {
+    let (base, sink) = log.memoryLogger(target: "sensor")
+    let logger = base.withAttr(log.Attr.float("rate", 1.0))
+    logger.info("sample", attrs: [log.Attr.float("rate", 1e-8)])
+    let record = sink.records()[0]
+    precondition(record.attrs.count == 2)
+    let line = log.JsonLogFormatter.compact().format(record)
+    let decoded: Result<Sample, JsonError> = json.decode(line, ignoringUnknownKeys: true)
+    guard case let .ok(sample) = decoded else {
+        precondition(false)
+        return
+    }
+    precondition(sample.attrs["rate"] == .some(1e-8))
+}
+```
+
 ## W3C Distributed Tracing (`import trace`)
 
 `tracer.currentContext()` returns the innermost active span context for
@@ -98,7 +133,7 @@ that tracer, or `nil` outside a span. Calls to `withSpan` and
 omitted. Pass `parent: nil` for an independent root, or supply a remote
 context parsed from the incoming header.
 
-`trace` implements **W3C Trace Context** (`traceparent` / `tracestate` headers), `TraceId`, `SpanId`, `SpanContext`, `Span`, `SpanExporter: Send` (`MemorySpanExporter`), and `Tracer<E: SpanExporter>`:
+An `ActiveSpan` accepts events and attributes inside the callback. A sampled span becomes a `CompletedSpan` that the tracer sends to a `SpanExporter`. Use `SpanContext` to propagate the W3C `traceparent` header.
 
 | API | Description |
 | :--- | :--- |

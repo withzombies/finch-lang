@@ -117,7 +117,8 @@ impl NoopExporter {
 }
 
 /// Write one OpenTelemetry-style JSON line. Finite floats retain their
-/// precision. Infinities and NaN become `null`.
+/// precision. Infinities and NaN become `null`. Each span or event attribute
+/// key appears once, at its first position with its last value.
 pub func formatSpanJsonLine(_ span: CompletedSpan) -> String {
     let parent = match span.parentSpanId {
         case let .some(id) => json.quote(id.toHex())
@@ -179,13 +180,20 @@ func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
 }
 
 func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
-    var parts: [String] = []
+    if attrs.isEmpty { return "{}" }
+    // Updating an existing entry keeps the order stable and avoids duplicate JSON keys.
+    var positions: [String: Int] = [:]
+    var fields: [String] = []
     for attr in attrs {
-        let key = json.quote(attr.key)
-        let value = formatTraceAttrValueJson(attr.value)
-        parts = parts.appending("\(key):\(value)")
+        let field = "\(json.quote(attr.key)):\(formatTraceAttrValueJson(attr.value))"
+        if let index = positions[attr.key] {
+            fields = fields.replacing(at: index, with: field)
+        } else {
+            positions = positions.inserting(fields.count, forKey: attr.key)
+            fields = fields.appending(field)
+        }
     }
-    return "{" + parts.join(",") + "}"
+    return "{" + fields.join(",") + "}"
 }
 
 func formatSpanEventsJson(_ events: [SpanEvent]) -> String {

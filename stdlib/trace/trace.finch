@@ -92,7 +92,8 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         self.counts.activeSpans.read()
     }
 
-    /// Executes `body` inside a root `.internal` span with no initial attributes.
+    /// Run `body` inside an `.internal` span. It inherits this tracer’s current
+    /// span, or starts a root when there is no current span.
     pub func withSpan<T>(
         name: String,
         _ body: (ActiveSpan) -> T
@@ -111,7 +112,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         return self.withSpan(name: name, parent: parent, kind: .internal, attrs: empty, body)
     }
 
-    /// Executes `body` inside a root span with explicit `kind` and initial `attrs`.
+    /// Run `body` in a span with the current parent, `kind` and initial `attrs`.
     pub func withSpan<T>(
         name: String,
         kind: SpanKind,
@@ -179,7 +180,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         return result
     }
 
-    /// Executes fallible `body` inside a root `.internal` span, automatically recording
+    /// Run `body` in an `.internal` span under the current parent. Record
     /// `SpanStatus.ok` on `.ok(...)` and `SpanStatus.error(err.description())` on `.err(err)`.
     pub func withFallibleSpan<T, Err: Display>(
         name: String,
@@ -199,7 +200,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         return self.withFallibleSpan(name: name, parent: parent, kind: .internal, attrs: empty, body)
     }
 
-    /// Executes fallible `body` inside a root span with explicit `kind` and initial `attrs`.
+    /// Run a fallible `body` in a span with the current parent, `kind` and initial `attrs`.
     pub func withFallibleSpan<T, Err: Display>(
         name: String,
         kind: SpanKind,

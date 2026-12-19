@@ -105,6 +105,23 @@ func traceJsonLinesExporterOpenTelemetryFormatAndEscaping() {
 }
 
 @Test
+func traceLastValueWinsInJsonOnly() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "client")
+    tracer.withSpan(name: "request") { span in
+        span.addAttr(TraceAttr.int("attempt", 0))
+        span.addAttr(TraceAttr.bool("ready", true))
+        span.addAttr(TraceAttr.int("attempt", 2))
+        span.addEvent("retry", attrs: [TraceAttr.int("i", 1), TraceAttr.int("i", 2)])
+    }
+    let completed = exporter.spans()[0]
+    let line = formatSpanJsonLine(completed)
+    #expect(line.contains("\"attrs\":{\"attempt\":2,\"ready\":true}"))
+    #expect(line.contains("\"attrs\":{\"i\":2}"))
+    #expect(completed.attrs.count == 3)
+    #expect(completed.events[0].attrs.count == 2)
+}
+
+@Test
 func traceJsonPreservesFloatValuesInSpansAndEvents() {
     let (tracer, exporter) = jsonLinesTracer(serviceName: "sampler")
     tracer.withSpan(name: "tick") { span in

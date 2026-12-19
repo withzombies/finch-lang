@@ -139,6 +139,21 @@ func logJsonFormatterBasicStructuredOutput() {
 }
 
 @Test
+func logLastValueWinsInJsonOnly() {
+    let (base, sink) = memoryLogger(target: "client")
+    let key = tasks.Scoped<[Attr]>(default: [])
+    let logger = base.withAttr(Attr.int("attempt", 0)).withContext(key)
+    key.withValue([Attr.str("route", "upload"), Attr.int("attempt", 1)]) {
+        logger.info("retry", attrs: [Attr.int("attempt", 2)])
+    }
+    let record = sink.records()[0]
+    let line = JsonLogFormatter.compact().format(record)
+    #expect(line.contains("\"attrs\":{\"attempt\":2,\"route\":\"upload\"}"))
+    #expect(record.attrs.count == 4)
+    #expect(TextFormatter.compact().format(record).hasSuffix("attempt=0 route=upload attempt=1 attempt=2"))
+}
+
+@Test
 func logJsonFormatterPreservesSmallValuesAndLists() {
     let record = LogRecord(
         level: .info,

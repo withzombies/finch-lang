@@ -28,6 +28,7 @@ impl TextFormatter {
 
 /// Format one JSON object per record. Finite floats retain their precision.
 /// JSON has no representation for infinities or NaN, so those become `null`.
+/// Each attribute key appears once, at its first position with its last value.
 pub struct JsonLogFormatter: Equatable, Debug {
     pub let includeMetadata: Bool = false
 }
@@ -79,18 +80,29 @@ impl LogFormatter for JsonLogFormatter {
             fields = fields.appending("\"seq\":\(record.sequence)")
             fields = fields.appending("\"elapsed_us\":\(record.elapsedMicros)")
         }
-        var attributes: [String] = []
-        for attr in record.attrs {
-            let key = json.quote(attr.key)
-            let value = formatAttrValueJson(attr.value)
-            attributes = attributes.appending("\(key):\(value)")
-        }
-        fields = fields.appending("\"attrs\":{" + attributes.join(",") + "}")
+        fields = fields.appending("\"attrs\":\(formatAttrsJson(record.attrs))")
         return "{" + fields.join(",") + "}"
     }
 }
 
 // Private helpers
+
+func formatAttrsJson(_ attrs: [Attr]) -> String {
+    if attrs.isEmpty { return "{}" }
+    // Updating an existing entry keeps the order stable and avoids duplicate JSON keys.
+    var positions: [String: Int] = [:]
+    var fields: [String] = []
+    for attr in attrs {
+        let field = "\(json.quote(attr.key)):\(formatAttrValueJson(attr.value))"
+        if let index = positions[attr.key] {
+            fields = fields.replacing(at: index, with: field)
+        } else {
+            positions = positions.inserting(fields.count, forKey: attr.key)
+            fields = fields.appending(field)
+        }
+    }
+    return "{" + fields.join(",") + "}"
+}
 
 func formatFloat64Json(_ value: Float64) -> String {
     json.encode(value).unwrapOr("null")
