@@ -9,7 +9,8 @@ pub trait Clock: Send {
     func timeZone() -> TimeZone
 }
 
-/// Returns the current `Zoned` timestamp from any `Clock` implementation.
+/// Returns the current local timestamp. The clock must supply a representable
+/// date. Otherwise use `clock.nowInstant().checkedInZone(clock.timeZone())`.
 pub func nowZoned<C: Clock>(using clock: C) -> Zoned {
     clock.nowInstant().inZone(clock.timeZone())
 }
@@ -48,7 +49,8 @@ impl FixedClock {
         FixedClock(instant: instant, zone: TimeZone.utc())
     }
 
-    /// Returns the fixed `Zoned` timestamp of this clock.
+    /// Returns the fixed local timestamp. The date must be representable.
+    /// Use `clock.instant.checkedInZone(clock.zone)` with external timestamps.
     pub func nowZoned() -> Zoned {
         self.instant.inZone(self.zone)
     }

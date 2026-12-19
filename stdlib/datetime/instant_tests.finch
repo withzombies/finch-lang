@@ -1,5 +1,7 @@
 // Examples of instants, clocks, durations and serialization.
 
+@Test import json
+
 @Test
 func instantPreEpochNormalizationAndEpochMillisRoundtrip() {
     // -1.5s must normalize to epochSeconds = -2, nanosecond = 500_000_000
@@ -18,6 +20,90 @@ func instantPreEpochNormalizationAndEpochMillisRoundtrip() {
     let neg1Ms = Instant.fromEpochMillis(-1)
     #expect(neg1Ms.epochSeconds == -1 && neg1Ms.nanosecond == 999_000_000)
     #expect(neg1Ms.toEpochMillis() == .ok(-1))
+}
+
+@Test
+func instantMillisRoundTripBothPartialSecondsAtIntegerLimits() {
+    for delta in 0..<1000 {
+        let early = Int.min + delta
+        let late = Int.max - delta
+        #expect(Instant.fromEpochMillis(early).toEpochMillis() == .ok(early))
+        #expect(Instant.fromEpochMillis(late).toEpochMillis() == .ok(late))
+    }
+    let early = Instant.fromEpochMillis(Int.min)
+    let late = Instant.fromEpochMillis(Int.max)
+    #expect(early.addNanos(-1).andThen { value in value.toEpochMillis() }.isErr)
+    #expect(late.addNanos(999_999).andThen { value in value.toEpochMillis() } == .ok(Int.max))
+    #expect(late.addNanos(1_000_000).andThen { value in value.toEpochMillis() }.isErr)
+}
+
+@Test
+func instantNanosNormalizeBeforeCheckingSeconds() {
+    let first = Instant.fromEpochSeconds(Int.min)
+    #expect(first.addNanos(-1).isErr)
+    #expect(first.addNanos(1).andThen { next in next.addNanos(-1) } == .ok(first))
+    let last = Instant.fromEpochSeconds(Int.max)
+    #expect(last.addNanos(1_000_000_000).isErr)
+    #expect(last.addNanos(-1).andThen { prev in prev.addNanos(1) } == .ok(last))
+}
+
+@Test
+func instantCalendarProjectionPreservesTheActualInstant() {
+    let last = Instant.fromEpochSeconds(253_402_300_799)
+    let future = Instant.fromEpochSeconds(253_402_300_800)
+    #expect(last.checkedRfc3339() == .ok("9999-12-31T23:59:59Z"))
+    #expect(future.checkedRfc3339().isErr)
+    #expect(future.checkedInZone(TimeZone.utc()).isErr)
+    #expect(future.description() == "Instant(253402300800s, 0ns)")
+    #expect(json.encode(future).isErr)
+    let east = TimeZone.fixed(UtcOffset(totalSeconds: 3600))
+    let west = TimeZone.fixed(UtcOffset(totalSeconds: -3600))
+    #expect(last.checkedInZone(east).isErr)
+    #expect(last.inZone(TimeZone.utc()).addingSpan(Span.seconds(1)).isErr)
+    #expect(Instant.fromEpochSeconds(Int.max).checkedInZone(east).isErr)
+    #expect(Instant.fromEpochSeconds(Int.min).checkedInZone(west).isErr)
+    // A UTC instant outside the calendar can still have a valid local date.
+    match future.checkedInZone(west) {
+        case let .ok(zoned) => {
+            #expect(zoned.instant == future)
+            #expect(zoned.toRfc3339() == "9999-12-31T23:00:00-01:00")
+            #expect(Zoned.parseRfc9557(zoned.toRfc9557()) == .ok(zoned))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func instantCodecChecksCalendarBoundsInsideEvents() {
+    for text in ["-9999-01-01T00:00:00Z", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z"] {
+        let instant = Instant.parseRfc3339(text).unwrapOr(Instant.unixEpoch())
+        #expect(instant.checkedRfc3339() == .ok(text))
+        let decoded: Result<Instant, JsonError> = json.decode(json.encode(instant).unwrapOr(""))
+        #expect(decoded == .ok(instant))
+    }
+    let epoch = Instant.unixEpoch().inZone(TimeZone.utc()).civil
+    let event = EventEnvelope(
+        id: "outside-calendar",
+        occurredAt: Instant.fromEpochSeconds(Int.max),
+        billingDate: epoch.date,
+        reminderAt: epoch.time,
+        scheduledLocal: epoch
+    )
+    #expect(json.encode(event).isErr)
+}
+
+@Test
+func zonedCodecRequiresAPortableZoneAndOffset() {
+    let epoch = Instant.unixEpoch()
+    let data = buildSyntheticTzifV1(offsetSeconds: 3600, abbr: "TEST")
+    match TimeZone.fromTzifBytes(data, name: "Synthetic/Local") {
+        case let .ok(zone) => #expect(json.encode(epoch.inZone(zone)).isErr)
+        case .err(_) => #expect(false)
+    }
+    let wide = UtcOffset.fromSeconds(90_000).unwrapOr(UtcOffset.utc())
+    #expect(json.encode(epoch.inZone(TimeZone.fixed(wide))).isErr)
+    let invalid = buildSyntheticTzifV1(offsetSeconds: 100_000, abbr: "BAD")
+    #expect(TimeZone.fromTzifBytes(invalid, name: "Synthetic/Invalid").isErr)
 }
 
 @Test

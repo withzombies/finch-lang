@@ -160,6 +160,25 @@ func timeZonePosixFooterPost2037DstSupport() {
 }
 
 @Test
+func posixFooterOffsetsRemainDefinedAtBothIntegerLimits() {
+    guard let rule = parsePosixTzFooter("EST5EDT,M3.2.0,M11.1.0") else {
+        #expect(false)
+        return
+    }
+    // Weekday, leap year and month combinations repeat after 400 years.
+    let cycle = 146_097 * SECONDS_PER_DAY
+    #expect(evalPosixRule(rule, utcSeconds: Int.max) == evalPosixRule(rule, utcSeconds: Int.max - cycle))
+    #expect(evalPosixRule(rule, utcSeconds: Int.min) == evalPosixRule(rule, utcSeconds: Int.min + cycle))
+    match TimeZone.iana("America/New_York") {
+        case let .ok(zone) => {
+            #expect(Instant.fromEpochSeconds(Int.max).checkedInZone(zone).isErr)
+            #expect(Instant.fromEpochSeconds(Int.min).checkedInZone(zone).isErr)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
 func timeZoneTzifV1BinaryParserRoundtrip() {
     let rawV1 = buildSyntheticTzifV1(offsetSeconds: 3 * 3600 + 30 * 60, abbr: "TEST")
     match TimeZone.fromTzifBytes(rawV1, name: "Synthetic/V1") {
@@ -206,6 +225,9 @@ func zonedRfc9557RoundtripAndOffsetMismatchRejection() {
     #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-04:00[America/New_York]").isErr)
     // Missing [TimeZone] annotation must be rejected
     #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-05:00").isErr)
+    for suffix in ["[", "[]", "[!]", "[UTC]tail", "[UTC][!unknown=value]"] {
+        #expect(Zoned.parseRfc9557("2026-12-17T15:16:47Z" + suffix).isErr)
+    }
     // Fixed offset and UTC annotations roundtrip
     match Zoned.parseRfc9557("2026-12-17T15:16:47+00:00[UTC]") {
         case let .ok(z) => #expect(z.toRfc9557() == "2026-12-17T15:16:47+00:00[UTC]")

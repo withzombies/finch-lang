@@ -39,7 +39,8 @@ impl Zoned {
         civil.inZone(tz, disambiguation: disambiguation)
     }
 
-    /// Projects the same physical `instant` into another time zone `tz`.
+    /// Projects the same instant into `tz`. The local date must be representable.
+    /// Use `zoned.instant.checkedInZone(tz)` when changing zones near a calendar boundary.
     pub func withZoneSameInstant(_ tz: TimeZone) -> Zoned {
         self.instant.inZone(tz)
     }
@@ -103,7 +104,7 @@ impl Zoned {
         let clockDelta = spanClockToSecondsAndNanos(span)?
         let withSecs = baseInstant.addSeconds(clockDelta.0)?
         let finalInstant = withSecs.addNanos(clockDelta.1)?
-        return .ok(finalInstant.inZone(self.zone))
+        return finalInstant.checkedInZone(self.zone)
     }
 
     /// Formats this zoned timestamp as RFC 3339 (`"2026-12-17T10:16:47-05:00"`).
@@ -119,29 +120,11 @@ impl Zoned {
     /// Parses an RFC 9557 IXDTF timestamp (e.g. `"2026-12-17T10:16:47-05:00[America/New_York]"`),
     /// verifying that the explicit numeric offset matches the annotated time zone at that instant.
     pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> {
-        let raw = text.utf8.toArray()
-        var bracketStart = -1
-        var i = 0
-        while i < raw.count {
-            if Int(raw[i]) == 91 { // '['
-                bracketStart = i
-                break
-            }
-            i += 1
-        }
-        if bracketStart <= 0 {
+        let raw = text.utf8
+        guard let bracketStart = text.byteOffset(of: "[") else {
             return .err(.invalidFormat("missing RFC 9557 '[TimeZone]' annotation in '\(text)'"))
         }
-        var bracketEnd = -1
-        var j = bracketStart + 1
-        while j < raw.count {
-            if Int(raw[j]) == 93 { // ']'
-                bracketEnd = j
-                break
-            }
-            j += 1
-        }
-        if bracketEnd <= bracketStart + 1 {
+        guard let bracketEnd = text.byteOffset(of: "]", in: (bracketStart + 1)..<raw.count) else {
             return .err(.invalidFormat("malformed RFC 9557 '[TimeZone]' annotation in '\(text)'"))
         }
         guard let rfc3339Part = text.slice(utf8: 0..<bracketStart) else {
@@ -199,11 +182,18 @@ impl Zoned {
         if actualOffset != parsedOffset {
             return .err(
                 .invalidFormat(
-                    "offset \(parsedOffset.formatIso()) does not match \(tz.name()) offset \(actualOffset.formatIso()) at \(inst.toRfc3339())"
+                    "offset \(parsedOffset.formatIso()) does not match \(tz.name()) offset \(actualOffset.formatIso()) at \(inst.description())"
                 )
             )
         }
         return .ok(Zoned(instant: inst, zone: tz, civil: parsedCivil, offset: actualOffset))
+    }
+
+    init(instant: Instant, zone: TimeZone, civil: CivilDateTime, offset: UtcOffset) {
+        self.instant = instant
+        self.zone = zone
+        self.civil = civil
+        self.offset = offset
     }
 }
 
@@ -215,7 +205,13 @@ impl Display for Zoned {
 
 impl Encode for Zoned {
     func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
-        self.toRfc9557().encode(to: encoder)
+        if self.zone.usesCustomData {
+            return .err(.failed("A custom TZif label cannot preserve the zone rules. Encode the instant instead."))
+        }
+        if self.offset.totalSeconds <= -SECONDS_PER_DAY || self.offset.totalSeconds >= SECONDS_PER_DAY {
+            return .err(.failed("The UTC offset is outside the timestamp format's range."))
+        }
+        return self.toRfc9557().encode(to: encoder)
     }
 }
 

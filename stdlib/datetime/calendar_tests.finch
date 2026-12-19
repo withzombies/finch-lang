@@ -71,6 +71,20 @@ func civilDateValidationRejectsImpossibleDates() {
 }
 
 @Test
+func epochDaysAreCheckedBeforeCalendarArithmetic() {
+    let first = CivilDate(year: -9999, month: 1, day: 1)
+    let last = CivilDate(year: 9999, month: 12, day: 31)
+    #expect(CivilDate.fromDaysSinceEpoch(first.daysSinceEpoch()) == .ok(first))
+    #expect(CivilDate.fromDaysSinceEpoch(last.daysSinceEpoch()) == .ok(last))
+    #expect(first.addingDays(-1).isErr)
+    #expect(last.addingDays(1).isErr)
+    #expect(CivilDate.fromDaysSinceEpoch(Int.min).isErr)
+    #expect(CivilDate.fromDaysSinceEpoch(Int.max).isErr)
+    let epoch = CivilDate(year: 1970, month: 1, day: 1)
+    #expect(epoch.addingDays(Int.max).isErr)
+}
+
+@Test
 func civilDateHowardHinnantEpochDaysRoundtrip() {
     let epoch = CivilDate.of(year: 1970, month: 1, day: 1)
     match epoch {

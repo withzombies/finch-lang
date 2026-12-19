@@ -47,8 +47,14 @@ impl CivilDate {
 
     /// Converts signed days since Unix epoch (`1970-01-01` = `0`) to a `CivilDate` in O(1) time.
     pub static func fromDaysSinceEpoch(_ days: Int) -> Result<CivilDate, DateTimeError> {
-        let parts = civilFromDays(days)
-        return CivilDate.of(year: parts.0, month: parts.1, day: parts.2)
+        // Bound the input before shifting from the Unix epoch to the
+        // Gregorian cycle used by civilFromDays. Even that shift can overflow.
+        let first = daysFromCivil(year: MIN_CIVIL_YEAR, month: 1, day: 1)
+        let last = daysFromCivil(year: MAX_CIVIL_YEAR, month: 12, day: 31)
+        if days < first || days > last {
+            return .err(.outOfRange("\(days) days since Unix epoch is outside the civil calendar"))
+        }
+        return .ok(civilFromDays(days))
     }
 
     /// Returns signed days since Unix epoch (`1970-01-01` = `0`, `1969-12-31` = `-1`) in O(1) time.
@@ -212,6 +218,12 @@ impl CivilDate {
     pub func atHour(_ hour: Int, minute: Int, second: Int) -> Result<CivilDateTime, DateTimeError> {
         let t = CivilTime.of(hour: hour, minute: minute, second: second, nanosecond: 0)?
         return .ok(CivilDateTime(date: self, time: t))
+    }
+
+    init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = month
+        self.day = day
     }
 }
 
@@ -382,7 +394,8 @@ func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
     return era * 146097 + doe - 719468
 }
 
-func civilFromDays(_ daysSinceEpoch: Int) -> (Int, Int, Int) {
+// Callers have bounded the day to the civil calendar or one 400-year cycle.
+func civilFromDays(_ daysSinceEpoch: Int) -> CivilDate {
     let z = daysSinceEpoch + 719468
     let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
     let doe = z - era * 146097
@@ -393,7 +406,7 @@ func civilFromDays(_ daysSinceEpoch: Int) -> (Int, Int, Int) {
     let d = doy - (153 * mp + 2) / 5 + 1
     let m = if mp < 10 { mp + 3 } else { mp - 9 }
     let finalYear = if m <= 2 { y + 1 } else { y }
-    return (finalYear, m, d)
+    return CivilDate(year: finalYear, month: m, day: d)
 }
 
 func epochSecondsToCivilParts(_ epochSecs: Int, nanos: Int) -> Result<CivilDateTime, DateTimeError> {

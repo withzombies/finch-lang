@@ -259,16 +259,18 @@ func evalPosixRule(_ rule: PosixTzRule, utcSeconds: Int) -> TzInfo {
     if !rule.hasDst {
         return TzInfo(utOffset: rule.stdOffset, isDst: false, abbrev: rule.stdAbbrev)
     }
-    let quotient = math.divFloor(utcSeconds + rule.stdOffset, by: SECONDS_PER_DAY)
-    precondition(quotient.isOk)
-    let approxDays = quotient.unwrapOr(0)
-    let year = civilFromDays(approxDays).0
+    // The Gregorian month/weekday pattern repeats every 400 years. Restrict
+    // only the repeating footer rule to that cycle so even Int.min and Int.max
+    // leave room for offset arithmetic and both transition dates.
+    let withinCycle = unitRemainder(utcSeconds, 146_097 * SECONDS_PER_DAY)
+    let approxDays = splitUnits(withinCycle + rule.stdOffset, SECONDS_PER_DAY).0
+    let year = civilFromDays(approxDays).year
     let startUtc = posixDstLocalEpochSeconds(year: year, date: rule.dstStart) - rule.stdOffset
     let endUtc = posixDstLocalEpochSeconds(year: year, date: rule.dstEnd) - rule.dstOffset
     let inDst = if startUtc < endUtc {
-        utcSeconds >= startUtc && utcSeconds < endUtc
+        withinCycle >= startUtc && withinCycle < endUtc
     } else {
-        utcSeconds >= startUtc || utcSeconds < endUtc
+        withinCycle >= startUtc || withinCycle < endUtc
     }
     if inDst {
         return TzInfo(utOffset: rule.dstOffset, isDst: true, abbrev: rule.dstAbbrev)
@@ -334,12 +336,19 @@ func readTzifHeader(_ reader: ByteReader, tzName: String) -> Result<TzifHeader, 
     )
 }
 
+struct TzifBlock {
+    let transitions: [Int]
+    let typeIndices: [Int]
+    let infos: [TzInfo]
+    let initialInfoIndex: Int
+}
+
 func parseTzifBlock(
     _ reader: ByteReader,
     header: TzifHeader,
     is64Bit: Bool,
     tzName: String
-) -> Result<([Int], [Int], [TzInfo], Int), DateTimeError> {
+) -> Result<TzifBlock, DateTimeError> {
     var transitions: [Int] = []
     var i = 0
     while i < header.timeCnt {
@@ -370,6 +379,9 @@ func parseTzifBlock(
     i = 0
     while i < header.typeCnt {
         let utOff = Int(mapTzPack(reader.readI32BE(), "truncated ttinfo offset for '\(tzName)'")?)
+        if UtcOffset.fromSeconds(utOff).isErr {
+            return .err(.unknownTimeZone("invalid UTC offset \(utOff) for '\(tzName)'"))
+        }
         let dstByte = Int(mapTzPack(reader.readU8(), "truncated ttinfo isdst for '\(tzName)'")?)
         let desig = Int(mapTzPack(reader.readU8(), "truncated ttinfo desigidx for '\(tzName)'")?)
         rawOffsets = rawOffsets.appending(utOff)
@@ -400,5 +412,10 @@ func parseTzifBlock(
     if header.timeCnt == 0 {
         initialIdx = 0
     }
-    return .ok((transitions, typeIndices, infos, initialIdx))
+    return .ok(TzifBlock(
+        transitions: transitions,
+        typeIndices: typeIndices,
+        infos: infos,
+        initialInfoIndex: initialIdx
+    ))
 }

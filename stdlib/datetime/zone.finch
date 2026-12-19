@@ -5,6 +5,9 @@
 /// times and resolving local `CivilDateTime`s across DST transitions.
 pub struct TimeZone: Equatable, Debug {
     let zoneName: String
+    // A label supplied with raw TZif bytes cannot identify those rules
+    // in a decoder's zone database, even if the label looks like an IANA ID.
+    let usesCustomData: Bool
     let fixedOffset: Int?
     let transitions: [Int]
     let typeIndices: [Int]
@@ -18,6 +21,7 @@ impl TimeZone {
     pub static func utc() -> TimeZone {
         TimeZone(
             zoneName: "UTC",
+            usesCustomData: false,
             fixedOffset: .some(0),
             transitions: [],
             typeIndices: [],
@@ -31,6 +35,7 @@ impl TimeZone {
     pub static func fixed(_ offset: UtcOffset) -> TimeZone {
         TimeZone(
             zoneName: offset.formatIso(),
+            usesCustomData: false,
             fixedOffset: .some(offset.totalSeconds),
             transitions: [],
             typeIndices: [],
@@ -40,41 +45,28 @@ impl TimeZone {
         )
     }
 
-    /// Parses raw RFC 8536 TZif binary bytes (version 1, 2, 3, or 4) into a `TimeZone`.
+    /// Parses raw TZif bytes (version 1, 2, 3, or 4). The name is a display label.
+    /// To encode a `Zoned` by its IANA name, load it with `TimeZone.iana(_:)`.
     pub static func fromTzifBytes(_ data: [UInt8], name: String) -> Result<TimeZone, DateTimeError> {
+        TimeZone.parseTzif(data, name: name, custom: true)
+    }
+
+    static func parseTzif(_ data: [UInt8], name: String, custom: Bool) -> Result<TimeZone, DateTimeError> {
         let reader = ByteReader.fromBytes(data)
-        let h1 = readTzifHeader(reader, tzName: name)?
-        if h1.version == 1 {
-            let block = parseTzifBlock(reader, header: h1, is64Bit: false, tzName: name)?
-            return .ok(
-                TimeZone(
-                    zoneName: name,
-                    fixedOffset: nil,
-                    transitions: block.0,
-                    typeIndices: block.1,
-                    infos: block.2,
-                    initialInfoIndex: block.3,
-                    posixFooter: nil
-                )
-            )
+        var header = readTzifHeader(reader, tzName: name)?
+        let wide = header.version != 1
+        if wide {
+            // Newer files start with a compatibility block. Select only
+            // the following block with 64-bit transitions and optional DST rules.
+            let skip = header.timeCnt * 5 + header.typeCnt * 6 + header.charCnt +
+                header.leapCnt * 8 + header.isStdCnt + header.isUtCnt
+            mapTzPack(reader.skip(skip), "truncated v1 section in TZif v\(header.version) for '\(name)'")?
+            header = readTzifHeader(reader, tzName: name)?
         }
-        // Version 2/3/4: skip v1 body and parse the 64-bit v2/v3 section + optional POSIX TZ footer.
-        let v1BodyBytes = h1.timeCnt * 4 + h1.timeCnt + h1.typeCnt * 6 +
-            h1.charCnt + h1.leapCnt * 8 + h1.isStdCnt + h1.isUtCnt
-        match reader.skip(v1BodyBytes) {
-            case .ok(_) => {}
-            case .err(_) => {
-                return .err(.unknownTimeZone("truncated v1 section in TZif v\(h1.version) for '\(name)'"))
-            }
-        }
-        let h2 = readTzifHeader(reader, tzName: name)?
-        let block2 = parseTzifBlock(reader, header: h2, is64Bit: true, tzName: name)?
+        let block = parseTzifBlock(reader, header: header, is64Bit: wide, tzName: name)?
         var footerRule: PosixTzRule? = nil
-        if reader.remaining() > 0 {
-            let remBytes = match reader.readExact(reader.remaining()) {
-                case let .ok(b) => b
-                case .err(_) => []
-            }
+        if wide && reader.remaining() > 0 {
+            let remBytes = mapTzPack(reader.readExact(reader.remaining()), "truncated TZif footer for '\(name)'")?
             // Trim leading/trailing '\n' (0x0A)
             var s = 0
             var e = remBytes.count
@@ -87,16 +79,22 @@ impl TimeZone {
             if e > s {
                 let footerStr = asciiBytesToString(remBytes.slice(s..<e))
                 footerRule = parsePosixTzFooter(footerStr)
+                if let rule = footerRule {
+                    if UtcOffset.fromSeconds(rule.stdOffset).isErr || UtcOffset.fromSeconds(rule.dstOffset).isErr {
+                        return .err(.unknownTimeZone("invalid UTC offset in TZif footer for '\(name)'"))
+                    }
+                }
             }
         }
         return .ok(
             TimeZone(
                 zoneName: name,
+                usesCustomData: custom,
                 fixedOffset: nil,
-                transitions: block2.0,
-                typeIndices: block2.1,
-                infos: block2.2,
-                initialInfoIndex: block2.3,
+                transitions: block.transitions,
+                typeIndices: block.typeIndices,
+                infos: block.infos,
+                initialInfoIndex: block.initialInfoIndex,
                 posixFooter: footerRule
             )
         )
@@ -113,7 +111,7 @@ impl TimeZone {
             return .err(.unknownTimeZone(name))
         }
         let payload = wire.slice(1..<wire.count)
-        return TimeZone.fromTzifBytes(payload, name: name)
+        return TimeZone.parseTzif(payload, name: name, custom: false)
     }
 
     /// Detects and loads the host system's local IANA time zone, falling back to `TimeZone.utc()`.
@@ -126,10 +124,7 @@ impl TimeZone {
         if tzName == "UTC" || tzName.isEmpty {
             return TimeZone.utc()
         }
-        return match TimeZone.iana(tzName) {
-            case let .ok(tz) => tz
-            case .err(_) => TimeZone.utc()
-        }
+        return TimeZone.iana(tzName).ok() ?? TimeZone.utc()
     }
 
     /// Returns the canonical identifier for this time zone (IANA name, `"UTC"`, or ISO offset).

@@ -130,6 +130,10 @@ impl UtcOffset {
         }
         return f"{sign}{hh:02d}:{mm:02d}"
     }
+
+    init(totalSeconds: Int) {
+        self.totalSeconds = totalSeconds
+    }
 }
 
 impl Comparable for UtcOffset {

@@ -1,28 +1,44 @@
 # Time, Duration & Calendar (`time` & `datetime`)
 
-```finch
-import time
-import datetime
-```
-
-The `time` module provides `Duration`, an immutable, non-negative value type for representing elapsed time, timeouts, retry backoffs, and rate-limiter intervals without unit confusion.
-
-The `datetime` module provides a Jiff-inspired, **misuse-proof** calendar and time-zone API that separates physical UTC instants (`Instant`) from zoneless civil wall-clock values (`CivilDate`, `CivilTime`, `CivilDateTime`), calendar spans (`Span`), and IANA time-zone-aware instants (`Zoned`, backed by a pure-Finch RFC 8536 `TZif` v1/v2/v3 parser and RFC 9557 IXDTF formatting).
-
-> **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) for examples using timeouts and sleeps in concurrent code.
+Use `time.Duration` for elapsed time, such as a retry delay. Use
+`datetime.Instant` to record when an event happened. For a recurring
+meeting at the same local hour, choose a calendar date, a time and a
+time zone. A calendar day can take 23 or 25 hours across a clock change.
 
 ---
 
 ## `Duration`
 
+`Duration` is an immutable, shareable value. Its read-only `millis` field
+counts whole milliseconds from zero through `Int.max`. The unit factories
+clamp negative input to zero. Multiplication and addition trap on overflow.
+For a delay read from a file, check the product before constructing it.
+
 ```finch
-pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
-    pub let millis: Int
+import time
+
+func delay(seconds: Int) -> Duration? {
+    if seconds < 0 { return nil }
+    guard let ms = seconds.checkedMultiply(1_000) else { return nil }
+    return .some(Duration.milliseconds(ms))
+}
+
+func main() {
+    precondition(delay(seconds: 3) == .some(Duration.seconds(3)))
+    precondition(delay(seconds: Int.max) == nil)
 }
 ```
 
-- **Value semantics**: Immutable `struct` (`Send`, `Equatable`, `Hashable`, `Comparable`, `Default`, `Display`, `Debug`, `Encode`, `Decode`).
-- **`onExit` safety**: All arithmetic, conversion, and comparison methods are pure value operations and safe inside `onExit` and `Drop.drop()`.
+`Duration` implements `Equatable`, `Hashable`, `Comparable`, `Default`,
+`Display`, `Debug`, `Encode` and `Decode`. Its default is zero.
+
+**Reject** direct construction. The initializer is private (`E0364`)
+to keep negative values out of the stored representation.
+
+```finch,compile_fail
+import time
+let delay = Duration(millis: -1)
+```
 
 ### Constructors
 
@@ -50,46 +66,110 @@ pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
 
 ## Usage with `tasks` and Codecs
 
-```finch,no_run
+Pass the millisecond count to a [task timer](tasks.md#taskssleep).
+The JSON representation of `Duration.seconds(5)` is `{"millis":5000}`.
+Decoding rejects a missing, negative or non-integer count so a bad
+configuration cannot silently disable a delay.
+
+```finch
 import time
 import tasks
 import json
 
-# func demo() -> Result<Void, JsonError> {
-let base = Duration.milliseconds(250)
-let backoff = base.scaled(by: 4)          // 1 second
-let budget = Duration.seconds(5)
-let remaining = budget.subtractingClamped(backoff)
+func main() {
+    let budget = Duration.seconds(5)
+    let backoff = Duration.milliseconds(2).scaled(by: 4)
+    tasks.sleep(milliseconds: backoff.asMilliseconds())
+    precondition(budget.subtractingClamped(backoff).millis == 4_992)
 
-assert(backoff == Duration.seconds(1))
-assert(remaining == Duration.seconds(4))
-
-// Use directly with tasks timers:
-tasks.sleep(milliseconds: backoff.asMilliseconds())
-
-// Serialize cleanly with json:
-let encoded = json.encode(budget)?
-let decoded: Duration = json.decode(encoded)?
-assert(decoded == budget)
-# return .ok(())
-# }
+    let valid: Result<Duration, JsonError> = json.decode("{\"millis\":5000}")
+    let invalid: Result<Duration, JsonError> = json.decode("{\"millis\":-1}")
+    precondition(valid == .ok(budget))
+    precondition(invalid.isErr)
+}
 ```
 
 ---
 
-## Misuse-Proof Date, Time & Time Zones (`import datetime`)
+## Dates, times and time zones (`import datetime`)
 
-`datetime` prevents accidental mixing of physical timestamps and wall-clock dates by construction: `Instant` cannot be formatted or incremented by calendar months without first projecting into an explicit `TimeZone` via `.inZone(_:)`.
+An `Instant` stores signed seconds from the Unix epoch and a nanosecond
+fraction from 0 through 999,999,999. A millisecond before the epoch is
+second −1 plus 999,000,000 nanoseconds. Use `toEpochMillis()` to recover
+the millisecond count. It returns `.err(.outOfRange(...))` if the result
+cannot fit in `Int`.
 
 | Type / Trait | Role | Key APIs |
 | :--- | :--- | :--- |
 | `Clock: Send` | Injectable time source | `SystemClock` (OS UTC + local IANA zone), `FixedClock` (deterministic testing), `nowZoned(using:)` |
-| `Instant` | Physical UTC timeline (`epochSeconds`, normalized `nanosecond: 0...999_999_999`) | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `toRfc3339()`, `inZone(_:)` |
+| `Instant` | Physical UTC timeline | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `checkedRfc3339()`, `checkedInZone(_:)` |
 | `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
 | `CivilTime` / `CivilDateTime` | Zoneless wall-clock time / date+time | `CivilTime.of(hour:minute:second:nanosecond:)`, `CivilDateTime.parseIso`, `.inZone(_:disambiguation:)` |
 | `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`, `.negated()`) |
 | `UtcOffset` & `TimeZone` | Fixed offsets and full IANA zones via pure-Finch RFC 8536 `TZif` + POSIX footer parser | `TimeZone.utc()`, `TimeZone.fixed(_:)`, `TimeZone.system()`, `TimeZone.iana("America/New_York")`, `Disambiguation` (`.compatible`, `.earlier`, `.later`, `.reject`) |
 | `Zoned` | Time-zone-aware timestamp (`instant`, `zone`, `civil`, `offset`) | `Zoned.now()`, `Zoned.nowIn(_:)`, `withZoneSameInstant(_:)`, `addingSpan(_:)`, `toRfc3339()`, `toRfc9557()`, `Zoned.parseRfc9557(_:)` |
+
+### Checking a timestamp from a file
+
+The Gregorian calendar supports years `-9999...9999`. An `Instant` can
+store a much wider range of seconds. Check the date in the zone you need.
+
+| When the date is known to fit | When the timestamp comes from outside the program |
+| --- | --- |
+| `instant.toRfc3339()` requires a representable UTC year. | `instant.checkedRfc3339()` returns `Result<String, DateTimeError>`. |
+| `instant.inZone(zone)` requires a representable local year. | `instant.checkedInZone(zone)` returns `Result<Zoned, DateTimeError>`. |
+| `meeting.withZoneSameInstant(zone)` has the same local year requirement. | Use `meeting.instant.checkedInZone(zone)`. |
+| `nowZoned(using: clock)` requires a representable local date. | Use `clock.nowInstant().checkedInZone(clock.timeZone())` for a supplied clock. |
+
+The convenience methods trap when their preconditions fail. Their
+checked counterparts return `.err(.outOfRange(...))`. For example, the
+first second of year 10000 UTC is still in year 9999 an hour to the west.
+
+```finch
+import datetime
+import json
+
+func localStamp(_ seconds: Int, offset: String) -> Result<String, DateTimeError> {
+    let zone = TimeZone.fixed(UtcOffset.parse(offset)?)
+    let local = Instant.fromEpochSeconds(seconds).checkedInZone(zone)?
+    return .ok(local.toRfc3339())
+}
+
+func main() {
+    let seconds = 253_402_300_800
+    let instant = Instant.fromEpochSeconds(seconds)
+    precondition(instant.checkedRfc3339().isErr)
+    precondition(json.encode(instant).isErr)
+    precondition(localStamp(seconds, offset: "-01:00") == .ok("9999-12-31T23:00:00-01:00"))
+}
+```
+
+`Instant.description()` can still display the raw seconds and nanoseconds
+for diagnostics. Encoding an `Instant` requires a representable UTC date.
+Encoding a `Zoned` requires an offset within ±23:59:59 and a fixed offset
+or a zone loaded by name. A name supplied to `TimeZone.fromTzifBytes` is
+only a label. Save the instant and the custom rules separately.
+
+### Constructing a local meeting
+
+Use `CivilDate.of` and `CivilTime.of` to validate the fields. For example,
+`CivilDate.of(year: 2025, month: 2, day: 29)` returns
+`.err(.invalidCalendarDate(2025, 2, 29))`. `Instant`, `CivilDate`,
+`CivilTime`, `UtcOffset` and `Zoned` expose their fields for reading and
+keep construction inside `datetime`.
+
+**Reject** attempts to bypass validation with `copy`. An explicit
+initializer suppresses the [generated method](../structs-and-classes.md#memberwise-construction-and-synthesized-copy)
+(`E0366`).
+
+```finch,compile_fail
+import datetime
+let invalid = CivilTime.noon().copy(hour: 25)
+```
+
+In New York, the clock skips 02:30 at the spring transition.
+`.reject` reports `.skippedLocalTime`. `.compatible` moves the meeting
+forward by the length of the gap.
 
 ```finch
 import datetime
@@ -100,9 +180,12 @@ func formatMeeting() -> Result<String, datetime.DateTimeError> {
     let wall = date.atTime(time)
     let ny = datetime.TimeZone.iana("America/New_York")?
 
-    // 2026-03-08T02:30:00 falls inside the US spring-forward DST gap:
-    // `.reject` reports `.skippedLocalTime`, while `.compatible` shifts forward to 03:30-04:00.
+    precondition(wall.inZone(ny, disambiguation: .reject).isErr)
     let shifted = wall.inZone(ny, disambiguation: .compatible)?
     return .ok(shifted.toRfc9557())
+}
+
+func main() {
+    precondition(formatMeeting() == .ok("2026-03-08T03:30:00-04:00[America/New_York]"))
 }
 ```

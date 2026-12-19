@@ -5,7 +5,6 @@
 import bytes
 import math
 import strings
-@Test import json
 import time
 
 /// A physical instant on the UTC timeline with nanosecond precision.
@@ -28,23 +27,15 @@ impl Instant {
 
     /// Reads the current physical UTC instant from the system clock.
     pub static func now() -> Instant {
+        // The runtime always writes a normalized i64/u32 pair. A malformed
+        // reply is a broken runtime contract and must never reset the clock.
         let raw = rt_datetime_now_utc()
-        if raw.count < 12 {
-            return Instant.unixEpoch()
-        }
+        precondition(raw.count == 12)
         let reader = ByteReader.fromBytes(raw)
-        let sec = match reader.readI64BE() {
-            case let .ok(v) => Int(v)
-            case .err(_) => 0
-        }
-        let nsec = match reader.readU32BE() {
-            case let .ok(v) => Int(v)
-            case .err(_) => 0
-        }
-        return match Instant.fromEpochNanos(seconds: sec, nanos: nsec) {
-            case let .ok(inst) => inst
-            case .err(_) => Instant.unixEpoch()
-        }
+        let seconds = Int(requireValue(reader.readI64BE()))
+        let nanos = Int(requireValue(reader.readU32BE()))
+        precondition(nanos < NANOS_PER_SEC)
+        return Instant(epochSeconds: seconds, nanosecond: nanos)
     }
 
     /// Constructs an `Instant` from whole signed seconds since the Unix epoch.
@@ -80,10 +71,14 @@ impl Instant {
 
     /// Returns whole signed milliseconds since the Unix epoch (floored toward `-∞`).
     pub func toEpochMillis() -> Result<Int, DateTimeError> {
-        guard let base = self.epochSeconds.checkedMultiply(1000) else {
+        // For negative instants, count back from the next whole second.
+        // Multiplying the floor first would lose the first 808 values near Int.min.
+        let shift = if self.epochSeconds < 0 { 1 } else { 0 }
+        let fraction = self.nanosecond / NANOS_PER_MILLI - shift * 1000
+        guard let base = (self.epochSeconds + shift).checkedMultiply(1000) else {
             return .err(.outOfRange("epoch milliseconds overflow"))
         }
-        guard let total = base.checkedAdd(self.nanosecond / NANOS_PER_MILLI) else {
+        guard let total = base.checkedAdd(fraction) else {
             return .err(.outOfRange("epoch milliseconds overflow"))
         }
         return .ok(total)
@@ -121,13 +116,14 @@ impl Instant {
 
     /// Adds signed `nanos` to this `Instant` with overflow checking.
     pub func addNanos(_ nanos: Int) -> Result<Instant, DateTimeError> {
-        let carryParts = splitUnits(nanos, NANOS_PER_SEC)
-        let carry = carryParts.0
-        let rem = carryParts.1
-        guard let s = self.epochSeconds.checkedAdd(carry) else {
+        // Normalize the fractional sum before touching the seconds. A
+        // negative delta can borrow and return a second in the same step.
+        let delta = splitUnits(nanos, NANOS_PER_SEC)
+        let fraction = splitUnits(self.nanosecond + delta.1, NANOS_PER_SEC)
+        guard let s = self.epochSeconds.checkedAdd(delta.0 + fraction.0) else {
             return .err(.outOfRange("adding nanoseconds overflows Instant"))
         }
-        return Instant.fromEpochNanos(seconds: s, nanos: self.nanosecond + rem)
+        return .ok(Instant(epochSeconds: s, nanosecond: fraction.1))
     }
 
     /// Computes the elapsed non-negative `Duration` between `earlier` and `self` (`self - earlier`).
@@ -161,13 +157,17 @@ impl Instant {
         return .ok(Duration.milliseconds(totalMs))
     }
 
-    /// Formats this physical instant as a canonical UTC RFC 3339 string
-    /// (e.g., `"2026-12-17T15:30:00Z"` or `"2026-12-17T15:30:00.123456789Z"`).
+    /// Formats UTC timestamps such as `Instant.now().toRfc3339()`. Traps if the
+    /// UTC year is outside `-9999...9999`. Use `checkedRfc3339()` on external data.
     pub func toRfc3339() -> String {
-        match epochSecondsToCivilParts(self.epochSeconds, nanos: self.nanosecond) {
-            case let .ok(dt) => "\(dt.formatIso())Z"
-            case .err(_) => "Instant(\(self.epochSeconds)s, \(self.nanosecond)ns)"
-        }
+        requireValue(self.checkedRfc3339())
+    }
+
+    /// Formats the UTC calendar date and time, or returns `.outOfRange` when
+    /// the instant lies outside the supported calendar.
+    pub func checkedRfc3339() -> Result<String, DateTimeError> {
+        let dt = epochSecondsToCivilParts(self.epochSeconds, nanos: self.nanosecond)?
+        return .ok("\(dt.formatIso())Z")
     }
 
     /// Parses an RFC 3339 timestamp with `Z` or numeric `±HH:MM` offset into a UTC `Instant`.
@@ -180,18 +180,29 @@ impl Instant {
         return .ok(Instant(epochSeconds: utcSecs, nanosecond: parts.0.time.nanosecond))
     }
 
-    /// Projects this physical `Instant` onto a calendar and wall-clock time in `tz`.
+    /// Projects a known date such as `Instant.now().inZone(tz)`. Traps if the
+    /// local year is outside `-9999...9999`. Use `checkedInZone(_:)` on external data.
     pub func inZone(_ tz: TimeZone) -> Zoned {
-        let off = tz.offsetAt(self)
-        let localSecs = self.epochSeconds + off.totalSeconds
-        let civil = match epochSecondsToCivilParts(localSecs, nanos: self.nanosecond) {
-            case let .ok(dt) => dt
-            case .err(_) => CivilDateTime(
-                date: CivilDate(year: 1970, month: 1, day: 1),
-                time: CivilTime.midnight()
-            )
+        requireValue(self.checkedInZone(tz))
+    }
+
+    /// Projects an instant into `tz`, returning `.outOfRange` if the resulting
+    /// local date would fall outside the supported calendar.
+    pub func checkedInZone(_ tz: TimeZone) -> Result<Zoned, DateTimeError> {
+        self.project(into: tz, offset: tz.offsetAt(self))
+    }
+
+    func project(into zone: TimeZone, offset: UtcOffset) -> Result<Zoned, DateTimeError> {
+        guard let localSecs = self.epochSeconds.checkedAdd(offset.totalSeconds) else {
+            return .err(.outOfRange("local epoch seconds overflow"))
         }
-        return Zoned(instant: self, zone: tz, civil: civil, offset: off)
+        let civil = epochSecondsToCivilParts(localSecs, nanos: self.nanosecond)?
+        return .ok(Zoned(instant: self, zone: zone, civil: civil, offset: offset))
+    }
+
+    init(epochSeconds: Int, nanosecond: Int) {
+        self.epochSeconds = epochSeconds
+        self.nanosecond = nanosecond
     }
 }
 
@@ -232,13 +243,16 @@ impl Comparable for Instant {
 
 impl Display for Instant {
     func description() -> String {
-        self.toRfc3339()
+        self.checkedRfc3339().ok() ?? "Instant(\(self.epochSeconds)s, \(self.nanosecond)ns)"
     }
 }
 
 impl Encode for Instant {
     func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
-        self.toRfc3339().encode(to: encoder)
+        match self.checkedRfc3339() {
+            case let .ok(text) => text.encode(to: encoder)
+            case let .err(error) => .err(.failed(error.description()))
+        }
     }
 }
 
@@ -268,36 +282,23 @@ impl Display for DateTimeError {
 
 // Private helpers
 
+// Accept 'T', 't' or a space between the ISO date and clock fields.
+func dateTimeSeparator(_ text: String) -> Int? {
+    text.utf8.firstIndex(where: { byte in byte == 84 || byte == 116 || byte == 32 })
+}
+
 func parseRfc3339Parts(_ text: String) -> Result<(CivilDateTime, UtcOffset), DateTimeError> {
-    let raw = text.utf8.toArray()
+    let raw = text.utf8
     if raw.count < 20 {
         return .err(.invalidFormat("RFC 3339 timestamp too short: '\(text)'"))
     }
-    var sepPos = -1
-    var i = 0
-    while i < raw.count {
-        let b = Int(raw[i])
-        if b == 84 || b == 116 || b == 32 { // 'T', 't', ' '
-            sepPos = i
-            break
-        }
-        i += 1
-    }
-    if sepPos <= 0 || sepPos + 1 >= raw.count {
+    guard let sepPos = dateTimeSeparator(text) else {
         return .err(.invalidFormat("missing date/time separator in '\(text)'"))
     }
-    // Locate offset start ('Z', 'z', '+', or '-' after sepPos)
-    var offPos = -1
-    var j = sepPos + 1
-    while j < raw.count {
-        let b = Int(raw[j])
-        if b == 90 || b == 122 || b == 43 || b == 45 {
-            offPos = j
-            break
-        }
-        j += 1
-    }
-    if offPos <= sepPos + 1 {
+    // The offset starts with 'Z', 'z', '+' or '-' after the separator.
+    guard let offPos = raw.firstIndex(where: { byte in
+        byte == 90 || byte == 122 || byte == 43 || byte == 45
+    }, in: (sepPos + 1)..<raw.count) else {
         return .err(.invalidFormat("missing UTC offset ('Z' or '±HH:MM') in '\(text)'"))
     }
     guard let dateStr = text.slice(utf8: 0..<sepPos) else {
@@ -335,18 +336,20 @@ let MAX_CIVIL_YEAR: Int = 9999
 
 let MAX_OFFSET_SECONDS: Int = 93599 // 25:59:59
 
-// Every calendar divisor is a fixed positive unit. Check that invariant
-// before extracting a result so a violated assumption stops the operation.
+// Use only for invariants and documented preconditions. The loop signals
+// that the failure path cannot return a T. The first precondition traps.
+func requireValue<T, E>(_ result: Result<T, E>) -> T {
+    if let value = result.ok() { return value }
+    while true { precondition(false) }
+}
+
+// Every calendar divisor is a fixed positive unit.
 func splitUnits(_ amount: Int, _ unit: Int) -> (Int, Int) {
-    let pair = math.divModFloor(amount, by: unit)
-    precondition(pair.isOk)
-    return pair.unwrapOr((0, 0))
+    requireValue(math.divModFloor(amount, by: unit))
 }
 
 func unitRemainder(_ amount: Int, _ unit: Int) -> Int {
-    let remainder = math.modFloor(amount, by: unit)
-    precondition(remainder.isOk)
-    return remainder.unwrapOr(0)
+    requireValue(math.modFloor(amount, by: unit))
 }
 
 func asciiBytesToString(_ bytes: [UInt8]) -> String {

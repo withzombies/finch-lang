@@ -102,6 +102,13 @@ impl CivilTime {
     pub func formatIso() -> String {
         f"{self.hour:02d}:{self.minute:02d}:{self.second:02d}{formatFractionalNanos(self.nanosecond)}"
     }
+
+    init(hour: Int, minute: Int, second: Int, nanosecond: Int) {
+        self.hour = hour
+        self.minute = minute
+        self.second = second
+        self.nanosecond = nanosecond
+    }
 }
 
 /// A zoneless wall-clock date and time (`CivilDate` + `CivilTime`).
@@ -132,24 +139,13 @@ impl CivilDateTime {
 
     /// Parses an ISO 8601 zoneless date-time (`"2026-12-17T14:05:09"` or `"2026-12-17 14:05:09.25"`).
     pub static func parseIso(_ text: String) -> Result<CivilDateTime, DateTimeError> {
-        let raw = text.utf8.toArray()
-        var sepPos = -1
-        var i = 0
-        while i < raw.count {
-            let b = Int(raw[i])
-            if b == 84 || b == 116 || b == 32 { // 'T', 't', ' '
-                sepPos = i
-                break
-            }
-            i += 1
-        }
-        if sepPos <= 0 || sepPos + 1 >= raw.count {
+        guard let sepPos = dateTimeSeparator(text) else {
             return .err(.invalidFormat("expected date-time separator ('T' or ' ') in '\(text)'"))
         }
         guard let dateStr = text.slice(utf8: 0..<sepPos) else {
             return .err(.invalidFormat("invalid UTF-8 date slice"))
         }
-        guard let timeStr = text.slice(utf8: (sepPos + 1)..<raw.count) else {
+        guard let timeStr = text.slice(utf8: (sepPos + 1)..<text.utf8.count) else {
             return .err(.invalidFormat("invalid UTF-8 time slice"))
         }
         let d = CivilDate.parseIso(dateStr)?
@@ -173,11 +169,7 @@ impl CivilDateTime {
         disambiguation: Disambiguation
     ) -> Result<Zoned, DateTimeError> {
         let resolved = tz.resolveLocal(self, disambiguation: disambiguation)?
-        let inst = resolved.0
-        let off = resolved.1
-        let localSecs = inst.epochSeconds + off.totalSeconds
-        let projectedCivil = epochSecondsToCivilParts(localSecs, nanos: inst.nanosecond)?
-        return .ok(Zoned(instant: inst, zone: tz, civil: projectedCivil, offset: off))
+        return resolved.0.project(into: tz, offset: resolved.1)
     }
 
     /// Applies `span` to this zoneless date-time using `.constrain` overflow.
