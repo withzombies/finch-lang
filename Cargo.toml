@@ -6,6 +6,7 @@ members = [
     "crates/finch-syntax",
     "crates/finch-sema",
     "crates/finch-mir",
+    "crates/finch-interp",
     "crates/finch-codegen",
     "crates/finch-bindgen",
     "crates/finch-rt",
@@ -41,6 +42,7 @@ finch-diagnostics = { path = "crates/finch-diagnostics" }
 finch-syntax = { path = "crates/finch-syntax" }
 finch-sema = { path = "crates/finch-sema" }
 finch-mir = { path = "crates/finch-mir" }
+finch-interp = { path = "crates/finch-interp" }
 finch-codegen = { path = "crates/finch-codegen" }
 finch-bindgen = { path = "crates/finch-bindgen" }
 finch-rt = { path = "crates/finch-rt" }
@@ -54,7 +56,8 @@ cranelift-object = "0.135.11"
 cranelift-native = "0.135.11"
 target-lexicon = "0.13.6"
 
-# Unicode & OS bindings
+# String handling & OS bindings
+siphasher = "1.0.4"
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 unicode-normalization = "0.1.26"

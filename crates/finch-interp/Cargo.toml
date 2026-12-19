@@ -1,0 +1,17 @@
+[package]
+name = "finch-interp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Checked, single-task execution of elaborated Finch MIR."
+
+[dependencies]
+finch-abi.workspace = true
+finch-mir.workspace = true
+siphasher.workspace = true
+unicode-segmentation.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

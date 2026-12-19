@@ -10,6 +10,7 @@ pub mod cache;
 pub mod cli;
 pub mod doctest;
 pub mod driver;
+pub mod interpret;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;

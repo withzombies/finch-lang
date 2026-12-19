@@ -584,7 +584,7 @@ pub fn dump_clif(args: &DumpMirArgs) -> Result<String, DriverError> {
     Ok(compiled.clif_ir.unwrap_or_default())
 }
 
-fn check_loaded_project(
+pub(crate) fn check_loaded_project(
     project: &LoadedProject,
     use_cache: bool,
     graph: ImportGraph,

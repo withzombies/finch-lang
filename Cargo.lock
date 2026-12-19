@@ -631,6 +631,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "finch-interp"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-mir",
+ "siphasher",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "finch-lint"
 version = "0.1.0"
 dependencies = [
@@ -749,6 +760,7 @@ dependencies = [
  "finch-bindgen",
  "finch-codegen",
  "finch-diagnostics",
+ "finch-interp",
  "finch-lint",
  "finch-mir",
  "finch-sema",
@@ -1631,6 +1643,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "siphasher"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "smallvec"

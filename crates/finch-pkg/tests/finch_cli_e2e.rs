@@ -624,6 +624,34 @@ fn write_sample_package(root: &Path, file: &str, contents: &str) {
 }
 
 #[test]
+fn interpret_accepts_the_current_package_and_forwards_only_program_arguments() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write_sample_package(
+        root,
+        "main.finch",
+        r#"
+import process
+func main() {
+    let args = process.args()
+    print(args.count)
+    print(args[1])
+}
+@Test
+func here() { #expect(1 + 1 == 2) }
+"#,
+    );
+    let program = run_finch(root, &["interpret", "--compare", "--", "--stats"]);
+    assert_ok(&program, "interpret from package root");
+    assert_eq!(program.stdout, b"2\n--stats\n");
+    assert!(program.stderr.is_empty(), "{program:?}");
+    let tests = run_finch(root, &["interpret", "--test", "--filter=here"]);
+    assert_ok(&tests, "interpret package tests");
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("test here ..."));
+    assert!(!root.join("target/debug/sample").exists());
+}
+
+#[test]
 fn checking_an_edit_preserves_metadata_for_the_built_archive() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();

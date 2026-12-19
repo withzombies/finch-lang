@@ -1,0 +1,458 @@
+//! Symbol-by-symbol models of the operations understood by this engine.
+//! Unknown calls are never dispatched to the host, including on failure.
+use finch_abi::{builtins::BuiltinId, formatting::FormatFlags, symbols::*};
+use finch_mir::MirType;
+use std::collections::BTreeMap;
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::heap::{Heap, MAX_BYTES, MAX_VALUES};
+use crate::value::Value;
+use crate::{Eval, Options, invalid, limit, trap, unsupported};
+
+#[derive(Default)]
+struct ScopeState {
+    cancelled: bool,
+    drained: bool,
+}
+
+pub(crate) struct Runtime<'a> {
+    pub stdout: String,
+    pub stderr: String,
+    argv: &'a [String],
+    scopes: BTreeMap<u64, ScopeState>,
+    counters: BTreeMap<i64, Value>,
+    next_scope: u64,
+}
+
+impl<'a> Runtime<'a> {
+    pub fn new(options: &'a Options) -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: String::new(),
+            counters: BTreeMap::new(),
+            argv: &options.argv,
+            scopes: BTreeMap::new(),
+            next_scope: 0,
+        }
+    }
+
+    pub fn finish(&mut self, heap: &mut Heap<'_>) -> Eval<()> {
+        // Native module slots keep one claim for the process lifetime.
+        for (_, value) in std::mem::take(&mut self.counters) {
+            heap.release(&value)?;
+        }
+        if self.scopes.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid("traversal scope was not ended"))
+        }
+    }
+
+    fn line(&mut self, value: &str, stderr: bool) -> Eval<Value> {
+        let target = if stderr {
+            &mut self.stderr
+        } else {
+            &mut self.stdout
+        };
+        if value.len() >= MAX_BYTES - target.len() {
+            return Err(limit("output limit reached"));
+        }
+        target.push_str(value);
+        target.push('\n');
+        Ok(Value::Void)
+    }
+
+    fn scope(&mut self, id: u64) -> Eval<&mut ScopeState> {
+        self.scopes
+            .get_mut(&id)
+            .ok_or_else(|| invalid("invalid or ended traversal scope"))
+    }
+
+    pub fn builtin(&mut self, heap: &mut Heap<'_>, id: BuiltinId, args: &[Value]) -> Eval<Value> {
+        match (id, args) {
+            (BuiltinId::rt_term_write, [s, Value::Bool(stderr)]) => {
+                self.line(heap.string(s)?, *stderr)?;
+                Ok(Value::Bool(true))
+            }
+            (BuiltinId::rt_format_text, [text, flags, _, width, precision]) => {
+                let flags = FormatFlags::decode(flags.integer()? as i64);
+                if width.integer()? != 0 || precision.integer()? != -1 {
+                    return Err(unsupported("formatting with a width or precision"));
+                }
+                let rendered = diagnostic_text(heap.string(text)?, flags)?;
+                heap.text(rendered)
+            }
+            (BuiltinId::rt_process_args, []) => {
+                let bytes = argument_wire(self.argv)?;
+                heap.array(
+                    MirType::Int {
+                        bits: 8,
+                        signed: false,
+                    },
+                    bytes.into_iter().map(Value::byte).collect(),
+                )
+            }
+
+            _ => Err(unsupported(format!("builtin {}", id.declaration().symbol))),
+        }
+    }
+
+    pub fn call(
+        &mut self,
+        heap: &mut Heap<'_>,
+        name: &str,
+        args: Vec<Value>,
+        dest: Option<&MirType>,
+    ) -> Eval<Value> {
+        use Value::*;
+        match (name, args.as_slice()) {
+            // Zero selects the direct harness, which runs all selected cases.
+            (RT_TEST_CASE_INDEX, [Int(_)]) => Ok(Value::int(0)),
+            (RT_PRINT_BOOL, [Bool(v)]) => self.line(&v.to_string(), false),
+            (RT_PRINT_I64 | RT_PRINT_U64, [Int(v)]) => self.line(&v.value.to_string(), false),
+            (RT_PRINT_F64, [Float(f)]) => self.line(&f.to_string(), false),
+            (RT_PRINT_STR, [s]) => self.line(heap.string(s)?, false),
+            (RT_ASSERT_FAIL | RT_PRECONDITION_FAIL, [Bytes(id), n, ..]) => {
+                let message = if let Some(id) = id {
+                    heap.text_at(*id)?
+                        .get(..n.index()?)
+                        .ok_or_else(|| invalid("invalid diagnostic string length"))?
+                } else {
+                    ""
+                };
+                let what = if name == RT_ASSERT_FAIL {
+                    "assertion failed"
+                } else {
+                    "precondition failed"
+                };
+                Err(trap(if message.is_empty() || message == what {
+                    what.into()
+                } else {
+                    format!("{what}: {message}")
+                }))
+            }
+
+            // A single task can use Atomic<Int> to observe callback order.
+            // Each module slot keeps one owner. Each read gets another.
+            (RT_MODULE_ATOMIC, [slot, initial]) => {
+                let entry = self.counters.entry(slot.signed_word()?);
+                let counter = match entry {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(heap.counter(dest, initial.signed_word()?)?)
+                    }
+                };
+                heap.retain(counter)?;
+                Ok(counter.clone())
+            }
+            (RT_ATOMIC_NEW, [initial]) => heap.counter(dest, initial.signed_word()?),
+            (RT_ATOMIC_READ, [counter]) => Ok(Value::int(*heap.counter_mut(counter)?)),
+            (RT_ATOMIC_STORE, [counter, value]) => {
+                *heap.counter_mut(counter)? = value.signed_word()?;
+                Ok(Void)
+            }
+            (RT_ATOMIC_FETCH_ADD | RT_ATOMIC_ADD, [counter, delta]) => {
+                let slot = heap.counter_mut(counter)?;
+                let before = *slot;
+                *slot = before
+                    .checked_add(delta.signed_word()?)
+                    .ok_or_else(|| trap("atomic addition overflow"))?;
+                Ok(Value::int(if name == RT_ATOMIC_ADD {
+                    *slot
+                } else {
+                    before
+                }))
+            }
+
+            (RT_ARRAY_LEN, [a]) => Ok(Value::int(heap.items(a)?.len() as i64)),
+            (RT_ARRAY_PUSH, [a, value] | [a, value, Null]) => {
+                heap.update(a.clone(), None, value.clone())
+            }
+            (RT_ARRAY_SET, [a, i, value]) => {
+                heap.update(a.clone(), Some(i.index()?), value.clone())
+            }
+            (RT_ARRAY_GET, [a, i]) => {
+                let value = heap.element(a, i.index()?)?.clone();
+                heap.retain(&value)?;
+                Ok(value)
+            }
+            (RT_ARRAY_SLICE, [array, lo, hi]) => {
+                let Some(MirType::Array(ty)) = dest else {
+                    return Err(invalid("missing array slice result type"));
+                };
+                let items = heap
+                    .items(array)?
+                    .get(lo.index()?..hi.index()?)
+                    .ok_or_else(|| trap("array slice out of bounds"))?
+                    .to_vec();
+                for v in &items {
+                    heap.retain(v)?;
+                }
+                heap.array((**ty).clone(), items)
+            }
+            ("rt_array_join_strings", [a, separator]) => {
+                let sep = heap.string(separator)?;
+                let mut result = String::new();
+                for (index, item) in heap.items(a)?.iter().enumerate() {
+                    let s = heap.string(item)?;
+                    if result.len() + sep.len() + s.len() > MAX_BYTES {
+                        return Err(limit("joined text is too long"));
+                    }
+                    if index > 0 {
+                        result.push_str(sep);
+                    }
+                    result.push_str(s);
+                }
+                heap.text(result)
+            }
+
+            (RT_DICT_LEN | RT_SET_LEN, [t]) => heap.table_len(t, name == RT_DICT_LEN),
+            ("rt_dict_keys_array", [t]) => heap.snapshot(t, true, false),
+            ("rt_dict_values_array", [t]) => heap.snapshot(t, true, true),
+            (
+                "rt_set_union"
+                | "rt_set_intersection"
+                | "rt_set_subtracting"
+                | "rt_set_symmetric_difference"
+                | "rt_set_is_disjoint"
+                | "rt_set_is_subset",
+                [a, b],
+            ) => heap.set_operation(name, a, b),
+            ("rt_set_to_array", [t]) => heap.snapshot(t, false, false),
+
+            ("rt_string_contains", [s, n]) => Ok(Bool(heap.string(s)?.contains(heap.string(n)?))),
+            (RT_STRING_NORMALIZE, [s, form]) => {
+                let text = heap.string(s)?;
+                heap.text(match form.integer()? {
+                    0 => text.nfc().collect(),
+                    1 => text.nfd().collect(),
+                    2 => text.nfkc().collect(),
+                    3 => text.nfkd().collect(),
+                    _ => return Err(invalid("unknown Unicode normalization form")),
+                })
+            }
+            ("rt_string_utf8_to_array", [s]) => {
+                let text = heap.string(s)?;
+                if text.len() > MAX_VALUES {
+                    return Err(limit("byte array is too large"));
+                }
+                heap.array(MirType::u8(), text.bytes().map(Value::byte).collect())
+            }
+            ("rt_string_scalars_to_array", [s]) => {
+                let text = heap.string(s)?;
+                if text.chars().count() > MAX_VALUES {
+                    return Err(limit("scalar array is too large"));
+                }
+                let items = text
+                    .chars()
+                    .map(|c| {
+                        Int(crate::number::Integer {
+                            value: u32::from(c).into(),
+                            bits: 32,
+                            signed: false,
+                        })
+                    })
+                    .collect();
+                heap.array(MirType::u32(), items)
+            }
+            (RT_STRING_BYTE_LEN, [s]) => Ok(Value::int(heap.string(s)?.len() as i64)),
+            (RT_STRING_BYTE_AT, [s, i]) => heap
+                .string(s)?
+                .as_bytes()
+                .get(i.index()?)
+                .copied()
+                .map(Value::byte)
+                .ok_or_else(|| trap("string byte index out of bounds")),
+            (RT_STRING_BYTES_PTR, [s]) => {
+                heap.string(s)?;
+                Ok(Bytes(s.identity()?))
+            }
+            (RT_STRING_CLUSTER_COUNT, [s]) => {
+                Ok(Value::int(heap.string(s)?.graphemes(true).count() as i64))
+            }
+            ("rt_string_scalar_count", [s]) => {
+                Ok(Value::int(heap.string(s)?.chars().count() as i64))
+            }
+            (RT_STRING_CLUSTER_AT, [s, i]) => {
+                let suffix = heap
+                    .string(s)?
+                    .get(i.index()?..)
+                    .ok_or_else(|| trap("invalid string cursor offset"))?;
+                let cluster = suffix
+                    .graphemes(true)
+                    .next()
+                    .ok_or_else(|| trap("string cursor past end"))?;
+                heap.text(cluster.into())
+            }
+            (RT_STRING_EQ, [a, b]) => Ok(Bool(heap.string(a)? == heap.string(b)?)),
+            (RT_STRING_HASH, [s, Int(first), Int(second)])
+                if first.ty() == MirType::u64() && second.ty() == MirType::u64() =>
+            {
+                use std::hash::Hasher;
+                let mut hasher = siphasher::sip::SipHasher13::new_with_keys(
+                    first.value as u64,
+                    second.value as u64,
+                );
+                hasher.write(heap.string(s)?.as_bytes());
+                Ok(Value::word(hasher.finish()))
+            }
+            (RT_STRING_CMP, [a, b]) => {
+                let ordering = heap.string(a)?.cmp(heap.string(b)?) as i32;
+                Ok(Int(crate::number::Integer::literal(
+                    ordering.into(),
+                    32,
+                    true,
+                )?))
+            }
+            (RT_STRING_CONCAT, [a, b]) => {
+                let text = heap.string(a)?.to_owned() + heap.string(b)?;
+                heap.text(text)
+            }
+            (RT_STRING_FROM_I64 | "rt_string_from_u64", [Int(i)]) => heap.text(i.value.to_string()),
+            (RT_STRING_FROM_BOOL, [Bool(b)]) => heap.text(b.to_string()),
+            ("rt_string_from_f64", [Float(f)]) => heap.text(f.to_string()),
+            (RT_STRING_PREFIX | RT_STRING_SUFFIX, [s, n]) => {
+                let count = n.integer()?.max(0) as usize;
+                let text = heap.string(s)?;
+                let result = if name == RT_STRING_PREFIX {
+                    text.graphemes(true).take(count).collect()
+                } else {
+                    let start = text
+                        .grapheme_indices(true)
+                        .rev()
+                        .take(count)
+                        .last()
+                        .map_or(text.len(), |(i, _)| i);
+                    text[start..].to_owned()
+                };
+                heap.text(result)
+            }
+            ("rt_string_repeating", [s, n]) => {
+                let text = heap.string(s)?;
+                let n = n.integer()?.max(0) as usize;
+                if text.len().saturating_mul(n) > MAX_BYTES {
+                    return Err(limit("repeated text is too long"));
+                }
+                heap.text(text.repeat(n))
+            }
+            (RT_STRING_SLICE_UTF8, [s, lo, hi]) => {
+                let bounds = usize::try_from(lo.integer()?)
+                    .ok()
+                    .zip(usize::try_from(hi.integer()?).ok());
+                let text = heap.string(s)?;
+                let result = bounds
+                    .and_then(|(start, end)| text.get(start..end))
+                    .map(str::to_owned);
+                optional_text(heap, dest, result)
+            }
+            (RT_STRING_FROM_UTF8_ARRAY | RT_STRING_FROM_UTF8_LOSSY_ARRAY, [bytes]) => {
+                let bytes: Vec<u8> = heap
+                    .items(bytes)?
+                    .iter()
+                    .map(|b| u8::try_from(b.integer()?).map_err(|_| invalid("expected a byte")))
+                    .collect::<Eval<_>>()?;
+                if name == RT_STRING_FROM_UTF8_ARRAY {
+                    optional_text(heap, dest, String::from_utf8(bytes).ok())
+                } else {
+                    heap.text(String::from_utf8_lossy(&bytes).into_owned())
+                }
+            }
+            // Plain for loops open a traversal scope even if no task is
+            // spawned. Track that lifecycle without pretending to schedule
+            // children. The first actual spawn is an unsupported operation.
+            (RT_SCOPE_BEGIN, [Null]) => {
+                self.next_scope += 1;
+                self.scopes.insert(self.next_scope, ScopeState::default());
+                Ok(Scope(self.next_scope))
+            }
+            (RT_SCOPE_CANCEL, [Scope(id)]) => {
+                self.scope(*id)?.cancelled = true;
+                Ok(Void)
+            }
+            (RT_SCOPE_DRAIN, [Scope(id)]) => {
+                self.scope(*id)?.drained = true;
+                Ok(Void)
+            }
+            (RT_SCOPE_END, [Scope(id)]) => {
+                if !self.scope(*id)?.drained {
+                    return Err(invalid("ending an undrained traversal scope"));
+                }
+                self.scopes.remove(id);
+                Ok(Void)
+            }
+            (RT_CANCEL_IS_REQUESTED, [Scope(id)]) => Ok(Bool(self.scope(*id)?.cancelled)),
+            (RT_CANCEL_IS_REQUESTED, [Null]) => Ok(Bool(false)),
+            // A yield has no other runnable task to switch to.
+            (RT_YIELD_NOW | RT_POLL_CHECK, [Null]) => Ok(Void),
+            _ => Err(unsupported(format!(
+                "runtime call {name} with {} argument(s)",
+                args.len()
+            ))),
+        }
+    }
+}
+
+fn optional_text(heap: &mut Heap<'_>, ty: Option<&MirType>, text: Option<String>) -> Eval<Value> {
+    let ty = ty.ok_or_else(|| invalid("missing optional string type"))?;
+    match text {
+        Some(s) => {
+            let value = heap.text(s)?;
+            heap.variant(ty, 1, vec![value])
+        }
+        None => heap.variant(ty, 0, vec![]),
+    }
+}
+
+/// process.args() decodes a status byte followed by a big-endian count
+/// and length-prefixed UTF-8 strings. Use only explicitly supplied argv.
+fn argument_wire(argv: &[String]) -> Eval<Vec<u8>> {
+    let mut wire = vec![1];
+    wire.extend_from_slice(&(argv.len() as u32).to_be_bytes());
+    for arg in argv {
+        if arg.len() + wire.len() + 4 > MAX_VALUES {
+            return Err(limit("argument list is too large"));
+        }
+        wire.extend_from_slice(&(arg.len() as u32).to_be_bytes());
+        wire.extend_from_slice(arg.as_bytes());
+    }
+    Ok(wire)
+}
+/// #expect shortens each rendered operand to 256 UTF-8 bytes. Truncate only
+/// at a scalar boundary, even when a single grapheme is longer than that.
+fn diagnostic_text(text: &str, flags: FormatFlags) -> Eval<String> {
+    use std::fmt::Write;
+    const LIMIT: usize = 256;
+    if flags.diagnostic && text.len() > LIMIT {
+        // The Miri toolchain predates str::floor_char_boundary.
+        let mut end = LIMIT - '…'.len_utf8();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return Ok(format!("{}…", &text[..end]));
+    }
+    if !flags.quote {
+        return Ok(text.to_owned());
+    }
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        if out.len() > MAX_BYTES {
+            return Err(limit("quoted text is too long"));
+        }
+        match ch {
+            '\0' => out.push_str("\\0"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c if c.is_control() => write!(out, "\\u{{{:x}}}", u32::from(c))
+                .map_err(|_| limit("quoted text is too long"))?,
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(out)
+}

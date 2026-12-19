@@ -278,6 +278,10 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let summary = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
             if summary.all_passed() { Ok(0) } else { Ok(1) }
         }
+        Command::Interpret(mut args) => {
+            args.path = Some(cwd.join(args.path.unwrap_or_else(|| "finch.toml".into())));
+            Ok(finchc::interpret::execute(&args, color)?)
+        }
         Command::Doctest(args) => {
             if args.mdbook_preprocessor {
                 if args.mdbook_supports_renderer.is_some() {

@@ -15,6 +15,8 @@ pub enum Command {
     Build(BuildArgs),
     /// `finchc run [<path>] [--release] [--runtime-lib <path>] [--target <triple>] [-- <app-args...>]`
     Run(RunArgs),
+    /// Execute the checked MIR in the interpreter.
+    Interpret(crate::interpret::InterpretArgs),
     /// `finchc check [<path>] [--target <triple>]`
     Check(CheckArgs),
     /// `finchc lint [--deny-warnings | -D warnings] [--allow <code_or_name>] [<path>]`
@@ -195,6 +197,12 @@ where
         }
         "build" => parse_build(&items[1..]),
         "run" => parse_run(&items[1..]),
+        "interpret" => Ok(crate::interpret::parse(&items[1..])
+            .map_err(CliError::new)?
+            .map_or_else(
+                || Command::Help(Some("interpret".into())),
+                Command::Interpret,
+            )),
         "check" => parse_check(&items[1..]),
         "lint" => parse_lint(&items[1..]),
         "test" => parse_test(&items[1..]),
@@ -775,6 +783,7 @@ Usage: finchc init [<dir>] [--name <pkg>]
 
 Initialize a Finch package inside an existing directory (defaults to `.`)."
             .to_string(),
+        Some("interpret") => crate::interpret::help("finchc"),
         Some(cmd @ ("dump-ast" | "dump-hir")) => format!(
             "Usage: finchc {cmd} <path> [--target <triple>]\n\nPrint compiler IR for `<path>`."
         ),
@@ -800,6 +809,7 @@ Commands:
   init [<dir>]         Initialize a Finch package in an existing directory
   dump-ast <path>      Print parsed AST for inspection
   dump-hir <path>      Print typed HIR & semantic facts for inspection
+  interpret [<path>]   Execute verified MIR without linking, or compare optimizations
   dump-mir <path>      Print verified MIR for inspection
   dump-clif <path>     Print verified Cranelift IR for inspection
 

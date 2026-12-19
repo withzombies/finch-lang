@@ -195,6 +195,68 @@ Fenced blocks support Rust-book-style modifiers (`finch`, `finch,no_run`, `finch
 
 Both `book.toml` and `guide/book.toml` also wire `[preprocessor.finch-doctest]` (`finchc doctest --mdbook-preprocessor`), so every `mdbook build` and `mdbook serve` automatically parses, type-checks, and MIR-verifies every ` ```finch ` code block and aborts the build on any compiler diagnostic.
 
+## Checking execution with `finch interpret`
+
+An optimization can produce code that passes type checking and still
+changes the answer. Take an iterator with two names. Save the following
+program as `resume.finch`.
+
+```finch
+func main() {
+    let items = [1, 2, 3]
+    let first = items.iter()
+    let alias = first.iter()
+    for item in first {
+        print(item)
+        break
+    }
+    print(alias.next().unwrapOr(0))
+    print(first.next().unwrapOr(0))
+    precondition(alias.next().isNone)
+}
+```
+
+Both names refer to [one position](stdlib/streams.md). The loop prints
+`1` and stops. Reading through `alias` prints `2`. Reading through
+`first` prints `3`. If an optimization accidentally created two
+independent positions, the second line would be `1` again.
+
+```sh
+finch interpret resume.finch --compare --stats
+finchc run resume.finch
+```
+
+The compiler first converts Finch into a sequence of simpler operations
+called mid-level intermediate representation (MIR). `interpret` executes
+those operations directly. It checks which locals have values, which
+references have moved and when an object can be released. An invalid
+read reports the Finch source location and the calls that led to it.
+
+With `--compare`, the interpreter runs the same checked program before
+and after MIR optimization. It compares standard output, standard error,
+exit status and any failure, including its source location. Matching
+output appears once. The statistics for each run go to standard error.
+In this example, look at `cursors`. The optimizer can remove the cursor
+allocation while keeping its position in a local variable. The printed
+numbers must stay the same.
+
+| Command or option | When to use it |
+| --- | --- |
+| `finch interpret` | Interpret the current package. You may also pass a package path or one `.finch` file. |
+| `--test --filter resume` | Run matching `@Test` functions and stop at the first failure. Omit the filter to run them all. |
+| `--release` | Run optimized MIR with debug assertions disabled. With `--compare`, both runs disable them. |
+| `--trace` | Show the last 32 MIR instructions from each run. |
+| `--steps 100000` | Stop each run after this many instructions. The default is 50 million. |
+| `-- --verbose` | Pass `--verbose` to the Finch program. |
+
+The interpreter handles a single task. It models operations such as
+arithmetic, string and collection access, calls, closures, iterators,
+weak references and cleanup. It stops at the first unsupported operation
+it reaches. That includes spawning a task, calling foreign code and
+accessing files or the network. Use `finch run` or `finch test` to check
+the native runtime. A successful comparison can still miss a mistake
+common to both versions, so keep an independent expected answer.
+
 ## Formatting code with `finch fmt`
 
 `finch fmt` formats `.finch` source files into canonical Finch style (4-space indentation, consistent operator/label/generic spacing — including `impl<T>` with no interior spaces inside `<...>`, fluent multi-line `.method()` chain alignment, multi-line statement-level `if`/`else` blocks, and a single trailing newline) while preserving comments (`//`, `///`, nested `/* ... */`), multiline and raw strings, and inactive `#if` conditional compilation branches verbatim.

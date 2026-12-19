@@ -13,6 +13,7 @@ pub enum Command {
     Check(CheckArgs),
     Build(BuildArgs),
     Run(RunArgs),
+    Interpret(finchc::interpret::InterpretArgs),
     Test(TestArgs),
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
@@ -155,6 +156,7 @@ pub struct LspArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliError {
     UnknownCommand(String),
+    Interpret(String),
     UnknownFlag {
         subcommand: &'static str,
         flag: String,
@@ -180,6 +182,7 @@ pub enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Interpret(msg) => f.write_str(msg),
             Self::UnknownCommand(cmd) => {
                 write!(f, "unknown subcommand `{cmd}` (run `finch help` for usage)")
             }
@@ -234,6 +237,12 @@ where
         "check" => parse_check(rest),
         "build" => parse_build(rest),
         "run" => parse_run(rest),
+        "interpret" => Ok(finchc::interpret::parse(rest)
+            .map_err(CliError::Interpret)?
+            .map_or_else(
+                || Command::Help(Some("interpret".into())),
+                Command::Interpret,
+            )),
         "test" => parse_test(rest),
         "doctest" => parse_doctest(rest),
         "fmt" => parse_fmt(rest),
@@ -256,6 +265,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
+        Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0014`) after parsing and type-checking.\n".to_string(),
@@ -270,6 +280,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  init     Initialize a Finch package in an existing directory\n",
             "  check    Type-check packages and workspace members without linking\n",
             "  build    Compile shared Finch crates (`lib<pkg>.a`) and binaries\n",
+            "  interpret  Run verified MIR or compare optimizations\n",
             "  run      Build and execute a binary target\n",
             "  test     Run scoped unit and integration `@Test` suites\n",
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",

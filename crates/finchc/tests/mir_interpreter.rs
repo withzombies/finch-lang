@@ -1,0 +1,384 @@
+//! Compare observations against a hand-written answer and the native backend.
+//! Native execution is only part of this test, never a fallback in the CLI.
+#![allow(clippy::expect_used)]
+
+use std::fs;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+#[allow(clippy::panic)]
+pub mod common;
+
+fn interpret(source: &str, args: &[&str]) -> Output {
+    let dir = tempfile::tempdir().expect("temporary program directory");
+    let path = dir.path().join("sample.finch");
+    fs::write(&path, source).expect("write test program");
+    common::run_bounded(
+        Command::new(env!("CARGO_BIN_EXE_finchc"))
+            .current_dir(common::workspace_root())
+            .env("NO_COLOR", "1")
+            .env("FINCH_RT_LIB", dir.path().join("does-not-exist.a"))
+            .arg("interpret")
+            .arg(path)
+            .args(args),
+        Duration::from_secs(120),
+    )
+}
+
+fn succeeds(out: &Output, expected: &str) {
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+}
+
+fn both_backends(name: &str, source: &str, expected: &str) {
+    for release in [false, true] {
+        let (_dir, exe) = common::build_finch_profile(name, source, release);
+        let native = common::run_bounded(&mut Command::new(exe), Duration::from_secs(60));
+        succeeds(&native, expected);
+        let args: &[&str] = if release { &["--release"] } else { &[] };
+        let interpreted = interpret(source, args);
+        succeeds(&interpreted, expected);
+        assert_eq!(
+            interpreted.stderr, native.stderr,
+            "{name} (release={release})"
+        );
+    }
+}
+
+#[test]
+fn aliases_preserve_position_across_nested_relay_break_and_return() {
+    let source = format!(
+        r#"
+struct Relay<S> {{ let source: S }}
+impl<S: Sequence> Sequence for Relay<S> {{
+    func iter() -> S.Iter {{ self.source.iter() }}
+}}
+func first<S: Iterable>(_ seq: S) -> S.Item? {{
+    for n in seq {{ return .some(n) }}
+    return nil
+}}
+func main() {{
+    var items = ["a", "b", "c", "d"]
+    let original = items.iter()
+    let alias = {}original{}.iter()
+    items[1] = "new"
+    print(first(alias).unwrapOr("?"))
+    for x in original {{
+        print(x)
+        break
+    }}
+    print(alias.next().unwrapOr("?"))
+    print(first(original).unwrapOr("?"))
+    precondition(alias.next().isNone && original.next().isNone)
+    print(items[1])
+}}
+"#,
+        "Relay(source: ".repeat(24),
+        ")".repeat(24)
+    );
+    both_backends("aliases", &source, "a\nb\nc\nd\nnew\n");
+}
+
+#[test]
+fn original_iterator_stress_has_a_separate_pull_count_and_checksum_oracle() {
+    let source = include_str!("../../../stress/iterator_resume.finch");
+    let expected = "ok iterator_resume pulls=32769 checksum=134217728\n";
+    let output = interpret(source, &["--compare", "--stats"]);
+    succeeds(&output, expected);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        report.contains("MIR baseline") && report.contains("MIR optimized"),
+        "{report}"
+    );
+    for release in [false, true] {
+        let (_dir, exe) = common::build_finch_profile("iterator_resume", source, release);
+        succeeds(
+            &common::run_bounded(&mut Command::new(exe), Duration::from_secs(60)),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn main_result_stderr_and_exit_are_only_observed_once() {
+    let out = interpret(
+        r#"func main() -> Result<Void, String> { .err("oops") }"#,
+        &["--compare"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"oops\n");
+}
+
+#[test]
+fn source_diagnostic_includes_failing_operation_caller_and_prior_output() {
+    let out = interpret(
+        "func half(_ n: Int) -> Int {\n    100 / n\n}\nfunc main() {\n    print(2)\n    print(half(0))\n}\n",
+        &["--compare", "--trace"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"2\n");
+    let message = String::from_utf8_lossy(&out.stderr);
+    for part in [
+        "division by zero",
+        "sample.finch:2:5",
+        "100 / n",
+        "called from finch_main",
+        "sample.finch:6:11",
+        "MIR trace (baseline",
+        "MIR trace (optimized",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(!message.contains("disagree"));
+}
+
+#[test]
+fn comparison_holds_assertions_constant() {
+    let src = "func main() {\n    assert(false)\n    print(42)\n}";
+    let out = interpret(src, &["--compare"]);
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        message.contains("assertion failed") && !message.contains("disagree"),
+        "{message}"
+    );
+    succeeds(&interpret(src, &["--release", "--compare"]), "42\n");
+}
+
+#[test]
+fn an_unreached_unsupported_call_is_harmless_but_a_spawn_stops_execution() {
+    let src = r#"
+import process
+func plus(_ n: Int) -> Int { n + 1 }
+func main() {
+    if process.args().contains("--spawn") {
+        par let x = plus(4)
+        print(x)
+    } else {
+        print(4)
+    }
+}"#;
+    succeeds(&interpret(src, &["--compare"]), "4\n");
+    let out = interpret(src, &["--compare", "--", "--spawn"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        message.contains("unsupported in the MIR interpreter") && message.contains("par let"),
+        "{message}"
+    );
+}
+
+#[test]
+fn runs_selected_finch_tests_and_explains_a_failed_expectation() {
+    let src = r#"
+@Test
+func resume() {
+    let c = [4, 5].iter()
+    #expect(c.next() == .some(4))
+    #expect(c.next() == .some(5))
+}
+@Test
+func fail() {
+    let n = 41
+    #expect(n == 42)
+}"#;
+    let out = interpret(src, &["--test", "--compare", "--filter", "resume"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(common::passed_count(&stdout), Some(1));
+    assert!(stdout.contains("resume") && !stdout.contains("fail"));
+    let out = interpret(src, &["--test", "--compare"]);
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    for part in [
+        "#expect(n == 42) failed",
+        "n was 41",
+        "expected 42",
+        "sample.finch:",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    let none = interpret(src, &["--test", "--filter=unknown"]);
+    assert!(!none.status.success());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("no Finch tests match"));
+}
+
+#[test]
+fn bounds_a_finch_loop_and_rejects_mistyped_flags() {
+    let src = "func main() { while true {} }";
+    let out = interpret(src, &["--steps=40", "--trace"]);
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        message.contains("step limit of 40") && message.contains("last 32 steps"),
+        "{message}"
+    );
+    for flags in [
+        &["--steps", "0"][..],
+        &["--steps"],
+        &["--filter=x"],
+        &["--other"],
+    ] {
+        let out = interpret(src, flags);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn last_release_observes_the_replacement_and_weak_invalidation() {
+    both_backends(
+        "weakreplace",
+        r#"
+import sync
+let drops = Atomic(0)
+class Book { var items: [Int: Page] = [:] }
+class Marker { weak var page: Page? = nil }
+class Page {
+    let number: Int
+    let marker: Marker
+    weak var book: Book? = nil
+}
+impl Drop for Page {
+    func drop() {
+        precondition(self.marker.page.isNone)
+        if let owner = self.book {
+            precondition(owner.items[0]?.number == .some(2))
+        }
+        _ = drops.add(1)
+    }
+}
+func watching(_ book: Book) -> Page {
+    let first = Page(number: 1, marker: Marker())
+    first.marker.page = .some(first)
+    first.book = .some(book)
+    return first
+}
+func replace() {
+    let book = Book()
+    book.items[0] = watching(book)
+    precondition(drops.read() == 0)
+    book.items[0] = Page(number: 2, marker: Marker())
+    print(drops.read())
+}
+func main() {
+    replace()
+    print(drops.read())
+}
+"#,
+        "1\n2\n",
+    );
+}
+
+#[test]
+fn collection_snapshots_pair_entries_and_preserve_absent_vs_nil() {
+    both_backends(
+        "tables",
+        r#"
+func main() {
+    var byKey: [String: Int?] = [:]
+    byKey["a"] = nil
+    byKey["b"] = .some(3)
+    let original = byKey
+    var ids = Set<Int>()
+    ids = ids.inserting(3).inserting(5)
+    let cursor = ids.iter()
+    ids = ids.removing(5)
+    byKey = byKey.removing("b")
+    byKey["a"] = .some(7)
+    precondition(original["a"] == .some(nil) && byKey["b"] == nil)
+    precondition("a" < "b")
+    var total = 0
+    for (name, score) in original {
+        precondition(original[name] == .some(score))
+        total += score ?? 0
+    }
+    for n in cursor { total += n }
+    print(total)
+    print(ids.count)
+    print(byKey.count)
+}
+"#,
+        "11\n1\n1\n",
+    );
+}
+
+#[test]
+fn sibling_drop_hooks_use_the_native_worklist_order_and_bounded_depth() {
+    both_backends(
+        "drop_reverse",
+        r#"
+import sync
+let count = Atomic(0)
+class Ticket { let number: Int }
+impl Drop for Ticket {
+    func drop() {
+        precondition(count.fetchAdd(1) == 1099 - self.number)
+    }
+}
+func useAll(_ n: Int) {
+    var tickets: [Ticket] = []
+    for i in 0..<n {
+        tickets = tickets.appending(Ticket(number: i))
+    }
+    precondition(tickets.count == n)
+}
+func main() {
+    useAll(1100)
+    print(count.read())
+}
+"#,
+        "1100\n",
+    );
+}
+
+#[test]
+fn indexed_writes_run_finch_key_callbacks_before_publishing_replacements() {
+    let source = include_str!("../../../stress/indexed_writes.finch");
+    both_backends(
+        "indexed_writes",
+        source,
+        "ok indexed_writes keys=4096 reads=2048 replacements=64\n",
+    );
+}
+
+#[test]
+fn a_cycle_releases_an_acyclic_resource_after_invalidating_weak_links() {
+    let source = r#"
+import sync
+let drops = Atomic(0)
+class Leaf {
+    let id: Int
+    weak var owner: Link? = nil
+}
+impl Drop for Leaf {
+    func drop() {
+        precondition(self.id == 42)
+        precondition(self.owner.isNone)
+        _ = drops.add(1)
+    }
+}
+class Link {
+    let leaf: Leaf
+    var next: Link? = nil
+}
+func build() {
+    let item = Link(leaf: Leaf(id: 42))
+    item.leaf.owner = .some(item)
+    item.next = .some(item)
+}
+func main() {
+    build()
+    print(drops.read())
+}
+"#;
+    // The count is printed before exit. The collector then removes the
+    // Link, invalidates Leaf.owner and queues the hook exactly once.
+    both_backends("cycle_resource", source, "0\n");
+    let out = interpret(source, &["--compare", "--stats"]);
+    succeeds(&out, "0\n");
+    let stats = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stats.matches("drops=1").count(), 2, "{stats}");
+}

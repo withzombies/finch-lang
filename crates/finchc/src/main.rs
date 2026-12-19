@@ -85,6 +85,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             );
             Ok(0)
         }
+        Command::Interpret(args) => Ok(finchc::interpret::execute(&args, color)? as u8),
         Command::Run(args) => {
             let code = run_interactive(&args)?;
             Ok(u8::try_from(code).unwrap_or(1))

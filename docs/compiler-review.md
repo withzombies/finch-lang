@@ -522,26 +522,31 @@ analysis, code generation, Rust bindings and diagnostics. Each proof
 covers the inputs, assumptions and loop bounds of its harness. The native
 tests exercise larger examples and operating-system interactions.
 
-### A possible next check for iterators
+### Compare iterator behavior before and after optimization
 
-A small interpreter for Finch MIR could catch a different failure. Suppose
-an optimization replaces one cursor with two independent copies. Both
-have the right type. Reading through each name would give `1, 1` where
-the [native regression](../crates/finchc/tests/expression_ownership.rs)
-expects `1, 2` followed by exhaustion.
+A cursor can be well typed and still advance twice, or fail to advance
+through an alias. [The checked MIR interpreter](../crates/finch-interp/src/lib.rs)
+assigns every allocation an ID and gives aliases one position. It tracks
+initialization, moves, releases, weak references and the active payload
+of each enum. [Deliberately broken MIR](../crates/finch-interp/tests/checked_execution.rs)
+tests these checks independently of the verifier.
 
-Start with single-task programs over arrays. Give each allocation an ID
-and keep its cursor position in one place. Track whether each local has
-been initialized, moved or dropped. Check every call against the callee's
-declared result type before writing the destination. Report the Finch
-source location and the first invalid operation. Stop explicitly on
-instructions the interpreter does not support.
+Run `finchc interpret stress/iterator_resume.finch --compare --stats`.
+The [workload](../stress/iterator_resume.finch) makes 20 nested generic
+adapters share a cursor through early returns, loops and a saved bookmark.
+The two versions and the native executable produced the same answers.
 
-Run the same program before and after optimization and compare its
-observable results with the native executable and a hand-written expected
-sequence. Allow the optimizer to eliminate allocations. Compare what
-aliases observe, including early exits, instead of comparing allocation
-counts. Keep Rust Miri for the runtime's unsafe memory operations.
+| Input | Pulls | Checksum | Cursor allocations, baseline → optimized |
+| --- | ---: | ---: | ---: |
+| Ordinary | 32,769 | 134,217,728 | 74 → 6 |
+| Heavy | 2,097,153 | 549,755,813,888 | 74 → 6 |
+
+The comparison checks output, exit status and where a failure occurred.
+Different allocation counts are expected. [Native comparisons](../crates/finchc/tests/mir_interpreter.rs)
+also check known answers so a mistake common to both MIR runs can still
+fail a test. The interpreter stops on unsupported instructions. The
+scheduler, foreign calls and unsafe Rust operations still need the
+native, Kani and Miri suites.
 
 ### Verification commands
 

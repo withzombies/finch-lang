@@ -48,6 +48,9 @@ The two cursor names share one position. Neither the loop's `break` nor
 the helper's `return` closes or rewinds it. Calling `first(values)` starts
 a separate traversal.
 
+To see how the compiler can remove the allocation while preserving
+that position, try [the interpreter comparison](../testing-formatting-and-editors.md#checking-execution-with-finch-interpret).
+
 ### Manual reads and cleanup
 
 A `Stream<T>` may start workers when opened. `withCursor` opens one

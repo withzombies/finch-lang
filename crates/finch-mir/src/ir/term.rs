@@ -92,7 +92,7 @@ impl MirCallee {
 
     /// Runtime effects are independent of a call's explicit cancellation edge.
     /// Resolve private builtins by declaration identity, never by spelling.
-    pub(crate) fn may_block_or_suspend(&self) -> bool {
+    pub fn may_block_or_suspend(&self) -> bool {
         match self {
             Self::Runtime(name) => symbols::lookup_runtime_symbol(name).is_some_and(|s| s.may_park),
             Self::Builtin(id) => id.declaration().effects.may_block_or_suspend(),

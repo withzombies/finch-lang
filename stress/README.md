@@ -46,6 +46,25 @@ the socket handoff program twice and starts 200 processes.
 FINCH_STRESS_CASE=socket_handoff FINCH_STRESS_RUNS=100 cargo test --locked -p finchc --test stress native_stress -- --exact --nocapture
 ```
 
+## Compare iterator behavior before and after optimization
+
+Use the same source with the [MIR interpreter](../guide/src/testing-formatting-and-editors.md#checking-execution-with-finch-interpret).
+From the repository root, run
+
+```sh
+cargo build --locked --release -p finchc
+target/release/finchc interpret stress/iterator_resume.finch --compare --stats
+target/release/finchc interpret stress/iterator_resume.finch --compare --stats --steps 1000000000 -- --heavy
+```
+
+The quick run prints `ok iterator_resume pulls=32769 checksum=134217728`.
+The heavy one prints `ok iterator_resume pulls=2097153 checksum=549755813888`.
+Check both the pull count and checksum. A lost alias can repeat a value
+while still delivering the expected number of items. Allocation counts
+can change with compiler improvements. For a short failing case, add
+`--trace` to inspect the final 32 instructions. Use the native suites
+for parallel workloads and operating-system interactions.
+
 ## Run larger inputs and check for leaks
 
 For larger inputs, run the heavy suite. By default, each case runs three

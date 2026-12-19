@@ -98,6 +98,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
 
     echo "==> [3/5] Miri (Stacked Borrows + strict provenance + symbolic alignment + weak memory)"
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-interp --lib --test checked_execution --ignore-rust-version
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
     MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
@@ -139,6 +140,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
 
     echo "==> [4/5] Miri (Tree Borrows + strict provenance + symbolic alignment + weak memory)"
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-interp --lib --test checked_execution --ignore-rust-version
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
@@ -193,6 +195,7 @@ if cargo kani --version >/dev/null 2>&1; then
         --harness proof_cursor_result_slot_identity \
         --harness proof_cursor_call_escape \
         --output-format terse
+    cargo kani -p finch-interp --harness proof_consuming_one_alias_preserves_the_other --output-format terse
     cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
     cargo kani -p finch-bindgen \
         --harness proof_ffi_slice_parts_guard_invariants \
