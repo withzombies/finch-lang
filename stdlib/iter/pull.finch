@@ -3,52 +3,42 @@
 
 /// Lazily yields at most `count` items from `source`, pulling zero extra items once reached.
 pub func pullTake<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
-    var remaining = if count < 0 { 0 } else { count }
-    let f: () -> T? = {
-        if remaining <= 0 {
-            return nil
-        }
-        guard let item = source.next() else {
-            remaining = 0
-            return nil
-        }
+    var remaining = count
+    let next: () -> T? = {
+        if remaining <= 0 { return nil }
         remaining -= 1
-        return .some(item)
+        return source.next()
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Lazily skips the first `count` items of `source`, then yields all remaining items.
 pub func pullDrop<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
-    var toSkip = if count < 0 { 0 } else { count }
-    let f: () -> T? = {
+    var toSkip = count
+    let next: () -> T? = {
         while toSkip > 0 {
-            guard let skipped = source.next() else {
-                toSkip = 0
-                return nil
-            }
-            let _ = skipped
+            if source.next().isNone { return nil }
             toSkip -= 1
         }
         return source.next()
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Lazily maps each item pulled from `source` with `transform`.
 pub func pullMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U) -> PullSource<U> {
-    let f: () -> U? = {
+    let next: () -> U? = {
         guard let item = source.next() else {
             return nil
         }
         return .some(transform(item))
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Lazily yields only items from `source` that satisfy `predicate`.
 pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
-    let f: () -> T? = {
+    let next: () -> T? = {
         while let item = source.next() {
             if predicate(item) {
                 return .some(item)
@@ -56,14 +46,14 @@ pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> Pul
         }
         return nil
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Lazily pairs each pulled item with a running index starting at `start`.
 pub func pullEnumerate<T>(_ source: PullSource<T>, start: Int) -> PullSource<(Int, T)> {
     var index = start
     var first = true
-    let f: () -> (Int, T)? = {
+    let next: () -> (Int, T)? = {
         guard let item = source.next() else {
             return nil
         }
@@ -74,30 +64,21 @@ pub func pullEnumerate<T>(_ source: PullSource<T>, start: Int) -> PullSource<(In
         }
         return .some((index, item))
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Lazily groups pulled items from `source` into chunks of at most `size` elements.
 pub func pullChunked<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
-    var exhausted = size <= 0
-    let f: () -> [T]? = {
-        if exhausted {
-            return nil
-        }
+    let next: () -> [T]? = {
         var batch: [T] = []
         while batch.count < size {
-            guard let item = source.next() else {
-                exhausted = true
-                break
-            }
+            guard let item = source.next() else { break }
             batch = batch.appending(item)
         }
-        if batch.isEmpty {
-            return nil
-        }
+        if batch.isEmpty { return nil }
         return .some(batch)
     }
-    return PullSource(stepFn: f)
+    return pull(next)
 }
 
 /// Ignore failed transformations, stopping at the first successful value.

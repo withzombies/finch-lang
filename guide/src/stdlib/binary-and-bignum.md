@@ -222,18 +222,91 @@ func exactMoneySum() -> Result<String, bignum.BigNumError> {
 
 ## Composable Sequence Algorithms (`import iter`)
 
-Use [lazy views](ranges.md) to chain pull operations on a sequence or stream.
-`iter.pull(step)` wraps a step function in a cursor that remembers its first
-`nil`. `iter.streamTake`, `streamDrop`, `streamEnumerate`, `streamChunked` and
-`unfold` build lazy streams. Each traversal has its own counters. A bounded
-preview of an endless source only requests the values it needs.
+### Working with an array
 
-`iter` supplies pure-Finch functional combinators and lazy adapters over arrays and iterables (`chunked`, `windows`, `enumerate`, `zipLongest`, `takeWhile`, `dropWhile`, `scan`, `flatMap`, `dedup`, `intersperse`, `minBy`, `maxBy`, `fold`, `partition`).
+Use `iter.chunked` to group consecutive items into batches. The final
+batch can be short. `iter.windows` advances one item at a time and gives
+only full windows. Both return arrays immediately. When you import
+`collections` too, qualify shared names such as `iter.chunked` and
+`collections.groupBy`.
+
+```finch
+import iter
+import collections
+
+func main() {
+    let ids = [4, 4, 8, 4, 9]
+    precondition(iter.chunked(ids, size: 2) == [[4, 4], [8, 4], [9]])
+    precondition(iter.windows(ids, size: 3) == [[4, 4, 8], [4, 8, 4], [8, 4, 9]])
+    precondition(iter.dedupConsecutive(ids) == [4, 8, 4, 9])
+    precondition(collections.frequencies(ids)[4] == .some(3))
+}
+```
+
+`iter.minByKey` and `iter.maxByKey` evaluate the key once per item and
+keep the first item on a tie. `iter.enumerateFrom` gives each item an
+`Int` label. The last label can be `Int.max`.
 
 ```finch
 import iter
 
-func batchIds(_ ids: [Int]) -> [[Int]] {
-    return iter.chunked(ids, size: 2)
+func main() {
+    let words = ["fig", "kiwi", "tea"]
+    precondition(iter.minByKey(words, key: { w in w.count }) == .some("fig"))
+    precondition(iter.maxByKey(words, key: { w in w.count }) == .some("kiwi"))
+    let numbered = iter.enumerateFrom(words, start: Int.max - 2)
+    precondition(numbered[2].0 == Int.max && numbered[2].1 == "tea")
+}
+```
+
+### Keeping a cursor between reads
+
+`iter.pullFromArray` creates a `PullSource`, a cursor that remembers its
+position. `for`, `next()` and `nextStep()` all advance that same cursor.
+`iter.takeSteps` reads up to the requested count and `iter.collectSteps`
+drains the rest. Once the cursor returns `nil`, later reads return `nil`.
+
+```finch
+import iter
+
+func main() {
+    let events = iter.pullFromArray(["start", "load", "save", "stop"])
+    precondition(iter.takeSteps(events, count: 1) == ["start"])
+    for event in events {
+        precondition(event == "load")
+        break
+    }
+    precondition(events.next() == .some("save"))
+    precondition(iter.collectSteps(events) == ["stop"])
+    precondition(events.next().isNone)
+}
+```
+
+Use `iter.pull(step)` to wrap a closure that returns an optional item.
+For your own cursor type, implement [`Cursor`](../traits-and-generics.md#associated-types-and-where-clauses)
+and pass it to `iter.pullCursor`. The adapter shares the original cursor's
+position. It implements both `Cursor` for loops and `StepSource` for the
+step helpers. To start over each time, use a [factory that opens a fresh
+cursor](streams.md#closure-backed-cursors).
+
+### Limiting work
+
+Use [lazy views](ranges.md) for a sequence of transformations. A terminal
+operation such as `ranges.reduce` pulls items as needed. For streams,
+`iter.streamTake` bounds the number of items read in each traversal.
+Use `iter.streamDrop` to skip a prefix, `iter.streamEnumerate` to label
+the items, or `iter.streamChunked` to process them in batches.
+
+```finch
+import iter
+import ranges
+
+func main() {
+    let firstThree = ranges.take(1...100, 3)
+    precondition(ranges.reduce(firstThree, 0) { sum, n in sum + n } == 6)
+    let stream = [10, 20, 30, 40].stream()
+    let preview = iter.streamTake(stream, count: 2)
+    precondition(preview.toArray() == [10, 20])
+    precondition(preview.toArray() == [10, 20])
 }
 ```

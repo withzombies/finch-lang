@@ -2,9 +2,8 @@
 // source that can open a new cursor. Pull adapters in pull.finch advance their inputs
 // only as you ask for results. For whole arrays, see arrays.finch.
 
-import streams
-
-/// A pull-based stateful sequence source yielding one item per `nextStep()` call.
+/// A source accepted by `takeSteps` and `collectSteps`. Implement `Cursor` for
+/// new types that should also work with `for`, and use `pullCursor` to adapt them.
 pub trait StepSource {
     /// The type of elements produced by this source.
     associatedtype Item
@@ -12,10 +11,8 @@ pub trait StepSource {
     func nextStep() -> Item?
 }
 
-/// A composable lazy pull source backed by a step closure.
-///
-/// Conforms to both `StepSource` and `Cursor`, enabling on-demand pipelines
-/// that never evaluate upstream steps past the last pulled element.
+/// A cursor backed by a closure. `next()`, `nextStep()` and `for` all
+/// advance the same cursor. Once the closure returns `nil` it never runs again.
 pub class PullSource<T> {
     let stepFn: () -> T?
     var exhausted: Bool = false
@@ -33,35 +30,19 @@ pub func lazyIterable<T>(_ make: () -> PullSource<T>) -> PullIterable<T> {
 
 /// Creates a lazy `PullSource<T>` yielding elements from `items` one by one.
 pub func pullFromArray<T>(_ items: [T]) -> PullSource<T> {
-    var index = 0
-    let f: () -> T? = {
-        if index >= items.count {
-            return nil
-        }
-        let item = items[index]
-        index += 1
-        return .some(item)
-    }
-    return PullSource(stepFn: f)
+    pullCursor(items.iter())
 }
 
 /// Creates a lazy `PullSource<T>` by repeatedly applying `next(state)` on demand.
 /// Stops permanently on the first `nil` returned by `next`.
 pub func pullUnfold<S, T>(initial: S, next: (S) -> (T, S)?) -> PullSource<T> {
     var state = initial
-    var done = false
-    let f: () -> T? = {
-        if done {
-            return nil
-        }
-        guard let step = next(state) else {
-            done = true
-            return nil
-        }
+    let advance: () -> T? = {
+        guard let step = next(state) else { return nil }
         state = step.1
         return .some(step.0)
     }
-    return PullSource(stepFn: f)
+    return pull(advance)
 }
 
 /// Wrap a step function in a cursor that remembers its first end marker.
@@ -100,9 +81,6 @@ pub func collectSteps<S: StepSource>(_ source: S) -> [S.Item] {
 
 /// Pulls at most `count` items from any `StepSource` without advancing further.
 pub func takeSteps<S: StepSource>(_ source: S, count: Int) -> [S.Item] {
-    if count <= 0 {
-        return []
-    }
     var out: [S.Item] = []
     while out.count < count {
         guard let item = source.nextStep() else {
@@ -121,6 +99,8 @@ impl<T> StepSource for PullSource<T> {
 
 impl<T> Cursor for PullSource<T> {
     func next() -> T? {
+        // All adapters share this terminal check, even when the source itself
+        // would produce another value after returning nil.
         if self.exhausted { return nil }
         let item = self.stepFn()
         if item.isNone { self.exhausted = true }
