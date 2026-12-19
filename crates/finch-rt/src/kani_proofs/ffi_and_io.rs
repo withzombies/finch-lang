@@ -152,6 +152,7 @@ pub(super) fn proof_ffi_async_step() {
         // live, disjoint and correctly aligned until this closure returns.
         let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
         assert_eq!(frame.task, 13);
+        // SAFETY: Poll one stored the exclusive pointer to our live u64.
         unsafe { *frame.state.cast::<u64>() += 1 };
         frame.state = core::ptr::null_mut();
         if frame.generation == 0 {

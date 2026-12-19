@@ -217,11 +217,22 @@ pub fn link_objects(
     for obj_path in &obj_paths {
         cmd.arg(obj_path);
     }
+    // A Rust adapter can call back into the scheduler through finch-runtime.
+    // ELF linkers scan each archive once unless they belong to a group.
+    let group_archives = options.target != SupportedTarget::MacOsArm64
+        && options.runtime_lib.is_some()
+        && !options.extra_libs.is_empty();
+    if group_archives {
+        cmd.arg("-Wl,--start-group");
+    }
     if let Some(rt_path) = &options.runtime_lib {
         cmd.arg(rt_path);
     }
     for lib in &options.extra_libs {
         cmd.arg(lib);
+    }
+    if group_archives {
+        cmd.arg("-Wl,--end-group");
     }
     if options.link_system_libs {
         match options.target {

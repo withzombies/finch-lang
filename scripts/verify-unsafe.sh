@@ -14,7 +14,7 @@ cargo test -p finch-abi -p finch-rt
 cargo test -p finch-rt --test unsafe_kani_coverage
 
 KANI_CHECK_CRATES=()
-for pkg in finch-abi finch-rt finch-diagnostics finch-syntax finch-sema finch-mir finch-codegen finch-bindgen finch-lsp finch-fmt finch-lint finch-pkg finchc; do
+for pkg in finch-abi finch-rt finch-runtime finch-diagnostics finch-syntax finch-sema finch-mir finch-codegen finch-bindgen finch-lsp finch-fmt finch-lint finch-pkg finchc; do
     if has_kani_check "$pkg"; then
         KANI_CHECK_CRATES+=("$pkg")
     fi
@@ -137,6 +137,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
         MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
     fi
+    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-runtime --lib --ignore-rust-version
 
     echo "==> [4/5] Miri (Tree Borrows + strict provenance + symbolic alignment + weak memory)"
     MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
@@ -154,6 +155,7 @@ if cargo +nightly miri --version >/dev/null 2>&1; then
     if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
         MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
     fi
+    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-runtime --lib --ignore-rust-version
 else
     echo "ERROR: cargo +nightly miri is not installed." >&2
     echo "Install with: rustup toolchain install nightly --component miri rust-src" >&2
@@ -197,6 +199,10 @@ if cargo kani --version >/dev/null 2>&1; then
         --output-format terse
     cargo kani -p finch-interp --harness proof_consuming_one_alias_preserves_the_other --output-format terse
     cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
+    cargo kani -p finch-runtime \
+        --harness proof_single_delivery_and_waker_replacement \
+        --harness proof_callback_keys_never_wrap \
+        --output-format terse
     cargo kani -p finch-bindgen \
         --harness proof_async_future_slot \
         --harness proof_ffi_slice_parts_guard_invariants \

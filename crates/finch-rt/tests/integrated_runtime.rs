@@ -38,7 +38,10 @@ use finch_rt::core_io::{
     rt_assert_fail, rt_precondition_fail, rt_print_bool, rt_print_f64, rt_print_i64, rt_print_str,
     rt_print_u64,
 };
-use finch_rt::ffi::{rt_ffi_call, rt_ffi_call_async, rt_ffi_call_blocking, rt_ffi_call_joined};
+use finch_rt::ffi::{
+    rt_ffi_call, rt_ffi_call_async, rt_ffi_call_blocking, rt_ffi_call_joined, rt_rust_submit,
+    rt_rust_timer_after, rt_rust_timer_cancel,
+};
 use finch_rt::io::{
     IoError, Listener, Socket, rt_file_close, rt_file_open, rt_file_pread, rt_file_read,
     rt_file_write, rt_listener_accept, rt_listener_bind, rt_listener_close, rt_listener_local_port,
@@ -223,7 +226,19 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             symbols::RT_CANCEL_IS_REQUESTED,
             rt_cancel_is_requested as *const () as usize,
         ),
-        // FFI (4)
+        // FFI
+        (
+            symbols::RT_RUST_TIMER_AFTER,
+            rt_rust_timer_after as *const () as usize,
+        ),
+        (
+            symbols::RT_RUST_TIMER_CANCEL,
+            rt_rust_timer_cancel as *const () as usize,
+        ),
+        (
+            symbols::RT_RUST_SUBMIT,
+            rt_rust_submit as *const () as usize,
+        ),
         (symbols::RT_FFI_CALL, rt_ffi_call as *const () as usize),
         (
             symbols::RT_FFI_CALL_ASYNC,

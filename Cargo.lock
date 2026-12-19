@@ -705,6 +705,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "finch-abi",
+ "finch-runtime",
  "flate2",
  "getrandom 0.3.4",
  "hickory-proto",
@@ -732,6 +733,10 @@ dependencies = [
  "webpki-roots",
  "x25519-dalek",
 ]
+
+[[package]]
+name = "finch-runtime"
+version = "0.1.0"
 
 [[package]]
 name = "finch-sema"

@@ -71,6 +71,7 @@ batteries = [
 kani-check = []
 
 [dev-dependencies]
+finch-runtime = { path = "../finch-runtime" }
 syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 tempfile.workspace = true
 

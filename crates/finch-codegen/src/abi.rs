@@ -630,6 +630,11 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_FFI_CALL | symbols::RT_FFI_CALL_ASYNC | symbols::RT_FFI_CALL_JOINED => {
             make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32])
         }
+        symbols::RT_RUST_TIMER_AFTER => {
+            make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[types::I64])
+        }
+        symbols::RT_RUST_TIMER_CANCEL => make(&[types::I64], &[]),
+        symbols::RT_RUST_SUBMIT => make(&[types::I64, PTR_CLIF_TYPE], &[types::I32]),
         symbols::RT_BUFFER_BORROW_PIN | symbols::RT_BUFFER_BORROW_UNPIN => {
             make(&[PTR_CLIF_TYPE], &[])
         }

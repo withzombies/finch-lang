@@ -10,6 +10,7 @@ members = [
     "crates/finch-codegen",
     "crates/finch-bindgen",
     "crates/finch-rt",
+    "crates/finch-runtime",
     "crates/finchc",
     "crates/finch-lsp",
     "crates/finch-fmt",

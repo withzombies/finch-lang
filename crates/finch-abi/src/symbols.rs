@@ -110,6 +110,9 @@ pub const RT_CANCEL_IS_REQUESTED: &str = "rt_cancel_is_requested";
 
 pub const RT_FFI_CALL: &str = "rt_ffi_call";
 pub const RT_FFI_CALL_ASYNC: &str = "rt_ffi_call_async";
+pub const RT_RUST_TIMER_AFTER: &str = "rt_rust_timer_after";
+pub const RT_RUST_TIMER_CANCEL: &str = "rt_rust_timer_cancel";
+pub const RT_RUST_SUBMIT: &str = "rt_rust_submit";
 pub const RT_FFI_CALL_JOINED: &str = "rt_ffi_call_joined";
 pub const RT_FFI_CALL_BLOCKING: &str = "rt_ffi_call_blocking";
 pub const RT_BUFFER_BORROW_PIN: &str = "rt_buffer_borrow_pin";
@@ -535,6 +538,24 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         name: RT_FFI_CALL_ASYNC,
         category: SymbolCategory::Ffi,
         may_park: true,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_RUST_TIMER_AFTER,
+        category: SymbolCategory::Ffi,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_RUST_TIMER_CANCEL,
+        category: SymbolCategory::Ffi,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_RUST_SUBMIT,
+        category: SymbolCategory::Ffi,
+        may_park: false,
         may_trap: false,
     },
     RuntimeSymbol {
@@ -1350,6 +1371,9 @@ mod tests {
             RT_SCOPED_MASK_SET,
             RT_FFI_CALL,
             RT_FFI_CALL_ASYNC,
+            RT_RUST_TIMER_AFTER,
+            RT_RUST_TIMER_CANCEL,
+            RT_RUST_SUBMIT,
             RT_FFI_CALL_JOINED,
         ];
         for name in required {
