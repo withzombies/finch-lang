@@ -116,9 +116,10 @@ impl Uri {
         self.copy(query: nil, fragment: nil)
     }
 
-    /// Returns a copy with `path` replaced.
+    /// Replace the whole path. With an authority, a nonempty path starts
+    /// with a slash. Use `resolve` to follow a directory-relative link.
     pub func withPath(_ path: String) -> Uri {
-        self.copy(path: path)
+        self.copy(path: if self.hasAuthority() { authorityPath(path) } else { path })
     }
 
     /// Returns a copy with `query` replaced.
@@ -132,11 +133,12 @@ impl Uri {
         if !self.scheme.isEmpty {
             out = out + self.scheme + ":"
         }
-        let auth = self.authority()
-        if !auth.isEmpty || self.isHttp() || self.scheme == "ws" || self.scheme == "wss" {
-            out = out + "//" + auth
+        if self.hasAuthority() {
+            // A direct initializer or .copy can supply an unprefixed path.
+            out = out + "//" + self.authority() + authorityPath(self.path)
+        } else {
+            out = out + self.path
         }
-        out = out + self.path
         if let q = self.query {
             out = out + "?" + q
         }
@@ -191,7 +193,7 @@ impl Uri {
         let merged = if ref.path.hasPrefix("/") {
             ref.path
         } else {
-            mergePaths(baseHasAuthority: !self.authority().isEmpty, basePath: self.path, relPath: ref.path)
+            mergePaths(baseHasAuthority: self.hasAuthority(), basePath: self.path, relPath: ref.path)
         }
         return .ok(Uri(
             scheme: self.scheme,
@@ -267,6 +269,14 @@ impl Uri {
             }
         }
         return nil
+    }
+
+    // For local file URLs spell the empty authority explicitly (file:///tmp).
+    // Rootless opaque paths such as mailto:user@example.com have no authority.
+    func hasAuthority() -> Bool {
+        if !self.host.isEmpty || self.userinfo.isSome || self.port.isSome { return true }
+        if !self.path.isEmpty && !self.path.hasPrefix("/") { return false }
+        return self.isHttp() || self.scheme == "ws" || self.scheme == "wss" || self.scheme == "file"
     }
 }
 

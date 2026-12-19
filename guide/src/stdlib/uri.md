@@ -66,7 +66,7 @@ Call `err.message()` (or interpolate `"\(err)"`) for a human-readable diagnostic
 | `isHttp` | `pub func isHttp() -> Bool` | `true` for `http` and `https` URIs. |
 | `withoutFragment` | `pub func withoutFragment() -> Uri` | Returns a copy with `fragment` set to `nil`. |
 | `withoutQueryAndFragment` | `pub func withoutQueryAndFragment() -> Uri` | Returns a copy with both `query` and `fragment` set to `nil`. |
-| `withPath` | `pub func withPath(_ path: String) -> Uri` | Returns a copy with `path` replaced. |
+| `withPath` | `pub func withPath(_ path: String) -> Uri` | Replaces the entire path, adding a leading slash for a nonempty path after an authority. |
 | `withQuery` | `pub func withQuery(_ query: String?) -> Uri` | Returns a copy with `query` replaced. |
 | `toString` | `pub func toString() -> String` | Serializes the URI back to RFC 3986 text. |
 | `resolve` | `pub func resolve(_ reference: String) -> Result<Uri, UriError>` | Resolves `reference` against `self` per RFC 3986 §5.2 (normalizing dot-segments). |
@@ -129,6 +129,35 @@ func main() {
 ---
 
 ## Slash-Separated Path Utilities
+
+Use `withPath` to replace a URL's path and `resolve` to follow a link from
+the current page. When the page lives in a subdirectory, the same text
+can lead to two different destinations.
+
+```finch
+import uri
+
+func main() -> Result<Void, uri.UriError> {
+    let page = uri.parse("https://example.com/docs/v1/page")?
+    let replacement = page.withPath("images/finch.png")
+    let nearby = page.resolve("images/finch.png")?
+    precondition(replacement.toString() == "https://example.com/images/finch.png")
+    precondition(nearby.toString() == "https://example.com/docs/v1/images/finch.png")
+
+    let dir = "/docs/index/"
+    let link = uri.relativePath(from: page.path, to: dir)
+    precondition(link == "../index/")
+    precondition((page.resolve(link)?).path == dir)
+    return .ok(())
+}
+```
+
+Adjacent slashes enclose an empty URI path segment.
+`uri.normalizePath("/a//../b")` gives `"/a/b"` because `..`
+removes the empty segment. `uri.normalizePath("/a///b")` preserves
+all three slashes. A trailing slash identifies a directory when
+computing a relative link. For local file URLs, `toString()` writes
+the empty authority explicitly, as in `file:///tmp/report`.
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |

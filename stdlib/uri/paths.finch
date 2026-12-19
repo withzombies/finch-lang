@@ -1,40 +1,29 @@
 // Work on URI paths one segment at a time. These functions use forward slashes
 // independently of the host filesystem.
 
-/// Resolves `.` and `..` dot-segments in `path` following RFC 3986 §5.2.4 semantics.
+/// Remove literal dot segments. Repeated slashes delimit empty segments,
+/// which count when a following `..` removes its predecessor.
 pub func normalizePath(_ path: String) -> String {
-    if path.isEmpty {
-        return ""
-    }
-    let leadingSlash = path.hasPrefix("/")
-    let trailingSlash = path.hasSuffix("/")
-    let segments = path.split(separator: "/")
+    let rooted = path.hasPrefix("/")
+    // The leading empty segment in an absolute path represents the root.
+    let floor = if rooted { 1 } else { 0 }
     var stack: [String] = []
-    var endedWithDot = false
-    for seg in segments {
-        if seg.isEmpty || seg == "." {
-            endedWithDot = seg == "."
-        } else if seg == ".." {
-            endedWithDot = true
-            if !stack.isEmpty && stack[stack.count - 1] != ".." {
-                stack = stack.dropLast()
-            } else if !leadingSlash {
+    for segment in path.split(separator: "/") {
+        if segment == "." { continue }
+        if segment == ".." {
+            if stack.count > floor && stack[stack.count - 1] != ".." {
+                stack = stack.removingLast()
+            } else if !rooted {
                 stack = stack.appending("..")
             }
         } else {
-            endedWithDot = false
-            stack = stack.appending(seg)
+            stack = stack.appending(segment)
         }
     }
-    let joined = stack.join("/")
-    var out = joined
-    if leadingSlash {
-        out = "/" + out
+    if path.hasSuffix("/.") || path.hasSuffix("/..") {
+        stack = stack.appending("")
     }
-    if (trailingSlash || endedWithDot) && !out.isEmpty && !out.hasSuffix("/") {
-        out = out + "/"
-    }
-    return out
+    return stack.join("/")
 }
 
 /// Returns the parent directory portion of a slash-separated path.
@@ -83,42 +72,38 @@ pub func fileExtension(_ path: String) -> String? {
     return name.slice(utf8: (dotIdx + 1)..<name.utf8.count)
 }
 
-/// Computes a relative slash-separated path from `fromFile`'s directory to `toFile`.
+/// Compute a link from the source file's directory to a target path.
+/// A trailing slash marks a directory, including an empty final segment.
 pub func relativePath(from fromFile: String, to toFile: String) -> String {
-    let fromDir = parentPath(normalizePath(fromFile))
-    let normTo = normalizePath(toFile)
-    let fromSegs = nonEmptySegments(fromDir)
-    let toSegs = nonEmptySegments(normTo)
+    let source = pathSegments(fromFile).removingLast()
+    let target = pathSegments(toFile)
+    // Only directories can be shared. In /a/b -> /a, the target is the
+    // file "a", so the link is "../a". In /a/b -> /a/, it is ".".
     var common = 0
-    while common < fromSegs.count && common < toSegs.count && fromSegs[common] == toSegs[common] {
+    while common < source.count && common + 1 < target.count && source[common] == target[common] {
         common += 1
     }
     var parts: [String] = []
-    let ups = fromSegs.count - common
-    var upCount = 0
-    while upCount < ups {
-        parts = parts.appending("..")
-        upCount += 1
-    }
-    for seg in toSegs.dropFirst(common) {
-        parts = parts.appending(seg)
-    }
-    if parts.isEmpty {
-        return "."
-    }
-    return parts.join("/")
+    for _ in common..<source.count { parts = parts.appending("..") }
+    for segment in target.dropFirst(common) { parts = parts.appending(segment) }
+    let link = parts.join("/")
+    if link.isEmpty { return "." }
+    // Otherwise the resolver would read a leading slash as a root or a
+    // colon in the first segment as a scheme.
+    if link.hasPrefix("/") || parts[0].contains(":") { return "./" + link }
+    return link
 }
 
 // Private helpers
 
-func nonEmptySegments(_ path: String) -> [String] {
-    var out: [String] = []
-    for seg in path.split(separator: "/") {
-        if !seg.isEmpty {
-            out = out.appending(seg)
-        }
-    }
-    return out
+func pathSegments(_ path: String) -> [String] {
+    let text = strings.trimPrefix(normalizePath(path), prefix: "/")
+    return text.split(separator: "/")
+}
+
+func authorityPath(_ path: String) -> String {
+    if path.isEmpty || path.hasPrefix("/") { return path }
+    return "/" + path
 }
 
 func mergePaths(baseHasAuthority: Bool, basePath: String, relPath: String) -> String {

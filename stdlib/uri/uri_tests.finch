@@ -172,3 +172,69 @@ func delimiterSearchPreservesEscapesAndDotfiles() {
     #expect(detectScheme("a?b:c") == nil)
     #expect(detectScheme("a#b:c") == nil)
 }
+
+@Test
+func replacingAPathKeepsTheAuthority() {
+    for raw in ["https://example.com/docs", "https://u@example.com:8443/page?key=v#here", "//cdn.test", "ftp://[::1]/old"] {
+        guard let base = parseReference(raw).ok() else {
+            #expect(false)
+            return
+        }
+        let changed = base.withPath("images/finch.png")
+        #expect(changed.path == "/images/finch.png")
+        #expect(parseReference(changed.toString()) == .ok(changed))
+        #expect(changed.authority() == base.authority())
+        #expect(base.copy(path: "images/finch.png").toString() == changed.toString())
+        #expect(base.withPath("").path == "")
+        #expect(base.withPath("//images").path == "//images")
+    }
+    #expect(parseReference("relative").map { u in u.withPath("new").toString() } == .ok("new"))
+    #expect(parse("mailto:a@example.com").map { u in u.withPath("b@x.test").toString() } == .ok("mailto:b@x.test"))
+    #expect(parse("file:///tmp/finch").map { u in u.toString() } == .ok("file:///tmp/finch"))
+}
+
+@Test
+func dotSegmentsCountEmptyPathSegments() {
+    let paths = [
+        ("/a//../b", "/a/b"),
+        ("/a///b", "/a///b"),
+        ("/a/.//b", "/a//b"),
+        ("/a/..//b", "//b"),
+        ("/a//.", "/a//"),
+        ("/a//..", "/a/"),
+        ("/a///../", "/a//"),
+        ("/a/../..", "/"),
+        ("/././", "/"),
+        ("../g", "../g"),
+        ("/a/%2E%2E/b", "/a/%2E%2E/b"),
+        ("", "")
+    ]
+    for pair in paths {
+        #expect(normalizePath(pair.0) == pair.1)
+        #expect(normalizePath(pair.1) == pair.1)
+    }
+    guard let base = parse("https://example.com/docs//v1/page").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(base.resolve("../images//bird").map { u in u.path } == .ok("/docs//images//bird"))
+    #expect(base.resolve("chapter//").map { u in u.path } == .ok("/docs//v1/chapter//"))
+}
+
+@Test
+func relativeLinksRoundTripWithDirectoriesAndEmptySegments() {
+    let paths = ["/", "/docs", "/docs/", "/docs/v1/page", "/docs/a:b", "/docs//", "/docs//v1/", "/docs//bird.png", "//a/b", "/é/🐦"]
+    for source in paths {
+        guard let base = parse("https://example.com" + source).ok() else {
+            #expect(false)
+            return
+        }
+        for target in paths {
+            let link = relativePath(from: source, to: target)
+            let found = base.resolve(link).map { u in u.toString() }
+            #expect(found == .ok("https://example.com" + target))
+        }
+    }
+    #expect(relativePath(from: "/docs/v1/page", to: "/docs/index/") == "../index/")
+    #expect(relativePath(from: "docs/index.html", to: "docs/images/") == "images/")
+}
