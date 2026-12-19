@@ -1,0 +1,149 @@
+/// RFC 9562 identifiers. OS randomness supplies every variable bit.
+import crypto
+import datetime
+import encoding
+import endian
+
+pub enum UuidError: Equatable, Debug {
+    case invalidText
+    case invalidByteCount(Int)
+    case timestampOutOfRange
+    case entropy(CryptoError)
+}
+
+impl Display for UuidError {
+    func description() -> String {
+        match self {
+            case .invalidText => "expected a UUID in 8-4-4-4-12 hexadecimal form"
+            case let .invalidByteCount(n) => "expected 16 UUID bytes, received \(n)"
+            case .timestampOutOfRange => "Unix milliseconds do not fit in a UUIDv7 timestamp"
+            case let .entropy(error) => "OS randomness unavailable: \(error)"
+        }
+    }
+}
+
+/// The 128 bits of an identifier in network order. Parsing accepts all versions.
+pub struct Uuid: Equatable, Hashable, Debug {
+    let high: UInt64
+    let low: UInt64
+}
+
+impl Uuid {
+    /// Accept either case and require hyphens at all four standard boundaries.
+    pub static func parse(_ text: String) -> Result<Uuid, UuidError> {
+        let wire = text.utf8.toArray()
+        if wire.count != 36 { return .err(.invalidText) }
+        for index in [8, 13, 18, 23] {
+            if wire[index] != UInt8(45) { return .err(.invalidText) }
+        }
+        let raw = encoding.decodeHex(text.replacing("-", with: "")).unwrapOr([])
+        if raw.count != 16 { return .err(.invalidText) }
+        return Uuid.fromBytes(raw)
+    }
+
+    pub static func fromBytes(_ raw: [UInt8]) -> Result<Uuid, UuidError> {
+        if raw.count != 16 { return .err(.invalidByteCount(raw.count)) }
+        guard let high = endian.readU64(raw, at: 0, order: .big) else {
+            return .err(.invalidByteCount(raw.count))
+        }
+        guard let low = endian.readU64(raw, at: 8, order: .big) else {
+            return .err(.invalidByteCount(raw.count))
+        }
+        return .ok(Uuid(high: high, low: low))
+    }
+
+    pub func bytes() -> [UInt8] {
+        endian.appendU64(self.low, to: endian.encodeU64(self.high, order: .big), order: .big)
+    }
+
+    pub func version() -> Int { Int((self.high >> 12) & 15) }
+}
+
+impl Display for Uuid {
+    func description() -> String {
+        let data = self.bytes()
+        return encoding.encodeHex(data.slice(0..<4)) + "-" +
+            encoding.encodeHex(data.slice(4..<6)) + "-" +
+            encoding.encodeHex(data.slice(6..<8)) + "-" +
+            encoding.encodeHex(data.slice(8..<10)) + "-" +
+            encoding.encodeHex(data.slice(10..<16))
+    }
+}
+
+/// Apply the variant and version fields after verifying the entropy result.
+/// For v7 only the low 12 bits of the high word come from entropy.
+func assemble(_ entropy: Result<[UInt8], CryptoError>, millis: Int?) -> Result<Uuid, UuidError> {
+    let data = entropy.mapError { error in UuidError.entropy(error) }?
+    let raw = Uuid.fromBytes(data)?
+    let low = (raw.low & ((UInt64(1) << 62) - 1)) | (UInt64(1) << 63)
+    if let time = millis {
+        if time < 0 || time > 0xffffffffffff { return .err(.timestampOutOfRange) }
+        let high = (UInt64(time) << 16) | 0x7000 | (raw.high & 0xfff)
+        return .ok(Uuid(high: high, low: low))
+    }
+    let high = (raw.high & ~(UInt64(15) << 12)) | 0x4000
+    return .ok(Uuid(high: high, low: low))
+}
+
+/// A fresh UUIDv4 with 122 random bits.
+pub func v4() -> Result<Uuid, UuidError> {
+    assemble(crypto.randomBytes(16), millis: nil)
+}
+
+/// A 48-bit Unix millisecond timestamp followed by 74 random bits and the
+/// required version and variant. The clock can move backwards.
+pub func v7() -> Result<Uuid, UuidError> {
+    let time = Instant.now().toEpochMillis().mapError { _ in UuidError.timestampOutOfRange }?
+    return assemble(crypto.randomBytes(16), millis: .some(time))
+}
+
+@Test
+func publishedVersionAndVariantVectors() {
+    // RFC 9562, Appendix A.4 and A.6.
+    let four = encoding.decodeHex("919108f752d133205bacf847db4148a8").unwrapOr([])
+    let seven = encoding.decodeHex("0000000000000cc318c4dc0c0c07398f").unwrapOr([])
+    let first = assemble(.ok(four), millis: nil)
+    let second = assemble(.ok(seven), millis: .some(1645557742000))
+    #expect(first == Uuid.parse("919108f7-52d1-4320-9bac-f847db4148a8"))
+    #expect(second == Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F"))
+    match second {
+        case let .ok(id) => {
+            #expect(id.version() == 7)
+            #expect(id.description() == "017f22e2-79b0-7cc3-98c4-dc0c0c07398f")
+            let map: Map<Uuid, Int> = [id: 17]
+            let parsed = Uuid.parse(id.description()).unwrapOr(id)
+            #expect(map[parsed] == .some(17))
+            #expect(Uuid.fromBytes(id.bytes()) == .ok(id))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func malformedIdentifiersAndEntropyFailure() {
+    #expect(Uuid.parse("f81d4fae7dec11d0a76500a0c91e6bf6").isErr)
+    #expect(Uuid.parse("f81d4fae-7dec-11d0-a765-00a0c91e6bfg").isErr)
+    #expect(Uuid.parse("f81d4fa-e7dec-11d0-a765-00a0c91e6bf6").isErr)
+    #expect(Uuid.fromBytes([]) == .err(.invalidByteCount(0)))
+    let missing = CryptoError.invalidParameter("unavailable")
+    #expect(assemble(.err(missing), millis: nil) == .err(.entropy(missing)))
+    #expect(assemble(.err(missing), millis: .some(0)) == .err(.entropy(missing)))
+    let zeros = encoding.decodeHex("00000000000000000000000000000000").unwrapOr([])
+    #expect(assemble(.ok(zeros), millis: .some(-1)) == .err(.timestampOutOfRange))
+    #expect(assemble(.ok(zeros), millis: .some(0x1000000000000)) == .err(.timestampOutOfRange))
+}
+
+@Test
+func generatedVersionAndVariantBits() {
+    for result in [v4(), v7()] {
+        match result {
+            case let .ok(id) => {
+                #expect((id.bytes()[8] >> 6) == UInt8(2))
+                #expect(Uuid.parse(id.description()) == .ok(id))
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(v4().map { id in id.version() } == .ok(4))
+    #expect(v7().map { id in id.version() } == .ok(7))
+}

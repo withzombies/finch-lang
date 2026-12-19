@@ -24,15 +24,59 @@ use crate::sched::asm_verify::{
 use crate::sched::cli_flags::{c_argv_entry, parse_runtime_args};
 use crate::sched::context_aarch64::{CpuContext, init_cpu_context_from_sp};
 use crate::sched::park::{ParkInner, ParkState};
+#[cfg(target_os = "macos")]
 use crate::sched::poller_kqueue::{
-    PollDirection, PollToken, SlotTable, build_kevent_fd_deletes, build_kevent_io_arm,
-    build_kevent_timer_arm,
+    PollDirection, build_kevent_fd_deletes, build_kevent_io_arm, build_kevent_timer_arm,
 };
+use crate::sched::poller_kqueue::{PollToken, SlotTable};
 use crate::sched::stack::{checked_align_up, compute_guarded_stack_layout, stack_bounds_from_base};
 use crate::sched::task::{UNPINNED_WORKER, take_once_slot};
 use crate::sched::worker::{
     millis_to_sleep_duration, poll_call_status, read_tls_current_task_ptr, set_tls_holds_permit,
 };
+
+// ---------------------------------------------------------------------------
+// AMD64 initial registers and the memory operands used by global_asm!
+// ---------------------------------------------------------------------------
+
+/// Check the production initializer for every stack alignment, entry address
+/// and argument. The native register-clobber test covers the assembly switch.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_x86_64_context_layout_and_bootstrap() {
+    use crate::sched::context_x86_64::{CpuContext as Amd64, initial_context};
+    assert_eq!(core::mem::size_of::<Amd64>(), 80);
+    assert_eq!(core::mem::align_of::<Amd64>(), 16);
+    assert_eq!(offset_of!(Amd64, rsp), 0);
+    assert_eq!(offset_of!(Amd64, rbx), 8);
+    assert_eq!(offset_of!(Amd64, rbp), 16);
+    assert_eq!(offset_of!(Amd64, r12), 24);
+    assert_eq!(offset_of!(Amd64, r13), 32);
+    assert_eq!(offset_of!(Amd64, r14), 40);
+    assert_eq!(offset_of!(Amd64, r15), 48);
+    assert_eq!(offset_of!(Amd64, rip), 56);
+    assert_eq!(offset_of!(Amd64, mxcsr), 64);
+    assert_eq!(offset_of!(Amd64, control), 68);
+    let sp: usize = kani::any();
+    let entry: usize = kani::any();
+    let arg: usize = kani::any();
+    let trampoline: usize = kani::any();
+    match initial_context(sp, entry, arg, trampoline) {
+        Err(bad) => {
+            assert_eq!(sp, bad);
+            assert_ne!(sp & 15, 0);
+        }
+        Ok(cpu) => {
+            assert_eq!(sp & 15, 0);
+            assert_eq!(cpu.rsp, sp as u64);
+            assert_eq!(cpu.rip, trampoline as u64);
+            assert_eq!(cpu.r12, entry as u64);
+            assert_eq!(cpu.r13, arg as u64);
+            assert_eq!(cpu.rbx | cpu.rbp | cpu.r14 | cpu.r15, 0);
+            assert_eq!(cpu.control, 0x037f);
+            assert_eq!(cpu.mxcsr, 0x1f80);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Layer B: Symbolic ARMv8-A Assembly Verification Proofs (`sched/asm_verify.rs`)
@@ -485,6 +529,85 @@ pub(super) fn proof_guarded_stack_bounds_and_initial_sp() {
     assert_eq!(stack_hi.addr() - stack_lo.addr(), usable_size);
 }
 
+/// A boundary can be targeted at the same time as its caller. Either
+/// arrival order must preserve the outer target. Task cancellation wins
+/// over both, and ordinary cancellation points see the first arrival.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_nested_boundary_interrupt_precedence() {
+    use crate::sync::bridge::{Interruption, ScopeId};
+
+    let first = ScopeId(kani::any());
+    let second = ScopeId(kani::any());
+    let local = ScopeId(kani::any());
+    let cancelled: bool = kani::any();
+    let targets = [first, second];
+    let ordinary = Interruption::pending(cancelled, &targets, None);
+    let outer = Interruption::pending(cancelled, &targets, Some(local));
+    if cancelled {
+        assert_eq!(ordinary, Some(Interruption::Cancelled));
+        assert_eq!(outer, ordinary);
+    } else {
+        assert_eq!(ordinary, Some(Interruption::Targeted(first)));
+        if local != first {
+            assert_eq!(outer, ordinary);
+        } else {
+            assert_eq!(
+                outer,
+                (second != local).then_some(Interruption::Targeted(second))
+            );
+        }
+    }
+    assert_eq!(Interruption::pending(false, &[local], Some(local)), None);
+    assert_eq!(Interruption::pending(false, &[], Some(local)), None);
+}
+
+/// A masked drain must wake once to forward a pending failure, whether it
+/// arrived before, during or after the switch. The second wait must be
+/// allowed to sleep until the child actually finishes its cleanup.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_nested_drain_forwards_cancellation_once() {
+    use crate::sched::park::{ParkCommit, WaitPolicy, WakeDecision, WakeReason};
+
+    let mut pm = ParkInner::new_running();
+    pm.set_cancel_masked(true);
+    let already_pending: bool = kani::any();
+    let before_switch: bool = kani::any();
+    if already_pending {
+        assert_eq!(pm.request_cancel(0), WakeDecision::RecordedPending);
+    }
+    let generation = pm.prepare_with_policy(WaitPolicy::ForwardToChildren);
+    if already_pending || before_switch {
+        if !already_pending {
+            assert_eq!(pm.request_cancel(0), WakeDecision::RecordedPending);
+        }
+        assert_eq!(
+            pm.commit_park_after_switch(generation),
+            ParkCommit::EnqueueNow
+        );
+    } else {
+        assert_eq!(pm.commit_park_after_switch(generation), ParkCommit::Parked);
+        assert_eq!(pm.request_cancel(0), WakeDecision::EnqueueOnce);
+    }
+    assert_eq!(pm.total_enqueues(), 1);
+    assert!(pm.claim_runnable().is_ok());
+    assert!(!pm.retire_after_resume(generation).cancel_requested);
+    assert!(pm.is_cancel_sticky() && !pm.is_cancel_active());
+
+    let cleanup = pm.prepare_with_policy(WaitPolicy::IgnoreCancellation);
+    assert_eq!(pm.commit_park_after_switch(cleanup), ParkCommit::Parked);
+    assert_eq!(pm.request_cancel(0), WakeDecision::RecordedPending);
+    assert_eq!(
+        pm.wake(cleanup, WakeReason::Ready),
+        WakeDecision::EnqueueOnce
+    );
+    assert!(pm.claim_runnable().is_ok());
+    assert!(!pm.retire_after_resume(cleanup).cancel_requested);
+    pm.set_cancel_masked(false);
+    assert!(pm.is_cancel_active());
+}
+
 /// Proves the mutual-exclusion invariants that make `unsafe impl Send/Sync for Task`
 /// sound: `ParkInner::claim_runnable()` succeeds at most once per runnable transition,
 /// and `UNPINNED_WORKER` CAS pinning is permanently monotonic.
@@ -567,33 +690,36 @@ pub(super) fn proof_poller_kqueue_token_and_kevent_invariants() {
     let unpacked = PollToken::from_u64(raw);
     assert_eq!(unpacked, token);
 
-    let fd: i32 = kani::any();
-    let cond = (0..=1024).contains(&fd);
-    kani::assume(cond);
-    if !cond {
-        return;
-    }
-
-    let is_read: bool = kani::any();
-    let dir = if is_read {
-        PollDirection::Read
-    } else {
-        PollDirection::Write
-    };
-    let ev = build_kevent_io_arm(fd, dir, token);
-    let ev_ident = ev.ident;
-    let ev_filter = ev.filter;
-    let ev_udata = ev.udata;
-    assert_eq!(ev_ident, fd as usize);
-    assert_eq!(
-        ev_filter,
-        if is_read {
-            libc::EVFILT_READ
-        } else {
-            libc::EVFILT_WRITE
+    #[cfg(target_os = "macos")]
+    {
+        let fd: i32 = kani::any();
+        let cond = (0..=1024).contains(&fd);
+        kani::assume(cond);
+        if !cond {
+            return;
         }
-    );
-    assert_eq!(PollToken::from_u64(ev_udata.addr() as u64), token);
+
+        let is_read: bool = kani::any();
+        let dir = if is_read {
+            PollDirection::Read
+        } else {
+            PollDirection::Write
+        };
+        let ev = build_kevent_io_arm(fd, dir, token);
+        let ev_ident = ev.ident;
+        let ev_filter = ev.filter;
+        let ev_udata = ev.udata;
+        assert_eq!(ev_ident, fd as usize);
+        assert_eq!(
+            ev_filter,
+            if is_read {
+                libc::EVFILT_READ
+            } else {
+                libc::EVFILT_WRITE
+            }
+        );
+        assert_eq!(PollToken::from_u64(ev_udata.addr() as u64), token);
+    }
 }
 
 /// Proves `build_kevent_timer_arm` clamps microsecond deadlines into `[1, isize::MAX]`,
@@ -602,40 +728,43 @@ pub(super) fn proof_poller_kqueue_token_and_kevent_invariants() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_poller_kqueue_timer_and_slot_recycling() {
-    let id: u64 = kani::any();
-    let secs: u64 = kani::any();
-    let nanos: u32 = kani::any();
-    let cond = secs <= 3600 && nanos < 1_000_000_000;
-    kani::assume(cond);
-    if !cond {
-        return;
+    #[cfg(target_os = "macos")]
+    {
+        let id: u64 = kani::any();
+        let secs: u64 = kani::any();
+        let nanos: u32 = kani::any();
+        let cond = secs <= 3600 && nanos < 1_000_000_000;
+        kani::assume(cond);
+        if !cond {
+            return;
+        }
+        let dur = Duration::new(secs, nanos);
+        let tev = build_kevent_timer_arm(id, dur);
+        let tev_filter = tev.filter;
+        let tev_fflags = tev.fflags;
+        let tev_data = tev.data;
+        assert_eq!(tev_filter, libc::EVFILT_TIMER);
+        assert_eq!(tev_fflags, libc::NOTE_USECONDS);
+        assert!(tev_data >= 1);
+
+        // Also verify extreme boundary durations (`Duration::ZERO` and `Duration::MAX`).
+        let zero_ev = build_kevent_timer_arm(1, Duration::ZERO);
+        let zero_data = zero_ev.data;
+        assert_eq!(zero_data, 1);
+        let max_ev = build_kevent_timer_arm(2, Duration::MAX);
+        let max_data = max_ev.data;
+        assert_eq!(max_data, isize::MAX);
+
+        let dels = build_kevent_fd_deletes(7);
+        let d0_filter = dels[0].filter;
+        let d1_filter = dels[1].filter;
+        let d0_flags = dels[0].flags;
+        let d1_flags = dels[1].flags;
+        assert_eq!(d0_filter, libc::EVFILT_READ);
+        assert_eq!(d1_filter, libc::EVFILT_WRITE);
+        assert_eq!(d0_flags, libc::EV_DELETE);
+        assert_eq!(d1_flags, libc::EV_DELETE);
     }
-    let dur = Duration::new(secs, nanos);
-    let tev = build_kevent_timer_arm(id, dur);
-    let tev_filter = tev.filter;
-    let tev_fflags = tev.fflags;
-    let tev_data = tev.data;
-    assert_eq!(tev_filter, libc::EVFILT_TIMER);
-    assert_eq!(tev_fflags, libc::NOTE_USECONDS);
-    assert!(tev_data >= 1);
-
-    // Also verify extreme boundary durations (`Duration::ZERO` and `Duration::MAX`).
-    let zero_ev = build_kevent_timer_arm(1, Duration::ZERO);
-    let zero_data = zero_ev.data;
-    assert_eq!(zero_data, 1);
-    let max_ev = build_kevent_timer_arm(2, Duration::MAX);
-    let max_data = max_ev.data;
-    assert_eq!(max_data, isize::MAX);
-
-    let dels = build_kevent_fd_deletes(7);
-    let d0_filter = dels[0].filter;
-    let d1_filter = dels[1].filter;
-    let d0_flags = dels[0].flags;
-    let d1_flags = dels[1].flags;
-    assert_eq!(d0_filter, libc::EVFILT_READ);
-    assert_eq!(d1_filter, libc::EVFILT_WRITE);
-    assert_eq!(d0_flags, libc::EV_DELETE);
-    assert_eq!(d1_flags, libc::EV_DELETE);
 
     // SlotTable close + recycle with same OS FD produces a fresh generation and invalidates old token.
     let mut table = SlotTable::new();
@@ -725,6 +854,7 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_x86_64_context_layout_and_bootstrap();
     proof_asm_context_switch_roundtrip_and_aapcs64_preservation();
     proof_asm_context_switch_self_alias_safety();
     proof_asm_task_trampoline_entry_and_brk_trap();
@@ -732,6 +862,8 @@ pub(super) fn run_smoke_proofs() {
     proof_cli_flags_parse_c_argv_null_and_bounds();
     proof_guarded_stack_layout_and_alignment();
     proof_guarded_stack_bounds_and_initial_sp();
+    proof_nested_boundary_interrupt_precedence();
+    proof_nested_drain_forwards_cancellation_once();
     proof_task_exclusive_ownership_and_send_sync();
     proof_task_take_once_slot_and_context_ptr();
     proof_poller_kqueue_token_and_kevent_invariants();

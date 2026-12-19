@@ -1,12 +1,12 @@
-//! Top-level and member declaration parsing (`import`, `func`, `struct`, `class`,
+//! Top-level and member declaration parsing (`import`, `func`, `struct`, `class`, `actor`,
 //! `enum`, `trait`, `impl`, `typealias`, module `let`, `@Test`, `///` doc comments).
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::ast::{
-    AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, FieldDecl,
-    FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl, Param, ParamLabel,
-    Path, StructDecl, TraitDecl, TypeAliasDecl, Visibility,
+    AssocTypeDecl, ClassDecl, ComputedPropDecl, Decl, DeclKind, EnumCaseDecl, EnumDecl, Expr,
+    ExprKind, FieldDecl, FuncDecl, Ident, ImplDecl, ImplItem, ImportDecl, InitDecl, ModuleLetDecl,
+    Param, ParamLabel, Path, StructDecl, TestCase, TraitDecl, TypeAliasDecl, Visibility,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -19,7 +19,16 @@ impl<'src> Parser<'src> {
         let start = self.cur_span();
 
         // Parse optional `@Test` attribute
-        let test_attr_span = self.parse_optional_test_attr(bag);
+        let mut test_attr_span = self.parse_optional_test_attr(bag);
+        let rows = if let Some(attr) = test_attr_span
+            && self.eat(&TokenKind::LParen).is_some()
+        {
+            let (rows, end) = self.parse_test_arguments(bag);
+            test_attr_span = Some(attr.merge_or_self(end));
+            rows
+        } else {
+            Vec::new()
+        };
 
         let vis = match self.eat_kw(Keyword::Pub) {
             Some(s) => Visibility::Pub(s),
@@ -59,19 +68,29 @@ impl<'src> Parser<'src> {
             );
         }
 
-        // Reject `@Test` on non-functions
+        // Only test bodies and their imports can carry the attribute.
         if let Some(attr_span) = test_attr_span
-            && !self.at_kw(Keyword::Func)
+            && !matches!(
+                self.cur_kind(),
+                TokenKind::Kw(Keyword::Func | Keyword::Import)
+            )
         {
             bag.emit(
-                Diagnostic::error("`@Test` attribute can only be applied to `func` declarations")
+                Diagnostic::error("`@Test` can only be applied to `func` or `import` declarations")
                     .with_code("E0122")
-                    .with_primary_label(attr_span, "expected `func` after `@Test`"),
+                    .with_primary_label(attr_span, "expected `func` or `import` after `@Test`"),
             );
         }
 
         match self.cur_kind() {
             TokenKind::Kw(Keyword::Import) => {
+                if !rows.is_empty() {
+                    bag.emit(
+                        Diagnostic::error("only a test function accepts arguments")
+                            .with_code("E0122")
+                            .with_primary_label(start, "use `@Test import` without arguments"),
+                    );
+                }
                 if vis.is_pub() {
                     bag.emit(
                         Diagnostic::error("`import` declarations cannot be marked `pub`")
@@ -79,7 +98,7 @@ impl<'src> Parser<'src> {
                             .with_primary_label(start, "remove `pub` from `import`"),
                     );
                 }
-                let imp = self.parse_import_decl(bag);
+                let imp = self.parse_import_decl(test_attr_span, bag);
                 let span = start.merge_or_self(imp.span);
                 Decl {
                     id: self.next_id(),
@@ -89,7 +108,7 @@ impl<'src> Parser<'src> {
                 }
             }
             TokenKind::Kw(Keyword::Func) => {
-                let func = self.parse_func_decl(
+                let mut func = self.parse_func_decl(
                     doc.clone(),
                     test_attr_span,
                     vis,
@@ -98,6 +117,29 @@ impl<'src> Parser<'src> {
                     start,
                     bag,
                 );
+                func.test_cases = rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let span = row.span;
+                        let source = self.source_slice(span).replace(['\n', '\r', '\t'], " ");
+                        let mut label: String = source.chars().take(100).collect();
+                        if label.len() < source.len() {
+                            label.push('…');
+                        }
+                        let arguments = match row.kind {
+                            ExprKind::Tuple(elements) if func.params.len() != 1 => {
+                                elements.into_iter().map(|e| e.value).collect()
+                            }
+                            _ => vec![row],
+                        };
+                        TestCase {
+                            name: format!("{}[{index}] {label}", func.name.name),
+                            arguments,
+                            span,
+                        }
+                    })
+                    .collect();
                 let span = func.span;
                 Decl {
                     id: self.next_id(),
@@ -116,7 +158,7 @@ impl<'src> Parser<'src> {
                     span,
                 }
             }
-            TokenKind::Kw(Keyword::Class) => {
+            _ if self.at_kw(Keyword::Class) || self.at_actor_decl() => {
                 let c = self.parse_class_decl(doc.clone(), vis, start, bag);
                 let span = c.span;
                 Decl {
@@ -206,6 +248,34 @@ impl<'src> Parser<'src> {
         }
     }
 
+    fn parse_test_arguments(&mut self, bag: &mut DiagnosticBag) -> (Vec<Expr>, Span) {
+        self.grouping_depth += 1;
+        if let Some(label) = self.expect_ident(bag)
+            && label.name != "arguments"
+        {
+            bag.emit(
+                Diagnostic::error("unknown test argument label")
+                    .with_code("E0122")
+                    .with_primary_label(label.span, "expected `arguments:`"),
+            );
+        }
+        self.expect(&TokenKind::Colon, bag);
+        let rows = self.parse_expr(bag);
+        let end = self.expect(&TokenKind::RParen, bag).unwrap_or(rows.span);
+        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        if let ExprKind::ArrayLit(values) = rows.kind
+            && !values.is_empty()
+        {
+            return (values, end);
+        }
+        bag.emit(
+            Diagnostic::error("test arguments require a nonempty array literal")
+                .with_code("E0122")
+                .with_primary_label(rows.span, "provide one element per test case"),
+        );
+        (Vec::new(), end)
+    }
+
     fn parse_optional_test_attr(&mut self, bag: &mut DiagnosticBag) -> Option<Span> {
         let at_span = self.eat(&TokenKind::At)?;
         match self.cur_kind() {
@@ -235,8 +305,13 @@ impl<'src> Parser<'src> {
         }
     }
 
-    fn parse_import_decl(&mut self, bag: &mut DiagnosticBag) -> ImportDecl {
-        let start = self.bump().span; // 'import'
+    fn parse_import_decl(
+        &mut self,
+        test_attr: Option<Span>,
+        bag: &mut DiagnosticBag,
+    ) -> ImportDecl {
+        let keyword = self.bump().span; // 'import'
+        let start = test_attr.unwrap_or(keyword);
         let path = self.parse_path(bag).unwrap_or_else(|| Path {
             segments: Vec::new(),
             span: start,
@@ -245,6 +320,7 @@ impl<'src> Parser<'src> {
         self.eat(&TokenKind::Semi);
         ImportDecl {
             id: self.next_id(),
+            is_test: test_attr.is_some(),
             path,
             span,
         }
@@ -307,6 +383,7 @@ impl<'src> Parser<'src> {
             doc,
             is_test: test_attr_span.is_some(),
             test_attr_span,
+            test_cases: Vec::new(),
             vis,
             is_static,
             name,
@@ -484,19 +561,21 @@ impl<'src> Parser<'src> {
         start: Span,
         bag: &mut DiagnosticBag,
     ) -> ClassDecl {
-        self.bump(); // 'class'
+        let is_actor = self.at_actor_decl();
+        self.bump(); // 'class' or contextual 'actor'
         let name = self
             .expect_ident(bag)
             .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
         let generics = self.parse_optional_generics(bag);
         let synthesized_traits = self.parse_synthesized_traits(bag);
         let where_clause = self.parse_optional_where_clause(bag);
-        let (fields, computed_props, end) = self.parse_type_member_body(true, bag);
+        let (fields, computed_props, end) = self.parse_type_member_body(!is_actor, bag);
 
         ClassDecl {
             id: self.next_id(),
             doc,
             vis,
+            is_actor,
             name,
             generics,
             synthesized_traits,
@@ -509,7 +588,7 @@ impl<'src> Parser<'src> {
 
     fn parse_type_member_body(
         &mut self,
-        is_class: bool,
+        allows_weak: bool,
         bag: &mut DiagnosticBag,
     ) -> (Vec<FieldDecl>, Vec<ComputedPropDecl>, Span) {
         let mut fields = Vec::new();
@@ -567,12 +646,12 @@ impl<'src> Parser<'src> {
             };
 
             if let Some(ws) = weak_span
-                && !is_class
+                && !allows_weak
             {
                 bag.emit(
                     Diagnostic::error("`weak` properties are only allowed on `class` declarations")
                         .with_code("E0105")
-                        .with_primary_label(ws, "`struct` cannot declare a `weak` field"),
+                        .with_primary_label(ws, "only a class can declare a `weak` field"),
                 );
             }
 
@@ -690,11 +769,21 @@ impl<'src> Parser<'src> {
             };
 
             let mut payload = Vec::new();
+            let mut labels = Vec::new();
             let mut case_end = case_name.span;
             if self.eat(&TokenKind::LParen).is_some() {
                 self.grouping_depth += 1;
                 if !self.at(&TokenKind::RParen) && !self.at_eof() {
                     loop {
+                        let label = if self.peek_nth(1).kind == TokenKind::Colon
+                            && let Some(label) = self.eat_label_ident()
+                        {
+                            self.bump();
+                            Some(label)
+                        } else {
+                            None
+                        };
+                        labels.push(label);
                         payload.push(self.parse_type(bag));
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
@@ -715,6 +804,7 @@ impl<'src> Parser<'src> {
                 id: self.next_id(),
                 doc: case_doc,
                 name: case_name,
+                labels,
                 payload,
                 span: case_start.merge_or_self(case_end),
             });

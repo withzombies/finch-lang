@@ -195,15 +195,16 @@ fn verify_callee_saved_across_closure<F: FnOnce()>(f: F) {
 #[inline(never)]
 fn nested_reader_frame_2(sock: &Socket, salt: u64) -> (u8, u64) {
     let local_before = salt.wrapping_mul(17).wrapping_add(3);
-    let mut byte_out = 0u8;
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"))]
-    verify_callee_saved_across_closure(|| {
-        byte_out = sock.read_byte().expect("nested socket read");
-    });
-    #[cfg(not(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64")))]
-    {
-        byte_out = sock.read_byte().expect("nested socket read");
-    }
+    #[cfg(target_arch = "aarch64")]
+    let byte_out = {
+        let mut value = 0u8;
+        verify_callee_saved_across_closure(|| {
+            value = sock.read_byte().expect("nested socket read");
+        });
+        value
+    };
+    #[cfg(target_arch = "x86_64")]
+    let byte_out = sock.read_byte().expect("nested socket read");
     (byte_out, local_before)
 }
 
@@ -1025,6 +1026,42 @@ fn concurrent_socket_close_vs_read_and_fd_reuse_stress() {
     let stats = rt.shutdown_with_stats();
     assert_eq!(stats.available_permits, 2);
     assert_eq!(stats.in_use_permits, 0);
+}
+
+#[test]
+fn yielding_parent_and_fresh_children_both_progress_on_one_worker() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot single worker");
+    let observed = Arc::new(AtomicUsize::new(0));
+    let snapshot = Arc::clone(&observed);
+    let parent = rt
+        .spawn(move || {
+            let started = Arc::new(AtomicUsize::new(0));
+            for _ in 0..24 {
+                let n = Arc::clone(&started);
+                spawn_current(move || {
+                    n.fetch_add(1, Ordering::Release);
+                })
+                .expect("spawn local child");
+            }
+            // Count dispatches instead of using a deadline. An unfair scheduler
+            // either never starts a child or drains every child before resuming us.
+            for _ in 0..4 {
+                yield_current_task();
+            }
+            snapshot.store(started.load(Ordering::Acquire), Ordering::Release);
+        })
+        .expect("spawn yielding parent");
+    assert_eq!(parent.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    rt.shutdown();
+    let count = observed.load(Ordering::Acquire);
+    assert!((1..24).contains(&count), "started {count} of 24 children");
 }
 
 #[test]

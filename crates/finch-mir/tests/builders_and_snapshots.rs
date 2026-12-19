@@ -238,6 +238,13 @@ fn for_loop_lowering_has_traversal_scope_backedge_poll_and_verifies() {
     verify_function(&m, &func).expect("canonical for loop must verify cleanly");
 
     let dump = format_function(&m, &func);
+    // A partially moved optional still executes its destructor. The item
+    // must have a separate claim when it owns strings or other buffers.
+    assert!(
+        dump.lines()
+            .any(|line| line.contains("Copy(") && line.contains(" as #1.0)")),
+        "{dump}"
+    );
     assert!(dump.contains("runtime::rt_scope_begin"));
     assert!(dump.contains("PollCheck"));
     assert!(dump.contains("runtime::rt_scope_cancel"));

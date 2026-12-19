@@ -10,50 +10,16 @@
 //! namespace, without polluting the unimported prelude or leaking stdlib `@Test`s.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn find_or_build_runtime_lib() -> PathBuf {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-    if let Some(target_profile_dir) = bin.parent() {
-        let candidate = target_profile_dir.join("libfinch_rt.a");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    let root = workspace_root();
-    let debug_lib = root.join("target/debug/libfinch_rt.a");
-    if debug_lib.is_file() {
-        return debug_lib;
-    }
-    let status = Command::new("cargo")
-        .args(["build", "-p", "finch-rt"])
-        .current_dir(&root)
-        .status()
-        .expect("failed to build finch-rt staticlib");
-    assert!(status.success(), "cargo build -p finch-rt failed");
-    assert!(
-        debug_lib.is_file(),
-        "expected libfinch_rt.a at {}",
-        debug_lib.display()
-    );
-    debug_lib
-}
+pub mod common;
+use common::runtime_lib;
 
 #[test]
 fn standalone_program_imports_and_executes_all_unified_stdlib_modules() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let src_path = tmp.path().join("all_stdlib.finch");
     let bin_path = tmp.path().join("all_stdlib");
@@ -131,7 +97,7 @@ func main() {{
     print("collections=\(first.unwrapOr(0)),\(eitherLeft(e2).unwrapOr(0)),\(chunks.count)")
 
     // 5. `io`: unified runtime File + pure-Finch withFile, HostPort, joinPath, normalizePath
-    let hp = io.HostPort.parse("127.0.0.1:8080").unwrapOr(HostPort(host: "", port: 0))
+    guard case let .ok(hp) = io.HostPort.parse("127.0.0.1:8080") else {{ return }}
     let joined = io.joinPath("/usr/local", "bin/finch")
     let norm = normalizePath("/a/b/../c/./d")
     let stem = io.fileStem("/tmp/archive.tar.gz").unwrapOr("")
@@ -248,7 +214,7 @@ codec=finch.local:443,443,80
 
 #[test]
 fn finchc_test_with_stdlib_imports_runs_only_user_tests() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let test_path = tmp.path().join("user_only_tests.finch");
 
@@ -315,7 +281,7 @@ func userStringsAndCollectionsTest() {
 
 #[test]
 fn unimported_prelude_allows_user_abs_and_min_natively() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let src_path = tmp.path().join("user_abs_min.finch");
     let bin_path = tmp.path().join("user_abs_min");

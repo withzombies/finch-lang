@@ -527,6 +527,75 @@ fn arc_elaborate_last_use_move_vs_retained_copy() {
 }
 
 #[test]
+fn borrowed_string_literals_release_on_every_call_exit() {
+    use finch_mir::{StatementKind, TerminatorKind};
+
+    let module = MirModule::new("borrowed_literals");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "compare",
+        vec![],
+        MirType::Bool,
+        Span::DUMMY,
+    );
+    let ok = b.new_block();
+    let err = b.new_block();
+    let cancel = b.new_block();
+    b.call(
+        MirCallee::runtime(symbols::RT_STRING_EQ),
+        vec![Operand::const_str("owned"), Operand::const_str("")],
+        Some(Place::local(LocalId::RETURN_PLACE)),
+        ok,
+        Some(err),
+        Some(cancel),
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(ok);
+    b.ret(Span::DUMMY);
+    b.switch_to_block(err);
+    b.propagate_error(None, Span::DUMMY);
+    b.switch_to_block(cancel);
+    b.propagate_cancel(Span::DUMMY);
+
+    let mut f = b.finish();
+    f.is_cancellable = true;
+    run_arc_elaboration(&module, &mut f);
+    verify_function(&module, &f).expect("valid three-way borrow");
+    let entry = &f.blocks[0];
+    let TerminatorKind::Call {
+        args,
+        ok,
+        err: Some(err),
+        cancel: Some(cancel),
+        ..
+    } = &entry.terminator.as_ref().expect("call").kind
+    else {
+        panic!("lost call exits");
+    };
+    let Operand::Copy(owner) = &args[0] else {
+        panic!("a nonempty literal needs an owner");
+    };
+    assert_eq!(args[1], Operand::const_str(""));
+    assert!(entry.statements.iter().any(|s| matches!(&s.kind,
+        StatementKind::Assign {dest, value: Rvalue::Use(op)} if dest == owner && *op == Operand::const_str("owned")
+    )));
+    for edge in [ok, err, cancel] {
+        let cleanup = &f.blocks[edge.index()];
+        let releases = cleanup
+            .statements
+            .iter()
+            .filter(|s| {
+                matches!(
+                    &s.kind, StatementKind::RcDec { place, .. } if place == owner
+                )
+            })
+            .count();
+        assert_eq!(releases, 1, "missing or double release on {edge:?}");
+    }
+}
+
+#[test]
 fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
     let m = MirModule::new("arc_rt_borrow");
     let mut b = MirBuilder::new_function(
@@ -589,6 +658,68 @@ fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
     assert_eq!(stats.rc_incs_inserted, 0);
     assert_eq!(stats.replacements_ordered, 1);
     assert!(stats.rc_decs_inserted >= 3); // prefix + displaced acc + name
+}
+
+#[test]
+fn assignment_and_call_commit_to_a_conditionally_initialized_slot() {
+    for from_call in [false, true] {
+        let module = MirModule::new("conditional_replacement");
+        let span = Span::DUMMY;
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "replace",
+            vec![(Some("has_old".into()), MirType::Bool, span)],
+            MirType::String,
+            span,
+        );
+        let slot = b.new_local(MirType::String, true, Some("text".into()), span);
+        let present = b.new_block();
+        let write = b.new_block();
+        b.switch_int(
+            Operand::copy_local(LocalId::new(1)),
+            vec![(1, present)],
+            write,
+            span,
+        );
+        b.switch_to_block(present);
+        b.assign(slot, Rvalue::Use(Operand::const_str("old")), span);
+        b.goto(write, span);
+        b.switch_to_block(write);
+        if from_call {
+            let ok = b.new_block();
+            let err = b.new_block();
+            let cancel = b.new_block();
+            b.call(
+                MirCallee::runtime(symbols::RT_STRING_CONCAT),
+                vec![Operand::const_str("n"), Operand::const_str("ew")],
+                Some(Place::local(slot)),
+                ok,
+                Some(err),
+                Some(cancel),
+                false,
+                span,
+            );
+            // A failed call must leave any old value available to cleanup.
+            b.switch_to_block(err);
+            b.propagate_error(None, span);
+            b.switch_to_block(cancel);
+            b.propagate_cancel(span);
+            b.switch_to_block(ok);
+        } else {
+            b.assign(slot, Rvalue::Use(Operand::const_str("new")), span);
+        }
+        b.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Use(Operand::move_local(slot)),
+            span,
+        );
+        b.ret(span);
+        let mut f = b.finish();
+        let stats = run_arc_elaboration(&module, &mut f);
+        assert_eq!(stats.drop_flags_materialized, 1);
+        assert_eq!(stats.replacements_ordered, 1);
+        verify_function(&module, &f).expect("all replacement and cancellation edges must balance");
+    }
 }
 
 #[test]
@@ -832,31 +963,25 @@ fn handoff_pass_retires_hidden_cyclic_alias_before_flush_and_promotes_leaves() {
         Span::DUMMY,
     );
 
-    let send_bb = b.current_block();
-    b.register_handoff_site(
-        send_bb,
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![b_alias],
-                relies_on_drain: false,
-            }],
-        },
-    );
-
     let bb_ok = b.new_block();
     let bb_printed = b.new_block();
     let bb_err = b.new_block();
     let bb_cancel = b.new_block();
-    b.call(
+    b.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![Operand::copy_local(LocalId::new(1)), Operand::move_local(a)],
         None,
         bb_ok,
         Some(bb_err),
         Some(bb_cancel),
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![b_alias],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
 
@@ -932,19 +1057,8 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         MirType::Void,
         Span::DUMMY,
     );
-    b1.register_handoff_site(
-        b1.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok1 = b1.new_block();
-    b1.call(
+    b1.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -954,7 +1068,14 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         bb_ok1,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b1.switch_to_block(bb_ok1);
@@ -982,19 +1103,8 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         MirType::Void,
         Span::DUMMY,
     );
-    b2.register_handoff_site(
-        b2.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: true,
-            }],
-        },
-    );
     let bb_ok2 = b2.new_block();
-    b2.call(
+    b2.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1004,7 +1114,14 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         bb_ok2,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: true,
+            }],
+        }),
         Span::DUMMY,
     );
     b2.switch_to_block(bb_ok2);
@@ -1034,19 +1151,8 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         MirType::Void,
         Span::DUMMY,
     );
-    b3.register_handoff_site(
-        b3.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::ShareCopy,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok3 = b3.new_block();
-    b3.call(
+    b3.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1056,7 +1162,14 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
         bb_ok3,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::ShareCopy,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b3.switch_to_block(bb_ok3);
@@ -1070,4 +1183,115 @@ fn handoff_pass_distinguishes_acyclic_direct_vs_cycle_owned_buffer_vs_share_copy
     assert_eq!(s3.make_shared_inserted, 1);
     assert!(format_function(&m, &f3).contains("MakeShared(_2);"));
     let _ = verify_module(&m);
+}
+
+#[test]
+fn arc_moves_only_the_final_operand_of_a_repeated_value() {
+    use finch_mir::StatementKind;
+
+    let module = MirModule::new("repeated_use");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "triple",
+        vec![(Some("s".into()), MirType::String, Span::DUMMY)],
+        MirType::Tuple(vec![MirType::String; 3]),
+        Span::DUMMY,
+    );
+    let s = LocalId::new(1);
+    let alias = b.new_temp(MirType::String, None, Span::DUMMY);
+    b.assign(alias, Rvalue::Use(Operand::copy_local(s)), Span::DUMMY);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Tuple,
+            operands: vec![
+                Operand::copy_local(s),
+                Operand::copy_local(alias),
+                Operand::copy_local(s),
+            ],
+        },
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+
+    let mut f = b.finish();
+    let stats = run_arc_elaboration(&module, &mut f);
+    verify_function(&module, &f).expect("every use must precede the move of its local");
+    // Both the assignment and the first tuple element retain s. The tuple
+    // consumes alias and s in that order, even in a backwards block walk.
+    assert_eq!(stats.rc_incs_inserted, 2);
+    assert_eq!(stats.copies_promoted_to_moves, 2);
+    assert_eq!(stats.rc_decs_inserted, 0);
+    let operands = f.blocks[0]
+        .statements
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StatementKind::Assign {
+                value: Rvalue::Aggregate { operands, .. },
+                ..
+            } => Some(operands),
+            _ => None,
+        })
+        .expect("tuple assignment");
+    assert_eq!(
+        operands,
+        &[
+            Operand::copy_local(s),
+            Operand::move_local(alias),
+            Operand::move_local(s)
+        ]
+    );
+}
+
+#[test]
+fn arc_preserves_an_alias_until_its_handoff_retires_it() {
+    let mut module = MirModule::new("handoff_copy");
+    let channel = module.add_opaque("Channel<String>", false, true, false, false, false);
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "send_copy",
+        vec![
+            (None, MirType::OpaqueHandle(channel), Span::DUMMY),
+            (None, MirType::String, Span::DUMMY),
+        ],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    let source = LocalId::new(2);
+    let outgoing = b.new_temp(MirType::String, None, Span::DUMMY);
+    // The handoff metadata is the only remaining use of source. Promoting
+    // this copy would leave the handoff trying to release a moved local.
+    b.assign(
+        outgoing,
+        Rvalue::Use(Operand::copy_local(source)),
+        Span::DUMMY,
+    );
+    let done = b.new_block();
+    b.publish(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(outgoing),
+        ],
+        None,
+        done,
+        None,
+        None,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![source],
+                relies_on_drain: false,
+            }],
+        }),
+        Span::DUMMY,
+    );
+    b.switch_to_block(done);
+    b.ret(Span::DUMMY);
+    let mut f = b.finish();
+    let stats = run_function_pipeline(&module, &mut f).expect("copy remains live until retirement");
+    assert_eq!(stats.arc.rc_incs_inserted, 1);
+    assert_eq!(stats.arc.copies_promoted_to_moves, 0);
+    assert_eq!(stats.handoff.aliases_retired, 1);
 }

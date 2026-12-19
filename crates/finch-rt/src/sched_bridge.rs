@@ -20,11 +20,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::sched::OsPoller;
-use crate::sched::park::{WakeDecision, WakeReason};
+use crate::sched::park::{WaitPolicy, WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::TimerToken;
 use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{RuntimeInner, active_runtime_inner, current_task, park_current_task};
@@ -94,22 +94,21 @@ impl GreenWaitState {
         }
     }
 
-    fn observable_interruption(&self, task: &Task) -> Option<Interruption> {
-        if task.park.is_cancel_masked() {
+    fn interruption(&mut self, task: &Task, policy: WaitPolicy) -> Option<Interruption> {
+        if !policy.wakes_on_cancel(task.park.is_cancel_masked()) {
             return None;
         }
-        if self.ancestor_cancelled || task.park.has_unconditional_cancel() {
-            return Some(Interruption::Cancelled);
-        }
-        if let Some(&sid) = self.targeted_interrupts.first() {
-            return Some(Interruption::Targeted(sid));
-        }
-        let sched_scope = task.park.targeted_cancel_scope();
-        if sched_scope != 0 {
-            return Some(Interruption::Targeted(ScopeId(sched_scope)));
-        }
-        None
+        self.sync_from_sched_park(task);
+        Interruption::pending(self.ancestor_cancelled, &self.targeted_interrupts, None)
     }
+}
+
+/// The registry owns the slot until the task completes. A weak link lets
+/// the running task reach the exact same state as a remote waker without
+/// extending its lifetime when a TaskHandle outlives execution.
+#[derive(Default)]
+pub(crate) struct TaskRegistration {
+    slot: OnceLock<Weak<GreenTaskSlot>>,
 }
 
 struct GreenTaskSlot {
@@ -159,12 +158,18 @@ impl GreenThreadSchedulerHooks {
         }
     }
 
-    fn register_green_task(&self, task: &Arc<Task>, runtime: &Arc<RuntimeInner>) -> SyncTaskId {
-        let sync_id = to_sync_task_id(task.id);
-        let mut map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(sync_id)
-            .or_insert_with(|| Arc::new(GreenTaskSlot::new(task, runtime)));
-        sync_id
+    fn register_green_task<'a>(
+        &self,
+        task: &'a Arc<Task>,
+        runtime: &Arc<RuntimeInner>,
+    ) -> &'a Weak<GreenTaskSlot> {
+        task.sync_registration.slot.get_or_init(|| {
+            let mut map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = map
+                .entry(to_sync_task_id(task.id))
+                .or_insert_with(|| Arc::new(GreenTaskSlot::new(task, runtime)));
+            Arc::downgrade(slot)
+        })
     }
 
     fn lookup_green_slot(&self, id: SyncTaskId) -> Option<Arc<GreenTaskSlot>> {
@@ -181,16 +186,14 @@ impl GreenThreadSchedulerHooks {
     /// Returns `(sync_id, task, slot)` when called from inside an active green thread.
     fn current_green_context(&self) -> Option<(SyncTaskId, Arc<Task>, Arc<GreenTaskSlot>)> {
         let task = current_task()?;
-        let runtime = active_runtime_inner()?;
-        let sync_id = to_sync_task_id(task.id);
-        let slot = {
-            let mut map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
-            Arc::clone(
-                map.entry(sync_id)
-                    .or_insert_with(|| Arc::new(GreenTaskSlot::new(&task, &runtime))),
-            )
-        };
-        Some((sync_id, task, slot))
+        // Spawned children register before enqueue, roots on their first
+        // call. Reuse that slot even if this task changed workers.
+        let slot = match task.sync_registration.slot.get() {
+            Some(registered) => registered,
+            None => self.register_green_task(&task, &active_runtime_inner()?),
+        }
+        .upgrade()?;
+        Some((to_sync_task_id(task.id), task, slot))
     }
 }
 
@@ -260,13 +263,13 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         }
     }
 
-    fn park_waiter(&self, waiter: &WaiterHandle, respect_cancel: bool) -> WaitResult {
+    fn park_with_policy(&self, waiter: &WaiterHandle, policy: WaitPolicy) -> WaitResult {
         if !is_green_task_id(waiter.task_id) {
-            return default_scheduler_hooks().park_waiter(waiter, respect_cancel);
+            return default_scheduler_hooks().park_with_policy(waiter, policy);
         }
 
         let Some((sync_id, task, slot)) = self.current_green_context() else {
-            return default_scheduler_hooks().park_waiter(waiter, respect_cancel);
+            return default_scheduler_hooks().park_with_policy(waiter, policy);
         };
         debug_assert_eq!(
             sync_id, waiter.task_id,
@@ -276,12 +279,10 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         loop {
             let sched_gen = {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.sync_from_sched_park(&task);
-
                 if st.woken_waiter_gen == Some(waiter.generation) {
                     return WaitResult::Woken;
                 }
-                if respect_cancel && let Some(intr) = st.observable_interruption(&task) {
+                if let Some(intr) = st.interruption(&task, policy) {
                     return WaitResult::Interrupted(intr);
                 }
                 if st.active_waiter_gen != Some(waiter.generation) {
@@ -291,7 +292,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                 // Transition `Running -> Parking(sched_gen)` while still holding `slot.state`
                 // so any concurrent `wake_waiter` or `notify_task_interrupted` observes
                 // `parked_sched_gen` and delivers `RecordedPending` / `EnqueueOnce`.
-                let sched_gen = task.park.prepare_wait_with_cancel_policy(respect_cancel);
+                let sched_gen = task.park.prepare_with_policy(policy);
                 st.parked_sched_gen = Some(sched_gen);
                 sched_gen
             };
@@ -360,33 +361,40 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         }
     }
 
+    fn wait_is_pending(&self, waiter: WaiterHandle) -> bool {
+        if !is_green_task_id(waiter.task_id) {
+            return default_scheduler_hooks().wait_is_pending(waiter);
+        }
+        let Some(slot) = self.lookup_green_slot(waiter.task_id) else {
+            return false;
+        };
+        let Some(task) = slot.task.upgrade() else {
+            return false;
+        };
+        let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.sync_from_sched_park(&task);
+        state.active_waiter_gen == Some(waiter.generation)
+            && state.woken_waiter_gen != Some(waiter.generation)
+            && !state.ancestor_cancelled
+            && state.targeted_interrupts.is_empty()
+    }
+
     fn check_interruption(&self) -> Option<Interruption> {
         if let Some((_, task, slot)) = self.current_green_context() {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.sync_from_sched_park(&task);
-            st.observable_interruption(&task)
+            st.interruption(&task, WaitPolicy::FollowMask)
         } else {
             default_scheduler_hooks().check_interruption()
         }
     }
 
-    fn has_ancestor_cancel(&self) -> bool {
+    fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
         if let Some((_, task, slot)) = self.current_green_context() {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             st.sync_from_sched_park(&task);
-            st.ancestor_cancelled
+            Interruption::pending(st.ancestor_cancelled, &st.targeted_interrupts, Some(local))
         } else {
-            default_scheduler_hooks().has_ancestor_cancel()
-        }
-    }
-
-    fn has_targeted_interrupt(&self, scope_id: ScopeId) -> bool {
-        if let Some((_, task, slot)) = self.current_green_context() {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.sync_from_sched_park(&task);
-            st.targeted_interrupts.contains(&scope_id)
-        } else {
-            default_scheduler_hooks().has_targeted_interrupt(scope_id)
+            default_scheduler_hooks().outer_interruption(local)
         }
     }
 
@@ -550,5 +558,127 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
 
     fn now_ns(&self) -> u64 {
         default_scheduler_hooks().now_ns()
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod tests {
+    use super::*;
+    use crate::sched::{Runtime, RuntimeConfig, yield_current_task};
+    use std::sync::mpsc;
+
+    #[test]
+    fn cached_registration_matches_remote_wakes_and_expires_before_task_handle() {
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 2,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (send, receive) = mpsc::channel();
+        let handle = runtime
+            .spawn(move || {
+                let (id, _, slot) = GREEN_HOOKS.current_green_context().unwrap();
+                let registered = GREEN_HOOKS.lookup_green_slot(id).unwrap();
+                assert!(Arc::ptr_eq(&slot, &registered));
+
+                let old = GREEN_HOOKS.create_waiter();
+                assert!(GREEN_HOOKS.wake_waiter(&old));
+                assert_eq!(GREEN_HOOKS.park_waiter(&old, true), WaitResult::Woken);
+                GREEN_HOOKS.retire_waiter(&old);
+                yield_current_task();
+
+                let current = GREEN_HOOKS.create_waiter();
+                send.send((old, current, Arc::downgrade(&slot))).unwrap();
+                assert_eq!(GREEN_HOOKS.park_waiter(&current, true), WaitResult::Woken);
+                GREEN_HOOKS.retire_waiter(&current);
+                let (_, _, after) = GREEN_HOOKS.current_green_context().unwrap();
+                assert!(Arc::ptr_eq(&after, &slot));
+            })
+            .unwrap();
+
+        let (old, current, weak) = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(old.task_id, current.task_id);
+        assert_ne!(old.generation, current.generation);
+        assert!(!GREEN_HOOKS.wake_waiter(&old));
+        assert!(GREEN_HOOKS.wait_is_pending(current));
+        assert!(GREEN_HOOKS.wake_waiter(&current));
+        runtime.wait_idle();
+        assert!(GREEN_HOOKS.lookup_green_slot(current.task_id).is_none());
+        assert!(weak.upgrade().is_none());
+        assert!(!GREEN_HOOKS.wake_waiter(&current));
+        assert_eq!(handle.terminal_count(), 1);
+    }
+
+    #[test]
+    fn unlinked_green_boundary_preserves_outer_timeout_through_local_cancellation() {
+        use crate::scope::{
+            BodyOutcome, Cancellation, TimeoutError, WithCancellationOutcome, WithTimeoutOutcome,
+            with_cancellation, with_timeout_on_clock,
+        };
+        use crate::sync::FakeClock;
+
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (send, receive) = mpsc::channel();
+        runtime
+            .spawn(move || {
+                let clock = FakeClock::new(0);
+                let stop = Cancellation::new();
+                let result = with_timeout_on_clock(100, &clock, None, |outer| {
+                    let inner = with_cancellation(&stop, None, |_| {
+                        stop.cancel();
+                        clock.advance_and_fire_ms(100);
+                        BodyOutcome::<(), ()>::Result(Err(()))
+                    });
+                    let cause = Interruption::Targeted(outer.id());
+                    assert_eq!(inner, WithCancellationOutcome::AncestorInterrupted(cause));
+                    assert_eq!(GREEN_HOOKS.check_interruption(), Some(cause));
+                    BodyOutcome::<(), ()>::Interrupted(cause)
+                });
+                assert_eq!(
+                    result,
+                    WithTimeoutOutcome::Result(Err(TimeoutError::Expired))
+                );
+                assert_eq!(clock.pending_timer_count(), 0);
+                assert_eq!(stop.active_registration_count(), 0);
+                send.send(GREEN_HOOKS.check_interruption()).unwrap();
+            })
+            .unwrap();
+        assert_eq!(receive.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+        runtime.wait_idle();
+    }
+
+    #[test]
+    fn child_cancelled_before_its_first_poll_observes_the_registered_slot() {
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (send, receive) = mpsc::channel();
+        runtime
+            .spawn(move || {
+                let id = GREEN_HOOKS.spawn_child_task(Box::new(move |id| {
+                    let (running, _, slot) = GREEN_HOOKS.current_green_context().unwrap();
+                    assert_eq!(id, running);
+                    assert!(Arc::ptr_eq(
+                        &slot,
+                        &GREEN_HOOKS.lookup_green_slot(id).unwrap()
+                    ));
+                    send.send(GREEN_HOOKS.check_interruption()).unwrap();
+                }));
+                // The parent still holds the only permit.
+                GREEN_HOOKS.notify_task_interrupted(id, Interruption::Cancelled);
+            })
+            .unwrap();
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Some(Interruption::Cancelled)
+        );
+        runtime.wait_idle();
     }
 }

@@ -208,6 +208,17 @@ pub fn lower_assign_rvalue(
             fl.write_place(fb, dest, LoweredValue::Scalar(final_tag), span)
         }
 
+        Rvalue::SameBuffer(a, b) => {
+            let (lhs, _) = fl.read_place(fb, a, span)?;
+            let (rhs, _) = fl.read_place(fb, b, span)?;
+            let same = fb.ins().icmp(
+                IntCC::Equal,
+                fl.expect_scalar(lhs, "SameBuffer", span)?,
+                fl.expect_scalar(rhs, "SameBuffer", span)?,
+            );
+            fl.write_place(fb, dest, LoweredValue::Scalar(same), span)
+        }
+
         Rvalue::IsUnique(place) => {
             let (val, _) = fl.read_place(fb, place, span)?;
             let handle = fl.expect_scalar(val, "IsUnique", span)?;
@@ -779,6 +790,23 @@ fn lower_aggregate(
                 store_value_at(fb, elem_tmp, val, elem_layout.size, elem_layout.align);
                 let push_call = fb.ins().call(push_ref, &[arr_handle, elem_tmp, ops_ptr]);
                 arr_handle = fb.inst_results(push_call)[0];
+                // MIR aggregate operands are owned. rt_array_push borrows the
+                // slot and retains its own copy, so drop our claim once.
+                if elem_ty.needs_arc(fl.cg.mir) {
+                    let acyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?;
+                    let cyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?;
+                    crate::descriptors::emit_walk_arc_value(
+                        fb,
+                        fl.cg.mir,
+                        &mut fl.cg.layouts,
+                        elem_tmp,
+                        elem_ty,
+                        &mut |fb, handle, reaches_cycle| {
+                            fb.ins()
+                                .call(if reaches_cycle { cyclic } else { acyclic }, &[handle]);
+                        },
+                    );
+                }
             }
             fl.write_place(fb, dest, LoweredValue::Scalar(arr_handle), span)
         }

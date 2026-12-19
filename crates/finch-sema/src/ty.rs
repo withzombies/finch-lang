@@ -273,6 +273,18 @@ impl Ty {
         matches!(self, Self::Int(_))
     }
 
+    /// These values use a single primitive comparison, including the
+    /// validated code point stored in a UnicodeScalar.
+    pub fn has_scalar_equality(&self) -> bool {
+        matches!(self, Self::Bool | Self::Int(_) | Self::Float64)
+            || matches!(self, Self::Opaque { def, .. } if *def == WellKnown::UnicodeScalar.def_id())
+    }
+
+    /// Prelude enums have compiler-assigned identities, independent of source spelling.
+    pub fn is_prelude_enum(&self) -> bool {
+        matches!(self, Self::Enum { def, .. } if WellKnown::from_def_id(*def).is_some())
+    }
+
     /// Returns `true` if this type is `Ty::Never`.
     pub const fn is_never(&self) -> bool {
         matches!(self, Self::Never)
@@ -281,6 +293,13 @@ impl Ty {
     /// Returns `true` if this type is `Ty::Scope` (`WellKnown::Scope`).
     pub fn is_scope(&self) -> bool {
         matches!(self, Self::Opaque { def, .. } if *def == WellKnown::Scope.def_id())
+    }
+
+    /// Only the built-in storage objects have a single owner. A reference to
+    /// an object that owns one remains copyable. Aliases have been resolved.
+    pub fn is_noncopyable(&self) -> bool {
+        matches!(self, Self::Opaque { def, .. }
+            if *def == WellKnown::Atomic.def_id() || *def == WellKnown::Mutex.def_id())
     }
 
     /// Returns the nominal [`DefId`] if this type is a nominal `Struct`, `Class`, `Enum`, or `Opaque`.
@@ -297,122 +316,73 @@ impl Ty {
         }
     }
 
-    /// Returns `true` if `self` contains any `Ty::Error` anywhere inside.
+    /// Search the type expression, without expanding nominal declarations.
+    /// Every type query follows the same children and stops at its first hit.
+    pub(crate) fn find_component(&self, mut matches: impl FnMut(&Ty) -> bool) -> Option<&Ty> {
+        self.search(&mut matches)
+    }
+
+    pub(crate) fn visit_components(&self, mut visit: impl FnMut(&Ty)) {
+        self.search(&mut |ty| {
+            visit(ty);
+            false
+        });
+    }
+
+    fn search(&self, matches: &mut impl FnMut(&Ty) -> bool) -> Option<&Ty> {
+        if matches(self) {
+            return Some(self);
+        }
+        match self {
+            Self::Void
+            | Self::Never
+            | Self::Bool
+            | Self::Int(_)
+            | Self::Float64
+            | Self::String
+            | Self::Param { .. }
+            | Self::SelfTy
+            | Self::Infer(_)
+            | Self::Error
+            | Self::Existential { .. } => None,
+            Self::Array(t) | Self::Set(t) | Self::Optional(t) | Self::AssocProj { base: t, .. } => {
+                t.search(matches)
+            }
+            Self::Dict(k, v) | Self::Result { ok: k, err: v } => {
+                k.search(matches).or_else(|| v.search(matches))
+            }
+            Self::Tuple(fields) => fields.iter().find_map(|f| f.ty.search(matches)),
+            Self::Struct { args, .. }
+            | Self::Class { args, .. }
+            | Self::Enum { args, .. }
+            | Self::Opaque { args, .. } => args.iter().find_map(|arg| arg.search(matches)),
+            Self::Fn { params, ret, .. } => params
+                .iter()
+                .chain([ret.as_ref()])
+                .find_map(|t| t.search(matches)),
+        }
+    }
+
+    /// Returns `true` if this type contains an error anywhere inside.
     pub fn contains_error(&self) -> bool {
-        match self {
-            Self::Error => true,
-            Self::Void
-            | Self::Never
-            | Self::Bool
-            | Self::Int(_)
-            | Self::Float64
-            | Self::String
-            | Self::Param { .. }
-            | Self::SelfTy
-            | Self::Infer(_)
-            | Self::Existential { .. } => false,
-            Self::Array(inner) | Self::Set(inner) | Self::Optional(inner) => inner.contains_error(),
-            Self::Dict(k, v) => k.contains_error() || v.contains_error(),
-            Self::Result { ok, err } => ok.contains_error() || err.contains_error(),
-            Self::Tuple(fields) => fields.iter().any(|f| f.ty.contains_error()),
-            Self::Struct { args, .. }
-            | Self::Class { args, .. }
-            | Self::Enum { args, .. }
-            | Self::Opaque { args, .. } => args.iter().any(Self::contains_error),
-            Self::AssocProj { base, .. } => base.contains_error(),
-            Self::Fn { params, ret, .. } => {
-                params.iter().any(Self::contains_error) || ret.contains_error()
-            }
-        }
+        self.find_component(Self::is_error).is_some()
     }
 
-    /// Returns `true` if `self` contains any unresolved `Ty::Infer` variable.
+    /// Returns `true` if this type contains an unresolved inference variable.
     pub fn contains_infer(&self) -> bool {
-        match self {
-            Self::Infer(_) => true,
-            Self::Void
-            | Self::Never
-            | Self::Bool
-            | Self::Int(_)
-            | Self::Float64
-            | Self::String
-            | Self::Param { .. }
-            | Self::SelfTy
-            | Self::Error
-            | Self::Existential { .. } => false,
-            Self::Array(inner) | Self::Set(inner) | Self::Optional(inner) => inner.contains_infer(),
-            Self::Dict(k, v) => k.contains_infer() || v.contains_infer(),
-            Self::Result { ok, err } => ok.contains_infer() || err.contains_infer(),
-            Self::Tuple(fields) => fields.iter().any(|f| f.ty.contains_infer()),
-            Self::Struct { args, .. }
-            | Self::Class { args, .. }
-            | Self::Enum { args, .. }
-            | Self::Opaque { args, .. } => args.iter().any(Self::contains_infer),
-            Self::AssocProj { base, .. } => base.contains_infer(),
-            Self::Fn { params, ret, .. } => {
-                params.iter().any(Self::contains_infer) || ret.contains_infer()
-            }
-        }
+        self.find_component(|t| matches!(t, Self::Infer(_)))
+            .is_some()
     }
 
-    /// Returns `true` if `self` mentions `Ty::SelfTy`.
+    /// Returns `true` if this type mentions the trait's Self type.
     pub fn mentions_self(&self) -> bool {
-        match self {
-            Self::SelfTy => true,
-            Self::Void
-            | Self::Never
-            | Self::Bool
-            | Self::Int(_)
-            | Self::Float64
-            | Self::String
-            | Self::Param { .. }
-            | Self::Infer(_)
-            | Self::Error
-            | Self::Existential { .. } => false,
-            Self::Array(inner) | Self::Set(inner) | Self::Optional(inner) => inner.mentions_self(),
-            Self::Dict(k, v) => k.mentions_self() || v.mentions_self(),
-            Self::Result { ok, err } => ok.mentions_self() || err.mentions_self(),
-            Self::Tuple(fields) => fields.iter().any(|f| f.ty.mentions_self()),
-            Self::Struct { args, .. }
-            | Self::Class { args, .. }
-            | Self::Enum { args, .. }
-            | Self::Opaque { args, .. } => args.iter().any(Self::mentions_self),
-            Self::AssocProj { base, .. } => base.mentions_self(),
-            Self::Fn { params, ret, .. } => {
-                params.iter().any(Self::mentions_self) || ret.mentions_self()
-            }
-        }
+        self.find_component(|t| matches!(t, Self::SelfTy)).is_some()
     }
 
-    /// Returns `true` if `self` mentions any associated type projection.
+    /// Returns `true` if this type mentions an associated type projection.
     pub fn mentions_assoc_proj(&self) -> bool {
-        match self {
-            Self::AssocProj { .. } => true,
-            Self::Void
-            | Self::Never
-            | Self::Bool
-            | Self::Int(_)
-            | Self::Float64
-            | Self::String
-            | Self::Param { .. }
-            | Self::SelfTy
-            | Self::Infer(_)
-            | Self::Error
-            | Self::Existential { .. } => false,
-            Self::Array(inner) | Self::Set(inner) | Self::Optional(inner) => {
-                inner.mentions_assoc_proj()
-            }
-            Self::Dict(k, v) => k.mentions_assoc_proj() || v.mentions_assoc_proj(),
-            Self::Result { ok, err } => ok.mentions_assoc_proj() || err.mentions_assoc_proj(),
-            Self::Tuple(fields) => fields.iter().any(|f| f.ty.mentions_assoc_proj()),
-            Self::Struct { args, .. }
-            | Self::Class { args, .. }
-            | Self::Enum { args, .. }
-            | Self::Opaque { args, .. } => args.iter().any(Self::mentions_assoc_proj),
-            Self::Fn { params, ret, .. } => {
-                params.iter().any(Self::mentions_assoc_proj) || ret.mentions_assoc_proj()
-            }
-        }
+        self.find_component(|t| matches!(t, Self::AssocProj { .. }))
+            .is_some()
     }
 
     /// Substitutes generic type parameters and optional `Self` type.
@@ -420,7 +390,18 @@ impl Ty {
         match self {
             Self::SelfTy => self_ty.cloned().unwrap_or(Self::SelfTy),
             Self::Param { id, .. } => subst.get(id).cloned().unwrap_or_else(|| self.clone()),
-            Self::Void
+            _ => self.map_children(|child| child.substitute(subst, self_ty)),
+        }
+    }
+
+    /// Rebuild this type by transforming each direct child once. The caller
+    /// controls recursion, including whether to expand an associated type.
+    /// Labels and ownership annotations survive every such transformation.
+    pub fn map_children(&self, mut map: impl FnMut(&Ty) -> Ty) -> Ty {
+        match self {
+            Self::Param { .. }
+            | Self::SelfTy
+            | Self::Void
             | Self::Never
             | Self::Bool
             | Self::Int(_)
@@ -429,48 +410,45 @@ impl Ty {
             | Self::Infer(_)
             | Self::Error
             | Self::Existential { .. } => self.clone(),
-            Self::Array(inner) => Self::Array(Box::new(inner.substitute(subst, self_ty))),
-            Self::Set(inner) => Self::Set(Box::new(inner.substitute(subst, self_ty))),
-            Self::Optional(inner) => Self::Optional(Box::new(inner.substitute(subst, self_ty))),
-            Self::Dict(k, v) => Self::Dict(
-                Box::new(k.substitute(subst, self_ty)),
-                Box::new(v.substitute(subst, self_ty)),
-            ),
+            Self::Array(inner) => Self::Array(Box::new(map(inner))),
+            Self::Set(inner) => Self::Set(Box::new(map(inner))),
+            Self::Optional(inner) => Self::Optional(Box::new(map(inner))),
+            Self::Dict(k, v) => Self::Dict(Box::new(map(k)), Box::new(map(v))),
             Self::Result { ok, err } => Self::Result {
-                ok: Box::new(ok.substitute(subst, self_ty)),
-                err: Box::new(err.substitute(subst, self_ty)),
+                ok: Box::new(map(ok)),
+                err: Box::new(map(err)),
             },
             Self::Tuple(fields) => Self::Tuple(
                 fields
                     .iter()
                     .map(|f| TupleFieldTy {
                         label: f.label.clone(),
-                        ty: f.ty.substitute(subst, self_ty),
+                        ty: map(&f.ty),
                     })
                     .collect(),
             ),
             Self::Struct { def, args } => Self::Struct {
                 def: *def,
-                args: args.iter().map(|a| a.substitute(subst, self_ty)).collect(),
+                args: args.iter().map(&mut map).collect(),
             },
             Self::Class { def, args } => Self::Class {
                 def: *def,
-                args: args.iter().map(|a| a.substitute(subst, self_ty)).collect(),
+                args: args.iter().map(&mut map).collect(),
             },
             Self::Enum { def, args } => Self::Enum {
                 def: *def,
-                args: args.iter().map(|a| a.substitute(subst, self_ty)).collect(),
+                args: args.iter().map(&mut map).collect(),
             },
             Self::Opaque { def, args } => Self::Opaque {
                 def: *def,
-                args: args.iter().map(|a| a.substitute(subst, self_ty)).collect(),
+                args: args.iter().map(&mut map).collect(),
             },
             Self::AssocProj {
                 base,
                 trait_def,
                 assoc_name,
             } => Self::AssocProj {
-                base: Box::new(base.substitute(subst, self_ty)),
+                base: Box::new(map(base)),
                 trait_def: *trait_def,
                 assoc_name: assoc_name.clone(),
             },
@@ -480,11 +458,8 @@ impl Ty {
                 param_sending,
                 ret_sending,
             } => Self::Fn {
-                params: params
-                    .iter()
-                    .map(|p| p.substitute(subst, self_ty))
-                    .collect(),
-                ret: Box::new(ret.substitute(subst, self_ty)),
+                params: params.iter().map(&mut map).collect(),
+                ret: Box::new(map(ret)),
                 param_sending: param_sending.clone(),
                 ret_sending: *ret_sending,
             },

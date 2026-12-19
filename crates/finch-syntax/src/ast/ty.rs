@@ -1,5 +1,5 @@
 //! Type expression AST nodes (`T?`, `[T]`, `[K: V]`, tuples, functions,
-//! existentials `any Trait & Send`, `sending T`, associated projections `T.Iter.Item`).
+//! existentials `any Trait & Send`, associated projections `T.Iter.Item`).
 
 use finch_diagnostics::Span;
 
@@ -53,8 +53,6 @@ pub enum TypeKind {
     },
     /// Existential type `any Trait` or `any Trait & Send`.
     Existential(Vec<TraitBound>),
-    /// Exclusive-transfer annotation `sending T`.
-    Sending(Box<TypeExpr>),
     /// Placeholder produced on parse error recovery.
     Error,
 }

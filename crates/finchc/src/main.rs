@@ -48,6 +48,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
         }
         Command::Check(args) => {
             let outcome = check(&args)?;
+            finchc::driver::report_warnings(&outcome.sema, color);
             eprintln!(
                 "checked `{}` ({})",
                 outcome.package_name,

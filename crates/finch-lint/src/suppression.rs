@@ -421,7 +421,7 @@ fn collect_expr_spans(expr: &ast::Expr, out: &mut Vec<Span>) {
         }
         ast::ExprKind::InterpolatedString(parts) => {
             for part in parts {
-                if let ast::StringPart::Expr(e) = part {
+                for e in part.expressions() {
                     collect_expr_spans(e, out);
                 }
             }

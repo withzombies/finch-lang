@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use crate::collect::{DefKind, FuncSig, ImplInfo, ParamSig, SemaContext, resolve_trait_path};
+use crate::collect::{
+    DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StructInfo,
+    resolve_trait_path,
+};
 use crate::hir::{FuncKind, HirGenericParam, Vis};
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId, WellKnown};
 use crate::ty::Ty;
@@ -118,7 +121,7 @@ pub fn expand_synthesized_traits(
     // 2. Enums
     let enum_ids: Vec<DefId> = ctx.enums.keys().copied().collect();
     for eid in enum_ids {
-        let e = ctx.enums[&eid].clone();
+        let mut e = ctx.enums[&eid].clone();
         if e.synthesized_trait_paths.is_empty() {
             continue;
         }
@@ -134,7 +137,7 @@ pub fn expand_synthesized_traits(
                 .collect(),
         };
         let mut seen: HashMap<DefId, Span> = HashMap::new();
-        for path in &e.synthesized_trait_paths {
+        for path in &e.synthesized_trait_paths.clone() {
             let Some(tdef) = resolve_trait_path(ctx, e.module_id, path, bag) else {
                 continue;
             };
@@ -175,6 +178,9 @@ pub fn expand_synthesized_traits(
                 continue;
             };
 
+            if matches!(wk, WellKnown::Encode | WellKnown::Decode) {
+                derive_case_records(ctx, &mut e, wk, path.span);
+            }
             insert_synthesized_impl(
                 ctx,
                 e.module_id,
@@ -192,6 +198,7 @@ pub fn expand_synthesized_traits(
                 is_enum: true,
             });
         }
+        ctx.enums.insert(eid, e);
     }
 
     // 3. Classes: reject synthesis requests on classes (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
@@ -269,6 +276,83 @@ fn check_decode_eligibility(
     true
 }
 
+/// A payload is an ordinary nested record to every codec. Keep its identity
+/// out of module name lookup and share it between Encode and Decode.
+/// The enum's synthesis check already validates all payload types.
+fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, span: Span) {
+    for case in &mut e.cases {
+        if case.payload.is_empty() {
+            continue;
+        }
+        let def = *case.data_record.get_or_insert_with(|| {
+            let def = ctx.def_gen.next_id();
+            let name = format!("{}${}", e.name, case.name);
+            ctx.register_def(
+                def,
+                e.module_id,
+                e.package_id,
+                &name,
+                Vis::Private,
+                DefKind::Struct,
+                case.span,
+            );
+            let fields = case
+                .payload
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| FieldInfo {
+                    index,
+                    name: case
+                        .labels
+                        .get(index)
+                        .cloned()
+                        .flatten()
+                        .unwrap_or_else(|| format!("_{index}")),
+                    ty: ty.clone(),
+                    vis: Vis::Private,
+                    is_var: false,
+                    is_weak: false,
+                    default_expr: None,
+                    default_const: None,
+                    span: case.span,
+                })
+                .collect();
+            ctx.structs.insert(
+                def,
+                StructInfo {
+                    def_id: def,
+                    module_id: e.module_id,
+                    package_id: e.package_id,
+                    name,
+                    vis: Vis::Private,
+                    generics: e.generics.clone(),
+                    fields,
+                    computed_props: vec![],
+                    synthesized_trait_paths: vec![],
+                    synthesized_ops: None,
+                    has_explicit_init: false,
+                    span: case.span,
+                },
+            );
+            def
+        });
+        let target = Ty::Struct {
+            def,
+            args: crate::collect::generic_args(&e.generics),
+        };
+        insert_synthesized_impl(
+            ctx,
+            e.module_id,
+            e.package_id,
+            def,
+            target,
+            e.generics.clone(),
+            wk,
+            span,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_synthesized_impl(
     ctx: &mut SemaContext,
@@ -344,7 +428,6 @@ fn insert_synthesized_impl(
                 ret_ty,
                 ret_sending: false,
                 has_body: true,
-                ast_body: None,
                 is_external_ffi: false,
                 ffi_c_symbol: None,
                 ffi_is_blocking: false,
@@ -354,20 +437,23 @@ fn insert_synthesized_impl(
         methods.push(mdef);
     }
 
-    ctx.impls.push(ImplInfo {
-        def_id: impl_def,
-        module_id: mid,
-        package_id: pkg_id,
-        generics,
-        trait_def: Some(trait_def),
-        target_ty,
-        target_nominal: Some(owner_def),
-        where_predicates: vec![],
-        methods,
-        inits: vec![],
-        is_synthesized: true,
-        span,
-    });
+    ctx.impls.insert(
+        impl_def,
+        ImplInfo {
+            def_id: impl_def,
+            module_id: mid,
+            package_id: pkg_id,
+            generics,
+            trait_def: Some(trait_def),
+            target_ty,
+            target_nominal: Some(owner_def),
+            where_predicates: vec![],
+            methods,
+            inits: vec![],
+            is_synthesized: true,
+            span,
+        },
+    );
     ctx.metrics.synthesized_impl_count += 1;
 }
 

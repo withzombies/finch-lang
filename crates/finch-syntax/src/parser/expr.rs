@@ -170,6 +170,14 @@ impl<'src> Parser<'src> {
             }
             TokenKind::StringStart => self.parse_interpolated_string(bag),
             TokenKind::Ident(name) => {
+                if self.at_move_marker() && !self.peek_nth(1).has_leading_newline {
+                    bag.emit(
+                        Diagnostic::error("`move` is only allowed on a call argument")
+                            .with_code("E0113")
+                            .with_primary_label(self.cur_span(), "unexpected `move`")
+                            .with_help("place the marker after any argument label, as in `submit(job: move batch)`"),
+                    );
+                }
                 let span = self.bump().span;
                 Expr {
                     id: self.next_id(),
@@ -251,6 +259,13 @@ impl<'src> Parser<'src> {
                 TokenKind::StringSegment(s) => {
                     self.bump();
                     parts.push(StringPart::Literal(s));
+                }
+                TokenKind::FieldStart => {
+                    self.grouping_depth += 1;
+                    parts.push(StringPart::Formatted(Box::new(
+                        self.parse_format_field(bag),
+                    )));
+                    self.grouping_depth = self.grouping_depth.saturating_sub(1);
                 }
                 TokenKind::InterpStart => {
                     self.bump();
@@ -497,17 +512,7 @@ impl<'src> Parser<'src> {
                 && let Some((type_args, gt_span)) = self.try_parse_expr_type_args(bag)
             {
                 if self.at(&TokenKind::LParen) {
-                    let (args, end) = self.parse_call_arg_list(bag);
-                    let span = expr.span.merge_or_self(end);
-                    expr = Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Call {
-                            callee: Box::new(expr),
-                            type_args,
-                            args,
-                        },
-                        span,
-                    };
+                    expr = self.parse_call(expr, type_args, bag);
                     continue;
                 }
                 if self.allow_trailing_closure && self.at(&TokenKind::LBrace) {
@@ -537,22 +542,17 @@ impl<'src> Parser<'src> {
                 continue;
             }
 
-            // Call `(args)` OR bound/unbound method selector `cache.lookup(for:)` / `scoped(_:onExit:)`
             if self.at(&TokenKind::LParen) {
-                if let Some(selector) = self.try_parse_method_selector(&expr) {
-                    expr = selector;
-                    continue;
-                }
-                let (args, end) = self.parse_call_arg_list(bag);
-                let span = expr.span.merge_or_self(end);
-                expr = Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Call {
-                        callee: Box::new(expr),
-                        type_args: Vec::new(),
-                        args,
-                    },
-                    span,
+                // Inspect the suffix before moving the receiver. Cloning a
+                // receiver here copies the entire chain for each new call.
+                expr = match expr.kind {
+                    ExprKind::Ident(name) if self.at_selector_labels() => {
+                        self.parse_selector(None, name, expr.span)
+                    }
+                    ExprKind::FieldAccess { receiver, field } if self.at_selector_labels() => {
+                        self.parse_selector(Some(receiver), field, expr.span)
+                    }
+                    _ => self.parse_call(expr, Vec::new(), bag),
                 };
                 continue;
             }
@@ -621,6 +621,14 @@ impl<'src> Parser<'src> {
         expr
     }
 
+    // After a dot there is no type ambiguity with an existential `any Trait`.
+    fn expect_member_name(&mut self, bag: &mut DiagnosticBag) -> Option<Ident> {
+        if let Some(span) = self.eat_kw(Keyword::Any) {
+            return Some(Ident::new("any", span));
+        }
+        self.expect_ident(bag)
+    }
+
     fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
         match self.cur_kind().clone() {
             TokenKind::IntLit { value, .. } => {
@@ -660,7 +668,7 @@ impl<'src> Parser<'src> {
                 }
                 cur_expr
             }
-            _ => match self.expect_ident(bag) {
+            _ => match self.expect_member_name(bag) {
                 Some(field) => {
                     let span = receiver.span.merge_or_self(field.span);
                     Expr {
@@ -694,7 +702,7 @@ impl<'src> Parser<'src> {
                     span,
                 }
             }
-            _ => match self.expect_ident(bag) {
+            _ => match self.expect_member_name(bag) {
                 Some(field) => {
                     let span = receiver.span.merge_or_self(field.span);
                     Expr {
@@ -733,67 +741,89 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Detects bound or unbound method selectors (`cache.lookup(for:)`, `scoped(_:onExit:)`,
-    /// `self.render(_:)`). Returns `Some(MethodSelector)` if matched, leaving parser
-    /// untouched if this is an ordinary call.
-    fn try_parse_method_selector(&mut self, callee: &Expr) -> Option<Expr> {
-        // Must have a named callee (Ident or FieldAccess)
-        let (receiver, name) = match &callee.kind {
-            ExprKind::Ident(id) => (None, id.clone()),
-            ExprKind::FieldAccess { receiver, field } => (Some(receiver.clone()), field.clone()),
-            _ => return None,
-        };
+    fn parse_call(
+        &mut self,
+        callee: Expr,
+        type_args: Vec<TypeExpr>,
+        bag: &mut DiagnosticBag,
+    ) -> Expr {
+        let (args, end) = self.parse_call_arg_list(bag);
+        let span = callee.span.merge_or_self(end);
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::Call {
+                callee: Box::new(callee),
+                type_args,
+                args,
+            },
+            span,
+        }
+    }
 
-        // Scan ahead inside `(...)`: must be one or more `(_ | label):` immediately followed by `)`.
+    /// A selector has one or more labels, each immediately followed by a
+    /// colon, then `)`. An ordinary labeled call has a value after the colon.
+    fn at_selector_labels(&self) -> bool {
         let mut idx = 1; // skip '('
+        loop {
+            let label = &self.peek_nth(idx).kind;
+            if !(Self::is_label_name(label) || matches!(label, TokenKind::Kw(Keyword::Underscore)))
+                || self.peek_nth(idx + 1).kind != TokenKind::Colon
+            {
+                return false;
+            }
+            idx += 2;
+            if self.peek_nth(idx).kind == TokenKind::RParen {
+                return true;
+            }
+        }
+    }
+
+    /// Consume the selector recognized by `at_selector_labels`.
+    fn parse_selector(&mut self, receiver: Option<Box<Expr>>, name: Ident, start: Span) -> Expr {
+        self.bump(); // '('
         let mut labels = Vec::new();
         loop {
-            let tok = self.peek_nth(idx);
-            let next = self.peek_nth(idx + 1);
-            if next.kind != TokenKind::Colon {
-                return None;
-            }
-            match &tok.kind {
-                TokenKind::Kw(Keyword::Underscore) => {
-                    labels.push(SelectorLabel::Unnamed(tok.span));
-                }
-                TokenKind::Ident(s) if Self::is_label_name(&tok.kind) => {
-                    labels.push(SelectorLabel::Named(Ident::new(s.clone(), tok.span)));
-                }
-                TokenKind::Kw(kw) if Self::is_label_name(&tok.kind) => {
-                    labels.push(SelectorLabel::Named(Ident::new(
-                        kw.as_str().to_string(),
-                        tok.span,
-                    )));
-                }
-                _ => return None,
-            }
-            idx += 2; // consume label + ':'
-            if self.peek_nth(idx).kind == TokenKind::RParen {
+            if let Some(span) = self.eat_kw(Keyword::Underscore) {
+                labels.push(SelectorLabel::Unnamed(span));
+            } else if let Some(label) = self.eat_label_ident() {
+                labels.push(SelectorLabel::Named(label));
+            } else {
                 break;
             }
-        }
-
-        if labels.is_empty() {
-            return None;
-        }
-
-        // Commit: consume `(` + `labels*` + `)`
-        for _ in 0..idx {
-            self.bump();
+            self.bump(); // ':'
         }
         let end = self.bump().span; // ')'
-        let span = callee.span.merge_or_self(end);
-
-        Some(Expr {
+        Expr {
             id: self.next_id(),
             kind: ExprKind::MethodSelector {
                 receiver,
                 name,
                 labels,
             },
-            span,
-        })
+            span: start.merge_or_self(end),
+        }
+    }
+
+    /// A bare `move`, a label `move:` and a call `move(x)` all remain ordinary
+    /// identifiers. Recognize invalid operands like `self.field` for diagnostics.
+    fn at_move_marker(&self) -> bool {
+        matches!(self.cur_kind(), TokenKind::Ident(name) if name == "move")
+            && matches!(
+                self.peek_nth(1).kind,
+                TokenKind::Ident(_)
+                    | TokenKind::Kw(
+                        Keyword::SelfLower
+                            | Keyword::SelfUpper
+                            | Keyword::True
+                            | Keyword::False
+                            | Keyword::Nil
+                            | Keyword::Underscore
+                    )
+                    | TokenKind::IntLit { .. }
+                    | TokenKind::FloatLit { .. }
+                    | TokenKind::StringLit(_)
+                    | TokenKind::StringStart
+            )
     }
 
     fn parse_call_arg_list(&mut self, bag: &mut DiagnosticBag) -> (Vec<CallArg>, Span) {
@@ -815,10 +845,25 @@ impl<'src> Parser<'src> {
                     None
                 };
 
+                let move_span = self.at_move_marker().then(|| self.bump().span);
                 let value = self.parse_expr(bag);
+                if let Some(marker) = move_span
+                    && !matches!(&value.kind, ExprKind::Ident(_))
+                {
+                    bag.emit(
+                        Diagnostic::error("`move` requires a whole local name or parameter")
+                            .with_code("E0113")
+                            .with_primary_label(
+                                marker.merge_or_self(value.span),
+                                "cannot move this expression",
+                            )
+                            .with_help("pass a name, as in `submit(job: move batch)`"),
+                    );
+                }
                 let arg_span = arg_start.merge_or_self(value.span);
                 args.push(CallArg {
                     label,
+                    move_span,
                     value,
                     is_trailing_closure: false,
                     span: arg_span,

@@ -1,7 +1,9 @@
 //! Shared ABI contracts between the Finch compiler (`finch-codegen`, `finch-mir`,
 //! `finch-sema`, `finch-bindgen`) and the native runtime (`finch-rt`).
 
+pub mod builtins;
 pub mod descriptor;
+pub mod formatting;
 pub mod header;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;

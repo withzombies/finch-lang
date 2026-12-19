@@ -40,14 +40,14 @@ pub fn build_publish_diagnostics(
         by_uri.entry(old_uri.clone()).or_default();
     }
 
-    for diag in snap.sema.diagnostics.diagnostics() {
+    for diag in snap.diagnostics.diagnostics() {
         let Some(primary_span) = diag.primary_span() else {
             continue;
         };
         if snap.embedded_stdlib_files.contains(&primary_span.file) {
             continue;
         }
-        let Some(file) = snap.sema.source_map.get(primary_span.file) else {
+        let Some(file) = snap.source_map.get(primary_span.file) else {
             continue;
         };
         let Some(uri) = snap.uri_for_file(primary_span.file) else {

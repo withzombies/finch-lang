@@ -1,25 +1,24 @@
-//! Pre-send publication & handoff barrier lowering pass (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
+//! Pre-send publication & handoff barrier lowering pass (`guide/src/isolation-and-sending.md#sender-side-alias-invalidation`; historical design archive: `book/handoff.md`).
 //!
 //! Runs after ownership elaboration (`arc_elaborate`) on every cross-task
-//! publication call (`rt_channel_send`, `rt_scope_spawn`, `rt_service_call`, or
-//! explicit `MirFunction::handoff_sites`):
+//! publication call, including service factories and requests:
 //!
-//! 1. Moves each transferred (`sending`) root into a private outgoing slot.
+//! 1. Moves each transferred (`move`) root into a private outgoing slot.
 //! 2. Emits `RcDec` + `StorageDead` on all redundant sender-side aliases
-//!    **before** `FlushSuspects`, and strips any stale downstream drops of
-//!    those aliases on successor blocks.
+//!    **before** `FlushSuspects`. ARC has already accounted for the retirement
+//!    when planning cleanup on each path out of the call.
 //! 3. Emits `FlushSuspects` when any outgoing payload has `reaches_cycle`,
 //!    `relies_on_drain`, or retired a cyclic alias; omits it for proven acyclic
 //!    payloads with no incoming cycle dependency.
-//! 4. Emits `MakeShared` (for shared copies across tasks) or `MakeSharedLeaves`
-//!    (for exclusive `sending` transfers with shareable ARC descendants) right
+//! 4. Emits `MakeShared` (for shared copies and callbacks) or `MakeSharedLeaves`
+//!    (for exclusive `move` transfers with shareable ARC descendants) right
 //!    before the consuming call.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use crate::ir::{
-    BlockId, HandoffArg, HandoffMeta, HandoffMode, LocalId, LocalKind, MirFunction, MirModule,
-    Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind,
+    BlockId, ClassKind, HandoffMode, LocalId, LocalKind, MirFunction, MirModule, Operand, Place,
+    Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Summary statistics returned by [`run_handoff_lowering`].
@@ -37,52 +36,68 @@ pub struct HandoffStats {
     pub make_shared_leaves_inserted: usize,
 }
 
+/// An actor handle starts shared. Publish each ARC field at construction,
+/// before an alias retained by the caller can outlive its original task.
+/// Both explicit and synthesized initializers emit AllocClass.
+pub(super) fn publish_initial_state(module: &MirModule, func: &mut MirFunction) {
+    for block in &mut func.blocks {
+        let mut insertions = Vec::new();
+        for (idx, stmt) in block.statements.iter().enumerate() {
+            let StatementKind::Assign {
+                dest,
+                value: Rvalue::AllocClass { class_id, .. },
+            } = &stmt.kind
+            else {
+                continue;
+            };
+            let Some(actor) = module
+                .class_def(*class_id)
+                .filter(|c| c.kind == ClassKind::Actor)
+            else {
+                continue;
+            };
+            for (field, info) in actor.fields.iter().enumerate() {
+                if info.ty.needs_arc(module) {
+                    let kind = StatementKind::MakeShared(dest.clone().class_field(field));
+                    insertions.push((idx, Statement::new(kind, stmt.span)));
+                }
+            }
+            insertions.push((idx, Statement::new(StatementKind::FlushSuspects, stmt.span)));
+        }
+        if insertions.is_empty() {
+            continue;
+        }
+        let old = std::mem::take(&mut block.statements);
+        block.statements.reserve(old.len() + insertions.len());
+        let mut pending = insertions.into_iter().peekable();
+        for (idx, stmt) in old.into_iter().enumerate() {
+            block.statements.push(stmt);
+            while let Some((_, publication)) = pending.next_if(|(at, _)| *at == idx) {
+                block.statements.push(publication);
+            }
+        }
+    }
+}
+
 /// Lowers cross-task publication barriers on `func`.
 pub fn run_handoff_lowering(module: &MirModule, func: &mut MirFunction) -> HandoffStats {
     let mut stats = HandoffStats::default();
 
-    // Collect every publication block: explicit `handoff_sites` + implicit runtime publication calls.
-    let mut sites: Vec<(BlockId, HandoffMeta)> = Vec::new();
-    for block in &func.blocks {
-        let Some(term) = &block.terminator else {
+    for index in 0..func.blocks.len() {
+        let block = &mut func.blocks[index];
+        if !matches!(block.terminator.as_ref().map(|t| &t.kind),
+            Some(TerminatorKind::Call { callee, handoff, .. })
+            if handoff.is_some() || callee.is_cross_task_publication())
+        {
             continue;
-        };
-        let TerminatorKind::Call { callee, args, .. } = &term.kind else {
-            continue;
-        };
-        if let Some(meta) = func.handoff_sites.get(&block.id) {
-            sites.push((block.id, meta.clone()));
-        } else if callee.is_cross_task_publication() {
-            // Synthesize default handoff metadata for ARC arguments of implicit publication calls.
-            let mut inferred = Vec::new();
-            for (idx, arg) in args.iter().enumerate() {
-                if let Some(p) = arg.place()
-                    && let Some(ty) = module.place_ty(func, p)
-                    && ty.needs_arc(module)
-                {
-                    let mode = match arg {
-                        Operand::Move(_) => HandoffMode::Transfer,
-                        Operand::Copy(_) => HandoffMode::ShareCopy,
-                        Operand::Const(_) => continue,
-                    };
-                    inferred.push(HandoffArg {
-                        arg_index: idx,
-                        mode,
-                        aliases: Vec::new(),
-                        relies_on_drain: false,
-                    });
-                }
-            }
-            if !inferred.is_empty() {
-                sites.push((block.id, HandoffMeta { args: inferred }));
-            }
+        }
+        // Own the call while introducing outgoing slots in its function.
+        if let Some(mut term) = block.terminator.take() {
+            let bb = block.id;
+            lower_publication_site(module, func, bb, &mut term, &mut stats);
+            func.blocks[index].terminator = Some(term);
         }
     }
-
-    for (bb, meta) in sites {
-        lower_publication_site(module, func, bb, &meta, &mut stats);
-    }
-
     stats
 }
 
@@ -90,38 +105,36 @@ fn lower_publication_site(
     module: &MirModule,
     func: &mut MirFunction,
     bb: BlockId,
-    meta: &HandoffMeta,
+    term: &mut Terminator,
     stats: &mut HandoffStats,
 ) {
-    let Some(term) = func.blocks[bb.index()].terminator.clone() else {
-        return;
-    };
     let TerminatorKind::Call {
         callee,
-        mut args,
-        dest,
-        ok,
-        err,
-        cancel,
-        commits_grant,
-    } = term.kind
+        args,
+        handoff,
+        ..
+    } = &mut term.kind
     else {
         return;
     };
+    let outgoing = callee.handoff_args(module, func, args, handoff.as_deref());
+    if outgoing.is_empty() {
+        return;
+    }
     let span = term.span;
 
     let mut prep_stmts: Vec<Statement> = Vec::new();
     let mut retired_aliases: BTreeSet<LocalId> = BTreeSet::new();
     let mut needs_flush = false;
-    let mut outgoing_promotions: Vec<(LocalId, HandoffMode, crate::ir::MirType)> = Vec::new();
+    let mut outgoing_promotions = Vec::new();
 
     // Step 1: Materialize private outgoing slots & retire redundant sender-side aliases
     //         BEFORE any `FlushSuspects`!
-    for h_arg in &meta.args {
+    for h_arg in outgoing.iter() {
         let Some(arg_op) = args.get_mut(h_arg.arg_index) else {
             continue;
         };
-        let Some(arg_ty) = operand_ty(module, func, arg_op) else {
+        let Some(arg_ty) = module.operand_ty(func, arg_op) else {
             continue;
         };
 
@@ -155,7 +168,11 @@ fn lower_publication_site(
                 // Retire every redundant sender-side alias BEFORE FlushSuspects!
                 for &alias in &h_arg.aliases {
                     if retired_aliases.insert(alias) {
-                        let alias_ty = &func.locals[alias.index()].ty;
+                        // Leave malformed metadata intact for the located verifier error.
+                        let Some(decl) = func.local_decl(alias) else {
+                            continue;
+                        };
+                        let alias_ty = &decl.ty;
                         let cyclic = alias_ty.reaches_cycle(module) || alias_ty.can_cycle(module);
                         if cyclic {
                             needs_flush = true;
@@ -193,7 +210,37 @@ fn lower_publication_site(
             }
         };
 
-        outgoing_promotions.push((outgoing_local, h_arg.mode, arg_ty));
+        // A transferred callback still runs with a fully shared environment.
+        // Promoting only selected descendants first can hide a local capture
+        // behind a shared parent that later traversals will skip.
+        let shared = h_arg.mode == HandoffMode::ShareCopy
+            || callee
+                .publication()
+                .is_some_and(|p| p.shared_callback(h_arg.arg_index));
+        let place = Place::local(outgoing_local);
+        if shared && arg_ty.needs_arc(module) {
+            outgoing_promotions.push(StatementKind::MakeShared(place));
+            stats.make_shared_inserted += 1;
+        } else if !shared && arg_ty.has_shareable_leaves(module) {
+            outgoing_promotions.push(StatementKind::MakeSharedLeaves(place));
+            stats.make_shared_leaves_inserted += 1;
+        }
+    }
+
+    // On a path that bypasses this call a retired local may still own its
+    // value. Keep ARC's conditional cleanup flags in sync after the release.
+    if !retired_aliases.is_empty() {
+        for (index, decl) in func.locals.iter().enumerate() {
+            if let LocalKind::DropFlag { tracked } = decl.kind
+                && retired_aliases.contains(&tracked)
+            {
+                prep_stmts.push(Statement::assign(
+                    Place::local(LocalId::new(index as u32)),
+                    Rvalue::Use(Operand::const_bool(false)),
+                    span,
+                ));
+            }
+        }
     }
 
     // Step 2: Emit `FlushSuspects` if any outgoing payload reaches a cycle,
@@ -205,110 +252,11 @@ fn lower_publication_site(
 
     // Step 3: Emit count promotions (`MakeShared` / `MakeSharedLeaves`) AFTER
     //         `FlushSuspects` and IMMEDIATELY before the consuming send call.
-    for (slot, mode, ty) in outgoing_promotions {
-        match mode {
-            HandoffMode::ShareCopy => {
-                if ty.needs_arc(module) {
-                    prep_stmts.push(Statement::new(
-                        StatementKind::MakeShared(Place::local(slot)),
-                        span,
-                    ));
-                    stats.make_shared_inserted += 1;
-                }
-            }
-            HandoffMode::Transfer => {
-                if ty.has_shareable_leaves(module) {
-                    prep_stmts.push(Statement::new(
-                        StatementKind::MakeSharedLeaves(Place::local(slot)),
-                        span,
-                    ));
-                    stats.make_shared_leaves_inserted += 1;
-                }
-            }
-        }
-    }
-
+    prep_stmts.extend(
+        outgoing_promotions
+            .into_iter()
+            .map(|kind| Statement::new(kind, span)),
+    );
     func.blocks[bb.index()].statements.extend(prep_stmts);
-    func.blocks[bb.index()].terminator = Some(crate::ir::Terminator::new(
-        TerminatorKind::Call {
-            callee,
-            args,
-            dest,
-            ok,
-            err,
-            cancel,
-            commits_grant,
-        },
-        span,
-    ));
-
-    // Step 4: Remove any stale downstream `RcDec` / `StorageDead` on retired aliases
-    //         in blocks reachable strictly after `bb` so no double-drop occurs!
-    if !retired_aliases.is_empty() {
-        strip_downstream_drops(func, ok, err, cancel, &retired_aliases);
-    }
-
     stats.sites_lowered += 1;
-}
-
-fn strip_downstream_drops(
-    func: &mut MirFunction,
-    ok: BlockId,
-    err: Option<BlockId>,
-    cancel: Option<BlockId>,
-    retired: &BTreeSet<LocalId>,
-) {
-    let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    queue.push_back(ok);
-    if let Some(e) = err {
-        queue.push_back(e);
-    }
-    if let Some(c) = cancel {
-        queue.push_back(c);
-    }
-
-    while let Some(bb) = queue.pop_front() {
-        if !visited.insert(bb) {
-            continue;
-        }
-        // Stop stripping an alias if it is re-initialized along a successor block.
-        let mut still_retired = retired.clone();
-        let block = &mut func.blocks[bb.index()];
-        let old_stmts = std::mem::take(&mut block.statements);
-        let mut kept = Vec::with_capacity(old_stmts.len());
-        for stmt in old_stmts {
-            match &stmt.kind {
-                StatementKind::Assign { dest, .. } if dest.is_local() => {
-                    still_retired.remove(&dest.local);
-                    kept.push(stmt);
-                }
-                StatementKind::RcDec { place, .. }
-                    if place.is_local() && still_retired.contains(&place.local) =>
-                {
-                    // Drop already retired before `FlushSuspects`!
-                }
-                StatementKind::StorageDead(l) if still_retired.contains(l) => {
-                    // Already marked dead before `FlushSuspects`!
-                }
-                _ => kept.push(stmt),
-            }
-        }
-        block.statements = kept;
-
-        if let Some(term) = &block.terminator {
-            for succ in term.kind.successors() {
-                if !visited.contains(&succ) {
-                    queue.push_back(succ);
-                }
-            }
-        }
-    }
-}
-
-fn operand_ty(module: &MirModule, func: &MirFunction, op: &Operand) -> Option<crate::ir::MirType> {
-    match op {
-        Operand::Const(c) => Some(c.ty()),
-        Operand::Copy(p) | Operand::Move(p) => module.place_ty(func, p),
-    }
 }

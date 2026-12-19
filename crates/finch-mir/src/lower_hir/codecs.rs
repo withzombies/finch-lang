@@ -1,26 +1,37 @@
-//! Concrete MIR-lowered `Json` and `Tiny` codecs (`Json.encode`, `Json.decode`,
-//! `Json.decodeInt`, `Json.quote`, `Tiny.encode`, `Tiny.decode`).
-//!
-//! Dispatches genuinely through `T`'s monomorphized `Encode.encode(to:)` and
-//! `Decode.decode(from:)` against the runtime `Encoder` / `Decoder` / `RecordDecoder`
-//! handles in `crates/finch-rt/src/codec.rs`, ensuring both synthesized and handwritten
-//! conformances (e.g. secret redaction, `Port` validation, `ProfilePatch` `Field<String?>`,
-//! `Tiny` identifier validation, nested-optional `.ambiguousNull`, duplicate/unknown/missing
-//! key rejection, and trailing byte rejection) execute faithfully.
+//! JSON entry points. A user codec can return an error or be cancelled.
+//! Its borrowed runtime handle belongs to the root operation in either case.
 
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
-use crate::ir::{AggregateKind, EnumId, LocalId, MirType, Operand, Place, Rvalue};
+use crate::ir::{
+    AggregateKind, BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue, TerminatorKind,
+};
 
-use super::fn_lower::FnLowerer;
+use super::fn_lower::{CleanupFrame, FnLowerer};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
 
-impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
-    /// Lowers `Json.quote(str)` escaping quotes, backslashes, and control characters
-    /// via `rt_codec_json_quote`.
+/// All paths assign the same result slot and continue at the same block.
+#[derive(Clone, Copy)]
+struct JsonResult {
+    slot: LocalId,
+    ty: EnumId,
+    join: BlockId,
+}
+
+const FREE_ENCODER: &str = "rt_codec_enc_free";
+const FREE_DECODER: &str = "rt_codec_dec_free";
+
+impl FnLowerer<'_, '_> {
     pub fn lower_json_quote(&mut self, args: &[HirExpr], span: Span) -> Operand {
-        let s_op = self.lower_expr(&args[0]);
+        let [value] = args else {
+            return self.internal_error_operand(
+                "expected one argument to json.quote",
+                &Ty::String,
+                span,
+            );
+        };
+        let text = self.lower_expr(value);
         if !self.is_live() {
             return Operand::const_void();
         }
@@ -29,14 +40,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .new_temp(MirType::String, Some("jq_out".into()), span);
         self.emit_runtime_call(
             "rt_codec_json_quote",
-            vec![s_op],
+            vec![text],
             Some(Place::local(out)),
             span,
         );
         Operand::move_local(out)
     }
 
-    /// Lowers `json.encode(value)` -> `Result<String, JsonError>` (or `Result<String, EncodeError>`).
     pub fn lower_json_encode(
         &mut self,
         args: &[HirExpr],
@@ -44,172 +54,77 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        self.lower_encode_with_format(args, type_args, ret_ty, false, span)
-    }
-
-    fn lower_encode_with_format(
-        &mut self,
-        args: &[HirExpr],
-        type_args: &[Ty],
-        ret_ty: &Ty,
-        is_tiny: bool,
-        span: Span,
-    ) -> Operand {
-        let val_op = self.lower_expr(&args[0]);
+        let ([input], [value_ty]) = (args, type_args) else {
+            return self.internal_error_operand(
+                "expected a checked json.encode<T> call",
+                ret_ty,
+                span,
+            );
+        };
+        let value = self.lower_expr(input);
         if !self.is_live() {
             return Operand::const_void();
         }
-        let val_ty = type_args
-            .first()
-            .map(|t| self.resolve_ty(t))
-            .unwrap_or_else(|| self.resolve_ty(&args[0].ty));
-
-        let ret_resolved = self.resolve_ty(ret_ty);
-        let ret_mty = self.ctx.lower_ty(&ret_resolved);
-        let res_eid = match ret_mty {
-            MirType::Enum(eid) => eid,
-            _ => return Operand::const_void(),
+        let writer_ty = Ty::well_known_opaque(WellKnown::Encoder, vec![]);
+        let Some(encode) = self.ctx.resolve_trait_method_func(
+            WellKnown::Encode.def_id(),
+            WellKnown::EncodeMethod.def_id(),
+            value_ty,
+            std::slice::from_ref(&writer_ty),
+        ) else {
+            return self.internal_error_operand(
+                "missing Encode witness for json.encode",
+                ret_ty,
+                span,
+            );
         };
-        let err_ty = match &ret_resolved {
-            Ty::Result { err, .. } => (**err).clone(),
-            _ => Ty::well_known_enum(
-                if is_tiny {
-                    WellKnown::EncodeError
-                } else {
-                    WellKnown::JsonError
-                },
-                vec![],
-            ),
-        };
-        let err_mty = self.ctx.lower_ty(&err_ty);
-
-        let rt_enc_ty = Ty::well_known_opaque(WellKnown::Encoder, vec![]);
-        let rt_enc_mty = self.ctx.lower_ty(&rt_enc_ty);
-        let enc_handle = self.b.new_temp(rt_enc_mty, Some("codec_enc".into()), span);
+        let out = self.json_result(&Ty::String, ret_ty, span);
+        let handle_ty = self.ctx.lower_ty(&writer_ty);
+        let handle = self.b.new_temp(handle_ty, Some("codec_enc".into()), span);
         self.emit_runtime_call(
             "rt_codec_enc_new",
-            vec![Operand::const_bool(is_tiny)],
-            Some(Place::local(enc_handle)),
+            vec![Operand::const_bool(false)],
+            Some(Place::local(handle)),
             span,
         );
 
-        let out = self
+        let error = Ty::well_known_enum(WellKnown::EncodeError, vec![]);
+        let result = self.ctx.ensure_result_enum(&Ty::Void, &error);
+        let step = self.b.new_temp(MirType::Enum(result), None, span);
+        self.cleanup_stack.push(CleanupFrame::RuntimeCall {
+            symbol: FREE_ENCODER,
+            argument: handle,
+        });
+        self.emit_direct_call(
+            encode,
+            vec![value, Operand::copy_local(handle)],
+            Some(Place::local(step)),
+            span,
+        );
+        self.cleanup_stack.pop();
+
+        let (ok, failed) = self.branch_on_result(step, span);
+        self.b.switch_to_block(failed);
+        self.free_codec_handle(FREE_ENCODER, handle, span);
+        self.map_codec_error(out, step, WellKnown::EncodeError, span);
+
+        // Finishing consumes the handle even for an empty string.
+        self.b.switch_to_block(ok);
+        let encoded = self
             .b
-            .new_temp(MirType::Enum(res_eid), Some("enc_res".into()), span);
-
-        if let Some(enc_fid) = self.ctx.resolve_trait_method_func(
-            WellKnown::Encode.def_id(),
-            WellKnown::EncodeMethod.def_id(),
-            &val_ty,
-            &[rt_enc_ty],
-        ) {
-            let enc_err_ty = Ty::well_known_enum(WellKnown::EncodeError, vec![]);
-            let step_res_eid = self.ctx.ensure_result_enum(&Ty::Void, &enc_err_ty);
-            let step_res = self.b.new_temp(MirType::Enum(step_res_eid), None, span);
-            self.emit_direct_call(
-                enc_fid,
-                vec![val_op, Operand::copy_local(enc_handle)],
-                Some(Place::local(step_res)),
-                span,
-            );
-
-            let stag = self.b.new_temp(MirType::i64(), None, span);
-            self.b
-                .assign(stag, Rvalue::Discriminant(Place::local(step_res)), span);
-            let bb_ok = self.b.new_block();
-            let bb_err = self.b.new_block();
-            let bb_join = self.b.new_block();
-            self.b.switch_int(
-                Operand::move_local(stag),
-                vec![(i128::from(RES_OK_TAG), bb_ok)],
-                bb_err,
-                span,
-            );
-
-            self.b.switch_to_block(bb_ok);
-            let encoded_str = self
-                .b
-                .new_temp(MirType::String, Some("enc_str".into()), span);
-            self.emit_runtime_call(
-                "rt_codec_enc_finish",
-                vec![Operand::copy_local(enc_handle)],
-                Some(Place::local(encoded_str)),
-                span,
-            );
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::move_local(encoded_str)],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-
-            self.b.switch_to_block(bb_err);
-            self.emit_runtime_call(
-                "rt_codec_enc_free",
-                vec![Operand::copy_local(enc_handle)],
-                None,
-                span,
-            );
-            let enc_err_eid = self.ctx.ensure_enum(WellKnown::EncodeError.def_id(), &[]);
-            let enc_err_val = self.b.new_temp(MirType::Enum(enc_err_eid), None, span);
-            self.b.assign(
-                enc_err_val,
-                Rvalue::Use(Operand::Copy(
-                    Place::local(step_res).variant_payload(RES_ERR_TAG, 0),
-                )),
-                span,
-            );
-            let mapped = self.map_encode_error(enc_err_val, enc_err_eid, &err_mty, span);
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![mapped],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-
-            self.b.switch_to_block(bb_join);
-            Operand::move_local(out)
-        } else {
-            self.emit_runtime_call(
-                "rt_codec_enc_free",
-                vec![Operand::copy_local(enc_handle)],
-                None,
-                span,
-            );
-            let err_val = self.build_codec_error(
-                &err_mty,
-                &["invalidValue", "failed"],
-                "type does not conform to Encode",
-                span,
-            );
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![err_val],
-                },
-                span,
-            );
-            Operand::move_local(out)
-        }
+            .new_temp(MirType::String, Some("enc_str".into()), span);
+        self.emit_runtime_call(
+            "rt_codec_enc_finish",
+            vec![Operand::copy_local(handle)],
+            Some(Place::local(encoded)),
+            span,
+        );
+        self.finish_json(out, RES_OK_TAG, Operand::move_local(encoded), span);
+        self.b.switch_to_block(out.join);
+        Operand::move_local(out.slot)
     }
 
-    /// Lowers `Json.decode(from:)` -> `Result<T, JsonError>` (or `Result<T, DecodeError>`).
+    /// The checker supplies T for json.decode. json.decodeInt supplies Int.
     pub fn lower_json_decode(
         &mut self,
         args: &[HirExpr],
@@ -217,444 +132,198 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        self.lower_decode_with_format(args, type_args, ret_ty, "rt_codec_parse_json", span)
-    }
-
-    /// Lowers `json.decodeInt(str)` -> `Result<Int, JsonError>`.
-    pub fn lower_json_decode_int(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
-        self.lower_decode_with_format(args, &[Ty::int()], ret_ty, "rt_codec_parse_json", span)
-    }
-
-    fn lower_decode_with_format(
-        &mut self,
-        args: &[HirExpr],
-        type_args: &[Ty],
-        ret_ty: &Ty,
-        parse_sym: &str,
-        span: Span,
-    ) -> Operand {
-        let input_op = self.lower_expr(&args[0]);
+        let ([input], [target]) = (args, type_args) else {
+            return self.internal_error_operand(
+                "expected a checked json.decode<T> call",
+                ret_ty,
+                span,
+            );
+        };
+        let text = self.lower_expr(input);
         if !self.is_live() {
             return Operand::const_void();
         }
-        let ret_resolved = self.resolve_ty(ret_ty);
-        let ret_mty = self.ctx.lower_ty(&ret_resolved);
-        let res_eid = match ret_mty {
-            MirType::Enum(eid) => eid,
-            _ => return Operand::const_void(),
-        };
-        let (target_ty, err_ty) = match &ret_resolved {
-            Ty::Result { ok, err } => ((**ok).clone(), (**err).clone()),
-            _ => (
-                type_args
-                    .first()
-                    .map(|t| self.resolve_ty(t))
-                    .unwrap_or(Ty::Void),
-                Ty::well_known_enum(WellKnown::JsonError, vec![]),
-            ),
-        };
-        let err_mty = self.ctx.lower_ty(&err_ty);
-
-        let rt_dec_ty = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
-        let parse_res_eid = self.ctx.ensure_result_enum(&rt_dec_ty, &err_ty);
-        let parse_res =
-            self.b
-                .new_temp(MirType::Enum(parse_res_eid), Some("parse_res".into()), span);
-        self.emit_runtime_call(
-            parse_sym,
-            vec![input_op],
-            Some(Place::local(parse_res)),
-            span,
-        );
-
-        let out = self
-            .b
-            .new_temp(MirType::Enum(res_eid), Some("dec_res".into()), span);
-
-        let ptag = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(ptag, Rvalue::Discriminant(Place::local(parse_res)), span);
-        let bb_parse_ok = self.b.new_block();
-        let bb_parse_err = self.b.new_block();
-        let bb_join = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(ptag),
-            vec![(i128::from(RES_OK_TAG), bb_parse_ok)],
-            bb_parse_err,
-            span,
-        );
-
-        // Parse error -> propagate error directly.
-        self.b.switch_to_block(bb_parse_err);
-        self.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: res_eid,
-                    tag: RES_ERR_TAG,
-                },
-                operands: vec![Operand::Copy(
-                    Place::local(parse_res).variant_payload(RES_ERR_TAG, 0),
-                )],
-            },
-            span,
-        );
-        self.b.goto(bb_join, span);
-
-        // Parse succeeded -> invoke `T.decode<RtDecoder>(from: root_dec)`.
-        self.b.switch_to_block(bb_parse_ok);
-        let rt_dec_mty = self.ctx.lower_ty(&rt_dec_ty);
-        let root_dec = self.b.new_temp(rt_dec_mty, Some("root_dec".into()), span);
-        self.b.assign(
-            root_dec,
-            Rvalue::Use(Operand::Copy(
-                Place::local(parse_res).variant_payload(RES_OK_TAG, 0),
-            )),
-            span,
-        );
-
-        if let Some(dec_fid) = self.ctx.resolve_trait_method_func(
+        let reader = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
+        let Some(decode) = self.ctx.resolve_trait_method_func(
             WellKnown::Decode.def_id(),
             WellKnown::DecodeMethod.def_id(),
-            &target_ty,
-            &[rt_dec_ty],
-        ) {
-            let dec_err_ty = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
-            let dec_res_eid = self.ctx.ensure_result_enum(&target_ty, &dec_err_ty);
-            let dec_res = self.b.new_temp(MirType::Enum(dec_res_eid), None, span);
-            self.emit_direct_call(
-                dec_fid,
-                vec![Operand::copy_local(root_dec)],
-                Some(Place::local(dec_res)),
+            target,
+            std::slice::from_ref(&reader),
+        ) else {
+            return self.internal_error_operand(
+                "missing Decode witness for json.decode",
+                ret_ty,
                 span,
             );
+        };
+        let out = self.json_result(target, ret_ty, span);
+        let err = Ty::well_known_enum(WellKnown::JsonError, vec![]);
+        let parsed_ty = self.ctx.ensure_result_enum(&reader, &err);
+        let parsed = self
+            .b
+            .new_temp(MirType::Enum(parsed_ty), Some("parse_res".into()), span);
+        self.emit_runtime_call(
+            "rt_codec_parse_json",
+            vec![text],
+            Some(Place::local(parsed)),
+            span,
+        );
+        self.check_json_step(out, parsed, span);
 
-            let dtag = self.b.new_temp(MirType::i64(), None, span);
-            self.b
-                .assign(dtag, Rvalue::Discriminant(Place::local(dec_res)), span);
-            let bb_dec_ok = self.b.new_block();
-            let bb_dec_err = self.b.new_block();
-            self.b.switch_int(
-                Operand::move_local(dtag),
-                vec![(i128::from(RES_OK_TAG), bb_dec_ok)],
-                bb_dec_err,
-                span,
-            );
+        let handle_ty = self.ctx.lower_ty(&reader);
+        let handle = self.b.new_temp(handle_ty, Some("root_dec".into()), span);
+        self.b
+            .assign(handle, Rvalue::Use(payload(parsed, RES_OK_TAG)), span);
 
-            // Decode ok -> check for any unvisited unknown keys across opened records!
-            self.b.switch_to_block(bb_dec_ok);
-            let unk_res_eid = self.ctx.ensure_result_enum(&Ty::Void, &err_ty);
-            let unk_res = self.b.new_temp(MirType::Enum(unk_res_eid), None, span);
-            self.emit_runtime_call(
-                "rt_codec_dec_check_unknown",
-                vec![Operand::copy_local(root_dec)],
-                Some(Place::local(unk_res)),
-                span,
-            );
-            self.emit_runtime_call(
-                "rt_codec_dec_free",
-                vec![Operand::copy_local(root_dec)],
-                None,
-                span,
-            );
+        let error = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+        let result = self.ctx.ensure_result_enum(target, &error);
+        let decoded = self.b.new_temp(MirType::Enum(result), None, span);
+        self.cleanup_stack.push(CleanupFrame::RuntimeCall {
+            symbol: FREE_DECODER,
+            argument: handle,
+        });
+        self.emit_direct_call(
+            decode,
+            vec![Operand::copy_local(handle)],
+            Some(Place::local(decoded)),
+            span,
+        );
+        self.cleanup_stack.pop();
 
-            let utag = self.b.new_temp(MirType::i64(), None, span);
-            self.b
-                .assign(utag, Rvalue::Discriminant(Place::local(unk_res)), span);
-            let bb_unk_ok = self.b.new_block();
-            let bb_unk_err = self.b.new_block();
-            self.b.switch_int(
-                Operand::move_local(utag),
-                vec![(i128::from(RES_OK_TAG), bb_unk_ok)],
-                bb_unk_err,
-                span,
-            );
+        let (ok, failed) = self.branch_on_result(decoded, span);
+        self.b.switch_to_block(failed);
+        self.free_codec_handle(FREE_DECODER, handle, span);
+        self.map_codec_error(out, decoded, WellKnown::DecodeError, span);
 
-            self.b.switch_to_block(bb_unk_ok);
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::Copy(
-                        Place::local(dec_res).variant_payload(RES_OK_TAG, 0),
-                    )],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-
-            self.b.switch_to_block(bb_unk_err);
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![Operand::Copy(
-                        Place::local(unk_res).variant_payload(RES_ERR_TAG, 0),
-                    )],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-
-            // Decode failed -> free root decoder & map DecodeError -> target error enum.
-            self.b.switch_to_block(bb_dec_err);
-            self.emit_runtime_call(
-                "rt_codec_dec_free",
-                vec![Operand::copy_local(root_dec)],
-                None,
-                span,
-            );
-            let dec_err_eid = self.ctx.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
-            let dec_err_val = self.b.new_temp(MirType::Enum(dec_err_eid), None, span);
-            self.b.assign(
-                dec_err_val,
-                Rvalue::Use(Operand::Copy(
-                    Place::local(dec_res).variant_payload(RES_ERR_TAG, 0),
-                )),
-                span,
-            );
-            let mapped = self.map_decode_error(dec_err_val, dec_err_eid, &err_mty, span);
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![mapped],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-        } else {
-            self.emit_runtime_call(
-                "rt_codec_dec_free",
-                vec![Operand::copy_local(root_dec)],
-                None,
-                span,
-            );
-            let err_val = self.build_codec_error(
-                &err_mty,
-                &["invalidValue", "invalidSyntax"],
-                "type does not conform to Decode",
-                span,
-            );
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![err_val],
-                },
-                span,
-            );
-            self.b.goto(bb_join, span);
-        }
-
-        self.b.switch_to_block(bb_join);
-        Operand::move_local(out)
+        self.b.switch_to_block(ok);
+        let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
+        let checked = self.b.new_temp(MirType::Enum(check_ty), None, span);
+        self.emit_runtime_call(
+            "rt_codec_dec_check_unknown",
+            vec![Operand::copy_local(handle)],
+            Some(Place::local(checked)),
+            span,
+        );
+        self.free_codec_handle(FREE_DECODER, handle, span);
+        self.check_json_step(out, checked, span);
+        self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
+        self.b.switch_to_block(out.join);
+        Operand::move_local(out.slot)
     }
 
-    /// Maps `EncodeError` (`0=failed(String), 1=ambiguousNull, 2=unsupportedName(String)`)
-    /// into `dst_err_mty` (`EncodeError` identity or `JsonError`).
-    fn map_encode_error(
-        &mut self,
-        src_err: LocalId,
-        src_eid: EnumId,
-        dst_err_mty: &MirType,
-        span: Span,
-    ) -> Operand {
-        let MirType::Enum(dst_eid) = *dst_err_mty else {
-            return self.ctx.default_const_operand(dst_err_mty);
-        };
-        if dst_eid == src_eid {
-            return Operand::move_local(src_err);
-        }
-        let ambig_dst = self
-            .ctx
-            .find_enum_tag(dst_eid, &["ambiguousNull", "invalidValue"], 5);
-        let inv_dst = self
-            .ctx
-            .find_enum_tag(dst_eid, &["invalidValue", "failed"], 4);
-
-        let mapped = self.b.new_temp(MirType::Enum(dst_eid), None, span);
-        let tag = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(tag, Rvalue::Discriminant(Place::local(src_err)), span);
-        let bb_failed = self.b.new_block();
-        let bb_ambig = self.b.new_block();
-        let bb_unsup = self.b.new_block();
-        let bb_done = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(tag),
-            vec![(0, bb_failed), (1, bb_ambig)],
-            bb_unsup,
-            span,
-        );
-
-        self.b.switch_to_block(bb_failed);
-        self.b.assign(
-            mapped,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: dst_eid,
-                    tag: inv_dst,
-                },
-                operands: vec![Operand::Copy(Place::local(src_err).variant_payload(0, 0))],
-            },
-            span,
-        );
-        self.b.goto(bb_done, span);
-
-        self.b.switch_to_block(bb_ambig);
-        let ambig_needs_payload = self
-            .ctx
-            .module
-            .enum_def(dst_eid)
-            .and_then(|e| e.variant_by_tag(ambig_dst))
-            .is_some_and(|v| !v.fields.is_empty());
-        let mut ambig_ops = Vec::new();
-        if ambig_needs_payload {
-            let m = self.b.new_temp(MirType::String, None, span);
-            self.b
-                .assign(m, Rvalue::Use(Operand::const_str("ambiguous null")), span);
-            ambig_ops.push(Operand::move_local(m));
-        }
-        self.b.assign(
-            mapped,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: dst_eid,
-                    tag: ambig_dst,
-                },
-                operands: ambig_ops,
-            },
-            span,
-        );
-        self.b.goto(bb_done, span);
-
-        self.b.switch_to_block(bb_unsup);
-        self.b.assign(
-            mapped,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: dst_eid,
-                    tag: inv_dst,
-                },
-                operands: vec![Operand::Copy(Place::local(src_err).variant_payload(2, 0))],
-            },
-            span,
-        );
-        self.b.goto(bb_done, span);
-
-        self.b.switch_to_block(bb_done);
-        Operand::move_local(mapped)
+    fn free_codec_handle(&mut self, symbol: &str, handle: LocalId, span: Span) {
+        self.emit_runtime_call(symbol, vec![Operand::copy_local(handle)], None, span);
     }
 
-    /// Maps `DecodeError` (`0=missingKey, 1=unknownKey, 2=duplicateKey, 3=invalidValue`)
-    /// into `dst_err_mty` (`DecodeError` identity or `JsonError`).
-    fn map_decode_error(
-        &mut self,
-        src_err: LocalId,
-        src_eid: EnumId,
-        dst_err_mty: &MirType,
-        span: Span,
-    ) -> Operand {
-        let MirType::Enum(dst_eid) = *dst_err_mty else {
-            return self.ctx.default_const_operand(dst_err_mty);
-        };
-        if dst_eid == src_eid {
-            return Operand::move_local(src_err);
+    fn json_result(&mut self, ok: &Ty, ret: &Ty, span: Span) -> JsonResult {
+        let err = Ty::well_known_enum(WellKnown::JsonError, vec![]);
+        if self.resolve_ty(ret) != Ty::result(ok.clone(), err.clone()) {
+            self.emit_internal_error("inconsistent type arguments for JSON result", span);
         }
-        let miss_dst = self.ctx.find_enum_tag(dst_eid, &["missingKey"], 1);
-        let unk_dst = self.ctx.find_enum_tag(dst_eid, &["unknownKey"], 2);
-        let dup_dst = self.ctx.find_enum_tag(dst_eid, &["duplicateKey"], 3);
-        let inv_dst = self.ctx.find_enum_tag(dst_eid, &["invalidValue"], 4);
+        let ty = self.ctx.ensure_result_enum(ok, &err);
+        let slot = self
+            .b
+            .new_temp(MirType::Enum(ty), Some("json_res".into()), span);
+        JsonResult {
+            slot,
+            ty,
+            join: self.b.new_block(),
+        }
+    }
 
-        let mapped = self.b.new_temp(MirType::Enum(dst_eid), None, span);
-        let tag = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(tag, Rvalue::Discriminant(Place::local(src_err)), span);
-        let bb_miss = self.b.new_block();
-        let bb_unk = self.b.new_block();
-        let bb_dup = self.b.new_block();
-        let bb_inv = self.b.new_block();
-        let bb_done = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(tag),
-            vec![(0, bb_miss), (1, bb_unk), (2, bb_dup)],
-            bb_inv,
+    fn finish_json(&mut self, out: JsonResult, tag: u32, value: Operand, span: Span) {
+        self.b.assign(
+            out.slot,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: out.ty,
+                    tag,
+                },
+                operands: vec![value],
+            },
             span,
         );
+        self.b.goto(out.join, span);
+    }
 
-        for (bb, src_tag, dst_tag) in [
-            (bb_miss, 0u32, miss_dst),
-            (bb_unk, 1u32, unk_dst),
-            (bb_dup, 2u32, dup_dst),
-            (bb_inv, 3u32, inv_dst),
-        ] {
-            self.b.switch_to_block(bb);
+    /// Parsing and the final unknown-key check already return JsonError.
+    fn check_json_step(&mut self, out: JsonResult, result: LocalId, span: Span) {
+        let (ok, err) = self.branch_on_result(result, span);
+        self.b.switch_to_block(err);
+        self.finish_json(out, RES_ERR_TAG, payload(result, RES_ERR_TAG), span);
+        self.b.switch_to_block(ok);
+    }
+
+    /// Map by declared variant and payload type. A changed tag order is
+    /// harmless. A new error without a matching representation is diagnosed.
+    fn map_codec_error(&mut self, out: JsonResult, result: LocalId, source: WellKnown, span: Span) {
+        let src_id = self.ctx.ensure_enum(source.def_id(), &[]);
+        let dst_id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);
+        let Some(cases) = self.codec_error_cases(src_id, dst_id) else {
+            self.emit_internal_error("incompatible JSON error variants", span);
+            self.b.terminate(TerminatorKind::Unreachable, span);
+            return;
+        };
+        let error = self.b.new_temp(MirType::Enum(src_id), None, span);
+        self.b
+            .assign(error, Rvalue::Use(payload(result, RES_ERR_TAG)), span);
+        let discr = self.b.new_temp(MirType::i64(), None, span);
+        self.b
+            .assign(discr, Rvalue::Discriminant(Place::local(error)), span);
+        let mapped = self.b.new_temp(MirType::Enum(dst_id), None, span);
+        let invalid = self.b.new_block();
+        let done = self.b.new_block();
+        let mut targets = Vec::with_capacity(cases.len());
+        let dispatch = self.b.current_block();
+        for (src_tag, tag, arity) in cases {
+            let branch = self.b.new_block();
+            targets.push((i128::from(src_tag), branch));
+            self.b.switch_to_block(branch);
+            let operands = (0..arity)
+                .map(|i| Operand::Copy(Place::local(error).variant_payload(src_tag, i)))
+                .collect();
             self.b.assign(
                 mapped,
                 Rvalue::Aggregate {
                     kind: AggregateKind::Enum {
-                        enum_id: dst_eid,
-                        tag: dst_tag,
+                        enum_id: dst_id,
+                        tag,
                     },
-                    operands: vec![Operand::Copy(
-                        Place::local(src_err).variant_payload(src_tag, 0),
-                    )],
+                    operands,
                 },
                 span,
             );
-            self.b.goto(bb_done, span);
+            self.b.goto(done, span);
         }
-
-        self.b.switch_to_block(bb_done);
-        Operand::move_local(mapped)
+        self.b.switch_to_block(dispatch);
+        self.b
+            .switch_int(Operand::move_local(discr), targets, invalid, span);
+        self.b.switch_to_block(invalid);
+        self.b.terminate(TerminatorKind::Unreachable, span);
+        self.b.switch_to_block(done);
+        self.finish_json(out, RES_ERR_TAG, Operand::move_local(mapped), span);
     }
 
-    fn build_codec_error(
-        &mut self,
-        err_mty: &MirType,
-        candidates: &[&str],
-        msg: &str,
-        span: Span,
-    ) -> Operand {
-        if let MirType::Enum(eid) = *err_mty {
-            let tag = self.ctx.find_enum_tag(eid, candidates, 0);
-            let needs_payload = self
-                .ctx
-                .module
-                .enum_def(eid)
-                .and_then(|e| e.variant_by_tag(tag))
-                .is_some_and(|v| !v.fields.is_empty());
-            let mut ops = Vec::new();
-            if needs_payload {
-                let m = self.b.new_temp(MirType::String, None, span);
-                self.b.assign(m, Rvalue::Use(Operand::const_str(msg)), span);
-                ops.push(Operand::move_local(m));
-            }
-            let ev = self.b.new_temp(MirType::Enum(eid), None, span);
-            self.b.assign(
-                ev,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum { enum_id: eid, tag },
-                    operands: ops,
-                },
-                span,
-            );
-            Operand::move_local(ev)
-        } else {
-            self.ctx.default_const_operand(err_mty)
-        }
+    fn codec_error_cases(&self, src: EnumId, dst: EnumId) -> Option<Vec<(u32, u32, usize)>> {
+        let src = self.ctx.module.enum_def(src)?;
+        let dst = self.ctx.module.enum_def(dst)?;
+        src.variants
+            .iter()
+            .map(|case| {
+                let name = match case.name.as_str() {
+                    "failed" | "unsupportedName" => "invalidValue",
+                    other => other,
+                };
+                let target = dst
+                    .variants
+                    .iter()
+                    .find(|v| v.name == name && v.fields == case.fields)?;
+                Some((case.tag, target.tag, case.fields.len()))
+            })
+            .collect()
     }
+}
+
+fn payload(result: LocalId, tag: u32) -> Operand {
+    Operand::Copy(Place::local(result).variant_payload(tag, 0))
 }

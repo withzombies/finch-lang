@@ -5,6 +5,37 @@
 
 import tasks
 
+/// Remaining request time, rounded up to the next millisecond. An absent
+/// budget returns nil. An expired budget returns zero.
+pub func remainingMilliseconds() -> Int? {
+    let remaining = rt_task_remaining_ms()
+    if remaining < 0 { return nil }
+    return .some(remaining)
+}
+
+/// A key with a default value. Children inherit the binding in effect at
+/// launch, independently of the worker that later executes their work.
+pub class Scoped<T: Send> {
+    let key: Int = rt_task_key()
+    let fallback: T
+}
+
+impl<T: Send> Scoped<T> {
+    pub init(default fallback: T) {
+        self.fallback = fallback
+    }
+
+    pub func value() -> T { readScopedValue(self.key, self.fallback) }
+
+    pub func withValue<R>(_ value: T, _ body: () -> R) -> R {
+        return scoped(acquire: { bindScopedValue(self.key, value) }) { _ in
+            body()
+        } onExit: { key in
+            precondition(rt_task_pop(key))
+        }
+    }
+}
+
 /// Configuration controlling retry count and fixed backoff delay between failed attempts.
 pub struct RetryPolicy: Equatable, Debug, Encode, Decode {
     /// Maximum total attempts to execute (values `<= 1` execute once with no retries).
@@ -42,10 +73,12 @@ pub func retry<T, E>(
     while attempt < limit {
         match operation() {
             case let .ok(value) => { return .ok(value) }
-            case .err(_) => {
+            case let .err(error) => {
+                if remainingMilliseconds() == .some(0) { return .err(error) }
                 if delayMs > 0 {
                     tasks.sleep(milliseconds: delayMs)
                 }
+                if remainingMilliseconds() == .some(0) { return .err(error) }
             }
         }
         attempt += 1
@@ -94,23 +127,27 @@ pub func parFilter<T: Send>(
     return kept
 }
 
+class AccumulatorSlot<T: Send> {
+    let value: Mutex<T?>
+}
+
 /// 32-slot lock-striped accumulator for low-contention parallel reduction across green threads.
 ///
 /// Each slot is lazily initialized from `initial` on first write so untouched stripes are
 /// skipped during `combine` (falling back to `initial` when no stripe was touched).
-pub struct Combinable<T: Send> {
-    let slots: [Mutex<T?>]
+pub class Combinable<T: Send> {
+    let slots: [AccumulatorSlot<T>]
     let initial: T
     let cursor: Atomic<Int>
 }
 
 /// Creates a 32-slot `Combinable<T>` whose stripes lazily start from `initial`.
 pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
-    var slots: [Mutex<T?>] = []
+    var slots: [AccumulatorSlot<T>] = []
     var i = 0
     while i < 32 {
         let empty: T? = nil
-        slots = slots.appending(Mutex(empty))
+        slots = slots.appending(AccumulatorSlot(value: Mutex(empty)))
         i += 1
     }
     return Combinable(slots: slots, initial: initial, cursor: Atomic(0))
@@ -134,7 +171,7 @@ impl<T: Send> Combinable<T> {
     pub func recordAt(_ stripe: Int, _ transform: (T) -> T) {
         let idx = stripe & 31
         let fallback = self.initial
-        _ = self.slots[idx].update { current in
+        _ = self.slots[idx].value.update { current in
             if let existing = current {
                 return .some(transform(existing))
             }
@@ -146,7 +183,7 @@ impl<T: Send> Combinable<T> {
     pub func values() -> [T] {
         var out: [T] = []
         for slot in self.slots {
-            if let value = slot.read() {
+            if let value = slot.value.read() {
                 out = out.appending(value)
             }
         }
@@ -157,7 +194,7 @@ impl<T: Send> Combinable<T> {
     pub func combine(_ merge: (T, T) -> T) -> T {
         var acc: T? = nil
         for slot in self.slots {
-            if let value = slot.read() {
+            if let value = slot.value.read() {
                 if let prev = acc {
                     acc = .some(merge(prev, value))
                 } else {
@@ -174,7 +211,7 @@ impl<T: Send> Combinable<T> {
         let n = self.slots.count
         var i = 0
         while i < n {
-            _ = self.slots[i].update { _ in empty }
+            _ = self.slots[i].value.update { _ in empty }
             i += 1
         }
     }
@@ -482,4 +519,57 @@ func tasksParFilterEdgeCases() {
     #expect(parFilter([1, 3, 5], limit: 2, predicate: { n in n % 2 == 0 }).isEmpty)
     let all = parFilter([2, 4, 6], limit: 2, predicate: { n in n % 2 == 0 })
     #expect(all.count == 3)
+}
+
+@Test
+func scopedValuesRestoreAfterErrorsAndCancellation() {
+    let key = Scoped<String>(default: "outside")
+    key.withValue("request-7") {
+        par let inherited = key.value()
+        key.withValue("nested") { #expect(key.value() == "nested") }
+        #expect(inherited == "request-7")
+        #expect(key.value() == "request-7")
+    }
+    let error = key.withValue("error") { () -> Result<Int, String> in .err("offline") }
+    #expect(error == .err("offline"))
+    #expect(key.value() == "outside")
+    let result = tasks.withTimeout(milliseconds: 8) { () -> Result<Int, String> in
+        return key.withValue("cancelled") { () -> Result<Int, String> in
+            tasks.sleep(milliseconds: 2000)
+            return .ok(1)
+        }
+    }
+    #expect(result == .err(.expired))
+    #expect(key.value() == "outside")
+    #expect(remainingMilliseconds() == nil)
+}
+
+@Test
+func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
+    let zero = tasks.withTimeout(milliseconds: 0) { () -> Result<Int, String> in
+        precondition(false)
+        return .ok(0)
+    }
+    #expect(zero == .err(.expired))
+    let result = tasks.withTimeout(milliseconds: 2000) { () -> Result<Int, String> in
+        let before = remainingMilliseconds().unwrapOr(-1)
+        let outer = tasks.withTimeout(milliseconds: 5000) { () -> Result<Int, String> in
+            par let inherited = remainingMilliseconds()
+            return .ok(inherited.unwrapOr(-1))
+        }
+        #expect(outer.unwrapOr(-1) <= before)
+        #expect(outer.unwrapOr(-1) > 0)
+        let local = tasks.withTimeout(milliseconds: 400) { () -> Result<Int, String> in
+            .ok(remainingMilliseconds().unwrapOr(-1))
+        }
+        #expect(local.unwrapOr(-1) <= 400)
+        #expect(local.unwrapOr(-1) > 0)
+        tasks.sleep(milliseconds: 8)
+        let after = remainingMilliseconds().unwrapOr(-1)
+        #expect(after < before)
+        #expect(after > 400)
+        return .ok(1)
+    }
+    #expect(result == .ok(1))
+    #expect(remainingMilliseconds() == nil)
 }

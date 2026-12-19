@@ -263,7 +263,7 @@ impl ServerCapabilities {
             document_symbol_provider: true,
             workspace_symbol_provider: true,
             completion_provider: CompletionOptions {
-                trigger_characters: vec![".".to_string()],
+                trigger_characters: vec![".".to_string(), ":".to_string()],
                 resolve_provider: false,
             },
             signature_help_provider: SignatureHelpOptions {

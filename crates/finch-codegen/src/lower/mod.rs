@@ -1,18 +1,21 @@
 //! MIR-to-Cranelift lowering orchestrator (`mod.rs`, `func.rs`, `rvalue.rs`, `stmt.rs`, `term.rs`).
 //!
-//! Lowering follows the module-level two-phase contract (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 50):
+//! Lowering proceeds in declaration order to keep symbols and dumps stable.
 //! 1. Declare all MIR functions, runtime imports, foreign imports, and static
 //!    descriptors (`TypeDesc`, `WitnessTable`, closure envs, `ElemOps`) upfront.
 //! 2. Lower each `MirFunction` with `FunctionBuilder`, verify its CLIF IR with
 //!    `cranelift_codegen::verify_function`, and call `define_function`.
 //! 3. Optionally emit the C `main` entry point and trampoline.
 
+mod actor;
+mod builtins;
+pub(crate) mod emit;
 pub mod func;
 pub mod rvalue;
 pub mod stmt;
 pub mod term;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::Signature;
 use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
@@ -24,13 +27,13 @@ use finch_mir::{
 };
 
 use crate::abi::{
-    EntryMode, FuncAbi, OutcomeAllocation, compute_func_abi, emit_c_entry_point,
-    known_runtime_signature,
+    EntryMode, FuncAbi, OutcomeAllocation, compute_func_abi, emit_entry, known_runtime_signature,
 };
 use crate::descriptors::DescriptorTable;
 use crate::error::CodegenError;
 use crate::isa::{OptLevel, build_object_module, default_call_conv};
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr};
+use crate::lower::emit::ClifOutput;
 
 /// Configuration options controlling MIR-to-object compilation.
 #[derive(Debug, Clone)]
@@ -43,10 +46,10 @@ pub struct CodegenOptions {
     pub entry_mode: EntryMode,
     /// Allocation strategy for 3-exit `OutcomeHeader` records.
     pub outcome_allocation: OutcomeAllocation,
-    /// Run `finch_mir::verify_module` before lowering (default `true`).
-    pub verify_mir: bool,
     /// Capture deterministic CLIF IR text for every compiled function.
     pub capture_clif: bool,
+    /// Original files for source locations in runtime diagnostics.
+    pub source_map: Option<finch_diagnostics::SourceMap>,
 }
 
 impl CodegenOptions {
@@ -57,9 +60,15 @@ impl CodegenOptions {
             opt_level: OptLevel::Speed,
             entry_mode: EntryMode::RuntimeMain,
             outcome_allocation: OutcomeAllocation::StackSlot,
-            verify_mir: true,
             capture_clif: false,
+            source_map: None,
         }
+    }
+
+    /// Attach Finch source locations without embedding the source text.
+    pub fn with_source_map(mut self, map: finch_diagnostics::SourceMap) -> Self {
+        self.source_map = Some(map);
+        self
     }
 
     /// Creates default options targeting the current validated host platform.
@@ -85,12 +94,6 @@ impl CodegenOptions {
         self
     }
 
-    /// Enables or disables pre-lowering MIR verification.
-    pub const fn with_verify_mir(mut self, verify_mir: bool) -> Self {
-        self.verify_mir = verify_mir;
-        self
-    }
-
     /// Enables or disables capturing CLIF IR text in [`CompiledObject::clif_ir`].
     pub const fn with_capture_clif(mut self, capture_clif: bool) -> Self {
         self.capture_clif = capture_clif;
@@ -113,6 +116,8 @@ pub struct CompiledObject {
 #[derive(Debug, Clone)]
 pub struct ParThunkEntry {
     pub entry_clif_id: ClifFuncId,
+    pub abandon_clif_id: ClifFuncId,
+    pub discard_clif_id: ClifFuncId,
     pub ctx_size: usize,
     pub arg_offsets: Vec<(usize, crate::layout::TypeLayout)>,
     pub outcome_size: usize,
@@ -126,8 +131,15 @@ pub struct ModuleCodegen<'a> {
     pub outcome_allocation: OutcomeAllocation,
     pub layouts: LayoutCache,
     pub func_ids: HashMap<FuncId, ClifFuncId>,
+    actor_bodies: HashMap<FuncId, ClifFuncId>,
+    /// Process-lifetime cells keyed by declaration, including distinct
+    /// globals with the same spelling or initial value.
+    module_slots: HashMap<i128, DataId>,
+    source_map: Option<&'a finch_diagnostics::SourceMap>,
     pub func_abis: HashMap<FuncId, FuncAbi>,
-    pub extern_funcs: HashMap<String, (ClifFuncId, Signature)>,
+    // Cranelift owns the signature and checks redeclarations. Keep only
+    // the ID needed to reference an import while emitting function bodies.
+    extern_funcs: HashMap<String, ClifFuncId>,
     pub descriptors: DescriptorTable,
     pub string_literals: HashMap<String, DataId>,
     pub par_thunk_entries: HashMap<FuncId, ParThunkEntry>,
@@ -143,22 +155,11 @@ pub struct ModuleCodegen<'a> {
 }
 
 impl<'a> ModuleCodegen<'a> {
-    /// Compiles `mir` into a finished [`CompiledObject`].
-    pub fn compile(
+    /// Called by the crate's entry points after MIR verification.
+    pub(super) fn compile(
         mir: &'a MirModule,
-        options: &CodegenOptions,
+        options: &'a CodegenOptions,
     ) -> Result<CompiledObject, CodegenError> {
-        if options.verify_mir {
-            finch_mir::verify_module(mir).map_err(|errs| {
-                let joined = errs
-                    .iter()
-                    .map(|e| e.to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                CodegenError::MirVerification(joined)
-            })?;
-        }
-
         let module_name = if mir.name.is_empty() {
             "finch_module"
         } else {
@@ -174,6 +175,9 @@ impl<'a> ModuleCodegen<'a> {
             outcome_allocation: options.outcome_allocation,
             layouts,
             func_ids: HashMap::new(),
+            actor_bodies: HashMap::new(),
+            module_slots: HashMap::new(),
+            source_map: options.source_map.as_ref(),
             func_abis: HashMap::new(),
             extern_funcs: HashMap::new(),
             descriptors: DescriptorTable::default(),
@@ -186,33 +190,36 @@ impl<'a> ModuleCodegen<'a> {
             clif_dumps: Vec::new(),
         };
 
-        // Phase 1: Declare all MIR functions upfront (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 50).
+        // Phase 1: Declare all MIR functions up front.
         cg.declare_all_mir_functions()?;
 
         // Phase 2: Declare static string literals and all referenced external/runtime imports.
         cg.declare_string_literals()?;
         cg.declare_referenced_externs(options.entry_mode)?;
 
+        // Keep one ordered stream of named functions throughout emission.
+        let mut dumps = Vec::new();
+        let mut output = if options.capture_clif {
+            ClifOutput::Named(&mut dumps)
+        } else {
+            ClifOutput::Skip
+        };
+
         // Phase 3: Emit all static `TypeDesc`s, `WitnessTable`s, closure env descriptors,
         //          array `ElemOps`, and generated ARC/drop hooks.
-        cg.descriptors = DescriptorTable::emit_all(
+        cg.descriptors = DescriptorTable::emit(
             &mut cg.object_module,
             cg.mir,
             &mut cg.layouts,
             &cg.func_ids,
             &cg.func_abis,
             cg.target,
+            &mut output,
         )?;
-        if options.capture_clif {
-            cg.clif_dumps.extend(cg.descriptors.clif_dumps.clone());
-        }
 
         // Phase 4: Lower, verify, and define every MIR function body.
         for mir_fn in &cg.mir.functions {
-            let ir_text = func::lower_function(&mut cg, mir_fn)?;
-            if options.capture_clif {
-                cg.clif_dumps.push((mir_fn.symbol.clone(), ir_text));
-            }
+            func::emit_function(&mut cg, mir_fn, &mut output)?;
         }
 
         // Phase 5: Emit C process entry point (`main` + `__finch_entry_trampoline`) when requested.
@@ -227,7 +234,7 @@ impl<'a> ModuleCodegen<'a> {
             } else {
                 None
             };
-            let entry_dumps = emit_c_entry_point(
+            emit_entry(
                 &mut cg.object_module,
                 cg.target,
                 options.entry_mode,
@@ -235,11 +242,10 @@ impl<'a> ModuleCodegen<'a> {
                 &entry_abi,
                 &entry_ret_ty,
                 rt_main_id,
+                &mut output,
             )?;
-            if options.capture_clif {
-                cg.clif_dumps.extend(entry_dumps);
-            }
         }
+        cg.clif_dumps = dumps;
 
         // Phase 6: Finish object and return raw Mach-O / ELF bytes.
         let product = cg.object_module.finish();
@@ -255,7 +261,7 @@ impl<'a> ModuleCodegen<'a> {
                     cg.mir.functions[mir_fid.index()].symbol.clone(),
                 );
             }
-            for (name, (clif_fid, _)) in &cg.extern_funcs {
+            for (name, clif_fid) in &cg.extern_funcs {
                 sym_by_id.insert(clif_fid.as_u32(), name.clone());
             }
 
@@ -304,6 +310,14 @@ impl<'a> ModuleCodegen<'a> {
                 .object_module
                 .declare_function(&mir_fn.symbol, linkage, &abi.signature)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
+            if mir_fn.actor_guard.is_some() {
+                let sig = actor::with_site(abi.signature.clone());
+                let body = self
+                    .object_module
+                    .declare_anonymous_function(&sig)
+                    .map_err(|e| CodegenError::Module(e.to_string()))?;
+                self.actor_bodies.insert(mir_fn.id, body);
+            }
             self.func_ids.insert(mir_fn.id, clif_id);
             self.func_abis.insert(mir_fn.id, abi);
         }
@@ -311,34 +325,7 @@ impl<'a> ModuleCodegen<'a> {
     }
 
     fn declare_string_literals(&mut self) -> Result<(), CodegenError> {
-        let mut literals: Vec<String> = Vec::new();
-        let mut collect_op = |op: &Operand| {
-            if let Operand::Const(MirConst::String(s)) = op
-                && !s.is_empty()
-                && !literals.contains(s)
-            {
-                literals.push(s.clone());
-            }
-        };
-
-        for func in &self.mir.functions {
-            for block in &func.blocks {
-                for stmt in &block.statements {
-                    match &stmt.kind {
-                        StatementKind::Assign { value, .. } => {
-                            value.for_each_operand(&mut collect_op);
-                        }
-                        StatementKind::WeakStore { value, .. } => collect_op(value),
-                        _ => {}
-                    }
-                }
-                if let Some(term) = &block.terminator {
-                    term.kind.for_each_operand(&mut collect_op);
-                }
-            }
-        }
-
-        for (idx, text) in literals.into_iter().enumerate() {
+        for (idx, text) in string_literals(self.mir).into_iter().enumerate() {
             let sym = format!("__finch_str_{idx}");
             let data_id = self
                 .object_module
@@ -350,7 +337,7 @@ impl<'a> ModuleCodegen<'a> {
             self.object_module
                 .define_data(data_id, &desc)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
-            self.string_literals.insert(text, data_id);
+            self.string_literals.insert(text.to_owned(), data_id);
         }
         Ok(())
     }
@@ -360,6 +347,9 @@ impl<'a> ModuleCodegen<'a> {
             let _ = self.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?;
         }
 
+        // Only explicit Runtime calls populate this set. A previous Foreign
+        // or trusted Builtin import must never authorize a raw runtime name.
+        let mut runtime_calls = HashSet::new();
         for mir_fn in &self.mir.functions {
             for block in &mir_fn.blocks {
                 for stmt in &block.statements {
@@ -461,6 +451,8 @@ impl<'a> ModuleCodegen<'a> {
                                 .func_abis
                                 .get(fid)
                                 .is_some_and(|a| a.mode == crate::abi::FuncAbiMode::ThreeExit),
+                            // Dynamic witnesses always call a uniform ThreeExit thunk.
+                            MirCallee::DynamicWitness { .. } => true,
                             MirCallee::Witness { table, slot } => self
                                 .mir
                                 .witness_table(*table)
@@ -470,7 +462,9 @@ impl<'a> ModuleCodegen<'a> {
                             MirCallee::Closure(_) | MirCallee::FnPtr(_) => {
                                 err.is_some() || cancel.is_some()
                             }
-                            MirCallee::Runtime(_) | MirCallee::Foreign(_) => false,
+                            MirCallee::Runtime(_)
+                            | MirCallee::Foreign(_)
+                            | MirCallee::Builtin(_) => false,
                         };
                         if needs_outcome {
                             let _ = self.ensure_known_runtime_import(symbols::RT_OUTCOME_NEW)?;
@@ -479,15 +473,52 @@ impl<'a> ModuleCodegen<'a> {
                     }
 
                     match callee {
+                        MirCallee::Builtin(id) => {
+                            let decl = id.declaration();
+                            if !decl.targets.contains(&self.target)
+                                || args.len() != decl.params.len()
+                            {
+                                return Err(CodegenError::Module(format!(
+                                    "incompatible builtin declaration for `{}`",
+                                    decl.symbol
+                                )));
+                            }
+                            if decl.lowering == finch_abi::builtins::Lowering::Runtime {
+                                self.ensure_known_runtime_import(decl.symbol)?;
+                            }
+                        }
                         MirCallee::Runtime(name) | MirCallee::Foreign(name) => {
-                            let sig = self.compute_extern_call_sig(
-                                mir_fn,
-                                name,
-                                args,
-                                dest.as_ref(),
-                                err.is_some() || cancel.is_some(),
-                            );
-                            let _ = self.ensure_extern_import(name, sig)?;
+                            let runtime = matches!(callee, MirCallee::Runtime(_));
+                            if runtime && !runtime_calls.insert(name.as_str()) {
+                                continue;
+                            }
+                            if finch_abi::builtins::lookup_symbol(name).is_some() {
+                                return Err(CodegenError::Module(format!(
+                                    "private builtin {name} requires a trusted declaration"
+                                )));
+                            }
+                            let sig =
+                                match known_runtime_signature(name, default_call_conv(self.target))
+                                {
+                                    Some(sig) => sig,
+                                    // Polymorphic runtime operations and the par error
+                                    // pseudo-call expand during terminator lowering.
+                                    None if runtime
+                                        && name != "rt_unpack_par_err"
+                                        && finch_abi::lookup_runtime_symbol(name).is_none() =>
+                                    {
+                                        return Err(CodegenError::Module(format!(
+                                            "unknown runtime operation {name}"
+                                        )));
+                                    }
+                                    None => self.infer_extern_signature(
+                                        mir_fn,
+                                        args,
+                                        dest.as_ref(),
+                                        err.is_some() || cancel.is_some(),
+                                    ),
+                                };
+                            self.declare_import(name, &sig)?;
                         }
                         MirCallee::Closure(_) => {
                             let _ = self.ensure_known_runtime_import(symbols::RT_RC_INC)?;
@@ -502,51 +533,46 @@ impl<'a> ModuleCodegen<'a> {
 
     /// Ensures a known `finch-rt` symbol is declared as an `Import` in the object module.
     pub fn ensure_known_runtime_import(&mut self, name: &str) -> Result<ClifFuncId, CodegenError> {
-        if let Some((id, _)) = self.extern_funcs.get(name) {
+        if let Some(id) = self.extern_funcs.get(name) {
             return Ok(*id);
         }
         let call_conv = default_call_conv(self.target);
         let sig = known_runtime_signature(name, call_conv).ok_or_else(|| {
             CodegenError::Module(format!("unknown built-in runtime symbol `{name}`"))
         })?;
-        self.ensure_extern_import(name, sig)
+        self.declare_import(name, &sig)
     }
 
-    /// Declares or retrieves an external C ABI function import with `sig`.
-    pub fn ensure_extern_import(
-        &mut self,
-        name: &str,
-        sig: Signature,
-    ) -> Result<ClifFuncId, CodegenError> {
-        if let Some((id, _)) = self.extern_funcs.get(name) {
-            return Ok(*id);
+    /// Reuse an existing declaration only when the inferred ABI agrees.
+    /// Let Cranelift diagnose incompatible declarations as usual.
+    fn declare_import(&mut self, name: &str, sig: &Signature) -> Result<ClifFuncId, CodegenError> {
+        if let Some(&id) = self.extern_funcs.get(name)
+            && &self
+                .object_module
+                .declarations()
+                .get_function_decl(id)
+                .signature
+                == sig
+        {
+            return Ok(id);
         }
         let id = self
             .object_module
-            .declare_function(name, Linkage::Import, &sig)
+            .declare_function(name, Linkage::Import, sig)
             .map_err(|e| CodegenError::Module(e.to_string()))?;
-        self.extern_funcs.insert(name.to_owned(), (id, sig));
+        self.extern_funcs.insert(name.to_owned(), id);
         Ok(id)
     }
 
-    /// Resolves the C ABI signature for a `Runtime` or `Foreign` call site.
-    pub fn compute_extern_call_sig(
+    /// Infer a signature from the MIR call site when there is no fixed ABI.
+    fn infer_extern_signature(
         &mut self,
         mir_fn: &MirFunction,
-        name: &str,
         args: &[Operand],
         dest: Option<&finch_mir::Place>,
         has_status_edges: bool,
     ) -> Signature {
-        let call_conv = default_call_conv(self.target);
-        if let Some(known) = known_runtime_signature(name, call_conv) {
-            return known;
-        }
-        if let Some((_, existing)) = self.extern_funcs.get(name) {
-            return existing.clone();
-        }
-
-        let mut sig = Signature::new(call_conv);
+        let mut sig = Signature::new(default_call_conv(self.target));
         let dest_ty = dest.and_then(|p| self.mir.place_ty(mir_fn, p));
 
         // If the return type is an aggregate (`StorageRepr::Memory`), pass a leading out-pointer.
@@ -588,13 +614,42 @@ impl<'a> ModuleCodegen<'a> {
 
     /// Resolves the concrete [`MirType`] of an [`Operand`] in `mir_fn`.
     pub fn operand_ty(&self, mir_fn: &MirFunction, op: &Operand) -> MirType {
-        match op {
-            Operand::Const(c) => c.ty(),
-            Operand::Copy(p) | Operand::Move(p) => {
-                self.mir.place_ty(mir_fn, p).unwrap_or(MirType::Void)
+        self.mir.operand_ty(mir_fn, op).unwrap_or(MirType::Void)
+    }
+}
+
+/// Assign data symbol numbers in first-use order. The set is only a
+/// membership index and both collections borrow the original MIR bytes.
+fn string_literals<'a>(mir: &'a MirModule) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    let mut literals = Vec::new();
+    let mut collect_op = |op: &'a Operand| {
+        if let Operand::Const(MirConst::String(s)) = op
+            && !s.is_empty()
+            && seen.insert(s.as_str())
+        {
+            literals.push(s.as_str());
+        }
+    };
+
+    for func in &mir.functions {
+        for block in &func.blocks {
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign { value, .. } => {
+                        value.for_each_operand(&mut collect_op);
+                    }
+                    StatementKind::WeakStore { value, .. } => collect_op(value),
+                    _ => {}
+                }
+            }
+            if let Some(term) = &block.terminator {
+                term.kind.for_each_operand(&mut collect_op);
             }
         }
     }
+
+    literals
 }
 
 /// Annotates Cranelift external function declaration lines (`fn0 = u0:3 sig1`)
@@ -612,4 +667,43 @@ fn annotate_clif_symbol_line(line: &str, sym_by_id: &HashMap<u32, String>) -> Op
     let id: u32 = after[..digits_end].parse().ok()?;
     let sym = sym_by_id.get(&id)?;
     Some(format!("{line} ; {sym}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use finch_mir::{MirBuilder, Span};
+
+    #[test]
+    fn string_literals_keep_first_use_order_across_instructions_and_functions() {
+        let mut mir = MirModule::new("literals");
+        for (name, first, second) in [("one", "z", "α"), ("two", "α", "a")] {
+            let mut b = MirBuilder::new_function(
+                mir.next_func_id(),
+                name,
+                vec![],
+                MirType::Void,
+                Span::DUMMY,
+            );
+            for text in [first, "", first] {
+                let temp = b.new_temp(MirType::String, None, Span::DUMMY);
+                b.assign(temp, Rvalue::Use(Operand::const_str(text)), Span::DUMMY);
+            }
+            let done = b.new_block();
+            b.call(
+                MirCallee::runtime(symbols::RT_PRINT_STR),
+                vec![Operand::const_str(second)],
+                None,
+                done,
+                None,
+                None,
+                false,
+                Span::DUMMY,
+            );
+            b.switch_to_block(done);
+            b.ret(Span::DUMMY);
+            mir.add_function(b.finish());
+        }
+        assert_eq!(string_literals(&mir), ["z", "α", "a"]);
+    }
 }

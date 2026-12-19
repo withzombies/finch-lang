@@ -1,4 +1,4 @@
-//! Crate-dependency-free C-ABI wire format, buffer reading/allocation kernels,
+//! Crate-dependency-free C-ABI wire format, buffer allocation kernels,
 //! and pure parameter validation helpers for `finch-rt` batteries (`crypto`,
 //! `hash`, `compress`, `regex`).
 //!
@@ -7,18 +7,15 @@
 //! operation and wire encoding invariant is verified directly by Kani (CBMC)
 //! and Miri (Stacked + Tree Borrows).
 
-use finch_abi::{BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
-#[cfg(any(feature = "batteries", kani, feature = "kani-check", test))]
 use crate::collections::array::array_elem_ops_copy;
-#[cfg(any(feature = "batteries", test))]
 use crate::collections::array::rt_array_new;
 #[cfg(any(kani, feature = "kani-check"))]
 use crate::collections::array::{ARRAY_ACYCLIC_DESC, alloc_array_buffer_raw};
 use crate::collections::array::{
     ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
 };
-use crate::collections::string::{STRING_TYPE_ID, string_as_bytes, string_as_str};
 
 /// Error code for AEAD authentication failure (`[0, 1, .."authentication failed"]`).
 pub const ERR_AUTH_FAILED: u8 = 1;
@@ -31,16 +28,16 @@ pub const ERR_INTERNAL: u8 = 4;
 /// Error code for invalid regular expression syntax or compile limit failure.
 pub const ERR_REGEX_SYNTAX: u8 = 5;
 
-/// Maximum byte count accepted by `rt_batt_crypto_random_bytes` (64 MiB).
+/// Maximum byte count accepted by `rt_crypto_random_bytes` (64 MiB).
 pub const MAX_RANDOM_BYTES: i64 = 64 * 1024 * 1024;
 
-/// Maximum output byte length accepted by `rt_batt_crypto_hkdf_sha256` (`255 * 32`).
+/// Maximum output byte length accepted by `rt_crypto_hkdf_sha256` (`255 * 32`).
 pub const MAX_HKDF_SHA256_LEN: i64 = 255 * 32;
 
-/// Minimum raw salt length in bytes accepted by `rt_batt_crypto_argon2id_hash`.
+/// Minimum raw salt length in bytes accepted by `rt_crypto_argon2id_hash`.
 pub const MIN_ARGON2_SALT_LEN: usize = 8;
 
-/// Maximum decompressed output cap accepted by `rt_batt_decompress` (avoid `u64::MAX` overflow on `+ 1`).
+/// Maximum decompressed output cap accepted by `rt_decompress` (avoid `u64::MAX` overflow on `+ 1`).
 pub const MAX_DECOMPRESS_LIMIT: i64 = i64::MAX - 1;
 
 /// Decoded regex option flags (`bit0=case_insensitive, bit1=multi_line, bit2=dot_matches_newline`).
@@ -65,87 +62,8 @@ impl RegexFlags {
 }
 
 // ---------------------------------------------------------------------------
-// Unsafe Buffer Read & Allocation Kernels (Verified Directly by Kani & Miri)
+// Buffer Allocation Kernels (Verified Directly by Kani & Miri)
 // ---------------------------------------------------------------------------
-
-/// Borrows the raw byte slice from a Finch `Array<UInt8>` or `String` handle.
-///
-/// - `null` (`EMPTY_BUFFER_HANDLE`) safely returns `&[]`.
-/// - Dispatches on `TypeDesc::type_id` so both Finch `[UInt8]` and `String`
-///   buffers are read safely without ever crossing layout boundaries.
-/// - For `Array` buffers whose element size is not `1`, returns `&[]` instead of
-///   reading out of bounds.
-///
-/// # Safety
-/// If `obj` is non-null, it must point to a valid, live Finch `BufferHeader`
-/// (`String` or `Array`) for the duration of `'a`.
-// KANI: proof_batteries_wire_read_and_alloc_u8_array
-pub(crate) unsafe fn read_bytes_obj<'a>(obj: *const ObjHeader) -> &'a [u8] {
-    if obj.is_null() {
-        return &[];
-    }
-    let bh = obj.cast::<BufferHeader>();
-    // SAFETY: Caller guarantees non-null `obj` points to a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (type_id, len) = unsafe { ((*bh).header.desc().type_id, (*bh).len) };
-    if len == 0 {
-        return &[];
-    }
-    if type_id == STRING_TYPE_ID {
-        // SAFETY: `type_id == STRING_TYPE_ID` confirms `bh` is a live Finch `String`.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        return unsafe { string_as_bytes(bh) };
-    }
-    if type_id == ARRAY_ACYCLIC_TYPE_ID || type_id == ARRAY_CYCLIC_TYPE_ID {
-        // SAFETY: `bh` is a live `Array` buffer with `ArrayMeta` at `BUFFER_HEADER_SIZE`.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        let meta = unsafe { *array_meta_ptr(bh.cast_mut()) };
-        if meta.ops.elem_size != 1 {
-            return &[];
-        }
-        // SAFETY: `meta.ops.elem_size == 1` and `len <= (*bh).cap`, so `len` bytes
-        // starting at `meta.data_offset` are initialized and valid for `'a`.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        return unsafe {
-            let data = array_elem_ptr(bh.cast_mut(), &meta, 0).cast_const();
-            core::slice::from_raw_parts(data, len)
-        };
-    }
-    // Defensive fallback: unknown non-buffer `ObjHeader` returns empty slice.
-    let _ = BUFFER_HEADER_SIZE;
-    &[]
-}
-
-/// Borrows a Finch `String` or UTF-8 `Array<UInt8>` handle as `&str`.
-///
-/// - `null` (`EMPTY_BUFFER_HANDLE`) safely returns `Ok("")`.
-/// - `String` handles are already UTF-8 validated on creation.
-/// - `Array<UInt8>` handles are validated with `core::str::from_utf8`.
-///
-/// # Safety
-/// If `obj` is non-null, it must point to a valid, live Finch `BufferHeader`
-/// (`String` or `Array<UInt8>`) for the duration of `'a`.
-// KANI: proof_batteries_wire_read_and_alloc_u8_array
-pub(crate) unsafe fn read_str_obj<'a>(
-    obj: *const ObjHeader,
-) -> Result<&'a str, core::str::Utf8Error> {
-    if obj.is_null() {
-        return Ok("");
-    }
-    let bh = obj.cast::<BufferHeader>();
-    // SAFETY: Caller guarantees non-null `obj` points to a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let type_id = unsafe { (*bh).header.desc().type_id };
-    if type_id == STRING_TYPE_ID {
-        // SAFETY: `bh` is a live validated Finch `String` buffer.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        return Ok(unsafe { string_as_str(bh) });
-    }
-    // SAFETY: Caller guarantees `obj` is a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let bytes = unsafe { read_bytes_obj(obj) };
-    core::str::from_utf8(bytes)
-}
 
 /// Copies `prefix` followed by `payload` into a freshly allocated, uniquely owned
 /// `Array<UInt8>` buffer and sets `(*bh).len = prefix.len() + payload.len()`.
@@ -204,7 +122,6 @@ pub(crate) fn alloc_u8_array_raw_from_parts(prefix: &[u8], payload: &[u8]) -> *m
 /// variable-storage free hook registered) containing `prefix || payload`.
 ///
 /// Returns `EMPTY_BUFFER_HANDLE` (`null`) when `prefix.len() + payload.len() == 0`.
-#[cfg(any(feature = "batteries", test))]
 pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
     let Some(total) = prefix.len().checked_add(payload.len()) else {
         return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
@@ -228,7 +145,6 @@ pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut O
 }
 
 /// Allocates a raw Finch `[UInt8]` buffer containing `bytes` (no wire tag).
-#[cfg(any(feature = "batteries", test))]
 pub(crate) fn alloc_u8_array(bytes: &[u8]) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[], bytes)
 }
@@ -261,7 +177,7 @@ pub(crate) fn wire_err_raw(err_code: u8, msg: &str) -> *mut ObjHeader {
 // Pure Parameter Validation & Wire Payload Encoders (Kani-Verified)
 // ---------------------------------------------------------------------------
 
-/// Validates `count` for `rt_batt_crypto_random_bytes` (`0 <= count <= 64 MiB`).
+/// Validates `count` for `rt_crypto_random_bytes` (`0 <= count <= 64 MiB`).
 #[inline]
 pub(crate) fn validate_random_bytes_count(count: i64) -> Result<usize, (u8, &'static str)> {
     if count < 0 {
@@ -276,7 +192,7 @@ pub(crate) fn validate_random_bytes_count(count: i64) -> Result<usize, (u8, &'st
     usize::try_from(count).map_err(|_| (ERR_LIMIT_EXCEEDED, "random_bytes count out of range"))
 }
 
-/// Validates `out_len` for `rt_batt_crypto_hkdf_sha256` (`1 <= out_len <= 255 * 32`).
+/// Validates `out_len` for `rt_crypto_hkdf_sha256` (`1 <= out_len <= 255 * 32`).
 #[inline]
 pub(crate) fn validate_hkdf_out_len(out_len: i64) -> Result<usize, (u8, &'static str)> {
     if !(1..=MAX_HKDF_SHA256_LEN).contains(&out_len) {
@@ -362,7 +278,7 @@ pub(crate) fn validate_compress_level(level: i64) -> Result<u32, (u8, &'static s
     u32::try_from(level).map_err(|_| (ERR_INVALID_INPUT, "compression level out of range"))
 }
 
-/// Validates `max_out` for `rt_batt_decompress`, returning `(limit, limit + 1)` without overflow.
+/// Validates `max_out` for `rt_decompress`, returning `(limit, limit + 1)` without overflow.
 #[inline]
 pub(crate) fn validate_decompress_max_out(max_out: i64) -> Result<(u64, u64), (u8, &'static str)> {
     if max_out < 0 {
@@ -406,7 +322,7 @@ pub(crate) fn validate_non_negative_limit(limit: i64) -> Result<usize, (u8, &'st
     usize::try_from(limit).map_err(|_| (ERR_INVALID_INPUT, "limit out of range"))
 }
 
-/// Encodes `rt_batt_regex_validate` payload:
+/// Encodes `rt_regex_validate` payload:
 /// `[group_count_u32_be, ...(has_name_u8, name_len_u16_be, name_utf8)...]`.
 pub(crate) fn encode_regex_validate_payload<'a>(
     group_names: impl IntoIterator<Item = Option<&'a str>>,
@@ -439,7 +355,7 @@ pub(crate) fn encode_regex_validate_payload<'a>(
     Ok(payload)
 }
 
-/// Encodes `rt_batt_regex_find_all` payload:
+/// Encodes `rt_regex_find_all` payload:
 /// `[count_u32_be, ...(start_u64_be, end_u64_be)...]`.
 pub(crate) fn encode_regex_find_all_payload(
     spans: impl IntoIterator<Item = (usize, usize)>,
@@ -461,7 +377,7 @@ pub(crate) fn encode_regex_find_all_payload(
     Ok(payload)
 }
 
-/// Encodes `rt_batt_regex_captures` payload for a matched regex:
+/// Encodes `rt_regex_captures` payload for a matched regex:
 /// `[1u8, group_count_u32_be, ...(present_u8, start_u64_be, end_u64_be, name_len_u16_be, name_utf8)...]`.
 pub(crate) fn encode_regex_captures_matched_payload<'a>(
     groups: impl IntoIterator<Item = (Option<(usize, usize)>, Option<&'a str>)>,
@@ -505,7 +421,7 @@ pub(crate) fn encode_regex_captures_matched_payload<'a>(
     Ok(payload)
 }
 
-/// Encodes `rt_batt_regex_split` payload:
+/// Encodes `rt_regex_split` payload:
 /// `[count_u32_be, ...(len_u32_be, part_utf8)...]`.
 pub(crate) fn encode_regex_split_payload<'a>(
     parts: impl IntoIterator<Item = &'a str>,
@@ -618,10 +534,10 @@ pub(crate) unsafe fn wipe_u8_array_in_place_if_unique(obj: *mut ObjHeader) -> i6
 // Bignum & TLS Wire Validation & Encoding Kernels (Kani-Verified)
 // ---------------------------------------------------------------------------
 
-/// Maximum bit shift accepted by `rt_batt_bignum_op` (`1 << 24` = 16M bits).
+/// Maximum bit shift accepted by `rt_bignum_shl` and `rt_bignum_shr` (`1 << 24` = 16M bits).
 pub const MAX_BIGNUM_SHIFT: i64 = 16 * 1024 * 1024;
 
-/// Maximum exponent accepted by `BigUint::pow` in `rt_batt_bignum_op`.
+/// Maximum exponent accepted by `BigUint::pow` in `rt_bignum_pow`.
 pub const MAX_BIGNUM_POW_EXP: i64 = 1_000_000;
 
 /// Maximum ALPN protocol count accepted in TLS config/server wire payloads.
@@ -675,66 +591,6 @@ pub(crate) fn encode_len_prefixed_pair(a: &[u8], b: &[u8]) -> Result<Vec<u8>, (u
     out.extend_from_slice(a);
     out.extend_from_slice(&b_len.to_be_bytes());
     out.extend_from_slice(b);
-    Ok(out)
-}
-
-/// Encodes two signed bignum parts as
-/// `[s1_u8, b1_len_u32_be, ..b1, s2_u8, b2_len_u32_be, ..b2]`.
-pub(crate) fn encode_signed_bignum_pair(
-    s1: u8,
-    b1: &[u8],
-    s2: u8,
-    b2: &[u8],
-) -> Result<Vec<u8>, (u8, &'static str)> {
-    let l1 =
-        u32::try_from(b1.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
-    let l2 =
-        u32::try_from(b2.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
-    let total = 10usize
-        .checked_add(b1.len())
-        .and_then(|n| n.checked_add(b2.len()))
-        .ok_or((ERR_LIMIT_EXCEEDED, "bignum pair overflow"))?;
-    let mut out = Vec::with_capacity(total);
-    out.push(s1);
-    out.extend_from_slice(&l1.to_be_bytes());
-    out.extend_from_slice(b1);
-    out.push(s2);
-    out.extend_from_slice(&l2.to_be_bytes());
-    out.extend_from_slice(b2);
-    Ok(out)
-}
-
-/// Encodes three signed bignum parts as
-/// `[s1_u8, l1_u32_be, ..b1, s2_u8, l2_u32_be, ..b2, s3_u8, l3_u32_be, ..b3]`.
-pub(crate) fn encode_signed_bignum_triple(
-    s1: u8,
-    b1: &[u8],
-    s2: u8,
-    b2: &[u8],
-    s3: u8,
-    b3: &[u8],
-) -> Result<Vec<u8>, (u8, &'static str)> {
-    let l1 =
-        u32::try_from(b1.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
-    let l2 =
-        u32::try_from(b2.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
-    let l3 =
-        u32::try_from(b3.len()).map_err(|_| (ERR_LIMIT_EXCEEDED, "bignum exceeds u32::MAX"))?;
-    let total = 15usize
-        .checked_add(b1.len())
-        .and_then(|n| n.checked_add(b2.len()))
-        .and_then(|n| n.checked_add(b3.len()))
-        .ok_or((ERR_LIMIT_EXCEEDED, "bignum triple overflow"))?;
-    let mut out = Vec::with_capacity(total);
-    out.push(s1);
-    out.extend_from_slice(&l1.to_be_bytes());
-    out.extend_from_slice(b1);
-    out.push(s2);
-    out.extend_from_slice(&l2.to_be_bytes());
-    out.extend_from_slice(b2);
-    out.push(s3);
-    out.extend_from_slice(&l3.to_be_bytes());
-    out.extend_from_slice(b3);
     Ok(out)
 }
 
@@ -817,7 +673,7 @@ fn parse_tls_alpn_cursor(wire: &[u8], pos: &mut usize) -> Result<Vec<Vec<u8>>, (
     Ok(out)
 }
 
-/// Parses `rt_batt_tls_client_new`'s `configWire`:
+/// Parses `rt_tls_client_new`'s `configWire`:
 /// - `flags_u8` (`bit0 = use_webpki_roots`, `bit1 = danger_accept_invalid_certs`)
 /// - `alpn_count_u16_be` + `(len_u16_be, alpn_bytes)*`
 /// - `ca_pem_len_u32_be` + `ca_pem_utf8`
@@ -853,7 +709,7 @@ pub(crate) fn parse_tls_client_config_wire(
     })
 }
 
-/// Encodes `rt_batt_tls_io` `op = 1` payload:
+/// Encodes `rt_tls_feed_ciphertext` payload:
 /// `[state_u8, out_cipher_len_u32_be, ..out_cipher, plain_len_u32_be, ..plain]`.
 pub(crate) fn encode_tls_io_step_payload(
     state: u8,
@@ -877,7 +733,7 @@ pub(crate) fn encode_tls_io_step_payload(
     Ok(out)
 }
 
-/// Encodes `rt_batt_tls_io` `op = 4` (`session_info`) payload:
+/// Encodes `rt_tls_session_info` payload:
 /// `[state_u8, proto_u8, alpn_len_u16_be, ..alpn]`.
 pub(crate) fn encode_tls_session_info_payload(
     state: u8,
@@ -898,6 +754,7 @@ pub(crate) fn encode_tls_session_info_payload(
 mod tests {
     use super::*;
     use crate::arc::header::rt_rc_dec;
+    use crate::batteries::input::Input;
     use crate::collections::string::string_from_str;
 
     #[test]
@@ -913,12 +770,15 @@ mod tests {
 
         // SAFETY: All four handles are live RC=1 buffers and released exactly once below.
         unsafe {
-            assert_eq!(read_bytes_obj(raw), b"finch-wire");
-            assert_eq!(read_str_obj(raw), Ok("finch-wire"));
-            assert_eq!(read_bytes_obj(ok), b"\x01payload");
-            assert_eq!(read_bytes_obj(err), b"\x00\x01authentication failed");
-            assert_eq!(read_str_obj(s), Ok("utf8-string"));
-            assert_eq!(read_bytes_obj(s), b"utf8-string");
+            assert_eq!(Input::from_slot(&raw.cast_const()).bytes(), b"finch-wire");
+            assert_eq!(Input::from_slot(&raw.cast_const()).text(), Ok("finch-wire"));
+            assert_eq!(Input::from_slot(&ok.cast_const()).bytes(), b"\x01payload");
+            assert_eq!(
+                Input::from_slot(&err.cast_const()).bytes(),
+                b"\x00\x01authentication failed"
+            );
+            assert_eq!(Input::from_slot(&s.cast_const()).text(), Ok("utf8-string"));
+            assert_eq!(Input::from_slot(&s.cast_const()).bytes(), b"utf8-string");
 
             rt_rc_dec(raw);
             rt_rc_dec(ok);

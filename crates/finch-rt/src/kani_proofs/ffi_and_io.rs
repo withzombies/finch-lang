@@ -13,13 +13,14 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, OBJ_HEADER_SIZE, TypeDesc, TypeFlags};
 
 use crate::ffi::bridge::{FfiBorrowGuard, SendRawPtr, invoke_native_thunk_checked};
+use crate::ffi::{read_finch_string, write_out_slot};
 use crate::io::file::{
     c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_pread_offset,
     classify_fstat_mode_positional,
 };
 use crate::io::finch_io::{
     IOERR_CLOSED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED, STATUS_CANCEL,
-    clamp_finch_io_cap, io_error_status_code, write_out_u64,
+    clamp_finch_io_cap, io_error_status_code,
 };
 use crate::io::socket::{IoError, build_sockaddr_in, sockaddr_in_port};
 
@@ -247,6 +248,7 @@ pub(super) fn proof_socket_sockaddr_in_and_errno_roundtrip() {
     let addr = SocketAddrV4::new(Ipv4Addr::new(a, b, c, d), port);
     let sa = build_sockaddr_in(addr);
 
+    #[cfg(target_os = "macos")]
     assert_eq!(
         usize::from(sa.sin_len),
         core::mem::size_of::<libc::sockaddr_in>()
@@ -324,10 +326,25 @@ pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
     }
 }
 
-/// Proves `finch_io` out-pointer write guard (`write_out_u64`), `io_error_status_code`
+/// Proves `finch_io` out-pointer write guard (`write_out_slot`), `io_error_status_code`
 /// mapping across all `IoError` variants, and `EMPTY_BUFFER_HANDLE` null-sentinel invariants.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_finch_io_string_and_error_encoding() {
+    use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+
+    let text = if kani::any() { "A\0" } else { "é" };
+    let buffer = alloc_string_buffer_raw(text);
+    assert!(!buffer.is_null());
+    // SAFETY: The empty handle and the immutable live Finch string are valid.
+    // Free the only reference before examining the independent Rust copy.
+    let owned = unsafe {
+        assert!(read_finch_string(EMPTY_BUFFER_HANDLE).is_empty());
+        let copy = read_finch_string(buffer);
+        string_free_storage_only(buffer.cast());
+        copy
+    };
+    assert_eq!(owned, text);
+
     let val: u64 = kani::any();
     let write_to_ptr: bool = kani::any();
     let mut slot = 0u64;
@@ -337,7 +354,7 @@ pub(super) fn proof_finch_io_string_and_error_encoding() {
         core::ptr::null_mut()
     };
     // SAFETY: `out_ptr` is either null or points to stack `slot`.
-    unsafe { write_out_u64(out_ptr, val) };
+    unsafe { write_out_slot(out_ptr, val) };
     if write_to_ptr {
         assert_eq!(slot, val);
     } else {
@@ -386,7 +403,7 @@ pub(super) fn proof_finch_io_c_abi_null_and_zero_len_guards() {
     };
     if cap == 0 {
         // SAFETY: `out_ptr` is null or points to stack `out_ok`.
-        unsafe { write_out_u64(out_ptr, EMPTY_BUFFER_HANDLE as u64) };
+        unsafe { write_out_slot(out_ptr, EMPTY_BUFFER_HANDLE as u64) };
         if use_out {
             assert_eq!(out_ok, 0);
         } else {

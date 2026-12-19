@@ -520,7 +520,7 @@ error[E0102]: argument two needs `Int`, found `Void`
         let send_x = src.find("send(x)").unwrap() as u32 + 5;
         let use_x = src.find("use(x)").unwrap() as u32 + 4;
 
-        let diag = Diagnostic::error("use of moved value `x` after `sending` transfer")
+        let diag = Diagnostic::error("use of moved value `x` after `move`")
             .with_code("E0401")
             .with_secondary_label(
                 Span::from_offsets(file, send_x, send_x + 1),

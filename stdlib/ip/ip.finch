@@ -1,0 +1,262 @@
+import endian
+
+/// Numeric network addresses. Parsing, formatting and prefix checks never
+/// consult a resolver. Bytes enter and leave in network order.
+pub enum AddressError: Equatable, Debug {
+    case invalidAddress(String)
+    case invalidByteCount(Int)
+    case invalidPrefix(String)
+    case invalidPrefixLength(Int)
+    case hostBitsSet(String)
+    case invalidEndpoint(String)
+    case invalidPort(Int)
+    case invalidZone(String)
+}
+
+pub enum IpFamily: Equatable, Hashable, Debug {
+    case ipv4
+    case ipv6
+}
+
+/// An IPv4 or IPv6 address without a zone. IPv4 occupies the low 32 bits.
+pub struct IpAddress: Equatable, Hashable, Debug {
+    let v4: Bool
+    let high: UInt
+    let low: UInt
+}
+
+impl IpAddress {
+    pub static func parse(_ text: String) -> Result<IpAddress, AddressError> {
+        guard let parts = rt_ip_parse(text) else { return .err(.invalidAddress(text)) }
+        return .ok(IpAddress(v4: parts.0, high: parts.1, low: parts.2))
+    }
+
+    pub static func fromBytes(_ data: [UInt8]) -> Result<IpAddress, AddressError> {
+        if data.count != 4 && data.count != 16 { return .err(.invalidByteCount(data.count)) }
+        if data.count == 4 {
+            guard let word = endian.readU32(data, at: 0, order: .big) else {
+                return .err(.invalidByteCount(data.count))
+            }
+            return .ok(IpAddress(v4: true, high: UInt(0), low: UInt(word)))
+        }
+        guard let high = endian.readU64(data, at: 0, order: .big) else {
+            return .err(.invalidByteCount(data.count))
+        }
+        guard let low = endian.readU64(data, at: 8, order: .big) else {
+            return .err(.invalidByteCount(data.count))
+        }
+        return .ok(IpAddress(v4: false, high: UInt(high), low: UInt(low)))
+    }
+
+    pub func bytes() -> [UInt8] {
+        if self.v4 { return endian.encodeU32(UInt32(self.low), order: .big) }
+        let upper = endian.encodeU64(UInt64(self.high), order: .big)
+        return endian.appendU64(UInt64(self.low), to: upper, order: .big)
+    }
+
+    pub func family() -> IpFamily {
+        if self.v4 { return .ipv4 }
+        return .ipv6
+    }
+
+    pub func isLoopback() -> Bool {
+        if self.v4 { return (self.low >> UInt(24)) == UInt(127) }
+        return self.high == UInt(0) && self.low == UInt(1)
+    }
+
+    pub func isMulticast() -> Bool {
+        if self.v4 { return (self.low >> UInt(28)) == UInt(14) }
+        return (self.high >> UInt(56)) == UInt(255)
+    }
+
+    pub func isUnspecified() -> Bool {
+        self.high == UInt(0) && self.low == UInt(0)
+    }
+
+    /// Convert exactly the IPv4-mapped IPv6 range ::ffff:0:0/96.
+    pub func unmapped() -> IpAddress {
+        if !self.v4 && self.high == UInt(0) && (self.low >> UInt(32)) == UInt(65535) {
+            return IpAddress(v4: true, high: UInt(0), low: self.low & UInt(0xFFFFFFFF))
+        }
+        return self
+    }
+
+    func masked(_ length: Int) -> IpAddress {
+        let high = rt_ip_mask(self.high, length)
+        let low = rt_ip_mask(self.low, if self.v4 { length + 32 } else { length - 64 })
+        return IpAddress(v4: self.v4, high: high, low: low)
+    }
+}
+
+impl Display for IpAddress {
+    func description() -> String {
+        rt_ip_describe(self.v4, self.high, self.low)
+    }
+}
+
+/// A canonical network. Parsing rejects host bits. Use `containing` to
+/// deliberately round an arbitrary address down to its network.
+pub struct IpPrefix: Equatable, Hashable, Debug {
+    let base: IpAddress
+    let width: Int
+}
+
+impl IpPrefix {
+    pub static func containing(_ address: IpAddress, length: Int) -> Result<IpPrefix, AddressError> {
+        let maxBits = if address.v4 { 32 } else { 128 }
+        if length < 0 || length > maxBits { return .err(.invalidPrefixLength(length)) }
+        return .ok(IpPrefix(base: address.masked(length), width: length))
+    }
+
+    pub static func parse(_ text: String) -> Result<IpPrefix, AddressError> {
+        guard let slash = text.byteOffset(of: "/") else { return .err(.invalidPrefix(text)) }
+        let addr = IpAddress.parse(text.slice(utf8: 0..<slash) ?? "")?
+        let raw = (text.slice(utf8: (slash + 1)..<text.utf8.count) ?? "").utf8.toArray()
+        if raw.isEmpty || raw.count > 3 { return .err(.invalidPrefix(text)) }
+        var width = 0
+        for c in raw {
+            if c < UInt8(48) || c > UInt8(57) { return .err(.invalidPrefix(text)) }
+            width = width * 10 + (Int(c) - 48)
+        }
+        let network = IpPrefix.containing(addr, length: width)?
+        if network.base != addr { return .err(.hostBitsSet(text)) }
+        return .ok(network)
+    }
+
+    pub func network() -> IpAddress { self.base }
+
+    pub func length() -> Int { self.width }
+
+    pub func contains(_ address: IpAddress) -> Bool {
+        self.base.v4 == address.v4 && address.masked(self.width) == self.base
+    }
+
+    pub func overlaps(_ other: IpPrefix) -> Bool {
+        if self.width <= other.width { return self.contains(other.base) }
+        return other.contains(self.base)
+    }
+}
+
+impl Display for IpPrefix {
+    func description() -> String { "\(self.base.description())/\(self.width)" }
+}
+
+/// A numeric endpoint. A zone is a scope identifier on IPv6 only.
+/// A zero port requests an ephemeral bind and is invalid for connecting.
+pub struct SocketAddress: Equatable, Hashable, Debug {
+    let ip: IpAddress
+    let number: Int
+    let scope: String?
+}
+
+impl SocketAddress {
+    pub static func parse(_ text: String) -> Result<SocketAddress, AddressError> {
+        guard let parts = rt_ip_parse_endpoint(text) else { return .err(.invalidEndpoint(text)) }
+        let addr = IpAddress(v4: parts.0, high: parts.1, low: parts.2)
+        let zone: String? = if parts.4.isEmpty { nil } else { .some(parts.4) }
+        return .ok(SocketAddress(ip: addr, number: parts.3, scope: zone))
+    }
+
+    pub static func of(_ address: IpAddress, port: Int) -> Result<SocketAddress, AddressError> {
+        if port < 0 || port > 65535 { return .err(.invalidPort(port)) }
+        return .ok(SocketAddress(ip: address, number: port, scope: nil))
+    }
+
+    pub static func of(_ address: IpAddress, port: Int, zone: String) -> Result<SocketAddress, AddressError> {
+        if port < 0 || port > 65535 { return .err(.invalidPort(port)) }
+        if address.v4 { return .err(.invalidZone(zone)) }
+        let text = "[\(address.description())%\(zone)]:\(port)"
+        guard case let .ok(endpoint) = SocketAddress.parse(text) else { return .err(.invalidZone(zone)) }
+        return .ok(endpoint)
+    }
+
+    pub func address() -> IpAddress { self.ip }
+
+    pub func port() -> Int { self.number }
+
+    pub func zone() -> String? { self.scope }
+}
+
+impl Display for SocketAddress {
+    func description() -> String {
+        let host = self.ip.description()
+        if self.ip.v4 { return "\(host):\(self.number)" }
+        if let scope = self.scope { return "[\(host)%\(scope)]:\(self.number)" }
+        return "[\(host)]:\(self.number)"
+    }
+}
+
+@Test
+func ipRoundTripsAndCanonicalText() {
+    for text in ["0.0.0.0", "192.0.2.25", "255.255.255.255", "::", "::1", "ff02::1", "2001:db8::7", "::ffff:192.0.2.25", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"] {
+        guard case let .ok(ip) = IpAddress.parse(text) else {
+            #expect(false)
+            return
+        }
+        #expect(ip.description() == text)
+        #expect(IpAddress.fromBytes(ip.bytes()) == .ok(ip))
+    }
+    #expect(IpAddress.parse("2001:0DB8:0:0:1:0:0:4").map { ip in ip.description() } == .ok("2001:db8::1:0:0:4"))
+    #expect(IpAddress.parse("2001:db8:0:1:2:3:4:5").map { ip in ip.description() } == .ok("2001:db8:0:1:2:3:4:5"))
+    #expect(IpAddress.fromBytes([UInt8(192), UInt8(0), UInt8(2), UInt8(25)]) == IpAddress.parse("192.0.2.25"))
+    #expect(IpAddress.parse("127.254.1.2").map { ip in ip.isLoopback() } == .ok(true))
+    #expect(IpAddress.parse("::1").map { ip in ip.isLoopback() } == .ok(true))
+    #expect(IpAddress.parse("::").map { ip in ip.isUnspecified() } == .ok(true))
+    #expect(IpAddress.parse("224.1.0.1").map { ip in ip.isMulticast() } == .ok(true))
+    #expect(IpAddress.parse("ff02::1").map { ip in ip.isMulticast() } == .ok(true))
+}
+
+@Test
+func ipRejectsMalformedText() {
+    for text in ["", " 1.2.3.4", "1.2.3.4 ", "1.2", "01.2.3.4", "1.2.3.4:0", "300.1.1.1", "[::1]", "fe80::1%en0", "2001::db8::4", "bad::ip", "::ffff:192.00.2.7"] {
+        #expect(IpAddress.parse(text).isErr)
+    }
+    #expect(IpAddress.fromBytes([]).isErr)
+    #expect(IpAddress.fromBytes([UInt8(1), UInt8(2), UInt8(3)]).isErr)
+    for text in ["", "localhost:0", ":0", "0.0.0.0%lo:1", "[bad::ip]:443", "::1:443", "[::1%]:443", "[::1%%lo]:1", "[::1%/]:1", "[::1%4294967296]:1", "[127.0.0.1]:0", "1.1.1.1:65536", "1.2.3.4:+1"] {
+        #expect(SocketAddress.parse(text).isErr)
+    }
+}
+
+@Test
+func ipNetworkAndMappedAddresses() {
+    guard case let .ok(addr) = IpAddress.parse("192.0.2.25") else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(mapped) = IpAddress.parse("::ffff:192.0.2.25") else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(block) = IpPrefix.parse("192.0.2.0/24") else {
+        #expect(false)
+        return
+    }
+    #expect(mapped != addr && mapped.unmapped() == addr)
+    #expect(block.contains(addr) && !block.contains(mapped))
+    #expect(IpPrefix.containing(addr, length: 24) == .ok(block))
+    #expect(IpPrefix.parse("192.0.2.25/24").isErr)
+    #expect(IpPrefix.parse("192.0.2.25/32").map { p in p.overlaps(block) } == .ok(true))
+    #expect(IpPrefix.parse("192.0.3.0/24").map { p in p.overlaps(block) } == .ok(false))
+    #expect(IpPrefix.parse("0.0.0.0/0").map { p in p.contains(addr) && !p.contains(mapped) } == .ok(true))
+    #expect(IpPrefix.parse("::/0").map { p in !p.contains(addr) && p.contains(mapped) } == .ok(true))
+    #expect(IpPrefix.parse("::ffff:192.0.2.25/128").map { p in p.contains(mapped) } == .ok(true))
+    #expect(IpPrefix.parse("::/129").isErr)
+    #expect(IpPrefix.parse("192.0.2.0/33").isErr)
+    #expect(IpPrefix.parse("::/1/1").isErr)
+    #expect(Set.from([addr, mapped, mapped.unmapped()]).count == 2)
+}
+
+@Test
+func ipEndpointZonesAndPorts() {
+    guard case let .ok(peer) = SocketAddress.parse("[fe80::1%en0]:443") else {
+        #expect(false)
+        return
+    }
+    #expect(peer.zone() == .some("en0") && peer.port() == 443)
+    #expect(peer.description() == "[fe80::1%en0]:443")
+    #expect(SocketAddress.of(peer.address(), port: 443, zone: "en0") == .ok(peer))
+    #expect(SocketAddress.of(peer.address(), port: 443, zone: "en1") != .ok(peer))
+    #expect(SocketAddress.of(peer.address(), port: 0).map { addr in addr.description() } == .ok("[fe80::1]:0"))
+    #expect(SocketAddress.of(peer.address(), port: -1).isErr)
+}

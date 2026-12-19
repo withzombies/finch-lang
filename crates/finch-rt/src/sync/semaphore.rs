@@ -6,7 +6,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use finch_abi::CallStatus;
+use finch_abi::{CallStatus, ObjHeader, TypeDesc};
+
+use crate::arc::header::rt_rc_dec_acyclic;
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
 
 use crate::sync::bridge::{CancelMaskGuard, Interruption, TaskId, WaiterHandle, scheduler_hooks};
 
@@ -45,24 +48,62 @@ struct SemWaiter {
 }
 
 struct SemaphoreState {
-    capacity: usize,
-    available: usize,
-    held: usize,
-    in_transit: usize,
+    permits: PermitCounts,
     waiters: VecDeque<Arc<Mutex<SemWaiter>>>,
 }
 
-impl SemaphoreState {
-    fn assert_conserved(&self) {
-        debug_assert_eq!(
-            self.available + self.held + self.in_transit,
-            self.capacity,
-            "semaphore permit conservation violated: available={} held={} in_transit={} capacity={}",
-            self.available,
-            self.held,
-            self.in_transit,
-            self.capacity
+/// All transitions run while the semaphore mutex is held. Keeping the
+/// arithmetic separate lets the verifier exercise real handoffs without
+/// modeling the system mutex or the task scheduler.
+pub(crate) struct PermitCounts {
+    pub(crate) capacity: usize,
+    pub(crate) available: usize,
+    pub(crate) held: usize,
+    pub(crate) in_transit: usize,
+}
+
+impl PermitCounts {
+    pub(crate) const fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            available: capacity,
+            held: 0,
+            in_transit: 0,
+        }
+    }
+
+    pub(crate) fn try_take(&mut self) -> PermitAttempt {
+        if self.available == 0 {
+            return PermitAttempt::Busy;
+        }
+        self.available -= 1;
+        self.held += 1;
+        self.assert_conserved();
+        PermitAttempt::Granted
+    }
+
+    pub(crate) fn release(&mut self, handoff: bool) {
+        assert!(
+            self.held > 0,
+            "Semaphore::release called when held == 0 (over-release)"
         );
+        self.held -= 1;
+        if handoff {
+            self.in_transit += 1;
+        } else {
+            self.available += 1;
+        }
+        self.assert_conserved();
+    }
+
+    pub(crate) fn accept_grant(&mut self) {
+        self.in_transit -= 1;
+        self.held += 1;
+        self.assert_conserved();
+    }
+
+    fn assert_conserved(&self) {
+        debug_assert_eq!(self.available + self.held + self.in_transit, self.capacity);
     }
 }
 
@@ -95,10 +136,7 @@ impl Semaphore {
         assert!(capacity > 0, "Semaphore capacity must be positive");
         Self {
             inner: Arc::new(Mutex::new(SemaphoreState {
-                capacity,
-                available: capacity,
-                held: 0,
-                in_transit: 0,
+                permits: PermitCounts::new(capacity),
                 waiters: VecDeque::new(),
             })),
         }
@@ -107,17 +145,17 @@ impl Semaphore {
     /// Returns a consistent snapshot of conservation counters.
     pub fn stats(&self) -> SemaphoreStats {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.assert_conserved();
+        st.permits.assert_conserved();
         let queued_waiters = st
             .waiters
             .iter()
             .filter(|w| w.lock().unwrap_or_else(|e| e.into_inner()).state == SemWaiterState::Queued)
             .count();
         SemaphoreStats {
-            capacity: st.capacity,
-            available: st.available,
-            held: st.held,
-            in_transit: st.in_transit,
+            capacity: st.permits.capacity,
+            available: st.permits.available,
+            held: st.permits.held,
+            in_transit: st.permits.in_transit,
             queued_waiters,
         }
     }
@@ -127,14 +165,7 @@ impl Semaphore {
     /// Never parks and never looks like cancellation.
     pub fn try_acquire(&self) -> PermitAttempt {
         let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if st.available > 0 {
-            st.available -= 1;
-            st.held += 1;
-            st.assert_conserved();
-            PermitAttempt::Granted
-        } else {
-            PermitAttempt::Busy
-        }
+        st.permits.try_take()
     }
 
     /// Blocking (cancellably parking) permit acquisition with committed-grant
@@ -168,10 +199,7 @@ impl Semaphore {
 
         let waiter_pair = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if st.available > 0 && st.waiters.is_empty() {
-                st.available -= 1;
-                st.held += 1;
-                st.assert_conserved();
+            if st.waiters.is_empty() && st.permits.try_take() == PermitAttempt::Granted {
                 drop(st);
                 on_after_uncontended_assign();
                 return Ok(PermitGuard { sem: self });
@@ -203,9 +231,7 @@ impl Semaphore {
             match w.state {
                 SemWaiterState::Granted => {
                     // Transition committed in-transit permit to held!
-                    st.in_transit -= 1;
-                    st.held += 1;
-                    st.assert_conserved();
+                    st.permits.accept_grant();
                     return Ok(PermitGuard { sem: self });
                 }
                 SemWaiterState::Queued => {
@@ -214,7 +240,7 @@ impl Semaphore {
                         w.state = SemWaiterState::Withdrawn;
                         drop(w);
                         st.waiters.retain(|item| !Arc::ptr_eq(item, &entry));
-                        st.assert_conserved();
+                        st.permits.assert_conserved();
                         return Err(intr);
                     }
                     // Spurious wake while still queued: re-arm waiter.
@@ -237,26 +263,16 @@ impl Semaphore {
     pub fn release(&self) {
         let next_wake = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            assert!(
-                st.held > 0,
-                "Semaphore::release called when held == 0 (over-release)"
-            );
-            st.held -= 1;
-
             let mut granted: Option<WaiterHandle> = None;
             while let Some(front) = st.waiters.pop_front() {
                 let mut w = front.lock().unwrap_or_else(|e| e.into_inner());
                 if w.state == SemWaiterState::Queued {
                     w.state = SemWaiterState::Granted;
-                    st.in_transit += 1;
                     granted = Some(w.waiter);
                     break;
                 }
             }
-            if granted.is_none() {
-                st.available += 1;
-            }
-            st.assert_conserved();
+            st.permits.release(granted.is_some());
             granted
         };
 
@@ -327,9 +343,22 @@ impl Semaphore {
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-/// Opaque C ABI handle for a Finch counting `Semaphore`.
-pub struct RtSemaphore {
-    sem: Semaphore,
+/// Each owner keeps the semaphore alive independently of permit grants.
+pub type RtSemaphore = ObjHeader;
+
+static SEMAPHORE_DESC: TypeDesc = handle_desc(0x4649_4E43_485F_5350, destroy_boxed::<Semaphore>);
+
+/// # Safety
+/// The caller keeps a live semaphore claim throughout the borrow.
+// SAFETY: Callers borrow the handle from a live owner of the semaphore.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+pub(crate) unsafe fn semaphore<'a>(sem: *const RtSemaphore) -> &'a Semaphore {
+    // SAFETY: The owner keeps the handle and its boxed payload alive.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+    match unsafe { handle_ref::<Semaphore>(sem, &SEMAPHORE_DESC) } {
+        Some(value) => value,
+        None => std::process::abort(),
+    }
 }
 
 /// Allocates a new `Semaphore` with `capacity` permits
@@ -342,9 +371,7 @@ pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
     if capacity == 0 {
         std::process::abort();
     }
-    Box::into_raw(Box::new(RtSemaphore {
-        sem: Semaphore::new(capacity),
-    }))
+    new_handle(&SEMAPHORE_DESC, Semaphore::new(capacity))
 }
 
 /// Acquires one permit with committed-grant semantics
@@ -359,12 +386,9 @@ pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
-    if sem.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // SAFETY: Caller holds a semaphore claim for the duration of this call.
     // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
-    let sem_ref = unsafe { &(*sem).sem };
+    let sem_ref = unsafe { semaphore(sem) };
     match sem_ref.acquire() {
         Ok(guard) => {
             std::mem::forget(guard);
@@ -384,12 +408,9 @@ pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_try_acquire(sem: *mut RtSemaphore) -> u8 {
-    if sem.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // SAFETY: Caller holds a semaphore claim for the duration of this call.
     // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
-    let sem_ref = unsafe { &(*sem).sem };
+    let sem_ref = unsafe { semaphore(sem) };
     match sem_ref.try_acquire() {
         PermitAttempt::Granted => 1,
         PermitAttempt::Busy => 0,
@@ -404,24 +425,19 @@ pub unsafe extern "C" fn rt_semaphore_try_acquire(sem: *mut RtSemaphore) -> u8 {
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_release(sem: *mut RtSemaphore) {
-    if sem.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: Caller guarantees `sem` is a valid live `RtSemaphore` pointer.
+    // SAFETY: Caller holds a semaphore claim for the duration of this call.
     // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
-    let sem_ref = unsafe { &(*sem).sem };
+    let sem_ref = unsafe { semaphore(sem) };
     sem_ref.release();
 }
 
-/// Frees a C ABI `RtSemaphore` allocated by `rt_semaphore_new`.
+/// Releases one handle claim. Only `rt_semaphore_release` returns a permit.
 ///
 /// # Safety
-/// `sem` must be null or a valid pointer from `rt_semaphore_new` not yet freed.
+/// `sem` must be null or a live handle, with one claim transferred to this call.
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
 pub unsafe fn rt_semaphore_free(sem: *mut RtSemaphore) {
-    if !sem.is_null() {
-        // SAFETY: Caller transfers ownership from `rt_semaphore_new`.
-        // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
-        unsafe { drop(Box::from_raw(sem)) };
-    }
+    // SAFETY: The caller transfers one live claim or null.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+    unsafe { rt_rc_dec_acyclic(sem) };
 }

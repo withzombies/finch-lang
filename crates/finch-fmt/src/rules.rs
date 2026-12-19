@@ -1101,18 +1101,19 @@ fn generic_opener_context(
             if let Some(prev2_pos) = prev_code_pos.checked_sub(1)
                 && let Some(&prev2_idx) = code_indices.get(prev2_pos)
                 && let Some(prev2) = items.get(prev2_idx)
-                && matches!(
-                    prev2.kind,
-                    ItemKind::Kw(
-                        Keyword::Func
-                            | Keyword::Struct
-                            | Keyword::Class
-                            | Keyword::Enum
-                            | Keyword::Trait
-                            | Keyword::Typealias
-                            | Keyword::Impl
-                    )
-                )
+                && (prev2.text == "actor"
+                    || matches!(
+                        prev2.kind,
+                        ItemKind::Kw(
+                            Keyword::Func
+                                | Keyword::Struct
+                                | Keyword::Class
+                                | Keyword::Enum
+                                | Keyword::Trait
+                                | Keyword::Typealias
+                                | Keyword::Impl
+                        )
+                    ))
             {
                 return Some(GenericOpenerKind::DeclOrTypeName);
             }
@@ -1220,7 +1221,7 @@ fn is_valid_generic_interior(kind: ItemKind) -> bool {
     matches!(
         kind,
         ItemKind::Ident
-            | ItemKind::Kw(Keyword::SelfUpper | Keyword::Any | Keyword::Sending)
+            | ItemKind::Kw(Keyword::SelfUpper | Keyword::Any)
             | ItemKind::Punct(
                 PunctKind::Comma
                     | PunctKind::Colon
@@ -1570,6 +1571,7 @@ fn space_before_dot(prev: ClassifiedItem<'_>) -> bool {
 fn space_before_lparen(prev: ClassifiedItem<'_>) -> bool {
     match prev.item.kind {
         ItemKind::Ident
+        | ItemKind::Number // A tuple projection, as in `pair.0`.
         | ItemKind::Kw(Keyword::Init | Keyword::SelfLower | Keyword::SelfUpper)
         | ItemKind::Punct(
             PunctKind::LParen
@@ -1591,6 +1593,7 @@ fn space_before_lparen(prev: ClassifiedItem<'_>) -> bool {
 fn space_before_lbracket(prev: ClassifiedItem<'_>) -> bool {
     match prev.item.kind {
         ItemKind::Ident
+        | ItemKind::Number // A tuple projection, as in `pair.0`.
         | ItemKind::Kw(Keyword::SelfLower | Keyword::SelfUpper)
         | ItemKind::Punct(
             PunctKind::LParen

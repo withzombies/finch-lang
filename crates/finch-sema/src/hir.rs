@@ -2,10 +2,10 @@
 //! for direct Wave 2.5 HIR -> MIR lowering without re-resolving names, labels,
 //! associated types, traits, captures, or derived methods.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::Span;
-use finch_syntax::ast::{AssignOp, BinaryOp, UnaryOp};
+pub use finch_syntax::ast::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
@@ -40,6 +40,13 @@ pub enum ConstValue {
     String(String),
     Tuple(Vec<ConstValue>),
     Nil,
+    /// An empty collection with a contextual array element type.
+    EmptyArray,
+    /// A payload-free case used as a parameter default.
+    EnumUnit {
+        enum_def: DefId,
+        tag: u32,
+    },
     /// Direct `Atomic(init)` module constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
     ModuleAtomic {
         init: i64,
@@ -48,11 +55,19 @@ pub enum ConstValue {
     ModuleService {
         state_ty: Ty,
     },
+    /// Keep every layer, including the distinction between .some(nil) and nil.
+    OptionalSome(Box<ConstValue>),
 }
 
 /// Inferred sharing and cycle reachability facts for a nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TypeFacts {
+    /// An actor handle stops traversal of the public sharing graph.
+    #[serde(default)]
+    pub is_actor: bool,
+    /// An isolated value can change tasks under exclusive ownership.
+    #[serde(default)]
+    pub can_transfer: bool,
     /// Whether concrete instantiations with `Send` type parameters satisfy `Send`.
     pub is_send: bool,
     /// Indices of generic type parameters that must satisfy `Send` for this type
@@ -101,9 +116,27 @@ impl MaxInvocations {
     }
 }
 
+/// The strongest callback obligation among all uses of a parameter.
+/// Sending the entire value also requires any elements to be shareable.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum ShareRequirement {
+    #[default]
+    Local,
+    Elements,
+    Value,
+}
+
 /// Inferred interprocedural summary for one function/method parameter (`guide/src/functions-and-closures.md#closures`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ParamSummary {
+    /// True when the result can reach an identity reachable from this input.
+    #[serde(default)]
+    pub returns_reference: bool,
+    /// True when the callee can leave an alias in independently reachable storage.
+    #[serde(default)]
+    pub retains_reference: bool,
     /// Whether a closure passed to this parameter can outlive the call.
     pub escapes: bool,
     /// Whether a closure or value passed here can run on / cross to another task.
@@ -112,12 +145,24 @@ pub struct ParamSummary {
     pub max_invocations: MaxInvocations,
     /// Whether this parameter forwards to the `onExit:` slot of prelude `scoped`.
     pub forwards_scoped_exit_arg: bool,
-    /// Whether this parameter requires a value-level shareable stored closure (e.g. `pair(_ job: Job)`).
-    pub requires_shareable_arg: bool,
+    /// A reduction can pass this callback's result to its first parameter
+    /// on a subsequent iteration, including through a generic wrapper.
+    #[serde(default)]
+    pub feeds_result_back: bool,
+    /// What a caller must prove before supplying a callback or collection.
+    #[serde(default)]
+    pub required_sharing: ShareRequirement,
     /// Whether this parameter's closure environment may be retained in the function's return value.
     pub retains_env_in_return: bool,
     /// Human-readable trace of why `crosses_task` / `escapes` / `Many` / `onExit` was inferred.
     pub trace: Vec<String>,
+}
+
+impl ParamSummary {
+    /// Only element use can leave the containing cursor on its owner task.
+    pub fn requires_shared_value(&self) -> bool {
+        self.crosses_task || self.required_sharing == ShareRequirement::Value
+    }
 }
 
 /// Concrete reason why a function or exit action fails bounded/non-suspending exit checks.
@@ -198,20 +243,34 @@ impl ExitEffectSummary {
         or_flag!(unknown_call);
 
         for r in &callee.reasons {
-            let mut chain = vec![caller_name.to_string()];
-            chain.extend(r.call_chain.iter().cloned());
-            if !self
-                .reasons
-                .iter()
-                .any(|existing| existing.kind == r.kind && existing.detail == r.detail)
+            let existing = self.reasons.iter_mut().find(|old| {
+                // Every member of a recursive component already has a
+                // direct witness. Keep one shortest path to recursion.
+                old.kind == r.kind
+                    && (r.kind == ExitViolationKind::Recursion || old.detail == r.detail)
+            });
+            // A caller can be visited before a shorter route becomes known.
+            // Only copy a chain when we will actually keep it.
+            if existing
+                .as_ref()
+                .is_some_and(|old| old.call_chain.len() <= r.call_chain.len() + 1)
             {
+                continue;
+            }
+            let mut call_chain = Vec::with_capacity(r.call_chain.len() + 1);
+            call_chain.push(caller_name.to_owned());
+            call_chain.extend_from_slice(&r.call_chain);
+            if let Some(old) = existing {
+                old.detail.clone_from(&r.detail);
+                old.call_chain = call_chain;
+            } else {
                 self.reasons.push(ExitViolationReason {
                     kind: r.kind.clone(),
                     detail: r.detail.clone(),
-                    call_chain: chain,
+                    call_chain,
                 });
-                changed = true;
             }
+            changed = true;
         }
         changed
     }
@@ -224,14 +283,26 @@ pub struct TypedPackage {
     pub package_name: String,
     pub root_module: ModuleId,
     pub modules: BTreeMap<ModuleId, HirModule>,
+    /// The prelude has no source module. Keep its declared cases available
+    /// to the same layout and synthesis passes as source-defined enums.
+    pub prelude_enums: Vec<HirEnum>,
+    /// Requirements seeded without an HIR function still have an ordered
+    /// label sequence. Lower them by the same key as user-defined methods.
+    pub prelude_requirements: HashMap<DefId, CallableKey>,
     /// Canonical names of all definitions (user + well-known) for diagnostics and lowering.
     pub def_names: HashMap<DefId, String>,
+    /// Trusted compiler-private declarations. Never inferred from a source spelling.
+    pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
     /// Derived sharing & cycle facts keyed by nominal type [`DefId`].
     pub type_facts: HashMap<DefId, TypeFacts>,
+    /// Trait bounds on implementations that can accept erased arguments.
+    pub erased_impl_bounds: HashSet<DefId>,
     /// All resolved trait conformances (handwritten + compiler-synthesized).
     pub conformances: Vec<HirConformance>,
     /// Inferred per-parameter callback summaries keyed by function/method [`DefId`].
     pub callback_summaries: HashMap<DefId, Vec<ParamSummary>>,
+    /// Inferred receiver, argument and result ownership across module boundaries.
+    pub ownership_summaries: HashMap<DefId, crate::OwnershipSummary>,
     /// Inferred exit-safety summaries keyed by function/method [`DefId`].
     pub exit_summaries: HashMap<DefId, ExitEffectSummary>,
     /// Diagnostic & scaling metrics collected during semantic analysis.
@@ -239,6 +310,32 @@ pub struct TypedPackage {
 }
 
 impl TypedPackage {
+    /// Test harness order, shared with the package and single-file runners.
+    pub fn test_cases(&self) -> Vec<(DefId, String, Span)> {
+        let mut tests: Vec<_> = self
+            .modules
+            .values()
+            .flat_map(|module| &module.functions)
+            .filter(|f| f.is_test && f.generics.is_empty() && f.params.is_empty())
+            .map(|f| (f.def_id, f.name.clone(), f.span))
+            .collect();
+        tests.sort_by_key(|(id, _, _)| *id);
+        tests
+    }
+
+    /// Selection happens after checking rows and before emitting the harness.
+    pub fn filter_tests(&mut self, pattern: &str) {
+        for f in self
+            .modules
+            .values_mut()
+            .flat_map(|module| &mut module.functions)
+        {
+            if f.is_test && !f.name.contains(pattern) {
+                f.is_test = false;
+            }
+        }
+    }
+
     /// Looks up the human-readable name of a [`DefId`].
     pub fn def_name(&self, id: DefId) -> String {
         self.def_names
@@ -270,9 +367,13 @@ pub struct SemaMetrics {
 #[derive(Debug, Clone)]
 pub struct HirModule {
     pub id: ModuleId,
+    /// Source files that share this import scope, including import-only files.
+    pub files: Vec<finch_diagnostics::FileId>,
     pub package_id: PackageId,
     pub name: String,
     pub imports: Vec<ModuleId>,
+    /// Extra dependencies used only while checking inline tests.
+    pub test_imports: Vec<ModuleId>,
     pub structs: Vec<HirStruct>,
     pub classes: Vec<HirClass>,
     pub enums: Vec<HirEnum>,
@@ -283,6 +384,37 @@ pub struct HirModule {
     pub module_lets: Vec<HirModuleLet>,
     /// Prelude names consulted during name resolution (for incremental invalidation).
     pub consulted_prelude_names: Vec<String>,
+}
+
+impl HirModule {
+    /// Every source-level callable has one frame, including property getters.
+    /// Keep this order stable for passes that choose a diagnostic witness.
+    pub fn callables(&self) -> impl Iterator<Item = &HirFunction> {
+        self.functions_and_methods().chain(self.getters())
+    }
+
+    pub(crate) fn functions_and_methods(&self) -> impl Iterator<Item = &HirFunction> {
+        self.functions
+            .iter()
+            .chain(self.impls.iter().flat_map(|i| &i.methods))
+            .chain(self.traits.iter().flat_map(|t| &t.methods))
+    }
+
+    pub(crate) fn getters(&self) -> impl Iterator<Item = &HirFunction> {
+        self.classes
+            .iter()
+            .flat_map(|c| &c.computed_props)
+            .chain(self.structs.iter().flat_map(|s| &s.computed_props))
+    }
+
+    pub(crate) fn callables_mut(&mut self) -> impl Iterator<Item = &mut HirFunction> {
+        self.functions
+            .iter_mut()
+            .chain(self.impls.iter_mut().flat_map(|i| &mut i.methods))
+            .chain(self.traits.iter_mut().flat_map(|t| &mut t.methods))
+            .chain(self.classes.iter_mut().flat_map(|c| &mut c.computed_props))
+            .chain(self.structs.iter_mut().flat_map(|s| &mut s.computed_props))
+    }
 }
 
 /// Generic type parameter declaration in HIR.
@@ -315,18 +447,6 @@ pub struct HirField {
     pub span: Span,
 }
 
-/// Read-only computed property in HIR.
-#[derive(Debug, Clone)]
-pub struct HirComputedProp {
-    pub def_id: DefId,
-    pub name: String,
-    pub vis: Vis,
-    pub ty: Ty,
-    pub body: HirBlock,
-    pub locals: Vec<HirLocal>,
-    pub span: Span,
-}
-
 /// Synthesized memberwise `init` and `copy` metadata on a `struct`.
 #[derive(Debug, Clone)]
 pub struct SynthesizedStructOps {
@@ -349,22 +469,26 @@ pub struct HirStruct {
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
     pub fields: Vec<HirField>,
-    pub computed_props: Vec<HirComputedProp>,
+    /// Read-only getters, kept separate from method lookup.
+    pub computed_props: Vec<HirFunction>,
     pub synthesized_ops: Option<SynthesizedStructOps>,
     pub has_explicit_init: bool,
     pub span: Span,
 }
 
-/// Typed `class` declaration in HIR.
+/// A class or actor declaration. Actors have the same nominal identity and
+/// initializer rules as classes, with a turn boundary on instance methods.
 #[derive(Debug, Clone)]
 pub struct HirClass {
     pub def_id: DefId,
+    pub is_actor: bool,
     pub module_id: ModuleId,
     pub name: String,
     pub vis: Vis,
     pub generics: Vec<HirGenericParam>,
     pub fields: Vec<HirField>,
-    pub computed_props: Vec<HirComputedProp>,
+    /// Read-only getters, kept separate from method lookup.
+    pub computed_props: Vec<HirFunction>,
     /// Synthesized module-private memberwise `init` (if no explicit `init` exists).
     pub synthesized_init: Option<DefId>,
     pub has_explicit_init: bool,
@@ -374,6 +498,9 @@ pub struct HirClass {
 /// Single variant of an `enum` in HIR.
 #[derive(Debug, Clone)]
 pub struct HirEnumCase {
+    pub labels: Vec<Option<String>>,
+    /// Private record used for the nested data field of synthesized codecs.
+    pub data_record: Option<DefId>,
     pub tag: u32,
     pub name: String,
     pub payload: Vec<Ty>,
@@ -481,6 +608,8 @@ pub struct HirParam {
     pub int_name: String,
     pub ty: Ty,
     pub is_sending: bool,
+    /// Source of the inferred ownership requirement, for diagnostics and editor hints.
+    pub move_origin: Option<Span>,
     pub is_variadic: bool,
     pub has_default: bool,
     pub default_const: Option<ConstValue>,
@@ -491,6 +620,8 @@ pub struct HirParam {
 #[derive(Debug, Clone)]
 pub struct HirLocal {
     pub id: LocalId,
+    /// Compiler-created value with no source binding or lexical lifetime.
+    pub is_temporary: bool,
     pub name: String,
     pub ty: Ty,
     pub is_var: bool,
@@ -546,7 +677,7 @@ pub struct HirFunction {
 #[derive(Debug, Clone)]
 pub struct HirBlock {
     pub stmts: Vec<HirStmt>,
-    /// Optional implicit trailing return expression (Finch's single-expression form).
+    /// Value produced on fallthrough, if any.
     pub tail_expr: Option<Box<HirExpr>>,
     pub ty: Ty,
     pub span: Span,
@@ -701,39 +832,60 @@ pub struct HirClosureCapture {
     pub span: Span,
 }
 
+/// Source-level policy for a numeric conversion. Argument labels disappear
+/// after checking, so the policy must travel with the resolved call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericConversion {
+    /// Ordinary conversion. An out-of-range integer result traps.
+    Checked,
+    /// The `exactly:` integer conversion returns an optional.
+    Exact,
+    /// The `truncatingIfNeeded:` integer conversion preserves the low bits.
+    Truncating,
+}
+
 /// Resolved target of a function or method call in HIR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallTarget {
     /// Direct call to a free function, inherent method, static method, or constructor.
-    Direct { def_id: DefId, type_args: Vec<Ty> },
+    Direct {
+        def_id: DefId,
+        /// Static and initializer calls have no receiver expression. Keep the
+        /// selected owner separate from any method-level type arguments.
+        static_receiver: Option<Box<Ty>>,
+        type_args: Vec<Ty>,
+    },
     /// Call to a concrete trait conformance method (monomorphized or direct).
     TraitConformance {
         conformance: ConformanceId,
         trait_def: DefId,
         method_def: DefId,
+        /// The type to the left of a static call. Instance calls carry a value receiver.
+        static_receiver: Option<Box<Ty>>,
         type_args: Vec<Ty>,
     },
     /// Call on a generic type parameter bounded by `trait_def`.
     GenericTrait {
         trait_def: DefId,
         method_def: DefId,
+        /// In `T.method<U>()` this is `T`, independent of `U` and the result.
+        static_receiver: Option<Box<Ty>>,
         type_args: Vec<Ty>,
     },
     /// Dynamic dispatch through an existential witness table (`any Trait`).
-    ExistentialWitness {
-        trait_def: DefId,
-        method_def: DefId,
-        witness_slot: usize,
-    },
+    ExistentialWitness { trait_def: DefId, method_def: DefId },
     /// Synthesized struct memberwise constructor.
     StructInit {
         struct_def: DefId,
         type_args: Vec<Ty>,
+        /// Declaration index of each argument after resolving labels and defaults.
+        supplied_fields: Vec<usize>,
     },
     /// Synthesized class memberwise constructor.
     ClassInit {
         class_def: DefId,
         type_args: Vec<Ty>,
+        supplied_fields: Vec<usize>,
     },
     /// Synthesized struct `copy(...)` with field indices supplied by arguments.
     StructCopy {
@@ -742,6 +894,8 @@ pub enum CallTarget {
     },
     /// Enum variant constructor (`.ok(x)`, `Lookup.stale(a, b)`).
     EnumVariant { enum_def: DefId, tag: u32 },
+    /// A built-in scalar conversion with the checked argument policy.
+    NumericConversion(NumericConversion),
     /// Indirect call through a closure or function value expression.
     Indirect,
     /// External Rust FFI call imported from a binding summary.
@@ -754,6 +908,16 @@ pub enum CallTarget {
     Error,
 }
 
+impl CallTarget {
+    pub fn direct(def_id: DefId, type_args: Vec<Ty>) -> Self {
+        Self::Direct {
+            def_id,
+            static_receiver: None,
+            type_args,
+        }
+    }
+}
+
 /// Typed expression in HIR carrying its resolved [`Ty`] and [`Span`].
 #[derive(Debug, Clone)]
 pub struct HirExpr {
@@ -762,12 +926,68 @@ pub struct HirExpr {
     pub span: Span,
 }
 
-/// Segment of an interpolated string in HIR.
-#[derive(Debug, Clone)]
-pub enum HirStringPart {
-    Literal(String),
-    Expr(Box<HirExpr>),
+impl HirExpr {
+    /// Rebuild an expression from a folded constant with its contextual type.
+    /// Aggregates must go through ordinary HIR lowering so their tags, fields
+    /// and ownership all use the same layout as an explicit constructor.
+    pub fn from_const(cv: &ConstValue, ty: Ty, span: Span) -> Self {
+        let kind = match cv {
+            ConstValue::Void => HirExprKind::Tuple(vec![]),
+            ConstValue::Bool(b) => HirExprKind::BoolLit(*b),
+            ConstValue::Int { kind, value } => HirExprKind::IntLit {
+                value: *value,
+                kind: *kind,
+            },
+            ConstValue::FloatBits(bits) => HirExprKind::FloatLit(f64::from_bits(*bits)),
+            ConstValue::String(s) => HirExprKind::StringLit(s.clone()),
+            ConstValue::Nil => HirExprKind::NilLit,
+            ConstValue::EmptyArray => HirExprKind::ArrayLit(Vec::new()),
+            ConstValue::EnumUnit { enum_def, tag } => HirExprKind::EnumUnit {
+                enum_def: *enum_def,
+                tag: *tag,
+            },
+            ConstValue::OptionalSome(value) => {
+                let Ty::Optional(inner) = &ty else {
+                    return Self::error(span);
+                };
+                HirExprKind::some(Self::from_const(value, (**inner).clone(), span))
+            }
+            ConstValue::Tuple(items) => {
+                let Ty::Tuple(fields) = &ty else {
+                    return Self::error(span);
+                };
+                if items.len() != fields.len() {
+                    return Self::error(span);
+                }
+                HirExprKind::Tuple(
+                    items
+                        .iter()
+                        .zip(fields)
+                        .map(|(item, field)| Self::from_const(item, field.ty.clone(), span))
+                        .collect(),
+                )
+            }
+            ConstValue::ModuleService { .. } | ConstValue::ModuleAtomic { .. } => {
+                return Self::error(span);
+            }
+        };
+        Self { kind, ty, span }
+    }
+
+    /// Preserve the failing expression's location while suppressing follow-on
+    /// type errors. Use after reporting the underlying diagnostic.
+    pub(crate) fn error(span: Span) -> Self {
+        Self {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        }
+    }
 }
+
+/// Segment of an interpolated string in HIR.
+pub type HirStringPart = finch_syntax::ast::Interpolation<Box<HirExpr>>;
+pub type HirFormatField = finch_syntax::ast::FormatField<Box<HirExpr>>;
 
 /// Expression kinds in HIR.
 #[derive(Debug, Clone)]
@@ -782,6 +1002,11 @@ pub enum HirExprKind {
     StringLit(String),
     InterpolatedString(Vec<HirStringPart>),
     Local(LocalId),
+    /// Caller relinquishes this whole binding when the argument is evaluated.
+    Move {
+        local: LocalId,
+        marker: Span,
+    },
     ModuleLet(DefId),
     /// Reference to a named function or method selector as a value (`scoped(_:onExit:)`, `makeCache`).
     FuncRef {
@@ -815,25 +1040,6 @@ pub enum HirExprKind {
     TupleIndex {
         receiver: Box<HirExpr>,
         index: u32,
-    },
-    OptionalChainField {
-        receiver: Box<HirExpr>,
-        field_index: usize,
-        field_name: String,
-        is_class_field: bool,
-        is_weak: bool,
-        flattens_optional: bool,
-    },
-    OptionalChainTupleIndex {
-        receiver: Box<HirExpr>,
-        index: u32,
-        flattens_optional: bool,
-    },
-    OptionalChainCall {
-        receiver: Box<HirExpr>,
-        target: CallTarget,
-        args: Vec<HirExpr>,
-        flattens_optional: bool,
     },
     Call {
         callee: Option<Box<HirExpr>>,
@@ -882,6 +1088,22 @@ pub enum HirExprKind {
     Expect {
         expr: Box<HirExpr>,
         source_text: String,
+        /// Left operand's original spelling when both operands implement Debug.
+        debug_lhs: Option<String>,
     },
     Error,
+}
+
+impl HirExprKind {
+    pub(crate) fn some(value: HirExpr) -> Self {
+        Self::Call {
+            callee: None,
+            receiver: None,
+            target: CallTarget::EnumVariant {
+                enum_def: crate::ids::WellKnown::Optional.def_id(),
+                tag: 1,
+            },
+            args: vec![value],
+        }
+    }
 }

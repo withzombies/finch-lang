@@ -1,10 +1,11 @@
 //! Shareable permanent idempotent [`Cancellation`] handle and
 //! [`with_cancellation`] boundary (`guide/src/green-threads.md#cancellation-boundaries-with-taskscancellation`).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::scope::scope::Scope;
-use crate::sync::bridge::Interruption;
+use crate::sync::bridge::{Interruption, ScopeId};
 
 /// Error returned by [`with_cancellation`] (`guide/src/stdlib/tasks.md#taskswithcancellation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,16 +27,10 @@ pub enum WithCancellationOutcome<T, E> {
     AncestorInterrupted(Interruption),
 }
 
-struct Registration {
-    reg_id: u64,
-    scope: Arc<Scope>,
-    published: bool,
-}
-
+#[derive(Default)]
 struct CancellationState {
     cancelled: bool,
-    next_reg_id: u64,
-    registrations: Vec<Registration>,
+    registrations: BTreeMap<ScopeId, Arc<Scope>>,
 }
 
 /// Shareable, permanent, idempotent cancellation handle (`tasks.Cancellation`).
@@ -43,27 +38,30 @@ struct CancellationState {
 /// Intentionally provides **no** `reset()` method: create a fresh handle for
 /// replacement work so delayed requests through an old copy cannot affect new
 /// operations (`guide/src/green-threads.md#cancellation-boundaries-with-taskscancellation`).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Cancellation {
     inner: Arc<Mutex<CancellationState>>,
-}
-
-impl Default for Cancellation {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Cancellation {
     /// Creates a fresh uncancelled handle.
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(CancellationState {
-                cancelled: false,
-                next_reg_id: 1,
-                registrations: Vec::new(),
-            })),
+        Self::default()
+    }
+
+    fn register(&self, boundary: &Arc<Scope>) -> bool {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.cancelled {
+            return false;
         }
+        st.registrations.insert(boundary.id(), Arc::clone(boundary));
+        true
+    }
+
+    /// Exactly one of publication and cancellation removes a registration.
+    fn publish(&self, id: ScopeId) -> bool {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.registrations.remove(&id).is_some()
     }
 
     /// Returns `true` if [`Self::cancel`] has already been called.
@@ -85,20 +83,13 @@ impl Cancellation {
     /// Idempotent and safe to call concurrently from multiple copies/tasks.
     /// Wakes registered tasks **outside** the handle's lock.
     pub fn cancel(&self) {
-        let targets: Vec<Arc<Scope>> = {
+        let targets = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if st.cancelled {
-                return;
-            }
             st.cancelled = true;
-            st.registrations
-                .iter()
-                .filter(|r| !r.published)
-                .map(|r| Arc::clone(&r.scope))
-                .collect()
+            std::mem::take(&mut st.registrations)
         };
 
-        for scope in targets {
+        for scope in targets.into_values() {
             scope.cancel();
             scope.notify_owner_targeted();
         }
@@ -133,76 +124,27 @@ pub fn with_cancellation<T, E, F>(
 where
     F: FnOnce(&Arc<Scope>) -> BodyOutcome<T, E>,
 {
-    let boundary = Scope::begin(parent_scope);
-
-    // If an ancestor is already cancelled/interrupted, propagate immediately
-    // without running body or returning local `.cancelled`.
-    if let Some(outer) = boundary.has_outer_interruption() {
+    let _external_wake = crate::sync::actor::waits::interruptible();
+    let boundary = match Scope::begin_boundary(parent_scope) {
+        Ok(scope) => scope,
+        Err(outer) => return WithCancellationOutcome::AncestorInterrupted(outer),
+    };
+    if !stop.register(&boundary) {
         boundary.end();
+        return WithCancellationOutcome::Result(Err(CancellationError::Cancelled));
+    }
+
+    let outcome = body(&boundary);
+    let published = stop.publish(boundary.id());
+    if let Some(outer) = boundary.finish_boundary() {
         return WithCancellationOutcome::AncestorInterrupted(outer);
     }
 
-    let reg_id = {
-        let mut st = stop.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if st.cancelled {
-            drop(st);
-            boundary.end();
-            return WithCancellationOutcome::Result(Err(CancellationError::Cancelled));
+    match outcome {
+        BodyOutcome::Result(result) if published => {
+            WithCancellationOutcome::Result(result.map_err(CancellationError::Operation))
         }
-        let reg_id = st.next_reg_id;
-        st.next_reg_id += 1;
-        st.registrations.push(Registration {
-            reg_id,
-            scope: Arc::clone(&boundary),
-            published: false,
-        });
-        reg_id
-    };
-
-    // Execute `body` directly on the calling task.
-    let body_outcome = body(&boundary);
-
-    // Serialize result publication against `stop.cancel()` and retire our
-    // registration immediately.
-    let published_result: Option<Result<T, E>> = {
-        let mut st = stop.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let outcome = if st.cancelled {
-            // `stop.cancel()` won before publication.
-            None
-        } else {
-            match body_outcome {
-                BodyOutcome::Result(res) => {
-                    if let Some(reg) = st.registrations.iter_mut().find(|r| r.reg_id == reg_id) {
-                        reg.published = true;
-                    }
-                    Some(res)
-                }
-                BodyOutcome::Interrupted(_) => None,
-            }
-        };
-        st.registrations.retain(|r| r.reg_id != reg_id);
-        outcome
-    };
-
-    // Cancel any leftover children inside the cancellation boundary and drain
-    // with cancellation masked (`guide/src/stdlib/tasks.md`).
-    boundary.cancel();
-    let drain_exit = boundary.drain();
-    boundary.end();
-
-    // Ancestor cancellation (including arriving during drain!) always overrides
-    // local recovery.
-    if let Some(outer) = boundary.has_outer_interruption() {
-        return WithCancellationOutcome::AncestorInterrupted(outer);
-    }
-    if let crate::scope::scope::ScopeExitOutcome::Interrupted(outer) = drain_exit {
-        return WithCancellationOutcome::AncestorInterrupted(outer);
-    }
-
-    match published_result {
-        Some(Ok(val)) => WithCancellationOutcome::Result(Ok(val)),
-        Some(Err(err)) => WithCancellationOutcome::Result(Err(CancellationError::Operation(err))),
-        None => WithCancellationOutcome::Result(Err(CancellationError::Cancelled)),
+        _ => WithCancellationOutcome::Result(Err(CancellationError::Cancelled)),
     }
 }
 
@@ -251,6 +193,19 @@ pub extern "C" fn rt_cancellation_new() -> *mut ObjHeader {
             handle: Cancellation::new(),
         },
     )
+}
+
+/// Register a signal mask with one owned clone of a borrowed cancellation
+/// handle. Returns a positive registration id or a negative errno.
+///
+/// # Safety
+/// `handle` must be null or a live Cancellation handle held by the caller.
+// KANI: proof_cancellation_c_abi_shims
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_signal_register(mask: i64, handle: *const ObjHeader) -> i64 {
+    cancellation_of(handle).map_or(-i64::from(libc::EINVAL), |token| {
+        super::signals::register(mask, token)
+    })
 }
 
 /// `token.cancel()`: permanently and idempotently cancels every operation

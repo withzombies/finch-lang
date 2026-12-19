@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirAssignTarget, HirCondition, HirStringPart};
+use finch_sema::hir::{HirAssignTarget, HirCondition};
 use finch_sema::{
-    FuncKind, HirBlock, HirExpr, HirExprKind, HirFunction, HirLocal, HirPattern, HirPatternKind,
-    HirStmt, HirStmtKind, LocalId, TypedPackage,
+    HirBlock, HirExpr, HirExprKind, HirLocal, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
+    LocalId, TypedPackage,
 };
 
 use crate::LintCode;
@@ -24,57 +24,9 @@ pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0001) {
         return;
     }
-    for module in package.modules.values() {
-        for func in &module.functions {
-            check_function(func, ctx);
-        }
-        for imp in &module.impls {
-            if imp.is_synthesized {
-                continue;
-            }
-            for method in &imp.methods {
-                check_function(method, ctx);
-            }
-        }
-        for tr in &module.traits {
-            for method in &tr.methods {
-                check_function(method, ctx);
-            }
-        }
-        for s in &module.structs {
-            for prop in &s.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    check_body(&prop.locals, &prop.body, ctx);
-                }
-            }
-        }
-        for c in &module.classes {
-            for prop in &c.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    check_body(&prop.locals, &prop.body, ctx);
-                }
-            }
-        }
-    }
-}
-
-fn check_function(func: &HirFunction, ctx: &mut LintContext<'_>) {
-    if matches!(
-        func.kind,
-        FuncKind::SynthesizedInit
-            | FuncKind::SynthesizedCopy
-            | FuncKind::SynthesizedTraitMethod
-            | FuncKind::TraitRequirement
-    ) {
-        return;
-    }
-    let Some(body) = &func.body else {
-        return;
-    };
-    if !ctx.should_lint_file(func.span.file) {
-        return;
-    }
-    check_body(&func.locals, body, ctx);
+    ctx.for_each_body(package, |func, body, ctx| {
+        check_body(&func.locals, body, ctx)
+    });
 }
 
 fn check_body(root_locals: &[HirLocal], body: &HirBlock, ctx: &mut LintContext<'_>) {
@@ -228,7 +180,7 @@ impl MutabilityCollector {
             HirExprKind::Block(body) => self.visit_block(body),
             HirExprKind::InterpolatedString(parts) => {
                 for part in parts {
-                    if let HirStringPart::Expr(e) = part {
+                    for e in part.expressions() {
                         self.visit_expr(e);
                     }
                 }
@@ -257,12 +209,6 @@ impl MutabilityCollector {
             | HirExprKind::TupleIndex {
                 receiver: operand, ..
             }
-            | HirExprKind::OptionalChainField {
-                receiver: operand, ..
-            }
-            | HirExprKind::OptionalChainTupleIndex {
-                receiver: operand, ..
-            }
             | HirExprKind::Propagate(operand)
             | HirExprKind::ForceUnwrap(operand)
             | HirExprKind::BoxExistential { inner: operand, .. }
@@ -275,12 +221,6 @@ impl MutabilityCollector {
             } => {
                 self.visit_expr(lhs);
                 self.visit_expr(rhs);
-            }
-            HirExprKind::OptionalChainCall { receiver, args, .. } => {
-                self.visit_expr(receiver);
-                for a in args {
-                    self.visit_expr(a);
-                }
             }
             HirExprKind::Call {
                 callee,
@@ -326,6 +266,7 @@ impl MutabilityCollector {
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
             | HirExprKind::Local(_)
+            | HirExprKind::Move { .. }
             | HirExprKind::ModuleLet(_)
             | HirExprKind::FuncRef { receiver: None, .. }
             | HirExprKind::EnumUnit { .. }

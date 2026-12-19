@@ -181,6 +181,12 @@ pub enum MirType {
     RawPtr,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArcQuery {
+    Managed,
+    ObservableRelease,
+}
+
 impl MirType {
     /// Primary Finch signed integer (`Int` = 64-bit signed).
     pub const fn i64() -> Self {
@@ -269,56 +275,77 @@ impl MirType {
     /// Returns `true` if values of this type own one or more ARC heap claims
     /// that must be retained on copy and released on overwrite/scope exit.
     pub fn needs_arc(&self, module: &MirModule) -> bool {
-        let mut visited_structs = HashSet::new();
-        let mut visited_enums = HashSet::new();
-        self.needs_arc_inner(module, &mut visited_structs, &mut visited_enums)
+        self.contains_claim(
+            module,
+            ArcQuery::Managed,
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
     }
 
-    fn needs_arc_inner(
+    /// A weak observer can see the end of a class lifetime even without
+    /// `Drop`. An aggregate owns its elements. A closure, trait object or
+    /// stream can hide such an owner. Plain string and number buffers have
+    /// no such observer and remain eligible for last-use moves.
+    pub(crate) fn release_is_observable(&self, module: &MirModule) -> bool {
+        self.contains_claim(
+            module,
+            ArcQuery::ObservableRelease,
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
+    }
+
+    fn contains_claim(
         &self,
         module: &MirModule,
-        visited_structs: &mut HashSet<StructId>,
-        visited_enums: &mut HashSet<EnumId>,
+        query: ArcQuery,
+        structs: &mut HashSet<StructId>,
+        enums: &mut HashSet<EnumId>,
     ) -> bool {
         match self {
-            Self::Void | Self::Bool | Self::Int { .. } | Self::Float64 | Self::FnPtr { .. } => {
-                false
+            Self::Void
+            | Self::Bool
+            | Self::Int { .. }
+            | Self::Float64
+            | Self::FnPtr { .. }
+            | Self::RawPtr => false,
+            Self::Class(_) | Self::Closure { .. } | Self::Existential { .. } | Self::Stream(_) => {
+                true
             }
-            Self::RawPtr => false,
-            Self::String
-            | Self::Array(_)
-            | Self::Dict(_, _)
-            | Self::Set(_)
-            | Self::Stream(_)
-            | Self::Class(_)
-            | Self::Closure { .. }
-            | Self::Existential { .. } => true,
+            Self::String => query == ArcQuery::Managed,
+            Self::Array(elem) | Self::Set(elem) => {
+                query == ArcQuery::Managed || elem.contains_claim(module, query, structs, enums)
+            }
+            Self::Dict(key, value) => {
+                query == ArcQuery::Managed
+                    || key.contains_claim(module, query, structs, enums)
+                    || value.contains_claim(module, query, structs, enums)
+            }
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_none_or(|def| match query {
+                ArcQuery::Managed => def.needs_arc,
+                ArcQuery::ObservableRelease => def.has_drop,
+            }),
             Self::Tuple(elems) => elems
                 .iter()
-                .any(|e| e.needs_arc_inner(module, visited_structs, visited_enums)),
+                .any(|ty| ty.contains_claim(module, query, structs, enums)),
             Self::Struct(id) => {
-                if !visited_structs.insert(*id) {
-                    return false;
-                }
-                module.struct_def(*id).is_some_and(|def| {
-                    def.fields.iter().any(|f| {
-                        !f.is_weak && f.ty.needs_arc_inner(module, visited_structs, visited_enums)
+                structs.insert(*id)
+                    && module.struct_def(*id).is_some_and(|def| {
+                        def.fields.iter().any(|field| {
+                            !field.is_weak && field.ty.contains_claim(module, query, structs, enums)
+                        })
                     })
-                })
             }
             Self::Enum(id) => {
-                if !visited_enums.insert(*id) {
-                    return false;
-                }
-                module.enum_def(*id).is_some_and(|def| {
-                    def.variants.iter().any(|v| {
-                        v.fields
+                enums.insert(*id)
+                    && module.enum_def(*id).is_some_and(|def| {
+                        def.variants
                             .iter()
-                            .any(|ty| ty.needs_arc_inner(module, visited_structs, visited_enums))
+                            .flat_map(|v| &v.fields)
+                            .any(|ty| ty.contains_claim(module, query, structs, enums))
                     })
-                })
             }
-            Self::OpaqueHandle(id) => module.opaque_def(*id).is_none_or(|def| def.needs_arc),
         }
     }
 
@@ -428,5 +455,19 @@ impl MirType {
     /// Returns `true` if this type is `MirType::Void`.
     pub const fn is_void(&self) -> bool {
         matches!(self, Self::Void)
+    }
+}
+
+impl MirType {
+    /// A storage handle can be pinned for a scoped borrow, but cannot be
+    /// copied into an independent owner.
+    pub fn is_storage(&self, module: &crate::ir::MirModule) -> bool {
+        match self {
+            Self::Class(id) => module
+                .class_def(*id)
+                .is_some_and(|d| matches!(d.kind, crate::ir::ClassKind::MutexStorage)),
+            Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|d| d.is_storage),
+            _ => false,
+        }
     }
 }

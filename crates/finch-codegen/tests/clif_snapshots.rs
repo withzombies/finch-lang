@@ -6,8 +6,8 @@ use finch_codegen::{
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    BinaryOp, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId,
-    MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue, TraitId,
+    AggregateKind, BinaryOp, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode,
+    LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue, TraitId,
     run_module_pipeline,
 };
 
@@ -255,6 +255,95 @@ fn clif_snapshot_optimized_array_sum_loop_shape() {
 }
 
 #[test]
+fn discarded_aggregate_still_gets_a_full_result_slot() {
+    // MIR permits a missing destination when the caller ignores the result.
+    // A five-word tuple still needs a full 40 bytes for every calling convention.
+    for cancellable in [false, true] {
+        let mut module = MirModule::new("ignored_result");
+        let span = Span::DUMMY;
+        let wide = MirType::Tuple(vec![MirType::i64(); 5]);
+        let mut producer = MirBuilder::new_function(
+            FuncId::new(0),
+            "wide",
+            vec![(None, MirType::i64(), span)],
+            wide.clone(),
+            span,
+        );
+        producer.func_mut().is_cancellable = cancellable;
+        producer.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Tuple,
+                operands: vec![Operand::copy_local(LocalId::new(1)); 5],
+            },
+            span,
+        );
+        producer.ret(span);
+        let id = module.add_function(producer.finish());
+        let table = module.add_witness_table(
+            "wide_int",
+            TraitId::new(1),
+            MirType::i64(),
+            vec![id],
+            TypeFlags::SHAREABLE,
+        );
+        let function = MirType::FnPtr {
+            params: vec![MirType::i64()],
+            ret: Box::new(wide.clone()),
+        };
+        let closure = MirType::Closure {
+            params: vec![MirType::i64()],
+            ret: Box::new(wide),
+        };
+        let mut caller = MirBuilder::new_function(
+            FuncId::new(1),
+            "discard",
+            vec![(None, function, span), (None, closure, span)],
+            MirType::Void,
+            span,
+        );
+        caller.func_mut().is_cancellable = cancellable;
+        let cancel = cancellable.then(|| caller.new_block());
+        for callee in [
+            MirCallee::Direct(id),
+            MirCallee::Witness { table, slot: 0 },
+            MirCallee::FnPtr(Place::local(LocalId::new(1))),
+            MirCallee::Closure(Place::local(LocalId::new(2))),
+        ] {
+            let next = caller.new_block();
+            caller.call(
+                callee,
+                vec![Operand::const_i64(1)],
+                None,
+                next,
+                None,
+                cancel,
+                false,
+                span,
+            );
+            caller.switch_to_block(next);
+        }
+        caller.ret(span);
+        if let Some(cancel) = cancel {
+            caller.switch_to_block(cancel);
+            caller.propagate_cancel(span);
+        }
+        module.add_function(caller.finish());
+        run_module_pipeline(&mut module).expect("apply ARC to the closure parameter");
+
+        let clif = dump_clif(&module).expect("discarded calls lower to valid CLIF");
+        let caller = clif.split_once("; === discard ===").expect("caller").1;
+        // Cancellable calls add the 16-byte outcome header and round up to 16.
+        let slot = if cancellable {
+            "explicit_slot 64"
+        } else {
+            "explicit_slot 40"
+        };
+        assert_eq!(caller.matches(slot).count(), 4, "missing {slot}:\n{caller}");
+    }
+}
+
+#[test]
 fn clif_snapshot_witness_indirect_call_and_heap_outcomes() {
     let mut m = MirModule::new("witness_and_outcomes");
 
@@ -390,8 +479,7 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
     );
     b1.func_mut().is_cancellable = false;
     let bb1_done = b1.new_block();
-    let call_bb1 = b1.current_block();
-    b1.call(
+    b1.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -401,19 +489,15 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         bb1_done,
         None,
         None,
-        false,
-        Span::DUMMY,
-    );
-    b1.func_mut().handoff_sites.insert(
-        call_bb1,
-        HandoffMeta {
+        Some(HandoffMeta {
             args: vec![HandoffArg {
                 arg_index: 1,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
             }],
-        },
+        }),
+        Span::DUMMY,
     );
     b1.switch_to_block(bb1_done);
     b1.ret(Span::DUMMY);
@@ -440,8 +524,7 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
     );
     b2.func_mut().is_cancellable = false;
     let bb2_done = b2.new_block();
-    let call_bb2 = b2.current_block();
-    b2.call(
+    b2.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -451,19 +534,15 @@ fn clif_snapshot_two_sends_differing_only_in_reaches_cycle() {
         bb2_done,
         None,
         None,
-        false,
-        Span::DUMMY,
-    );
-    b2.func_mut().handoff_sites.insert(
-        call_bb2,
-        HandoffMeta {
+        Some(HandoffMeta {
             args: vec![HandoffArg {
                 arg_index: 1,
                 mode: HandoffMode::Transfer,
                 aliases: vec![],
                 relies_on_drain: false,
             }],
-        },
+        }),
+        Span::DUMMY,
     );
     b2.switch_to_block(bb2_done);
     b2.ret(Span::DUMMY);
@@ -661,4 +740,57 @@ fn clif_snapshot_rt_string_cmp_returns_i32() {
         clif.contains("rt_string_cmp") && clif.contains("-> i32"),
         "expected rt_string_cmp returning i32:\n{clif}"
     );
+}
+
+#[test]
+fn capturing_clif_preserves_object_bytes_and_emission_order() {
+    let opts = CodegenOptions::host()
+        .unwrap()
+        .with_entry_mode(EntryMode::DirectMain);
+    for cancellable in [false, true] {
+        let mut module = MirModule::new("capture");
+        module.add_class(
+            "Label",
+            vec![FieldDef::immutable("name", MirType::String)],
+            false,
+            false,
+            false,
+            false,
+            ClassKind::User,
+            Span::DUMMY,
+        );
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "finch_main",
+            vec![],
+            MirType::Void,
+            Span::DUMMY,
+        );
+        b.func_mut().is_cancellable = cancellable;
+        b.ret(Span::DUMMY);
+        module.entry_fn = Some(module.add_function(b.finish()));
+
+        let native = finch_codegen::compile_module(&module, &opts).expect("native compilation");
+        let captured =
+            finch_codegen::compile_module(&module, &opts.clone().with_capture_clif(true))
+                .expect("compilation with CLIF dump");
+        assert!(native.clif_ir.is_none());
+        assert_eq!(native.object_bytes, captured.object_bytes);
+        let dump = captured.clif_ir.expect("named functions");
+        let symbols: Vec<_> = dump
+            .lines()
+            .filter_map(|line| line.strip_prefix("; === ")?.strip_suffix(" ==="))
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                "__finch_class_0_Label__destroy_fields",
+                "__finch_class_0_Label__visit_strong",
+                "__finch_class_0_Label__promote_children",
+                "finch_main",
+                "__finch_entry_trampoline",
+                "main",
+            ]
+        );
+    }
 }

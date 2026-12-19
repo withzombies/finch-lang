@@ -952,7 +952,7 @@ fn native_closure_capture_and_witness_table_dispatch() {
     );
     b_main.switch_to_block(bb3);
     b_main.call(
-        MirCallee::runtime("rt_print_live_allocs"),
+        MirCallee::foreign("rt_print_live_allocs"),
         vec![],
         None,
         bb4,
@@ -1134,7 +1134,7 @@ fn native_typedesc_arc_drop_hook_and_destroy_fields_cascade() {
     b_main.rc_dec(p, false, Span::DUMMY);
     let bb_done = b_main.new_block();
     b_main.call(
-        MirCallee::runtime("rt_print_live_allocs"),
+        MirCallee::foreign("rt_print_live_allocs"),
         vec![],
         None,
         bb_done,
@@ -1574,7 +1574,13 @@ fn native_links_extra_foreign_static_archive() {
     let ffi_a = dir.path().join("libstats_wrapper.a");
     fs::write(
         &ffi_c,
-        "#include <stdint.h>\nint64_t stats_add_twice(int64_t a, int64_t b) { return a + b * 2; }\n",
+        r#"#include <stdint.h>
+int64_t stats_add_twice(int64_t a, int64_t b) { return a + b * 2; }
+void stats_pair(int64_t *out, int64_t total) {
+    out[0] = total - 1;
+    out[1] = total;
+}
+"#,
     )
     .unwrap();
     assert!(
@@ -1620,9 +1626,28 @@ fn native_links_extra_foreign_static_archive() {
         Span::DUMMY,
     );
     b.switch_to_block(bb1);
+    // Void occupies no ABI slot. The actual parameters are the result
+    // pointer and the total, even though MIR also has two operands.
+    let pair = b.new_temp(
+        MirType::Tuple(vec![MirType::i64(), MirType::i64()]),
+        None,
+        Span::DUMMY,
+    );
+    let paired = b.new_block();
+    b.call(
+        MirCallee::foreign("stats_pair"),
+        vec![Operand::const_void(), Operand::move_local(res)],
+        Some(Place::local(pair)),
+        paired,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    b.switch_to_block(paired);
     b.call(
         MirCallee::runtime(symbols::RT_PRINT_I64),
-        vec![Operand::move_local(res)],
+        vec![Operand::Copy(Place::local(pair).field(1))],
         None,
         bb2,
         None,
@@ -1900,7 +1925,7 @@ fn native_weak_is_unique_box_existential_and_multi_way_switch() {
     b.set_cancel_mask(false, Span::DUMMY);
     b.flush_suspects(Span::DUMMY);
     b.call(
-        MirCallee::runtime("rt_print_live_allocs"),
+        MirCallee::foreign("rt_print_live_allocs"),
         vec![],
         None,
         bb3,
@@ -2094,7 +2119,7 @@ fn native_alloc_class_initializes_optional_weak_var_from_some() {
 
     b.switch_to_block(bb_after_print);
     b.call(
-        MirCallee::runtime("rt_print_live_allocs"),
+        MirCallee::foreign("rt_print_live_allocs"),
         vec![],
         None,
         bb_done,
@@ -2400,7 +2425,7 @@ fn native_projected_array_index_write_preserves_owner_and_updates_field() {
     );
     b.switch_to_block(bb2);
     b.call(
-        MirCallee::runtime("rt_print_live_allocs"),
+        MirCallee::foreign("rt_print_live_allocs"),
         vec![],
         None,
         bb3,

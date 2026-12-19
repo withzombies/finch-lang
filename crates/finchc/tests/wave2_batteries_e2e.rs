@@ -25,7 +25,6 @@
 //!      `encoding`, `bytes`, `bignum`, `mem`, `log`, `trace`, and `json`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
@@ -54,50 +53,12 @@ const WAVE2_STDLIB_FILES: &[(&str, usize)] = &[
     ("stdlib/core/math.finch", 15),
 ];
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn find_or_build_runtime_lib() -> PathBuf {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-    if let Some(target_profile_dir) = bin.parent() {
-        let candidate = target_profile_dir.join("libfinch_rt.a");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    let root = workspace_root();
-    let debug_lib = root.join("target/debug/libfinch_rt.a");
-    if debug_lib.is_file() {
-        return debug_lib;
-    }
-    let status = Command::new("cargo")
-        .args(["build", "-p", "finch-rt"])
-        .current_dir(&root)
-        .status()
-        .expect("failed to build finch-rt staticlib");
-    assert!(status.success(), "cargo build -p finch-rt failed");
-    debug_lib
-}
-
-fn passed_count(stdout: &str) -> Option<usize> {
-    let mut lines = stdout.lines().map(str::trim);
-    while let Some(line) = lines.next() {
-        if line == "tests passed:" {
-            return lines.next().and_then(|n| n.parse().ok());
-        }
-    }
-    None
-}
+pub mod common;
+use common::{passed_count, runtime_lib, workspace_root};
 
 #[test]
 fn wave2_all_stdlib_suites_pass_natively() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let root = workspace_root();
     let mut total = 0usize;
 
@@ -812,7 +773,7 @@ func main() {
 
 #[test]
 fn wave2_full_batteries_showcase_binary_e2e() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let src_path = tmp.path().join("wave2_showcase.finch");
     let bin_path = tmp.path().join("wave2_showcase");

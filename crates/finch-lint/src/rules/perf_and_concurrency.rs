@@ -7,7 +7,6 @@
 
 use finch_syntax::ast::{
     self, Block, CallArg, Decl, DeclKind, Expr, ExprKind, IfCondition, ImplItem, Stmt, StmtKind,
-    StringPart,
 };
 
 use crate::LintCode;
@@ -287,7 +286,7 @@ impl PerfVisitor<'_, '_> {
             }
             ExprKind::InterpolatedString(parts) => {
                 for p in parts {
-                    if let StringPart::Expr(e) = p {
+                    for e in p.expressions() {
                         self.visit_expr(e);
                     }
                 }

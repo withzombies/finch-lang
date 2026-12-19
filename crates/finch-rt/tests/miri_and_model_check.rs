@@ -1136,8 +1136,12 @@ fn miri_multithreaded_sync_primitives_with_locks_and_fake_poller() {
             rt_mutex_free(rm1);
             rt_mutex_free(rm2);
 
-            let rs = rt_semaphore_new(1);
-            assert_eq!(rt_semaphore_try_acquire(rs), 1);
+            let original = rt_semaphore_new(1);
+            let rs = original;
+            rt_rc_inc(rs);
+            assert_eq!(rt_semaphore_try_acquire(original), 1);
+            rt_semaphore_free(original);
+            assert!(rt_rc_is_unique(rs));
             assert_eq!(rt_semaphore_try_acquire(rs), 0);
             rt_semaphore_release(rs);
             assert_eq!(rt_semaphore_acquire(rs), CallStatus::Ok.as_u8());
@@ -1178,8 +1182,14 @@ fn miri_multithreaded_sync_primitives_with_locks_and_fake_poller() {
 
 #[test]
 fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
+    use finch_rt::collections::ElemOps;
+
     static STATE_DROPS: AtomicUsize = AtomicUsize::new(0);
     static ENV_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static RESULT_OPS: ElemOps = array_elem_ops_copy::<[usize; 2]>();
+    static STATE_OPS: ElemOps = array_elem_ops_rc();
+    static ERROR_OPS: ElemOps = array_elem_ops_copy::<()>();
+    static REPLY_OPS: ElemOps = array_elem_ops_copy::<i64>();
 
     #[repr(C)]
     struct CounterState {
@@ -1222,6 +1232,7 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
         promote_children: None,
     };
 
+    // SAFETY: The caller provides room for RESULT_OPS and transfers one environment claim.
     unsafe extern "C" fn factory_arc_state(outcome_ptr: *mut u8, env_ptr: *mut u8) -> u8 {
         let init_val = if !env_ptr.is_null() {
             // SAFETY: `env_ptr` points to a live `ENV_DESC` object transferred to the closure.
@@ -1234,22 +1245,31 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
         };
         // SAFETY: `STATE_DESC` is a valid static descriptor.
         let obj = unsafe { rt_alloc_obj(&STATE_DESC) };
-        // SAFETY: `obj` payload holds `CounterState`.
+        // SAFETY: The fresh object holds CounterState. The aligned result slot
+        // contains one tag word and one owned handle with its original provenance.
         unsafe {
-            (*obj.cast::<u8>().add(OBJ_HEADER_SIZE).cast::<CounterState>())
-                .val
-                .store(init_val, Ordering::SeqCst);
-            // Write `.ok(obj)` into outcome_ptr + 16 (tag 0 at +16, `*mut ObjHeader` at +24).
-            *(outcome_ptr.add(16).cast::<u32>()) = 0;
-            *(outcome_ptr.add(24).cast::<*mut ObjHeader>()) = obj;
+            obj.cast::<u8>()
+                .add(OBJ_HEADER_SIZE)
+                .cast::<CounterState>()
+                .write(CounterState {
+                    val: AtomicI64::new(init_val),
+                });
+            let result = outcome_ptr.add(OUTCOME_HEADER_SIZE);
+            result.cast::<usize>().write(0);
+            result
+                .add(size_of::<usize>())
+                .cast::<*mut ObjHeader>()
+                .write(obj);
         }
         CallStatus::Ok.as_u8()
     }
 
+    // SAFETY: The caller provides an i64 output slot and transfers the environment
+    // and one retained state claim through the typed argument slot.
     unsafe extern "C" fn add_to_arc_state(
         outcome_ptr: *mut u8,
         env_ptr: *mut u8,
-        state_ptr: *mut u8,
+        state_slot: *mut u8,
     ) -> u8 {
         let delta = if !env_ptr.is_null() {
             // SAFETY: `env_ptr` is a transferred `ENV_DESC` ARC object.
@@ -1260,17 +1280,24 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
         } else {
             0
         };
-        // SAFETY: `state_ptr` is a retained `STATE_DESC` ARC object with full pointer provenance!
+        // SAFETY: The owned argument slot contains one live STATE_DESC handle.
+        // Consume this claim, leaving the service's original state intact.
         let new_val = unsafe {
-            let st = &*state_ptr.add(OBJ_HEADER_SIZE).cast::<CounterState>();
+            let state = state_slot.cast::<*mut ObjHeader>().read();
+            let st = &*state
+                .cast::<u8>()
+                .add(OBJ_HEADER_SIZE)
+                .cast::<CounterState>();
             let res = st.val.fetch_add(delta, Ordering::SeqCst) + delta;
-            // Compiled closure consumes its retained `state_ptr` parameter claim.
-            rt_rc_dec(state_ptr.cast::<ObjHeader>());
+            rt_rc_dec(state);
             res
         };
-        // SAFETY: `outcome_ptr + 16` has space for an 8-byte `i64` reply.
+        // SAFETY: REPLY_OPS reserves an aligned i64 immediately after the header.
         unsafe {
-            *(outcome_ptr.add(16).cast::<i64>()) = new_val;
+            outcome_ptr
+                .add(OUTCOME_HEADER_SIZE)
+                .cast::<i64>()
+                .write(new_val);
         }
         CallStatus::Ok.as_u8()
     }
@@ -1299,9 +1326,8 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
         assert_eq!(exit.ok(), Some(30));
     });
 
-    // 2. Verify C ABI `rt_service_serve_closure` + `rt_service_call_closure` with
-    //    `state_is_arc = 1` (exercises strict-provenance `RawState::ArcObj`!) AND
-    //    uninvoked `OwnedClosureEnv` cleanup on closed service + C ABI scope cancel/drain!
+    // 2. Pass an owned ARC state slot to each invocation and release the
+    //    environment of a rejected call before cancelling and draining the owner.
     run_in_fresh_task(|_| {
         STATE_DROPS.store(0, Ordering::SeqCst);
         ENV_DROPS.store(0, Ordering::SeqCst);
@@ -1321,12 +1347,12 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
                 scope,
                 factory_arc_state,
                 init_env.cast::<u8>(),
-                16,
-                8,
-                1, // state_is_arc = 1!
+                &RESULT_OPS,
+                size_of::<usize>(),
+                &STATE_OPS,
+                &ERROR_OPS,
                 &mut err_kind,
                 core::ptr::null_mut(),
-                0,
             );
             assert_eq!(st, CallStatus::Ok.as_u8());
 
@@ -1340,9 +1366,8 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
                     svc,
                     add_to_arc_state,
                     env.cast::<u8>(),
-                    1, // state_is_arc = 1!
+                    &REPLY_OPS,
                     core::ptr::addr_of_mut!(reply).cast::<u8>(),
-                    size_of::<i64>(),
                     &mut err_kind,
                 );
                 assert_eq!(call_st, CallStatus::Ok.as_u8());
@@ -1359,15 +1384,14 @@ fn miri_service_arc_state_closure_transfer_and_scope_cancellation_drain() {
                 svc,
                 add_to_arc_state,
                 rejected_env.cast::<u8>(),
-                1,
+                &REPLY_OPS,
                 core::ptr::addr_of_mut!(reply).cast::<u8>(),
-                size_of::<i64>(),
                 &mut err_kind,
             );
             assert_eq!(rej_st, CallStatus::Err.as_u8());
             assert_eq!(err_kind, 2, "expected ServiceError::Closed");
 
-            // Cancel & drain scope (stops owner task -> drops ARC `RawState::ArcObj`!).
+            // Owner teardown releases its final state claim.
             rt_scope_cancel(scope);
             let _ = rt_scope_drain(scope, core::ptr::null_mut());
             rt_scope_end(scope);
@@ -1523,5 +1547,46 @@ fn miri_ffi_and_core_io_c_abi_null_and_empty_edge_cases() {
     // SAFETY: Release owned string handle.
     unsafe {
         rt_rc_dec_acyclic(hello.cast::<ObjHeader>());
+    }
+}
+/// Exercise publication and pin reclamation on the actual module entry points.
+/// Test teardown releases the otherwise process-lifetime claim after all joins.
+#[test]
+fn miri_module_handles_publish_once_and_survive_borrowers() {
+    use finch_rt::sync::{rt_module_atomic, rt_module_service, rt_service_free};
+    use std::sync::atomic::AtomicPtr;
+    let counter = AtomicPtr::new(core::ptr::null_mut());
+    let service = AtomicPtr::new(core::ptr::null_mut());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                // SAFETY: Each slot starts empty, stays live for all readers
+                // and each returned pin is released exactly once.
+                unsafe {
+                    let shared = rt_module_service(&service, 4);
+                    let alias = rt_module_service(&service, 4);
+                    assert_eq!(shared, alias);
+                    rt_service_free(shared);
+                    assert!(!rt_rc_is_unique(alias));
+                    rt_service_free(alias);
+
+                    let first = rt_module_atomic(&counter, 11);
+                    let second = rt_module_atomic(&counter, 11);
+                    assert_eq!(first, second);
+                    rt_atomic_free(first);
+                    let _ = rt_atomic_add(second, 1);
+                    rt_atomic_free(second);
+                }
+            });
+        }
+    });
+    // SAFETY: All borrowers have joined and all local pins have gone.
+    unsafe {
+        let last = counter.into_inner();
+        assert_eq!(rt_atomic_read(last), 15);
+        rt_atomic_free(last);
+        let last_service = service.into_inner();
+        assert!(rt_rc_is_unique(last_service));
+        rt_service_free(last_service);
     }
 }

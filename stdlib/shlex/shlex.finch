@@ -1,0 +1,206 @@
+/// Command text represents one list of words. This module has no I/O
+/// dependencies. It cannot open a file, evaluate a variable or run a shell.
+
+pub enum SplitReason: Equatable, Debug {
+    case shellSyntax
+    case unclosedQuote
+    case trailingBackslash
+    case nul
+    case missingProgram
+}
+
+impl Display for SplitReason {
+    func description() -> String {
+        match self {
+            case .shellSyntax => "shell syntax requires an explicit shell call"
+            case .unclosedQuote => "unterminated quote"
+            case .trailingBackslash => "missing character after backslash"
+            case .nul => "an argument cannot contain NUL"
+            case .missingProgram => "expected a nonempty executable name"
+        }
+    }
+}
+
+pub struct SplitError: Equatable, Debug {
+    pub let offset: Int
+    pub let reason: SplitReason
+}
+
+impl Display for SplitError {
+    /// Mark the byte in a redacted preview. Never include the original text.
+    func description() -> String {
+        var prefix = ""
+        var i = 0
+        while i < self.offset && i < 40 {
+            prefix = prefix + "."
+            i += 1
+        }
+        return "\(self.reason) at byte \(self.offset)\n\(prefix)^"
+    }
+}
+
+func invalidByte(_ b: UInt8) -> SplitReason? {
+    if b == 0 { return .some(.nul) }
+    if b == 13 || b == 10 { return .some(.shellSyntax) }
+    return nil
+}
+
+func operatorByte(_ c: UInt8) -> Bool {
+    c == 59 || c == 38 || c == 124 || c == 60 || c == 62 || c == 40 || c == 41
+}
+
+/// Split spaces and tabs outside quotes. Quotes may join fragments of one
+/// argument. An empty quoted fragment starts a word even when it adds no bytes.
+pub func split(_ line: String) -> Result<[String], SplitError> {
+    let data = line.utf8.toArray()
+    var words: [String] = []
+    var word: [UInt8] = []
+    var started = false
+    var quote: UInt8 = 0
+    var opening = 0
+    var i = 0
+    while i < data.count {
+        let c = data[i]
+        if let problem = invalidByte(c) {
+            return .err(SplitError(offset: i, reason: problem))
+        }
+        if quote == 0 && (c == 32 || c == 9) {
+            if started {
+                words = words.appending(String.fromUtf8(word) ?? "")
+                word = []
+                started = false
+            }
+            i += 1
+            continue
+        }
+        started = true
+        if c == quote {
+            quote = 0
+        } else if quote == 0 && (c == 39 || c == 34) {
+            opening = i
+            quote = c
+        } else if quote == 39 {
+            word = word.appending(c)
+        } else if c == 92 {
+            if i + 1 == data.count {
+                return .err(SplitError(offset: i, reason: .trailingBackslash))
+            }
+            let next = data[i + 1]
+            if let problem = invalidByte(next) {
+                return .err(SplitError(offset: i + 1, reason: problem))
+            }
+            if quote == 0 || next == 34 || next == 92 || next == 36 || next == 96 {
+                word = word.appending(next)
+                i += 1
+            } else {
+                word = word.appending(c)
+            }
+        } else if (quote == 0 && operatorByte(c)) || c == 96 || (c == 36 && i + 1 < data.count && data[i + 1] == 40) {
+            return .err(SplitError(offset: i, reason: .shellSyntax))
+        } else {
+            word = word.appending(c)
+        }
+        i += 1
+    }
+    if quote != 0 {
+        return .err(SplitError(offset: opening, reason: .unclosedQuote))
+    }
+    if started { words = words.appending(String.fromUtf8(word) ?? "") }
+    return .ok(words)
+}
+
+func safeBare(_ c: UInt8) -> Bool {
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+        return true
+    }
+    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
+}
+
+/// The POSIX quoting operation also accepts line breaks. Use quote and
+/// join for a representation that the one-line parser can read back.
+pub func quotePosix(_ word: String) -> String {
+    if word.isEmpty { return "''" }
+    for byte in word.utf8 {
+        if !safeBare(byte) { return "'" + word.replacing("'", with: "'\\''") + "'" }
+    }
+    return word
+}
+
+pub func quote(_ word: String) -> Result<String, SplitError> {
+    var i = 0
+    for byte in word.utf8 {
+        if let problem = invalidByte(byte) {
+            return .err(SplitError(offset: i, reason: problem))
+        }
+        i += 1
+    }
+    return .ok(quotePosix(word))
+}
+
+pub func join(_ words: [String]) -> Result<String, SplitError> {
+    var result: [String] = []
+    for word in words {
+        result = result.appending(quote(word)?)
+    }
+    return .ok(result.join(" "))
+}
+
+@Test
+func splitWordsAndRoundTrip() {
+    #expect(split(" \t ") == .ok([]))
+    #expect(split("''") == .ok([""]))
+    let words = ["printf", "%s", "", "a b", "May's", ";", "&&", "$(x)", "é", "🚀", "\\", "~", "a\tb", "#", "$HOME"]
+    precondition(split(join(words).unwrapOr("")) == .ok(words))
+    #expect(split("a''\"b\"'c'") == .ok(["abc"]))
+    #expect(split("a\\ b\tc\\éd") == .ok(["a b", "céd"]))
+    #expect(split("\"a\\nb\\\"c\\\\d\\$f\"") == .ok(["a\\nb\"c\\d$f"]))
+    #expect(split("echo # ~ * $NAME") == .ok(["echo", "#", "~", "*", "$NAME"]))
+    #expect(quote("") == .ok("''"))
+    #expect(join([]) == .ok(""))
+    #expect(quote("abc123") == .ok("abc123"))
+}
+
+@Test
+func splitRejectsOperatorsAndReportsByteOffsets() {
+    for op in [";", "&&", "||", "&", "|", "<", ">", "(", ")", "$(x)", "`x`"] {
+        for before in ["", "é", "a b"] {
+            for after in ["", "b"] {
+                let value = before + op + after
+                let err = SplitError(offset: before.utf8.count, reason: .shellSyntax)
+                precondition(split(value) == .err(err))
+                precondition(split("'" + value + "'") == .ok([value]))
+                if op == "$(x)" || op == "`x`" {
+                    let err = SplitError(offset: 1 + before.utf8.count, reason: .shellSyntax)
+                    precondition(split("\"" + value + "\"") == .err(err))
+                } else {
+                    precondition(split("\"" + value + "\"") == .ok([value]))
+                }
+            }
+        }
+    }
+    #expect(split("a\\;b") == .ok(["a;b"]))
+    #expect(split("a\\$(b)") == .err(SplitError(offset: 3, reason: .shellSyntax)))
+    #expect(split("cmd \"\\$(a)\"") == .ok(["cmd", "$(a)"]))
+    #expect(split("é 'oops") == .err(SplitError(offset: 3, reason: .unclosedQuote)))
+    #expect(split("abc\\") == .err(SplitError(offset: 3, reason: .trailingBackslash)))
+}
+
+@Test
+func lineBreaksAndNulAreAlwaysErrors() {
+    for bad in ["\0", "\r", "\n"] {
+        for start in ["", "'", "\"", "\\", "\"\\", "a b"] {
+            let reason: SplitReason = if bad == "\0" { .nul } else { .shellSyntax }
+            precondition(split(start + bad) == .err(SplitError(offset: start.utf8.count, reason: reason)))
+            precondition(quote(start + bad).isErr)
+            precondition(join(["a", bad]).isErr)
+        }
+    }
+    let value = "secret-value"
+    match split(value + ";") {
+        case let .err(e) => {
+            precondition(!e.description().contains(value))
+            precondition(e.description().contains("^"))
+        }
+        case .ok(_) => precondition(false)
+    }
+}

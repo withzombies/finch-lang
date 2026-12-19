@@ -21,7 +21,7 @@ fn lex_kinds(src: &str) -> Vec<TokenKind> {
 fn lex_all_reserved_keywords() {
     let src = "import pub func static init struct class enum case trait impl for \
                associatedtype typealias where let var weak return if else guard \
-               while in match break continue par self Self any sending true false nil _";
+               while in match break continue par self Self any true false nil _";
     let kinds = lex_kinds(src);
     assert_eq!(
         kinds,
@@ -57,7 +57,6 @@ fn lex_all_reserved_keywords() {
             TokenKind::Kw(Keyword::SelfLower),
             TokenKind::Kw(Keyword::SelfUpper),
             TokenKind::Kw(Keyword::Any),
-            TokenKind::Kw(Keyword::Sending),
             TokenKind::Kw(Keyword::True),
             TokenKind::Kw(Keyword::False),
             TokenKind::Kw(Keyword::Nil),
@@ -69,9 +68,11 @@ fn lex_all_reserved_keywords() {
 
 #[test]
 fn non_keyword_identifiers_remain_ordinary_idents() {
-    let src =
-        "type newtype scoped onExit withScope async await try catch throw throws defer mutating";
+    let src = "actor move sending type newtype scoped onExit withScope async await try catch throw throws defer mutating";
     let expected: Vec<TokenKind> = [
+        "actor",
+        "move",
+        "sending",
         "type",
         "newtype",
         "scoped",

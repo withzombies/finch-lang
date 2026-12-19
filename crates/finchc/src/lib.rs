@@ -5,6 +5,7 @@
 //! `finchc check`, `finchc test`, `finchc new`, `finchc init`, and `dump-*`
 //! compiler inspection subcommands).
 
+pub mod backend;
 pub mod cache;
 pub mod cli;
 pub mod doctest;
@@ -12,6 +13,7 @@ pub mod driver;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;
+pub mod testing;
 
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;

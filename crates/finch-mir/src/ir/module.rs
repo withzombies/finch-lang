@@ -8,10 +8,21 @@ use crate::ir::func::MirFunction;
 use crate::ir::layout::{
     ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
 };
-use crate::ir::place::{Place, Projection};
+use crate::ir::place::{Operand, Place, Projection};
 use crate::ir::types::{
     ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
 };
+
+/// Object-safe part of a trait requirement. Its receiver comes from the box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessSignature {
+    /// Declaration identity, independent of selectors shared across traits.
+    pub requirement: u32,
+    /// Arguments after the receiver.
+    pub params: Vec<MirType>,
+    /// Value produced by a successful call.
+    pub ret: MirType,
+}
 
 /// A self-contained MIR compilation unit ready for optimization passes,
 /// verification, pretty-printing, and Cranelift code generation.
@@ -27,10 +38,15 @@ pub struct MirModule {
     pub classes: Vec<ClassDef>,
     /// Opaque runtime / FFI handle definitions.
     pub opaques: Vec<OpaqueDef>,
+    /// Object-safe requirements per trait in declaration order.
+    pub witness_signatures: std::collections::HashMap<TraitId, Vec<WitnessSignature>>,
     /// Static trait witness tables for `any Trait` dynamic dispatch.
     pub witness_tables: Vec<WitnessTableDef>,
     /// Compiled MIR functions in this module.
     pub functions: Vec<MirFunction>,
+    /// Monomorphized callback pair (hash, equality) for dictionary/set keys
+    /// whose semantics cannot be supplied by a scalar runtime import.
+    pub key_callbacks: std::collections::HashMap<MirType, (FuncId, FuncId)>,
     /// Optional entry point function (`finch_main`).
     pub entry_fn: Option<FuncId>,
 }
@@ -136,6 +152,7 @@ impl MirModule {
             id,
             name: name.into(),
             needs_arc,
+            is_storage: false,
             is_send,
             can_cycle,
             reaches_cycle,
@@ -153,11 +170,22 @@ impl MirModule {
         methods: Vec<FuncId>,
         type_flags: TypeFlags,
     ) -> WitnessTableId {
+        self.add_witness_table_for_traits(name, vec![trait_id], concrete_ty, methods, type_flags)
+    }
+
+    pub(crate) fn add_witness_table_for_traits(
+        &mut self,
+        name: impl Into<String>,
+        traits: Vec<TraitId>,
+        concrete_ty: MirType,
+        methods: Vec<FuncId>,
+        type_flags: TypeFlags,
+    ) -> WitnessTableId {
         let id = WitnessTableId::new(self.witness_tables.len() as u32);
         self.witness_tables.push(WitnessTableDef {
             id,
             name: name.into(),
-            trait_id,
+            traits,
             concrete_ty,
             methods,
             type_flags,
@@ -218,35 +246,52 @@ impl MirModule {
         self.functions.iter().find(|f| f.symbol == symbol)
     }
 
+    /// Resolves the same value type for verification, lowering and codegen.
+    pub fn operand_ty(&self, func: &MirFunction, op: &Operand) -> Option<MirType> {
+        match op {
+            Operand::Const(c) => Some(c.ty()),
+            Operand::Copy(p) | Operand::Move(p) => self.place_ty(func, p),
+        }
+    }
+
     /// Resolves the concrete [`MirType`] of a projected [`Place`] inside `func`.
     pub fn place_ty(&self, func: &MirFunction, place: &Place) -> Option<MirType> {
-        let mut ty = func.local_decl(place.local)?.ty.clone();
+        self.place_ty_ref(func, place).cloned()
+    }
+
+    /// Borrow the final type so verification and projection walks avoid
+    /// cloning each field, including entire tuple and closure signatures.
+    pub(crate) fn place_ty_ref<'a>(
+        &'a self,
+        func: &'a MirFunction,
+        place: &Place,
+    ) -> Option<&'a MirType> {
+        let mut ty = &func.local_decl(place.local)?.ty;
         for proj in &place.projections {
             ty = match proj {
                 Projection::Field(idx) => match ty {
-                    MirType::Tuple(elems) => elems.get(*idx)?.clone(),
-                    MirType::Struct(sid) => self.struct_def(sid)?.fields.get(*idx)?.ty.clone(),
+                    MirType::Tuple(elems) => elems.get(*idx)?,
+                    MirType::Struct(sid) => &self.struct_def(*sid)?.fields.get(*idx)?.ty,
                     _ => return None,
                 },
                 Projection::ClassField(idx) => match ty {
-                    MirType::Class(cid) => self.class_def(cid)?.fields.get(*idx)?.ty.clone(),
+                    MirType::Class(cid) => &self.class_def(*cid)?.fields.get(*idx)?.ty,
                     _ => return None,
                 },
                 Projection::VariantPayload { tag, field } => match ty {
                     MirType::Enum(eid) => self
-                        .enum_def(eid)?
+                        .enum_def(*eid)?
                         .variant_by_tag(*tag)?
                         .fields
-                        .get(*field)?
-                        .clone(),
+                        .get(*field)?,
                     _ => return None,
                 },
                 Projection::Index(_) => match ty {
-                    MirType::Array(elem) => *elem,
+                    MirType::Array(elem) => elem,
                     _ => return None,
                 },
                 Projection::DerefBox => match ty {
-                    MirType::Class(cid) => self.class_def(cid)?.fields.first()?.ty.clone(),
+                    MirType::Class(cid) => &self.class_def(*cid)?.fields.first()?.ty,
                     MirType::OpaqueHandle(_) | MirType::RawPtr => ty,
                     _ => return None,
                 },

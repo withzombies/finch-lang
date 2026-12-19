@@ -33,6 +33,7 @@ impl<'src> Parser<'src> {
         let first_span = first_closure.span;
         trailing_args.push(CallArg {
             label: None,
+            move_span: None,
             value: first_closure,
             is_trailing_closure: true,
             span: first_span,
@@ -50,6 +51,7 @@ impl<'src> Parser<'src> {
                 let arg_span = label.span.merge_or_self(closure.span);
                 trailing_args.push(CallArg {
                     label: Some(label),
+                    move_span: None,
                     value: closure,
                     is_trailing_closure: true,
                     span: arg_span,
@@ -74,6 +76,7 @@ impl<'src> Parser<'src> {
                 let arg_span = closure.span;
                 trailing_args.push(CallArg {
                     label: None,
+                    move_span: None,
                     value: closure,
                     is_trailing_closure: true,
                     span: arg_span,

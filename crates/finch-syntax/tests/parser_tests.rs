@@ -77,6 +77,25 @@ pub let maxRetries: Int = 3
 }
 
 #[test]
+fn test_imports_are_distinct_and_cover_the_attribute() {
+    let src = "import time\n@Test import helpers.data\n@Test\nimport json";
+    let file = parse_ok(src);
+    assert_eq!(file.decls.len(), 3);
+    for (decl, expected) in file.decls.iter().zip([
+        "import time",
+        "@Test import helpers.data",
+        "@Test\nimport json",
+    ]) {
+        let DeclKind::Import(import) = &decl.kind else {
+            panic!("expected import")
+        };
+        assert_eq!(import.is_test, expected.starts_with("@Test"));
+        assert_eq!(&src[import.span.range()], expected);
+    }
+    parse_err("@Test pub import json");
+}
+
+#[test]
 fn parse_func_labels_defaults_variadics_doc_and_test_attr() {
     let ast = parse_ok(
         r#"
@@ -149,6 +168,74 @@ func iterate(_ src: Scores, in scope: Scope) {
     };
     assert_eq!(f1.params[1].external_label(), Some("in"));
     assert_eq!(f1.params[1].int_name.name, "scope");
+}
+
+#[test]
+fn contextual_actor_declarations_and_move_arguments_preserve_names_and_spans() {
+    let src = r#"
+/// State owned by one actor.
+pub actor Queue<T> { var actor: T }
+class Job {}
+func move(_ actor: Job) -> Job { actor }
+func send(actor: Job, move: Job) {
+    actor.run()
+    queue.submit(move actor, job: move move, actor: move(actor), move: move) { done() }
+}
+"#;
+    let ast = parse_ok(src);
+    let DeclKind::Class(queue) = &ast.decls[0].kind else {
+        panic!("expected actor");
+    };
+    assert!(queue.is_actor && queue.vis.is_pub());
+    assert_eq!(queue.fields[0].name.name, "actor");
+    assert_eq!(queue.generics.len(), 1);
+    assert_eq!(queue.doc.as_deref(), Some("State owned by one actor."));
+    assert!(matches!(&ast.decls[1].kind, DeclKind::Class(c) if !c.is_actor));
+    let DeclKind::Func(send) = &ast.decls[3].kind else {
+        panic!("expected function");
+    };
+    let body = send.body.as_ref().unwrap();
+    assert_eq!(body.stmts.len(), 2);
+    let StmtKind::Expr { expr, .. } = &body.stmts[1].kind else {
+        panic!("expected call");
+    };
+    let ExprKind::Call { args, .. } = &expr.kind else {
+        panic!("expected call arguments");
+    };
+    assert_eq!(args.len(), 5);
+    assert_eq!(&src[args[0].span.range()], "move actor");
+    assert_eq!(&src[args[1].span.range()], "job: move move");
+    for arg in &args[..2] {
+        let marker = arg.move_span.unwrap();
+        assert_eq!(&src[marker.range()], "move");
+        assert!(marker.end < arg.value.span.start);
+    }
+    assert!(args[2..].iter().all(|a| a.move_span.is_none()));
+    assert!(matches!(&args[2].value.kind, ExprKind::Call { .. }));
+    assert!(args[4].is_trailing_closure);
+}
+
+#[test]
+fn move_requires_a_whole_name_at_a_call_site() {
+    for stmt in [
+        "take(move self.job)",
+        "take(move jobs[0])",
+        "take(move makeJob())",
+        "take(move job + 1)",
+        "take(move 3)",
+        "let other = move job",
+        "return move job",
+    ] {
+        let bag = parse_err(&format!("func run() {{ {stmt} }}"));
+        assert!(
+            bag.diagnostics()
+                .iter()
+                .any(|d| d.code.map(|c| c.as_str()) == Some("E0113")),
+            "{stmt}: {bag:?}"
+        );
+    }
+    parse_ok("func run() { let x = move\nprint(x)\nmove(x) }");
+    parse_err("actor Job { weak var next: Node? }");
 }
 
 #[test]
@@ -324,6 +411,22 @@ impl<T: Json.Serialize> Json.Serialize for Array<T> {
 // =========================================================================
 
 #[test]
+fn legacy_sending_annotations_point_to_the_call_site() {
+    for decl in [
+        "func f(_ value: sending Job) {}",
+        "func f() -> sending Job { make() }",
+        "typealias Callback = (sending Job) -> Int",
+        "typealias Callback = (Int) -> sending [Job]",
+        "typealias JobList = Array<sending Job>",
+    ] {
+        let bag = parse_err(decl);
+        assert_eq!(bag.len(), 1, "{bag:?}");
+        assert_eq!(bag.diagnostics()[0].code.map(|c| c.as_str()), Some("E0108"));
+    }
+    parse_ok("func sending(_ value: Int) -> Int { value }");
+}
+
+#[test]
 fn parse_all_type_expressions_and_nested_generics() {
     let ast = parse_ok(
         r#"
@@ -337,9 +440,7 @@ func checkTypes<A: Iterable, B: Iterable>(
     _ g: (low: Int, high: Int),
     _ h: (Int, String) -> Bool,
     _ i: any Scored & Send,
-    _ j: sending Node,
-    _ k: Channel<sending Node>,
-    _ l: Result<Int, CancellationError<DbError>>
+    _ j: Result<Int, CancellationError<DbError>>
 ) -> (A.Iter.Item, B.Iter.Item)
     where A.Iter.Item == B.Iter.Item, A.Iter.Item: Scored & Send {
     return ()
@@ -349,7 +450,7 @@ func checkTypes<A: Iterable, B: Iterable>(
     let DeclKind::Func(f) = &ast.decls[0].kind else {
         panic!("expected Func");
     };
-    assert_eq!(f.params.len(), 12);
+    assert_eq!(f.params.len(), 10);
     assert!(matches!(f.params[0].ty.kind, TypeKind::Optional(_)));
     assert!(matches!(
         &f.params[1].ty.kind,
@@ -364,13 +465,8 @@ func checkTypes<A: Iterable, B: Iterable>(
     );
     assert!(matches!(&f.params[7].ty.kind, TypeKind::Func { params, .. } if params.len() == 2));
     assert!(matches!(&f.params[8].ty.kind, TypeKind::Existential(b) if b.len() == 2));
-    assert!(matches!(f.params[9].ty.kind, TypeKind::Sending(_)));
     assert!(matches!(
-        &f.params[10].ty.kind,
-        TypeKind::Path { segments } if matches!(segments[0].args[0].kind, TypeKind::Sending(_))
-    ));
-    assert!(matches!(
-        &f.params[11].ty.kind,
+        &f.params[9].ty.kind,
         TypeKind::Path { segments } if segments[0].name.name == "Result" && segments[0].args.len() == 2
     ));
 
@@ -1206,4 +1302,158 @@ fn panic_free_recovery_on_malformed_tokens_and_ast_edge_cases() {
     let mut parser = Parser::new(file, "", tokens);
     let _ast = parser.parse_source_file(&mut bag);
     assert!(!bag.has_errors());
+}
+
+#[test]
+fn f_strings_preserve_exact_labels_flags_and_ordered_dimensions() {
+    let src = r#"let result = f"{{{ cost + tax = !s:👩🏽‍💻^{width - 2}.{digits}s}}}""#;
+    let ast = parse_ok(src);
+    let DeclKind::ModuleLet(binding) = &ast.decls[0].kind else {
+        panic!("binding")
+    };
+    let ExprKind::InterpolatedString(parts) = &binding.init.kind else {
+        panic!("interpolation")
+    };
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[0], StringPart::Literal(s) if s == "{"));
+    assert!(matches!(&parts[2], StringPart::Literal(s) if s == "}"));
+    let StringPart::Formatted(field) = &parts[1] else {
+        panic!("format field")
+    };
+    let slice = |span: finch_syntax::Span| &src[span.range()];
+    let (label, span) = field.label.as_ref().unwrap();
+    assert_eq!(label, " cost + tax = ");
+    assert_eq!(slice(*span), label);
+    assert_eq!(slice(field.conversion.unwrap().1), "!s");
+    assert_eq!(slice(field.spec.fill.as_ref().unwrap().1), "👩🏽‍💻");
+    assert_eq!(slice(field.spec.align.unwrap().1), "^");
+    assert_eq!(slice(field.spec.kind.unwrap().1), "s");
+    assert_eq!(
+        parts[1]
+            .expressions()
+            .map(|e| slice(e.span))
+            .collect::<Vec<_>>(),
+        ["cost + tax", "width - 2", "digits"]
+    );
+}
+
+#[test]
+fn f_strings_parse_native_expressions_and_escaped_multiline_text() {
+    for source in [
+        r#"let n = f"{foo(label: ["key": "value"])}""#,
+        r#"let n = f"{items.map { x in x + 1 }!r:>10}""#,
+        r#"let n = f"{f"{42:#06X}"}""#,
+        r#"let n = f"{n == 2}, {n != 2}, {value!!r}, {!ready}""#,
+        r#"let n = f"{scoped { 1 } onExit: { clean() }=:04d}""#,
+        r#"let n = f"{cost:{width + 1}.{precision}f}""#,
+        r#"let n = f"{42:0=+6d}""#,
+        r#"let f = "{foo}""#,
+    ] {
+        parse_ok(source);
+    }
+    let ast = parse_ok("let line = f\"\"\"\n    a\\u{301} {{hi}} {n}\n    b\n    \"\"\"");
+    let DeclKind::ModuleLet(binding) = &ast.decls[0].kind else {
+        panic!("binding")
+    };
+    let ExprKind::InterpolatedString(parts) = &binding.init.kind else {
+        panic!("interpolation")
+    };
+    assert!(matches!(&parts[0], StringPart::Literal(s) if s == "a\u{301} {hi} "));
+    assert!(matches!(&parts[2], StringPart::Literal(s) if s == "\nb"));
+}
+
+#[test]
+fn f_string_errors_have_local_spans_and_recover() {
+    for literal in [
+        r#"f"{}""#,
+        r#"f"bad }""#,
+        r#"f"{n""#,
+        r#"f"{n!q}""#,
+        r#"f"{n:>2.}""#,
+        r#"f"{n:{w:04d}}""#,
+        r#"f"{n:{}}""#,
+        r#"f"bad \(n)""#,
+        r#"f"{n:1234567890123456789012345}""#,
+    ] {
+        let input = format!("let n = {literal}\nlet next = 1");
+        let bag = parse_err(&input);
+        assert!(
+            bag.diagnostics().iter().any(|d| {
+                d.labels.iter().any(|l| {
+                    l.span.start.to_usize() > 8 && l.span.end.to_usize() <= 8 + literal.len()
+                })
+            }),
+            "{input}: {bag:?}"
+        );
+    }
+}
+
+#[test]
+fn selector_lookahead_preserves_long_receiver_chains_locations_and_ids() {
+    use finch_syntax::{Parser, lex};
+    let links = 128;
+    let chain = format!("root{}", ".next()".repeat(links));
+    let source = format!("{chain}.lookup(for: 42).render(_:where:)");
+    let file = FileId::new(0);
+    let mut bag = DiagnosticBag::new();
+    let tokens = lex(file, &source, &mut bag);
+    let expr = Parser::new(file, &source, tokens.as_slice()).parse_expr(&mut bag);
+    assert!(!bag.has_errors(), "{:?}", bag.diagnostics());
+    assert_eq!(expr.span.range(), 0..source.len());
+    // Each next() introduces exactly one field access and one call.
+    assert_eq!(expr.id.raw() as usize, 2 * links + 5);
+
+    let ExprKind::MethodSelector {
+        receiver: Some(receiver),
+        name,
+        labels,
+    } = expr.kind
+    else {
+        panic!("expected bound selector");
+    };
+    assert_eq!(name.name, "render");
+    assert!(
+        matches!(labels.as_slice(), [SelectorLabel::Unnamed(_), SelectorLabel::Named(id)] if id.name == "where")
+    );
+    assert_eq!(
+        &source[receiver.span.range()],
+        format!("{chain}.lookup(for: 42)")
+    );
+    let ExprKind::Call { callee, args, .. } = receiver.kind else {
+        panic!("expected labeled call")
+    };
+    assert_eq!(args[0].label.as_ref().unwrap().name, "for");
+    let ExprKind::FieldAccess {
+        mut receiver,
+        field,
+    } = callee.kind
+    else {
+        panic!("expected member")
+    };
+    assert_eq!(field.name, "lookup");
+    for _ in 0..links {
+        let ExprKind::Call { callee, args, .. } = receiver.kind else {
+            panic!("expected next()")
+        };
+        assert!(args.is_empty());
+        let ExprKind::FieldAccess {
+            receiver: base,
+            field,
+        } = callee.kind
+        else {
+            panic!("expected .next")
+        };
+        assert_eq!(field.name, "next");
+        receiver = base;
+    }
+    assert!(matches!(receiver.kind, ExprKind::Ident(id) if id.name == "root"));
+}
+
+#[test]
+fn malformed_selector_still_reports_a_missing_argument_at_the_comma() {
+    let src = "func demo() { root.next().lookup(for:, other: 1) }";
+    let bag = parse_err(src);
+    let diag = &bag.diagnostics()[0];
+    assert_eq!(diag.code.as_ref().map(|c| c.0), Some("E0106"));
+    assert_eq!(&src[diag.labels[0].span.range()], ",");
 }

@@ -9,14 +9,42 @@
 //! - `2`: `IOError.notFound`
 //! - `3`: `IOError.other(msg)` — newly owned Finch `String` handle written into `*out_err_msg`
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use super::dial;
 
-use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc};
+use std::sync::Mutex;
 
-use crate::collections::array::{array_elem_ops_copy, rt_array_push};
-use crate::collections::string::{rt_string_byte_len, rt_string_bytes_ptr, rt_string_from_utf8};
+use crate::batteries::wire::alloc_u8_array;
+use crate::collections::string::string_from_str as alloc_finch_string;
+use crate::ffi::{Input, read_finch_string, write_out_slot};
 use crate::io::file::{File, FileReader};
 use crate::io::socket::{IoError, Listener, Socket};
+
+// Each handle owns a native value. Explicit close is observable through
+// all aliases and consumes no claim. Final ARC release drops the wrapper
+// and closes any descriptor still open.
+static LISTENER: TypeDesc = handle_desc(0x4649_4E43_494F_0001, destroy_boxed::<Listener>);
+static SOCKET: TypeDesc = handle_desc(0x4649_4E43_494F_0002, destroy_boxed::<Socket>);
+static FILE: TypeDesc = handle_desc(0x4649_4E43_494F_0003, destroy_boxed::<File>);
+type ReaderSlot = Mutex<Option<FileReader>>;
+static READER: TypeDesc = handle_desc(0x4649_4E43_494F_0004, destroy_boxed::<ReaderSlot>);
+
+/// Readers are task-local. Transfer the cursor temporarily to this stack
+/// so no lock or mutable borrow into the handle spans a suspension.
+fn with_reader<T>(
+    slot: &ReaderSlot,
+    read: impl FnOnce(&mut FileReader) -> Result<T, IoError>,
+) -> Result<T, IoError> {
+    let mut reader = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .ok_or(IoError::WouldBlock)?;
+    let result = read(&mut reader);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader);
+    result
+}
 
 pub(crate) const STATUS_OK: i32 = -1;
 pub(crate) const STATUS_CANCEL: i32 = -2;
@@ -45,66 +73,8 @@ pub(crate) const fn clamp_finch_io_cap(max_bytes: i64) -> usize {
     }
 }
 
-/// Writes `val` to `out_ok` when `out_ok` is non-null.
-///
-/// # Safety
-/// If `out_ok` is non-null, it must point to writable aligned `u64` storage.
-// KANI: proof_finch_io_string_and_error_encoding
-pub(crate) unsafe fn write_out_u64(out_ok: *mut u64, val: u64) {
-    if !out_ok.is_null() {
-        // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-        // KANI: proof_finch_io_string_and_error_encoding
-        unsafe { *out_ok = val };
-    }
-}
-
-/// Reads a Finch `String` buffer handle into an owned Rust `String`.
-///
-/// # Safety
-/// `handle` must be null or a valid live Finch `String` buffer header.
-// KANI: proof_finch_io_string_and_error_encoding
-pub(crate) unsafe fn read_finch_string(handle: *const BufferHeader) -> String {
-    if handle.is_null() {
-        return String::new();
-    }
-    // SAFETY: Caller guarantees `handle` is null or a valid live Finch `String` buffer.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let len = unsafe { rt_string_byte_len(handle) };
-    if len == 0 {
-        return String::new();
-    }
-    // SAFETY: `handle` is valid and `len > 0` guarantees a valid byte slice.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let ptr = unsafe { rt_string_bytes_ptr(handle) };
-    if ptr.is_null() {
-        return String::new();
-    }
-    // SAFETY: Finch strings always store valid UTF-8 bytes of length `len` at non-null `ptr`.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-    String::from_utf8_lossy(slice).into_owned()
-}
-
-pub(crate) fn alloc_finch_string(s: &str) -> *mut BufferHeader {
-    if s.is_empty() {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    let mut out = EMPTY_BUFFER_HANDLE;
-    // SAFETY: `s.as_ptr()` is valid UTF-8 for `s.len()` bytes and `&mut out` is valid.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let _ = unsafe { rt_string_from_utf8(s.as_ptr(), s.len(), &mut out) };
-    out
-}
-
 pub(crate) fn alloc_finch_u8_array(bytes: &[u8]) -> *mut BufferHeader {
-    let ops = array_elem_ops_copy::<u8>();
-    let mut arr = EMPTY_BUFFER_HANDLE;
-    for &b in bytes {
-        // SAFETY: `&b` points to a valid `u8` matching `array_elem_ops_copy::<u8>()`.
-        // KANI: proof_finch_io_string_and_error_encoding
-        arr = unsafe { rt_array_push(arr, (&b as *const u8).cast::<u8>(), &ops) };
-    }
-    arr
+    alloc_u8_array(bytes).cast()
 }
 
 /// Encodes an [`IoError`] into the Finch `IOError` status code and optional message string.
@@ -123,25 +93,6 @@ pub(crate) unsafe fn encode_io_err(err: IoError, out_err_msg: *mut *mut BufferHe
     code
 }
 
-pub(crate) fn parse_ipv4_addr(addr: &str) -> Result<SocketAddrV4, IoError> {
-    if let Ok(parsed) = addr.parse::<SocketAddrV4>() {
-        return Ok(parsed);
-    }
-    if let Some((host, port_str)) = addr.rsplit_once(':')
-        && let Ok(port) = port_str.parse::<u16>()
-    {
-        let ip = match host {
-            "localhost" => Ipv4Addr::LOCALHOST,
-            "" | "0.0.0.0" => Ipv4Addr::UNSPECIFIED,
-            other => other
-                .parse::<Ipv4Addr>()
-                .map_err(|_| IoError::InvalidInput)?,
-        };
-        return Ok(SocketAddrV4::new(ip, port));
-    }
-    Err(IoError::InvalidInput)
-}
-
 /// Binds a non-blocking `kqueue`-backed TCP `Listener` to `addr` (`"127.0.0.1:0"` etc.).
 ///
 /// # Safety
@@ -157,18 +108,21 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
     let addr_str = unsafe { read_finch_string(addr) };
-    let sock_addr = match parse_ipv4_addr(&addr_str) {
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
+    let sock_addr = match dial::bind_target(&addr_str) {
         Ok(a) => a,
         // SAFETY: `out_err_msg` validity guaranteed by caller.
         // KANI: proof_finch_io_string_and_error_encoding
         Err(e) => return unsafe { encode_io_err(e, out_err_msg) },
     };
-    match Listener::bind_ipv4(sock_addr) {
+    match Listener::bind(sock_addr) {
         Ok(listener) => {
-            let raw = Box::into_raw(Box::new(listener)) as u64;
+            let raw = new_handle(&LISTENER, listener) as u64;
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, raw) };
+            unsafe { write_out_slot(out_ok, raw) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -185,22 +139,27 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_accept(
-    listener: *mut Listener,
+    listener: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if listener.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `listener` is a live `Listener` box pointer.
+    // SAFETY: Caller guarantees `listener` is a live `Listener` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let listener_ref = unsafe { &*listener };
+    let Some(listener_ref) = (unsafe { handle_ref::<Listener>(listener, &LISTENER) }) else {
+        return IOERR_CLOSED;
+    };
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
     match listener_ref.accept() {
         Ok(sock) => {
-            let raw = Box::into_raw(Box::new(sock)) as u64;
+            let raw = new_handle(&SOCKET, sock) as u64;
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, raw) };
+            unsafe { write_out_slot(out_ok, raw) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -215,13 +174,15 @@ pub unsafe extern "C" fn rt_finch_listener_accept(
 /// `listener` must be null or a live handle returned by `rt_finch_listener_bind`.
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_finch_listener_local_port(listener: *mut Listener) -> i64 {
+pub unsafe extern "C" fn rt_finch_listener_local_port(listener: *mut ObjHeader) -> i64 {
     if listener.is_null() {
         return 0;
     }
-    // SAFETY: Caller guarantees `listener` is a live `Listener` box pointer.
+    // SAFETY: Caller guarantees `listener` is a live `Listener` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let listener_ref = unsafe { &*listener };
+    let Some(listener_ref) = (unsafe { handle_ref::<Listener>(listener, &LISTENER) }) else {
+        return 0;
+    };
     i64::from(listener_ref.local_port())
 }
 
@@ -231,13 +192,15 @@ pub unsafe extern "C" fn rt_finch_listener_local_port(listener: *mut Listener) -
 /// `listener` must be null or a live handle returned by `rt_finch_listener_bind`.
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_finch_listener_close(listener: *mut Listener) {
+pub unsafe extern "C" fn rt_finch_listener_close(listener: *mut ObjHeader) {
     if listener.is_null() {
         return;
     }
-    // SAFETY: Caller guarantees `listener` is a live `Listener` box pointer.
+    // SAFETY: Caller guarantees `listener` is a live `Listener` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let listener_ref = unsafe { &*listener };
+    let Some(listener_ref) = (unsafe { handle_ref::<Listener>(listener, &LISTENER) }) else {
+        return;
+    };
     listener_ref.close();
 }
 
@@ -256,21 +219,92 @@ pub unsafe extern "C" fn rt_finch_socket_connect(
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
     let addr_str = unsafe { read_finch_string(addr) };
-    let sock_addr = match parse_ipv4_addr(&addr_str) {
-        Ok(a) => a,
-        // SAFETY: `out_err_msg` validity guaranteed by caller.
-        // KANI: proof_finch_io_string_and_error_encoding
-        Err(e) => return unsafe { encode_io_err(e, out_err_msg) },
-    };
-    match Socket::connect_ipv4(sock_addr) {
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
+    // SAFETY: Both output slots have the required ABI layout.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    unsafe { connect_result(dial::connect_text(&addr_str), out_ok, out_err_msg) }
+}
+
+/// Connect to a host using a single timeout across lookup and TCP attempts.
+///
+/// # Safety
+/// Host is a live Finch String, and the two optional outputs are writable, disjoint slots.
+// SAFETY: The typed Finch ABI supplies the input buffer and output slots.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_connect_host(
+    host: *const BufferHeader,
+    port: i64,
+    timeout_ms: i64,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
+    // SAFETY: The caller owns a live immutable host buffer for this call.
+    // KANI: proof_finch_io_string_and_error_encoding
+    let name = unsafe { read_finch_string(host) };
+    let result = dial::connect_host(&name, port, timeout_ms);
+    // SAFETY: Both output slots have the required ABI layout.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    unsafe { connect_result(result, out_ok, out_err_msg) }
+}
+
+/// # Safety
+/// out_ok is writable. A non-null error slot is disjoint and writable.
+// SAFETY: The caller has checked both slots before connecting.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+unsafe fn connect_result(
+    result: Result<Socket, IoError>,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    match result {
         Ok(sock) => {
-            let raw = Box::into_raw(Box::new(sock)) as u64;
+            let raw = new_handle(&SOCKET, sock) as u64;
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, raw) };
+            unsafe { write_out_slot(out_ok, raw) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
+        // KANI: proof_finch_io_string_and_error_encoding
+        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
+    }
+}
+
+/// Read a numeric peer endpoint for Socket.peerAddress().
+///
+/// # Safety
+/// Non-null pointers are a live Finch socket and two disjoint writable slots.
+// SAFETY: The caller retains a socket claim through this call.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
+    sock: *mut ObjHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if sock.is_null() || out_ok.is_null() {
+        return IOERR_CLOSED;
+    }
+    // SAFETY: The caller supplies a live handle, checked non-null.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    let Some(socket) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
+    match socket.peer_addr() {
+        Ok(address) => {
+            let text = alloc_finch_string(&address.to_string());
+            // SAFETY: The slot is writable and receives ownership of the string.
+            // KANI: proof_finch_io_string_and_error_encoding
+            unsafe { write_out_slot(out_ok, text as u64) };
+            STATUS_OK
+        }
+        // SAFETY: The error slot is nullable or writable.
         // KANI: proof_finch_io_string_and_error_encoding
         Err(e) => unsafe { encode_io_err(e, out_err_msg) },
     }
@@ -284,7 +318,7 @@ pub unsafe extern "C" fn rt_finch_socket_connect(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read(
-    sock: *mut Socket,
+    sock: *mut ObjHeader,
     max_bytes: i64,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -296,19 +330,21 @@ pub unsafe extern "C" fn rt_finch_socket_read(
     if cap == 0 {
         // SAFETY: Caller guarantees `out_ok` is writable when non-null.
         // KANI: proof_finch_io_string_and_error_encoding
-        unsafe { write_out_u64(out_ok, EMPTY_BUFFER_HANDLE as u64) };
+        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE as u64) };
         return STATUS_OK;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
     let mut buf = vec![0u8; cap];
     match sock_ref.read(&mut buf) {
         Ok(n) => {
             let arr = alloc_finch_u8_array(&buf[..n]);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, arr as u64) };
+            unsafe { write_out_slot(out_ok, arr as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -325,21 +361,23 @@ pub unsafe extern "C" fn rt_finch_socket_read(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read_byte(
-    sock: *mut Socket,
+    sock: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if sock.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
     match sock_ref.read_byte() {
         Ok(b) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, u64::from(b)) };
+            unsafe { write_out_slot(out_ok, u64::from(b)) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -356,16 +394,18 @@ pub unsafe extern "C" fn rt_finch_socket_read_byte(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read_line(
-    sock: *mut Socket,
+    sock: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if sock.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
     let mut bytes = Vec::new();
     loop {
         match sock_ref.read_byte() {
@@ -385,7 +425,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
             let s = alloc_finch_string(&line);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, s as u64) };
+            unsafe { write_out_slot(out_ok, s as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -403,7 +443,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_all(
-    sock: *mut Socket,
+    sock: *mut ObjHeader,
     text: *const BufferHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -411,9 +451,11 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
     if sock.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
     // SAFETY: Caller guarantees `text` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
     let s = unsafe { read_finch_string(text) };
@@ -421,7 +463,7 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
         Ok(()) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, 0) };
+            unsafe { write_out_slot(out_ok, 0) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -439,7 +481,7 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_write_bytes(
-    sock: *mut Socket,
+    sock: *mut ObjHeader,
     bytes: *const finch_abi::ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -447,17 +489,19 @@ pub unsafe extern "C" fn rt_finch_socket_write_bytes(
     if sock.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
-    // SAFETY: Caller guarantees `bytes` is null or a live Finch `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let slice = unsafe { crate::batteries::wire::read_bytes_obj(bytes) };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return IOERR_CLOSED;
+    };
+    // SAFETY: The caller keeps this byte buffer immutable until the write returns.
+    // KANI: proof_battery_input_adapter
+    let slice = unsafe { Input::from_slot(&bytes) }.bytes();
     match sock_ref.write_all(slice) {
         Ok(()) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, 0) };
+            unsafe { write_out_slot(out_ok, 0) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -472,13 +516,15 @@ pub unsafe extern "C" fn rt_finch_socket_write_bytes(
 /// `sock` must be null or a live `Socket` handle.
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_finch_socket_close(sock: *mut Socket) {
+pub unsafe extern "C" fn rt_finch_socket_close(sock: *mut ObjHeader) {
     if sock.is_null() {
         return;
     }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` box pointer.
+    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let sock_ref = unsafe { &*sock };
+    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
+        return;
+    };
     sock_ref.close();
 }
 
@@ -497,17 +543,58 @@ pub unsafe extern "C" fn rt_finch_file_open(
     // SAFETY: Caller guarantees `path` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
     let path_str = unsafe { read_finch_string(path) };
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
     let res = match File::open(&path_str, libc::O_RDWR, 0o644) {
         Ok(f) => Ok(f),
         Err(IoError::Os(libc::EACCES | libc::EROFS)) => File::open(&path_str, libc::O_RDONLY, 0),
         Err(e) => Err(e),
     };
+    // SAFETY: Caller supplied the writable output slots.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    unsafe { open_result(res, out_ok, out_err_msg) }
+}
+
+/// Open a file without ever requesting write access.
+///
+/// # Safety
+/// The path is null or a live string and outputs are writable and disjoint.
+// SAFETY: The typed Finch ABI supplies buffers valid for this call.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_open_read_only(
+    path: *const BufferHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
+    // SAFETY: Path is null or points to a live Finch string.
+    // KANI: proof_finch_io_string_and_error_encoding
+    let name = unsafe { read_finch_string(path) };
+    let result = File::open(&name, libc::O_RDONLY, 0);
+    // SAFETY: Caller supplied the writable output slots.
+    // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+    unsafe { open_result(result, out_ok, out_err_msg) }
+}
+
+/// # Safety
+/// Result slots are disjoint and writable. out_ok is non-null.
+// SAFETY: Called only by validated file-opening adapters.
+// KANI: proof_finch_io_c_abi_null_and_zero_len_guards
+unsafe fn open_result(
+    res: Result<File, IoError>,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
     match res {
         Ok(file) => {
-            let raw = Box::into_raw(Box::new(file)) as u64;
+            let raw = new_handle(&FILE, file) as u64;
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, raw) };
+            unsafe { write_out_slot(out_ok, raw) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -524,23 +611,25 @@ pub unsafe extern "C" fn rt_finch_file_open(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_line(
-    file: *mut File,
+    file: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return IOERR_CLOSED;
+    };
     match file_ref.read_line() {
         Ok(opt_line) => {
             let line = opt_line.unwrap_or_default();
             let s = alloc_finch_string(&line);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, s as u64) };
+            unsafe { write_out_slot(out_ok, s as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -557,16 +646,18 @@ pub unsafe extern "C" fn rt_finch_file_read_line(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_all(
-    file: *mut File,
+    file: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return IOERR_CLOSED;
+    };
     let mut all = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -583,7 +674,7 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
             let s = alloc_finch_string(&content);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, s as u64) };
+            unsafe { write_out_slot(out_ok, s as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -601,7 +692,7 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_all(
-    file: *mut File,
+    file: *mut ObjHeader,
     text: *const BufferHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -609,9 +700,11 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
     if file.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return IOERR_CLOSED;
+    };
     // SAFETY: Caller guarantees `text` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
     let s = unsafe { read_finch_string(text) };
@@ -619,7 +712,7 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
         Ok(()) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, 0) };
+            unsafe { write_out_slot(out_ok, 0) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -637,7 +730,7 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_write_bytes(
-    file: *mut File,
+    file: *mut ObjHeader,
     bytes: *const finch_abi::ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -645,17 +738,19 @@ pub unsafe extern "C" fn rt_finch_file_write_bytes(
     if file.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
-    // SAFETY: Caller guarantees `bytes` is null or a live Finch `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let slice = unsafe { crate::batteries::wire::read_bytes_obj(bytes) };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return IOERR_CLOSED;
+    };
+    // SAFETY: The caller keeps this byte buffer immutable until the write returns.
+    // KANI: proof_battery_input_adapter
+    let slice = unsafe { Input::from_slot(&bytes) }.bytes();
     match file_ref.write_all(slice) {
         Ok(()) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, 0) };
+            unsafe { write_out_slot(out_ok, 0) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -672,22 +767,27 @@ pub unsafe extern "C" fn rt_finch_file_write_bytes(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_reader(
-    file: *mut File,
+    file: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return IOERR_CLOSED;
+    };
+    if out_ok.is_null() {
+        return IOERR_OTHER;
+    }
     match file_ref.reader() {
         Ok(reader) => {
-            let raw = Box::into_raw(Box::new(reader)) as u64;
+            let raw = new_handle(&READER, Mutex::new(Some(reader))) as u64;
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, raw) };
+            unsafe { write_out_slot(out_ok, raw) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -702,13 +802,15 @@ pub unsafe extern "C" fn rt_finch_file_reader(
 /// `file` must be null or a live `File` handle.
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_finch_file_close(file: *mut File) {
+pub unsafe extern "C" fn rt_finch_file_close(file: *mut ObjHeader) {
     if file.is_null() {
         return;
     }
-    // SAFETY: Caller guarantees `file` is a live `File` box pointer.
+    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let file_ref = unsafe { &*file };
+    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
+        return;
+    };
     file_ref.close();
 }
 
@@ -720,23 +822,25 @@ pub unsafe extern "C" fn rt_finch_file_close(file: *mut File) {
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_reader_read_line(
-    reader: *mut FileReader,
+    reader: *mut ObjHeader,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if reader.is_null() {
         return IOERR_CLOSED;
     }
-    // SAFETY: Caller guarantees `reader` is a live `FileReader` box pointer (task-local).
+    // SAFETY: Caller guarantees `reader` is a live `FileReader` ARC handle (task-local).
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let reader_mut = unsafe { &mut *reader };
-    match reader_mut.read_line() {
+    let Some(reader_mut) = (unsafe { handle_ref::<ReaderSlot>(reader, &READER) }) else {
+        return IOERR_CLOSED;
+    };
+    match with_reader(reader_mut, FileReader::read_line) {
         Ok(opt_line) => {
             let line = opt_line.unwrap_or_default();
             let s = alloc_finch_string(&line);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, s as u64) };
+            unsafe { write_out_slot(out_ok, s as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -753,7 +857,7 @@ pub unsafe extern "C" fn rt_finch_reader_read_line(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_reader_read_bytes(
-    reader: *mut FileReader,
+    reader: *mut ObjHeader,
     max_bytes: i64,
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
@@ -765,19 +869,21 @@ pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     if cap == 0 {
         // SAFETY: Caller guarantees `out_ok` is writable when non-null.
         // KANI: proof_finch_io_string_and_error_encoding
-        unsafe { write_out_u64(out_ok, EMPTY_BUFFER_HANDLE as u64) };
+        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE as u64) };
         return STATUS_OK;
     }
-    // SAFETY: Caller guarantees `reader` is a live `FileReader` box pointer (task-local).
+    // SAFETY: Caller guarantees `reader` is a live `FileReader` ARC handle (task-local).
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let reader_mut = unsafe { &mut *reader };
+    let Some(reader_mut) = (unsafe { handle_ref::<ReaderSlot>(reader, &READER) }) else {
+        return IOERR_CLOSED;
+    };
     let mut buf = vec![0u8; cap];
-    match reader_mut.read(&mut buf) {
+    match with_reader(reader_mut, |r| r.read(&mut buf)) {
         Ok(n) => {
             let arr = alloc_finch_u8_array(&buf[..n]);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_u64(out_ok, arr as u64) };
+            unsafe { write_out_slot(out_ok, arr as u64) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.

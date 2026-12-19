@@ -1,0 +1,245 @@
+//! Raw synchronization storage owns one runtime object. These checks operate
+//! on actual Finch source, including overload resolution and alias expansion.
+
+use finch_sema::{SemaOutput, check_source};
+
+fn accept(src: &str) -> SemaOutput {
+    let out = check_source("storage.finch", src);
+    assert!(out.is_ok(), "{src}\n{:#?}", out.diagnostics.diagnostics());
+    out
+}
+
+fn reject(src: &str, code: &str) {
+    let out = check_source("storage.finch", src);
+    let diagnostics = out.diagnostics.diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code.map(|c| c.as_str()) == Some(code) && !d.labels.is_empty()),
+        "expected {code} with a source location\n{src}\n{diagnostics:#?}"
+    );
+}
+
+const START: &str = r#"
+class Totals { let count: Atomic<Int> }
+func read(_ count: Atomic<Int>) -> Int { count.read() }
+func bump(_ count: Atomic<Int>) -> Int { count.add(1) }
+func keep(_ count: Atomic<Int>) -> Totals { Totals(count: move count) }
+"#;
+
+#[test]
+fn reject_stored_handles_after_alias_resolution_and_generic_substitution() {
+    for decl in [
+        "struct Desk { let m: Lock }",
+        "class Desk { var m: Lock }",
+        "actor Desk { var m: Atomic<Int> }",
+        "enum Payload { case seats(Lock) }",
+        "class Desk { let m: Lock? }",
+        "typealias Locks = [Lock]",
+        "struct Desk { let m: [String: [Lock]] }",
+        "struct Desk { let m: (Lock, Int) }",
+        "func make() -> Result<Lock, Int> { .ok(Mutex(1)) }",
+        "class Box<T> { let item: T }\nfunc f(_ x: Box<Lock>) {}",
+        "class Box<T> { let item: T }\nfunc f() { let box = Box(item: Mutex(1)) }",
+        "func f() { let pair = (Mutex(1), 2) }",
+        "func f() { let counters = [Atomic(0)] }",
+        "func f() { let pair = Mutex(Atomic(0)) }",
+    ] {
+        reject(&format!("typealias Lock = Mutex<Int>\n{decl}"), "E0440");
+    }
+    accept(
+        r#"
+typealias Lock = Mutex<Int>
+class Counter { let value: Lock }
+struct Desk { let owner: Counter }
+func borrow<T: Send>(_ x: Mutex<T>) -> T { x.read() }
+func f() {
+    let d = Desk(owner: Counter(value: Mutex(1)))
+    let copy = d.copy()
+    let owners = [d.owner, copy.owner]
+    print(borrow(owners[0].value))
+}
+"#,
+    );
+}
+
+#[test]
+fn generic_send_bounds_do_not_grant_copyability() {
+    for decl in ["<T>", "<T: Send>"] {
+        reject(
+            &format!(
+                "func duplicate{decl}(_ x: T) -> (T, T) {{ (x, x) }}\nfunc f() {{ let p = duplicate(Atomic(0)) }}"
+            ),
+            "E0441",
+        );
+    }
+}
+
+#[test]
+fn locals_and_fields_never_duplicate_storage() {
+    for body in [
+        "let y = count",
+        "let y = holder.count",
+        "var y = Atomic(0)\n y = count",
+        "var y = count",
+        "let y = if flag { count } else { Atomic(0) }",
+        "let y = if flag { Totals(count: Atomic(0)).count } else { count }",
+    ] {
+        reject(
+            &format!(
+                "{START}func run(_ flag: Bool, _ holder: Totals) {{ let count = Atomic(0)\n{body} }}"
+            ),
+            "E0442",
+        );
+    }
+    for decl in [
+        "func take(_ count: Atomic<Int>) -> Atomic<Int> { count }",
+        "func take(_ totals: Totals) -> Atomic<Int> { return totals.count }",
+        "func take() -> Atomic<Int> { Totals(count: Atomic(0)).count }",
+        "let global = Atomic(0)\nfunc take() -> Atomic<Int> { global }",
+        "class C { let counter: Atomic<Int>\n var exposed: Atomic<Int> { self.counter } }",
+    ] {
+        reject(&format!("{START}{decl}"), "E0442");
+    }
+    accept(&format!(
+        "{START}func make() -> Atomic<Int> {{ let c = Atomic(1)\n return c }}\nfunc f() {{ var count = make()\n print(read(count))\n count = Atomic(2)\n print(read(count)) }}"
+    ));
+}
+
+#[test]
+fn actor_reply_and_borrowed_function_type_cannot_hide_a_transfer() {
+    reject(
+        "actor Desk {}\nimpl Desk { func make() -> Atomic<Int> { Atomic(0) } }",
+        "E0440",
+    );
+    reject(
+        &format!("{START}func f() {{ let cb: (Atomic<Int>) -> Totals = keep }}"),
+        "E0417",
+    );
+    reject(
+        &format!("{START}func f(_ c: Atomic<Int>) {{ let t = keep(c) }}"),
+        "E0421",
+    );
+    let result = accept(&format!(
+        "{START}func f() {{ let x = Atomic(0)\n let t = keep(move x)\n print(read(t.count)) }}"
+    ));
+    let keep = result.package.modules[&result.package.root_module]
+        .functions
+        .iter()
+        .find(|f| f.name == "keep");
+    assert!(keep.is_some_and(|f| f.params[0].is_sending && f.params[0].move_origin.is_some()));
+}
+
+#[test]
+fn generated_and_explicit_construction_need_owned_inputs() {
+    for method in [
+        "",
+        "impl Holder { init(value: Atomic<Int>) { self.value = value } }",
+    ] {
+        let prefix = format!(
+            "class Holder {{ let value: Atomic<Int> }}\n{method}\nfunc f() {{ let c = Atomic(1)"
+        );
+        accept(&format!(
+            "{prefix}\n let h = Holder(value: move c)\n print(h.value.read()) }}"
+        ));
+        accept(&format!(
+            "{prefix}\n let h = Holder(value: Atomic(2))\n print(h.value.read()) }}"
+        ));
+        reject(&format!("{prefix}\n let h = Holder(value: c) }}"), "E0421");
+        reject(
+            &format!("{prefix}\n let h = Holder(value: move c)\n print(c.read()) }}"),
+            "E0410",
+        );
+    }
+    reject(
+        &format!("{START}func f(_ holder: Totals) {{ let copy = Totals(count: holder.count) }}"),
+        "E0421",
+    );
+    reject(
+        &format!("{START}func f() {{ let c = Atomic(0)\n print(read(move c))\n print(c.read()) }}"),
+        "E0410",
+    );
+}
+
+#[test]
+fn child_loans_last_until_all_joins_or_implicit_drain() {
+    let prefix = format!(
+        "{START}func f() {{ var c = Atomic(0)\n par let a = bump(c)\n par let b = read(c)\n"
+    );
+    for body in [
+        "let h = keep(move c)",
+        "print(a)\n let h = keep(move c)",
+        "print(b)\n c = Atomic(4)",
+    ] {
+        reject(&format!("{prefix}{body}\n}}"), "E0412");
+    }
+    accept(&format!(
+        "{prefix}print(a)\nprint(b)\nlet h = keep(move c)\nprint(h.count.read()) }}"
+    ));
+    reject(
+        &format!(
+            "{START}func f() {{ let t = Totals(count: Atomic(0))\n par let child = bump(t.count)\n print(take(move t)) }}\nfunc take(_ t: Totals) -> Int {{ t.count.read() }}"
+        ),
+        "E0412",
+    );
+    accept(&format!(
+        "{START}func f() {{ let c = Atomic(0)\n if true {{ par let child = bump(c) }}\n let h = keep(move c) }}"
+    ));
+}
+
+#[test]
+fn stored_and_queued_callbacks_cannot_keep_borrowed_storage() {
+    for body in [
+        "let later = { c.read() }",
+        "let service = Service<Int>()\n let _ = service.call { _ in c.read() }",
+        "let _ = stored({ c.read() })",
+    ] {
+        reject(
+            &format!(
+                "{START}func stored(_ cb: () -> Int) -> () -> Int {{ cb }}\nfunc f() {{ let c = Atomic(0)\n {body} }}"
+            ),
+            "E0443",
+        );
+    }
+    accept(&format!(
+        "{START}func f() {{ let c = Atomic(0)\n scoped {{ print(c.read()) }} onExit: {{ _ = c.add(1) }}\n withScope {{ scope in scope.spawn {{ _ = bump(c) }} }}\n let t = keep(move c) }}"
+    ));
+    reject(
+        &format!(
+            "{START}func f() {{ let c = Atomic(0)\n withScope {{ scope in scope.spawn {{ _ = bump(c) }}\n let t = keep(move c) }} }}"
+        ),
+        "E0412",
+    );
+    accept(&format!(
+        "{START}func f(_ t: Totals) -> () -> Int {{ {{ t.count.read() }} }}"
+    ));
+}
+
+#[test]
+fn actor_external_request_owns_storage_while_self_can_borrow() {
+    let actor = r#"
+actor Counter { let own: Atomic<Int> }
+impl Counter {
+    func count(_ c: Atomic<Int>) -> Int { c.read() }
+    func read() -> Int { self.count(self.own) }
+}
+"#;
+    accept(&format!(
+        "{actor}func f(_ counter: Counter) {{ let c = Atomic(0)\n print(counter.count(move c)) }}"
+    ));
+    reject(
+        &format!(
+            "{actor}func f(_ counter: Counter) {{ let c = Atomic(0)\n print(counter.count(c)) }}"
+        ),
+        "E0421",
+    );
+}
+
+#[test]
+fn field_defaults_own_distinct_storage() {
+    reject(
+        "let global = Atomic(0)\nclass Shared { let counter: Atomic<Int> = global }",
+        "E0442",
+    );
+    accept("class Shared { let counter: Atomic<Int> = Atomic(0) }");
+}

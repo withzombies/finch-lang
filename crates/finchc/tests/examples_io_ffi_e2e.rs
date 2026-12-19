@@ -17,49 +17,16 @@
 )]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn find_or_build_runtime_lib() -> PathBuf {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-    if let Some(target_profile_dir) = bin.parent() {
-        let candidate = target_profile_dir.join("libfinch_rt.a");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    let root = workspace_root();
-    let debug_lib = root.join("target/debug/libfinch_rt.a");
-    if debug_lib.is_file() {
-        return debug_lib;
-    }
-    let status = Command::new("cargo")
-        .args(["build", "-p", "finch-rt"])
-        .current_dir(&root)
-        .status()
-        .expect("failed to build finch-rt staticlib");
-    assert!(status.success(), "cargo build -p finch-rt failed");
-    assert!(
-        debug_lib.is_file(),
-        "expected libfinch_rt.a at {}",
-        debug_lib.display()
-    );
-    debug_lib
-}
+pub mod common;
+use common::{runtime_lib, workspace_root};
 
 fn build_and_run_isolated(source_path: &Path, bin_name: &str, use_cache: bool) -> Output {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let build_dir = TempDir::new().expect("build tempdir");
     let built_bin = build_dir.path().join(bin_name);
 
@@ -217,7 +184,7 @@ fn example_tcp_ping_pong_runs_standalone() {
 
     // 2. Also verify independent `file.reader()` positional reads on a freshly created
     //    temporary file (`finch_io_demo.tmp`) inside a clean isolated TempDir.
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let build_dir = TempDir::new().expect("build tempdir");
     let built_bin = build_dir.path().join("tcp_ping_pong");
     let build_out = Command::new(env!("CARGO_BIN_EXE_finchc"))

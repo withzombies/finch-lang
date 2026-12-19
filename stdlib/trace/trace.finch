@@ -7,6 +7,7 @@
 /// `AlwaysOffSampler`, `RatioSampler`), and scoped span execution (`withSpan`,
 /// `withFallibleSpan`) supporting concurrent `par let` and `withScope` child span trees.
 
+import random
 import sync
 import tasks
 
@@ -74,11 +75,6 @@ impl Display for TraceError {
     }
 }
 
-func hexNibbleLower(_ nibble: Int) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    return digits[nibble & 15]
-}
-
 func parseLowerHexNibble(_ byte: UInt8) -> UInt64? {
     let code = Int(byte)
     if code >= 48 && code <= 57 {
@@ -91,19 +87,7 @@ func parseLowerHexNibble(_ byte: UInt8) -> UInt64? {
 }
 
 func u64ToHex16(_ value: UInt64) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    var out = ""
-    var shift: UInt64 = 60
-    var step = 0
-    while step < 16 {
-        let nibble = Int((value >> shift) & 15)
-        out = out + digits[nibble]
-        if shift >= 4 {
-            shift = shift - 4
-        }
-        step += 1
-    }
-    return out
+    f"{value:016x}"
 }
 
 func parseHexU64Exact(_ text: String, expectedLen: Int) -> Result<UInt64, TraceError> {
@@ -124,50 +108,17 @@ func parseHexU64Exact(_ text: String, expectedLen: Int) -> Result<UInt64, TraceE
 }
 
 func formatFloat64(_ value: Float64) -> String {
-    if value != value {
-        return "NaN"
+    if value.isNaN { return "NaN" }
+    var text = f"{value:.6f}"
+    if text == "-0.000000" { return "0.0" }
+    while text.hasSuffix("0") && !text.hasSuffix(".0") {
+        text = text.dropLast(1)
     }
-    var neg = false
-    var mag = value
-    if mag < 0.0 {
-        neg = true
-        mag = 0.0 - mag
-    }
-    if mag >= 1_000_000_000_000.0 {
-        return if neg { "-inf" } else { "inf" }
-    }
-    let scaled = Int(mag * 1_000_000.0 + 0.5)
-    let whole = scaled / 1_000_000
-    let frac = scaled % 1_000_000
-    let prefix = if neg && scaled != 0 { "-" } else { "" }
-    if frac == 0 {
-        return "\(prefix)\(whole).0"
-    }
-    var digits: [Int] = []
-    var rem = frac
-    var k = 0
-    while k < 6 {
-        digits = digits.appending(rem % 10)
-        rem = rem / 10
-        k += 1
-    }
-    var start = 0
-    while start < 6 && digits[start] == 0 {
-        start += 1
-    }
-    var fracStr = ""
-    var idx = 5
-    while idx >= start {
-        fracStr = fracStr + "\(digits[idx])"
-        idx -= 1
-    }
-    return "\(prefix)\(whole).\(fracStr)"
+    return text
 }
 
 func formatFloat64Json(_ value: Float64) -> String {
-    if value != value || value >= 1_000_000_000_000.0 || value <= -1_000_000_000_000.0 {
-        return "null"
-    }
+    if !value.isFinite { return "null" }
     return formatFloat64(value)
 }
 
@@ -195,9 +146,7 @@ pub func escapeJsonString(_ text: String) -> String {
         } else if b == 9 {
             replacement = .some("\\t")
         } else if b < 32 {
-            let hi = hexNibbleLower(b / 16)
-            let lo = hexNibbleLower(b % 16)
-            replacement = .some("\\u00" + hi + lo)
+            replacement = .some(f"\\u{b:04x}")
         }
         if let esc = replacement {
             if runStart < i {
@@ -216,19 +165,9 @@ pub func escapeJsonString(_ text: String) -> String {
 
 // ---- SplitMix64 Lock-Free Deterministic ID Generation ----
 
-func splitMix64(_ seed: UInt64) -> UInt64 {
-    let c1: UInt64 = 0x9e3779b97f4a7c15
-    let c2: UInt64 = 0xbf58476d1ce4e5b9
-    let c3: UInt64 = 0x94d049bb133111eb
-    var z: UInt64 = seed &+ c1
-    z = (z ^ (z >> 30)) &* c2
-    z = (z ^ (z >> 27)) &* c3
-    return z ^ (z >> 31)
-}
-
 func nextNonZeroU64(_ counter: Atomic<Int>, salt: UInt64) -> UInt64 {
     let ticket = UInt64(counter.add(1))
-    let mixed = splitMix64(ticket ^ salt)
+    let mixed = SplitMix64.seeded(ticket ^ salt).nextU64()
     if mixed == 0 {
         return 1
     }
@@ -580,7 +519,7 @@ pub trait SpanExporter: Send {
 }
 
 /// Thread-safe in-memory span exporter backed by `Mutex<[CompletedSpan]>`.
-pub struct InMemoryExporter {
+pub class InMemoryExporter {
     let storage: Mutex<[CompletedSpan]>
 }
 
@@ -644,7 +583,7 @@ impl SpanExporter for InMemoryExporter {
 }
 
 /// Exports OpenTelemetry-style JSON span lines into a `Mutex<[String]>` buffer (and optionally stdout).
-pub struct JsonLinesExporter {
+pub class JsonLinesExporter {
     let buffer: Mutex<[String]>
     pub let printToStdout: Bool
 }
@@ -797,7 +736,7 @@ struct ActiveSpanBuffer {
 
 /// Handle passed to span closures for adding attributes, events, status updates, and
 /// reading `.context` to propagate into child spans (including across `par let` tasks).
-pub struct ActiveSpan {
+pub class ActiveSpan {
     pub let context: SpanContext
     let startInstant: Instant
     let buffer: Mutex<ActiveSpanBuffer>
@@ -848,13 +787,18 @@ impl ActiveSpan {
 
 // ---- Tracer & Scoped Span Execution ----
 
+class TracerCounts {
+    let idCounter: Atomic<Int>
+    let activeSpans: Atomic<Int>
+}
+
 /// Thread-safe distributed tracer parameterized by a `SpanExporter` and `Sampler`.
 pub struct Tracer<E: SpanExporter, S: Sampler> {
     pub let serviceName: String
     pub let exporter: E
     pub let sampler: S
-    let idCounter: Atomic<Int>
-    let activeSpans: Atomic<Int>
+    let current: tasks.Scoped<SpanContext?>
+    let counts: TracerCounts
 }
 
 /// Tracer recording every span into an `InMemoryExporter`.
@@ -893,8 +837,8 @@ pub func makeTracer<E: SpanExporter, S: Sampler>(
         serviceName: serviceName,
         exporter: exporter,
         sampler: sampler,
-        idCounter: Atomic(0),
-        activeSpans: Atomic(0)
+        current: tasks.Scoped<SpanContext?>(default: nil),
+        counts: TracerCounts(idCounter: Atomic(0), activeSpans: Atomic(0))
     )
 }
 
@@ -906,26 +850,32 @@ pub func makeTracer<E: SpanExporter>(
     makeTracer(serviceName: serviceName, exporter: exporter, sampler: AlwaysOnSampler.create())
 }
 
-impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
+impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
+    /// Returns this tracer's innermost active context in the current task.
+    /// Child tasks inherit it at launch. A separate tracer uses its own key.
+    pub func currentContext() -> SpanContext? {
+        self.current.value()
+    }
+
     /// Generates a fresh non-zero 128-bit `TraceId` using lock-free SplitMix64 mixing.
     pub func nextTraceId() -> TraceId {
         let saltHi: UInt64 = 0x243f6a8885a308d3
         let saltLo: UInt64 = 0x13198a2e03707344
-        let hi = nextNonZeroU64(self.idCounter, salt: saltHi)
-        let lo = nextNonZeroU64(self.idCounter, salt: saltLo)
+        let hi = nextNonZeroU64(self.counts.idCounter, salt: saltHi)
+        let lo = nextNonZeroU64(self.counts.idCounter, salt: saltLo)
         return TraceId(high: hi, low: lo)
     }
 
     /// Generates a fresh non-zero 64-bit `SpanId` using lock-free SplitMix64 mixing.
     pub func nextSpanId() -> SpanId {
         let salt: UInt64 = 0xa4093822299f31d0
-        let raw = nextNonZeroU64(self.idCounter, salt: salt)
+        let raw = nextNonZeroU64(self.counts.idCounter, salt: salt)
         return SpanId(value: raw)
     }
 
     /// Returns the number of currently active in-flight spans across all green threads.
     pub func activeSpanCount() -> Int {
-        self.activeSpans.read()
+        self.counts.activeSpans.read()
     }
 
     /// Executes `body` inside a root `.internal` span with no initial attributes.
@@ -934,7 +884,7 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
         _ body: (ActiveSpan) -> T
     ) -> T {
         let empty: [TraceAttr] = []
-        return self.withSpan(name: name, parent: nil, kind: .internal, attrs: empty, body)
+        return self.withSpan(name: name, parent: self.currentContext(), kind: .internal, attrs: empty, body)
     }
 
     /// Executes `body` inside an `.internal` span with an explicit optional `parent` context.
@@ -954,7 +904,7 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
         attrs: [TraceAttr],
         _ body: (ActiveSpan) -> T
     ) -> T {
-        self.withSpan(name: name, parent: nil, kind: kind, attrs: attrs, body)
+        self.withSpan(name: name, parent: self.currentContext(), kind: kind, attrs: attrs, body)
     }
 
     /// Executes `body` inside a span with explicit `parent`, `kind`, and initial `attrs`.
@@ -989,12 +939,12 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
-        let counter = self.activeSpans
-        _ = counter.add(1)
+        let counts = self.counts
+        _ = counts.activeSpans.add(1)
         let result = scoped {
-            body(active)
+            self.current.withValue(.some(ctx)) { body(active) }
         } onExit: {
-            _ = counter.add(-1)
+            _ = counts.activeSpans.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         if sampled {
@@ -1022,7 +972,7 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
         let empty: [TraceAttr] = []
-        return self.withFallibleSpan(name: name, parent: nil, kind: .internal, attrs: empty, body)
+        return self.withFallibleSpan(name: name, parent: self.currentContext(), kind: .internal, attrs: empty, body)
     }
 
     /// Executes fallible `body` inside an `.internal` span with an explicit optional `parent`.
@@ -1042,7 +992,7 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
         attrs: [TraceAttr],
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
-        self.withFallibleSpan(name: name, parent: nil, kind: kind, attrs: attrs, body)
+        self.withFallibleSpan(name: name, parent: self.currentContext(), kind: kind, attrs: attrs, body)
     }
 
     /// Executes fallible `body` inside a span with explicit `parent`, `kind`, and initial `attrs`.
@@ -1074,12 +1024,12 @@ impl < E: SpanExporter, S: Sampler > Tracer<E, S> {
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
-        let counter = self.activeSpans
-        _ = counter.add(1)
+        let counts = self.counts
+        _ = counts.activeSpans.add(1)
         let outcome = scoped {
-            body(active)
+            self.current.withValue(.some(ctx)) { body(active) }
         } onExit: {
-            _ = counter.add(-1)
+            _ = counts.activeSpans.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         if sampled {
@@ -1703,4 +1653,32 @@ func traceErgonomicTypealiasesAndFactories() {
     let noop: NoopTracer = noopTracer(serviceName: "quiet")
     let sampled = noop.withSpan(name: "skip") { span in span.context.sampled }
     #expect(!sampled)
+}
+
+@Test
+func traceChildrenUseTheCurrentSpanOfTheirOwnTracer() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "trace-binding")
+    let (other, _) = inMemoryTracer(serviceName: "different")
+    #expect(tracer.currentContext() == nil)
+    tracer.withSpan(name: "parent") { parent in
+        let expected = parent.context
+        #expect(other.currentContext() == nil)
+        par let child = tracer.withSpan(name: "child") { span in
+            tracer.currentContext() == .some(span.context) && span.context.traceId == expected.traceId
+        }
+        #expect(child)
+        #expect(tracer.currentContext() == .some(expected))
+        #expect(exporter.findByName("child")?.parentSpanId == .some(expected.spanId))
+    }
+    #expect(tracer.currentContext() == nil)
+}
+
+@Test
+func finiteLargeFieldsStayNumericInTextAndJson() {
+    #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
+    #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
+    #expect(formatFloat64Json(0.00000125) == "0.000001")
+    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.0 / 0.0) == "null")
+    #expect(formatFloat64Json(1.0 / 0.0) == "null")
 }

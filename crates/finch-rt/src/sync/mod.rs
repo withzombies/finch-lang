@@ -2,6 +2,7 @@
 //! task-owned mutexes, counting semaphores, internal channels, and `Service`
 //! actor mailboxes.
 
+pub mod actor;
 pub mod atomic;
 pub mod bridge;
 pub mod channel;
@@ -11,9 +12,10 @@ pub mod mutex;
 pub mod semaphore;
 pub mod service;
 
+pub use actor::{rt_actor_enter, rt_actor_exit, rt_actor_inline_enter, rt_actor_inline_exit};
 pub use atomic::{
     AtomicInt, AtomicOverflowError, RtAtomic, rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free,
-    rt_atomic_new, rt_atomic_read, rt_atomic_store,
+    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_module_atomic,
 };
 pub use bridge::{
     CancelMaskGuard, Clock, DefaultSchedulerHooks, FakeClock, Interruption, RuntimeClock,
@@ -40,6 +42,7 @@ pub use semaphore::{
 };
 pub use service::{
     DEFAULT_MAILBOX_CAPACITY, RtService, RtServiceCallFn, RtServiceFactoryFn, Service,
-    ServiceCallError, ServiceError, StartupError, rt_service_call, rt_service_call_closure,
-    rt_service_close, rt_service_free, rt_service_new, rt_service_serve, rt_service_serve_closure,
+    ServiceCallError, ServiceError, StartupError, rt_module_service, rt_service_call,
+    rt_service_call_closure, rt_service_close, rt_service_free, rt_service_new, rt_service_serve,
+    rt_service_serve_closure,
 };

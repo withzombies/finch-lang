@@ -1,6 +1,7 @@
 //! Lexical analysis for Finch source files.
 
 pub mod cursor;
+mod fields;
 pub mod newlines;
 pub mod numbers;
 pub mod strings;
@@ -15,7 +16,7 @@ use self::token::{Keyword, Token, TokenKind};
 pub fn lex(file_id: FileId, source: &str, bag: &mut DiagnosticBag) -> Vec<Token> {
     let mut cursor = Cursor::new(file_id, source);
     let mut tokens = Vec::new();
-    lex_loop(&mut cursor, &mut tokens, bag, false);
+    lex_loop(&mut cursor, &mut tokens, bag, Mode::File);
 
     let eof_pos = cursor.pos();
     let (ws, nl) = (false, false);
@@ -28,64 +29,98 @@ pub fn lex(file_id: FileId, source: &str, bag: &mut DiagnosticBag) -> Vec<Token>
     tokens
 }
 
-/// Lexes an interpolated expression inside `\(...\)` until the matching `)` at depth 0.
-fn lex_interpolation(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> (Vec<Token>, Span) {
-    let mut tokens = Vec::new();
-    let close_span = lex_loop(cursor, &mut tokens, bag, true);
-    (tokens, close_span)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    File,
+    Interpolation,
+    Field,
+    Dimension,
 }
 
-/// Main lexer loop. When `stop_at_interp_rparen` is `true`, stops upon consuming
-/// the matching `)` at paren depth 0 and returns its span.
+/// Reuse normal expression lexing inside interpolations and format fields.
+/// A nested call, subscript, dictionary or closure owns its delimiters.
 fn lex_loop(
     cursor: &mut Cursor<'_>,
     out: &mut Vec<Token>,
     bag: &mut DiagnosticBag,
-    stop_at_interp_rparen: bool,
+    mode: Mode,
 ) -> Span {
-    let mut paren_depth: usize = 0;
+    let mut depth: usize = 0;
 
     loop {
         let (has_ws, has_nl) = skip_whitespace_and_comments(cursor, out, bag);
 
         let start = cursor.pos();
         let Some(ch) = cursor.peek() else {
-            if stop_at_interp_rparen {
+            if mode == Mode::Interpolation {
                 bag.emit(
                     Diagnostic::error("unterminated string interpolation; expected `)`")
                         .with_code("E0003")
                         .with_primary_label(cursor.span(start, start), "missing `)`"),
                 );
             }
+            if matches!(mode, Mode::Field | Mode::Dimension) {
+                fields::missing_brace(cursor, bag);
+            }
             return cursor.span(start, start);
         };
 
         // Handle closing `)` of string interpolation
-        if stop_at_interp_rparen && ch == ')' && paren_depth == 0 {
+        if mode == Mode::Interpolation && ch == ')' && depth == 0 {
             cursor.bump();
             return cursor.span_from(start);
+        }
+
+        if depth == 0 && matches!(mode, Mode::Field | Mode::Dimension) {
+            if cursor.eat('}') {
+                return cursor.span_from(start);
+            }
+            if ch == '"' && fields::after_value(out) {
+                fields::missing_brace(cursor, bag);
+                return cursor.span(start, start);
+            }
+            if mode == Mode::Field {
+                if ch == ':' && !fields::trailing_closure_label(out, cursor) {
+                    cursor.bump();
+                    out.push(Token::new(
+                        TokenKind::Colon,
+                        cursor.span_from(start),
+                        has_ws,
+                        has_nl,
+                    ));
+                    return fields::lex_spec(cursor, out, bag);
+                }
+                if ch == '!'
+                    && let Some(next) = cursor.peek_second()
+                    && next.is_ascii_alphabetic()
+                    && (fields::after_value(out)
+                        || out.last().is_some_and(|t| t.kind == TokenKind::Eq))
+                {
+                    cursor.bump();
+                    cursor.bump();
+                    out.push(Token::new(
+                        TokenKind::FormatConversion(next),
+                        cursor.span_from(start),
+                        has_ws,
+                        has_nl,
+                    ));
+                    continue;
+                }
+            }
         }
 
         // Raw strings: one or more `#` immediately followed by `"`
         if ch == '#' {
             let hash_count = count_raw_string_hashes(cursor);
             if hash_count > 0 {
-                strings::lex_string(
-                    cursor,
-                    hash_count,
-                    has_ws,
-                    has_nl,
-                    out,
-                    bag,
-                    lex_interpolation,
-                );
+                strings::lex_string(cursor, hash_count, has_ws, has_nl, out, bag);
                 continue;
             }
         }
 
-        // Standard or multiline strings
-        if ch == '"' {
-            strings::lex_string(cursor, 0, has_ws, has_nl, out, bag, lex_interpolation);
+        // A lowercase prefix must be adjacent to the opening quote.
+        if ch == '"' || cursor.starts_with("f\"") {
+            strings::lex_string(cursor, 0, has_ws, has_nl, out, bag);
             continue;
         }
 
@@ -111,10 +146,12 @@ fn lex_loop(
 
         // Operators and punctuation (longest-match)
         if let Some(kind) = lex_punct(cursor) {
-            if stop_at_interp_rparen {
+            if mode != Mode::File {
                 match kind {
-                    TokenKind::LParen => paren_depth += 1,
-                    TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                        depth = depth.saturating_sub(1)
+                    }
                     _ => {}
                 }
             }

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use crate::collect::{ImplInfo, SemaContext};
+use crate::collect::{FuncSig, ImplInfo, SemaContext};
 use crate::hir::{HirGenericParam, HirWherePredicate};
-use crate::ids::{DefId, TypeParamId};
-use crate::ty::{TupleFieldTy, Ty};
+use crate::ids::{DefId, TypeParamId, WellKnown};
+use crate::ty::Ty;
 
 /// Maximum number of projection expansion steps before reporting bounded work exhaustion.
 pub const MAX_PROJECTION_WORK: usize = 128;
@@ -33,12 +33,58 @@ pub struct WhereEnv {
 }
 
 impl WhereEnv {
+    /// Inference, ownership, and capture checks must all see the same
+    /// enclosing bounds. In particular an associated type equality on an
+    /// impl is available when checking every method body in that impl.
+    pub(crate) fn for_signature(ctx: &SemaContext, sig: &FuncSig, bag: &mut DiagnosticBag) -> Self {
+        let outer = sig.impl_id.and_then(|id| ctx.impls.get(&id));
+        let predicates = outer.into_iter().flat_map(|imp| &imp.where_predicates);
+        let mut env = Self::from_bounds(
+            ctx,
+            sig.outer_generics(ctx).iter().chain(&sig.generics),
+            predicates.chain(&sig.where_predicates),
+            sig.span,
+            bag,
+        );
+        if sig.kind == crate::hir::FuncKind::TraitDefault
+            && let Some(id) = sig.trait_def
+        {
+            env.add_self_trait_bound(ctx, id);
+        }
+        env
+    }
+
+    pub fn for_function(ctx: &SemaContext, func: &crate::hir::HirFunction) -> Self {
+        let mut bag = DiagnosticBag::new();
+        if let Some(sig) = ctx.funcs.get(&func.def_id) {
+            Self::for_signature(ctx, sig, &mut bag)
+        } else {
+            Self::build(
+                ctx,
+                &func.generics,
+                &func.where_predicates,
+                func.span,
+                &mut bag,
+            )
+        }
+    }
+
     /// Constructs a [`WhereEnv`] from generic parameters and trailing `where` predicates,
     /// diagnosing contradictory concrete equalities (e.g. `C.Item == Int, C.Item == String`).
     pub fn build(
         ctx: &SemaContext,
         generics: &[HirGenericParam],
         predicates: &[HirWherePredicate],
+        span: Span,
+        bag: &mut DiagnosticBag,
+    ) -> Self {
+        Self::from_bounds(ctx, generics.iter(), predicates.iter(), span, bag)
+    }
+
+    fn from_bounds<'a>(
+        ctx: &SemaContext,
+        generics: impl Iterator<Item = &'a HirGenericParam>,
+        predicates: impl Iterator<Item = &'a HirWherePredicate> + Clone,
         span: Span,
         bag: &mut DiagnosticBag,
     ) -> Self {
@@ -56,7 +102,7 @@ impl WhereEnv {
         }
 
         // First attach all equalities so equivalence groups are formed regardless of order.
-        for pred in predicates {
+        for pred in predicates.clone() {
             if let HirWherePredicate::Equal { lhs, rhs } = pred {
                 let l_idx = env.intern(lhs.clone());
                 let r_idx = env.intern(rhs.clone());
@@ -170,12 +216,7 @@ impl WhereEnv {
 
     fn add_bound_with_supers(&mut self, ctx: &SemaContext, idx: usize, trait_def: DefId) {
         let root = self.find(idx);
-        self.class_bounds.entry(root).or_default().insert(trait_def);
-        if let Some(tinfo) = ctx.traits.get(&trait_def) {
-            for &sup in &tinfo.supertraits {
-                self.add_bound_with_supers(ctx, root, sup);
-            }
-        }
+        add_supertraits(ctx, self.class_bounds.entry(root).or_default(), trait_def);
     }
 
     /// Returns `true` if `a` and `b` are proven equal in this `WhereEnv`.
@@ -207,14 +248,16 @@ impl WhereEnv {
                 Ty::Fn {
                     params: p1,
                     ret: r1,
-                    ..
+                    param_sending: moves1,
+                    ret_sending: ret_move1,
                 },
                 Ty::Fn {
                     params: p2,
                     ret: r2,
-                    ..
+                    param_sending: moves2,
+                    ret_sending: ret_move2,
                 },
-            ) if p1.len() == p2.len() => {
+            ) if p1.len() == p2.len() && moves1 == moves2 && ret_move1 == ret_move2 => {
                 p1.iter()
                     .zip(p2.iter())
                     .all(|(x, y)| self.are_equal(ctx, x, y))
@@ -247,33 +290,8 @@ impl WhereEnv {
                 return true;
             }
         }
-        if let Ty::Param { id, .. } = &norm
-            && let Some(bounds) = self.param_bounds.get(id)
-        {
-            if bounds.contains(&trait_def) {
-                return true;
-            }
-            for &b in bounds {
-                if trait_has_super(ctx, b, trait_def) {
-                    return true;
-                }
-            }
-        }
-        if let Ty::AssocProj {
-            trait_def: pt,
-            assoc_name,
-            ..
-        } = &norm
-            && let Some(tinfo) = ctx.traits.get(pt)
-            && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *assoc_name)
-        {
-            for &b in &ainfo.bounds {
-                if b == trait_def || trait_has_super(ctx, b, trait_def) {
-                    return true;
-                }
-            }
-        }
-        false
+        matches!(norm, Ty::Param { .. } | Ty::AssocProj { .. })
+            && self.bounds_of(ctx, &norm).contains(&trait_def)
     }
 
     /// Returns all trait bounds known for `ty` in this `WhereEnv`.
@@ -289,7 +307,9 @@ impl WhereEnv {
         if let Ty::Param { id, .. } = &norm
             && let Some(bounds) = self.param_bounds.get(id)
         {
-            out.extend(bounds.iter().copied());
+            for &bound in bounds {
+                add_supertraits(ctx, &mut out, bound);
+            }
         }
         if let Ty::AssocProj {
             trait_def,
@@ -299,7 +319,11 @@ impl WhereEnv {
             && let Some(tinfo) = ctx.traits.get(trait_def)
             && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *assoc_name)
         {
-            out.extend(ainfo.bounds.iter().copied());
+            // A bound on C.Transport implies the methods of every
+            // supertrait, even when C has no concrete associated type yet.
+            for &bound in &ainfo.bounds {
+                add_supertraits(ctx, &mut out, bound);
+            }
         }
         out.into_iter().collect()
     }
@@ -343,6 +367,14 @@ impl WhereEnv {
             } => {
                 *work += 1;
                 let norm_base = self.normalize_inner(ctx, base, in_progress, work);
+                if assoc_name == "Iter"
+                    && (*trait_def == WellKnown::Sequence.def_id()
+                        || *trait_def == WellKnown::Iterable.def_id())
+                    && matches!(norm_base, Ty::Param { .. } | Ty::SelfTy)
+                    && self.has_bound(ctx, &norm_base, WellKnown::Cursor.def_id())
+                {
+                    return norm_base;
+                }
                 let key = (norm_base.clone(), *trait_def, assoc_name.clone());
                 if let Some(cached) = self.proj_cache.get(&key) {
                     return cached.clone();
@@ -383,71 +415,7 @@ impl WhereEnv {
                 in_progress.remove(&key);
                 resolved
             }
-            Ty::Optional(inner) => {
-                Ty::optional(self.normalize_inner(ctx, inner, in_progress, work))
-            }
-            Ty::Array(inner) => Ty::array(self.normalize_inner(ctx, inner, in_progress, work)),
-            Ty::Set(inner) => Ty::set(self.normalize_inner(ctx, inner, in_progress, work)),
-            Ty::Dict(k, v) => Ty::dict(
-                self.normalize_inner(ctx, k, in_progress, work),
-                self.normalize_inner(ctx, v, in_progress, work),
-            ),
-            Ty::Result { ok, err } => Ty::result(
-                self.normalize_inner(ctx, ok, in_progress, work),
-                self.normalize_inner(ctx, err, in_progress, work),
-            ),
-            Ty::Tuple(fields) => Ty::Tuple(
-                fields
-                    .iter()
-                    .map(|f| TupleFieldTy {
-                        label: f.label.clone(),
-                        ty: self.normalize_inner(ctx, &f.ty, in_progress, work),
-                    })
-                    .collect(),
-            ),
-            Ty::Struct { def, args } => Ty::Struct {
-                def: *def,
-                args: args
-                    .iter()
-                    .map(|a| self.normalize_inner(ctx, a, in_progress, work))
-                    .collect(),
-            },
-            Ty::Class { def, args } => Ty::Class {
-                def: *def,
-                args: args
-                    .iter()
-                    .map(|a| self.normalize_inner(ctx, a, in_progress, work))
-                    .collect(),
-            },
-            Ty::Enum { def, args } => Ty::Enum {
-                def: *def,
-                args: args
-                    .iter()
-                    .map(|a| self.normalize_inner(ctx, a, in_progress, work))
-                    .collect(),
-            },
-            Ty::Opaque { def, args } => Ty::Opaque {
-                def: *def,
-                args: args
-                    .iter()
-                    .map(|a| self.normalize_inner(ctx, a, in_progress, work))
-                    .collect(),
-            },
-            Ty::Fn {
-                params,
-                ret,
-                param_sending,
-                ret_sending,
-            } => Ty::Fn {
-                params: params
-                    .iter()
-                    .map(|p| self.normalize_inner(ctx, p, in_progress, work))
-                    .collect(),
-                ret: Box::new(self.normalize_inner(ctx, ret, in_progress, work)),
-                param_sending: param_sending.clone(),
-                ret_sending: *ret_sending,
-            },
-            _ => ty.clone(),
+            _ => ty.map_children(|child| self.normalize_inner(ctx, child, in_progress, work)),
         }
     }
 
@@ -479,6 +447,14 @@ impl WhereEnv {
         {
             *work += 1;
             let norm_base = self.normalize_with_cache(ctx, base, in_progress, work, span, bag);
+            if assoc_name == "Iter"
+                && (*trait_def == WellKnown::Sequence.def_id()
+                    || *trait_def == WellKnown::Iterable.def_id())
+                && matches!(norm_base, Ty::Param { .. } | Ty::SelfTy)
+                && self.has_bound(ctx, &norm_base, WellKnown::Cursor.def_id())
+            {
+                return norm_base;
+            }
             let key = (norm_base.clone(), *trait_def, assoc_name.clone());
             if let Some(cached) = self.proj_cache.get(&key) {
                 ctx.metrics.assoc_projection_cache_hits += 1;
@@ -498,7 +474,11 @@ impl WhereEnv {
             let res = if let Some(bound_ty) =
                 crate::traits::lookup_assoc_binding(ctx, &norm_base, *trait_def, assoc_name)
             {
-                self.normalize_with_cache(ctx, &bound_ty, in_progress, work, span, bag)
+                if bound_ty == *ty && crate::traits::is_iter_projection(&bound_ty) {
+                    bound_ty
+                } else {
+                    self.normalize_with_cache(ctx, &bound_ty, in_progress, work, span, bag)
+                }
             } else {
                 Ty::AssocProj {
                     base: Box::new(norm_base),
@@ -530,18 +510,23 @@ fn is_concrete_rigid(ty: &Ty) -> bool {
     )
 }
 
-fn trait_has_super(ctx: &SemaContext, trait_def: DefId, target: DefId) -> bool {
-    if trait_def == target {
-        return true;
+fn add_supertraits(ctx: &SemaContext, out: &mut HashSet<DefId>, root: DefId) {
+    if !out.insert(root) {
+        return;
     }
-    if let Some(tinfo) = ctx.traits.get(&trait_def) {
-        for &sup in &tinfo.supertraits {
-            if trait_has_super(ctx, sup, target) {
-                return true;
+    let mut work = Vec::new();
+    let mut current = root;
+    loop {
+        if let Some(info) = ctx.traits.get(&current) {
+            for &sup in &info.supertraits {
+                if out.insert(sup) {
+                    work.push(sup);
+                }
             }
         }
+        let Some(next) = work.pop() else { break };
+        current = next;
     }
-    false
 }
 
 /// Infers all associated-type bindings **once** for a single trait conformance
@@ -552,14 +537,12 @@ fn trait_has_super(ctx: &SemaContext, trait_def: DefId, target: DefId) -> bool {
 /// - Method-local generic parameters cannot escape into a conformance-level binding.
 /// - Conflicting or missing bindings are diagnosed with spans at all conflicting declarations.
 pub fn infer_assoc_bindings(
-    ctx: &mut SemaContext,
+    ctx: &SemaContext,
     imp: &ImplInfo,
     trait_def: DefId,
     bag: &mut DiagnosticBag,
 ) -> BTreeMap<String, Ty> {
-    ctx.metrics.assoc_binding_computations += 1;
-
-    let Some(tinfo) = ctx.traits.get(&trait_def).cloned() else {
+    let Some(tinfo) = ctx.traits.get(&trait_def) else {
         return BTreeMap::new();
     };
     if tinfo.assoc_types.is_empty() {
@@ -570,19 +553,19 @@ pub fn infer_assoc_bindings(
     let mut candidates: HashMap<String, Vec<(Ty, Span)>> = HashMap::new();
 
     // Map declared impl methods by CallableKey (omitted defaults are NOT in `imp.methods`).
-    let impl_methods_by_key: HashMap<crate::ids::CallableKey, DefId> = imp
+    let impl_methods_by_key: HashMap<&crate::ids::CallableKey, DefId> = imp
         .methods
         .iter()
-        .map(|&m| (ctx.funcs[&m].callable_key.clone(), m))
+        .map(|&m| (&ctx.funcs[&m].callable_key, m))
         .collect();
 
     for &req_id in &tinfo.methods {
-        let req_sig = ctx.funcs[&req_id].clone();
+        let req_sig = &ctx.funcs[&req_id];
         let Some(&impl_mid) = impl_methods_by_key.get(&req_sig.callable_key) else {
             // Omitted default method supplies NO evidence (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`).
             continue;
         };
-        let impl_sig = ctx.funcs[&impl_mid].clone();
+        let impl_sig = &ctx.funcs[&impl_mid];
 
         // Method-local type parameter IDs that may NOT escape into associated type bindings.
         let method_tps: HashSet<TypeParamId> = impl_sig.generics.iter().map(|g| g.id).collect();
@@ -789,20 +772,6 @@ fn mentions_any_param(ty: &Ty, set: &HashSet<TypeParamId>) -> bool {
     if set.is_empty() {
         return false;
     }
-    match ty {
-        Ty::Param { id, .. } => set.contains(id),
-        Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => mentions_any_param(inner, set),
-        Ty::Dict(k, v) => mentions_any_param(k, set) || mentions_any_param(v, set),
-        Ty::Result { ok, err } => mentions_any_param(ok, set) || mentions_any_param(err, set),
-        Ty::Tuple(fields) => fields.iter().any(|f| mentions_any_param(&f.ty, set)),
-        Ty::Struct { args, .. }
-        | Ty::Class { args, .. }
-        | Ty::Enum { args, .. }
-        | Ty::Opaque { args, .. } => args.iter().any(|a| mentions_any_param(a, set)),
-        Ty::AssocProj { base, .. } => mentions_any_param(base, set),
-        Ty::Fn { params, ret, .. } => {
-            params.iter().any(|p| mentions_any_param(p, set)) || mentions_any_param(ret, set)
-        }
-        _ => false,
-    }
+    ty.find_component(|t| matches!(t, Ty::Param { id, .. } if set.contains(id)))
+        .is_some()
 }

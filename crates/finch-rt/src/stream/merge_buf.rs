@@ -15,29 +15,104 @@ use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::par_stage::{PumpEnd, pump};
 use crate::stream::pipe::{Pull, StageCtl, spawn_stage_worker};
 use crate::stream::{Cursor, OpenCtx, Source, SourceRef, new_stream, source_of};
+use crate::sync::bridge::{WaitResult, WaiterHandle, scheduler_hooks};
 use crate::sync::monitor::Monitor;
 
 /// Pure fair-rotation kernel: index of the first ready slot at or after
 /// `start` (wrapping), or `None` if no slot is ready.
-pub(crate) fn next_ready(ready: &[bool], start: usize) -> Option<usize> {
-    let n = ready.len();
-    (0..n).map(|k| (start % n + k) % n).find(|&i| ready[i])
+pub(crate) fn next_ready(n: usize, start: usize, ready: impl Fn(usize) -> bool) -> Option<usize> {
+    let first = start.checked_rem(n)?;
+    (first..n).chain(0..first).find(|&i| ready(i))
+}
+
+// Only the consumer waits on the shared monitor. Each producer owns one
+// slot and parks on the generation published with its item.
+struct Pending {
+    item: ElemBox,
+    producer: WaiterHandle,
 }
 
 struct MergeState {
-    slots: Vec<Option<ElemBox>>,
-    done: Vec<bool>,
+    slots: Vec<Option<Pending>>,
+    producers: usize,
     rr: usize,
     cancelled: bool,
     closed: bool,
 }
 
 impl MergeState {
-    fn take_ready(&mut self) -> Option<ElemBox> {
-        let ready: Vec<bool> = self.slots.iter().map(Option::is_some).collect();
-        let i = next_ready(&ready, self.rr)?;
-        self.rr = (i + 1) % self.slots.len().max(1);
+    fn active(&self) -> bool {
+        !self.closed && !self.cancelled
+    }
+
+    fn take_ready(&mut self) -> Option<Pending> {
+        let i = next_ready(self.slots.len(), self.rr, |i| self.slots[i].is_some())?;
+        self.rr = i + 1;
         self.slots[i].take()
+    }
+}
+
+struct Merge {
+    mon: Monitor<MergeState>,
+    ctl: Arc<StageCtl>,
+}
+
+impl Merge {
+    fn new(n: usize) -> Self {
+        Self {
+            mon: Monitor::new(MergeState {
+                slots: (0..n).map(|_| None).collect(),
+                producers: n,
+                rr: 0,
+                cancelled: false,
+                closed: false,
+            }),
+            ctl: StageCtl::new(),
+        }
+    }
+
+    // Register before the consumer can see the item. A wake before park is
+    // remembered, and a late wake after retirement cannot reach another read.
+    fn publish(&self, idx: usize, item: ElemBox) -> Option<WaiterHandle> {
+        let mut item = Some(item);
+        self.mon.update(|st| {
+            if !st.active() {
+                return None; // Drop the rejected item after unlocking.
+            }
+            let item = item.take()?;
+            let producer = scheduler_hooks().create_waiter();
+            st.slots[idx] = Some(Pending { item, producer });
+            Some(producer)
+        })
+    }
+
+    fn wait_for_take(&self, waiter: WaiterHandle) -> bool {
+        let hooks = scheduler_hooks();
+        let res = hooks.park_waiter(&waiter, true);
+        hooks.retire_waiter(&waiter);
+        if matches!(res, WaitResult::Interrupted(_)) || hooks.check_interruption().is_some() {
+            self.cancel();
+            return false;
+        }
+        // Close or cancellation also wakes the waiter. Only a take on an
+        // active cursor gives this producer permission to read again.
+        self.mon.with(|st| st.active())
+    }
+
+    fn cancel(&self) {
+        // The consumer may still drain published values before seeing Cancel.
+        // Wake even masked workers and interrupt any upstream pulls in flight.
+        let waiters = self.mon.update(|st| {
+            if !st.active() {
+                return Vec::new();
+            }
+            st.cancelled = true;
+            st.slots.iter().flatten().map(|p| p.producer).collect()
+        });
+        self.ctl.stop();
+        for waiter in waiters {
+            scheduler_hooks().wake_waiter(&waiter);
+        }
     }
 }
 
@@ -45,39 +120,45 @@ struct MergeSource {
     sources: Vec<SourceRef>,
 }
 
-struct MergeCursor {
-    mon: Arc<Monitor<MergeState>>,
-    ctl: Arc<StageCtl>,
-}
+struct MergeCursor(Arc<Merge>);
 
 impl Cursor for MergeCursor {
     fn next(&mut self) -> Pull {
-        self.mon
-            .wait_until(None, true, |st| {
-                if let Some(v) = st.take_ready() {
-                    return Some(Pull::Item(v));
-                }
-                if st.cancelled {
-                    return Some(Pull::Cancel);
-                }
-                if st.closed || st.done.iter().all(|d| *d) {
-                    return Some(Pull::Eof);
-                }
-                None
-            })
-            .unwrap_or(Pull::Cancel)
+        let ready = self.0.mon.wait_until(None, true, |st| {
+            if let Some(v) = st.take_ready() {
+                return Some(Pull::Item(v));
+            }
+            if st.cancelled {
+                return Some(Pull::Cancel);
+            }
+            if st.closed || st.producers == 0 {
+                return Some(Pull::Eof);
+            }
+            None
+        });
+        match ready {
+            Ok(Pull::Item(pending)) => {
+                scheduler_hooks().wake_waiter(&pending.producer);
+                Pull::Item(pending.item)
+            }
+            Ok(Pull::Eof) => Pull::Eof,
+            Ok(Pull::Cancel) => Pull::Cancel,
+            Err(_) => {
+                self.0.cancel();
+                Pull::Cancel
+            }
+        }
     }
 
     fn close(&mut self) {
-        self.ctl.stop();
-        let dropped = self.mon.update(|st| {
+        let dropped = self.0.mon.update(|st| {
             st.closed = true;
-            st.slots
-                .iter_mut()
-                .filter_map(Option::take)
-                .collect::<Vec<_>>()
+            core::mem::take(&mut st.slots)
         });
-        drop(dropped);
+        self.0.ctl.stop();
+        for pending in dropped.into_iter().flatten() {
+            scheduler_hooks().wake_waiter(&pending.producer);
+        }
     }
 }
 
@@ -87,36 +168,26 @@ impl Drop for MergeCursor {
     }
 }
 
-struct SlotDone {
-    mon: Arc<Monitor<MergeState>>,
-    idx: usize,
-}
+/// One guard per source, including workers cancelled before their first poll.
+struct SlotDone(Arc<Merge>);
 
 impl Drop for SlotDone {
     fn drop(&mut self) {
-        let idx = self.idx;
-        self.mon.update(|st| st.done[idx] = true);
+        self.0.mon.update(|st| st.producers -= 1);
     }
 }
 
-fn merge_producer(mon: &Arc<Monitor<MergeState>>, idx: usize, up: &SourceRef, ctx: &OpenCtx) {
+fn merge_producer(merge: &Merge, idx: usize, up: &SourceRef, ctx: &OpenCtx) {
+    if !merge.mon.with(|st| st.active()) {
+        return;
+    }
     let end = pump(up, ctx, |x| {
-        let mut item = Some(x);
-        let r = mon.wait_until(None, true, |st| {
-            if st.closed {
-                return Some(false);
-            }
-            if st.slots[idx].is_none() {
-                st.slots[idx] = item.take();
-                return Some(true);
-            }
-            None
-        });
-        drop(item);
-        matches!(r, Ok(true))
+        merge
+            .publish(idx, x)
+            .is_some_and(|w| merge.wait_for_take(w))
     });
     if matches!(end, PumpEnd::Cancel) {
-        mon.update(|st| st.cancelled = true);
+        merge.cancel();
     }
 }
 
@@ -126,33 +197,20 @@ impl Source for MergeSource {
     }
 
     fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        let n = self.sources.len();
-        let mon = Arc::new(Monitor::new(MergeState {
-            slots: (0..n).map(|_| None).collect(),
-            done: vec![false; n],
-            rr: 0,
-            cancelled: false,
-            closed: false,
-        }));
-        let ctl = StageCtl::new();
+        let merge = Arc::new(Merge::new(self.sources.len()));
         let depth = self.depth();
         for (idx, up) in self.sources.iter().enumerate() {
-            let guard = SlotDone {
-                mon: Arc::clone(&mon),
-                idx,
-            };
-            let m = Arc::clone(&mon);
+            let guard = SlotDone(Arc::clone(&merge));
             let up = Arc::clone(up);
             let ctx2 = ctx.clone();
-            let spawned = spawn_stage_worker(&ctx.scope, &ctl, depth, move || {
-                let _guard = guard;
-                merge_producer(&m, idx, &up, &ctx2);
+            let spawned = spawn_stage_worker(&ctx.scope, &merge.ctl, depth, move || {
+                merge_producer(&guard.0, idx, &up, &ctx2);
             });
             if !spawned {
-                mon.update(|st| st.cancelled = true);
+                merge.cancel();
             }
         }
-        Box::new(MergeCursor { mon, ctl })
+        Box::new(MergeCursor(merge))
     }
 }
 
@@ -212,14 +270,72 @@ pub unsafe extern "C" fn rt_stream_merge_array(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::elem_box::I64_OPS;
+    use crate::sync::bridge::{CancelMaskGuard, Interruption, ScopeId};
+
+    fn sample(n: i64) -> ElemBox {
+        ElemBox::from_pod(n, I64_OPS)
+    }
+
+    // A masked producer needs an explicit wake even when the stage stops.
+    fn masked_peer(merge: &Arc<Merge>) -> (WaiterHandle, std::thread::JoinHandle<bool>) {
+        let merge = Arc::clone(merge);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let _mask = CancelMaskGuard::enter();
+            let waiter = merge.publish(1, sample(22)).unwrap();
+            tx.send(waiter).unwrap();
+            merge.wait_for_take(waiter)
+        });
+        (rx.recv().unwrap(), peer)
+    }
+
+    #[test]
+    fn take_before_park_wakes_only_its_producer_and_drop_releases_the_other() {
+        let merge = Arc::new(Merge::new(2));
+        let mut cur = MergeCursor(Arc::clone(&merge));
+        let hooks = scheduler_hooks();
+        let (other, peer) = masked_peer(&merge);
+        let first = merge.publish(0, sample(11)).unwrap();
+        assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(11)));
+        assert!(hooks.wait_is_pending(other));
+        assert!(!hooks.wait_is_pending(first));
+        assert!(merge.wait_for_take(first));
+        assert!(!hooks.wake_waiter(&first)); // Retired before the next read.
+        drop(cur);
+        assert!(!hooks.wait_is_pending(other));
+        assert!(!peer.join().unwrap());
+        assert!(merge.publish(0, sample(33)).is_none());
+    }
+
+    #[test]
+    fn interrupted_producer_releases_masked_peer_and_preserves_published_items() {
+        let merge = Arc::new(Merge::new(2));
+        let mut cur = MergeCursor(Arc::clone(&merge));
+        let hooks = scheduler_hooks();
+        let (other, peer) = masked_peer(&merge);
+        let first = merge.publish(0, sample(11)).unwrap();
+        let target = ScopeId(37);
+        hooks.notify_task_interrupted(first.task_id, Interruption::Targeted(target));
+        assert!(!merge.wait_for_take(first));
+        assert!(hooks.consume_targeted_interrupt(target));
+        assert!(!hooks.wake_waiter(&first));
+        assert!(!hooks.wait_is_pending(other));
+        assert!(!peer.join().unwrap());
+        for expected in [11, 22] {
+            assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(expected)));
+        }
+        assert!(matches!(cur.next(), Pull::Cancel));
+    }
 
     #[test]
     fn rotation_skips_idle_sources_and_wraps() {
-        assert_eq!(next_ready(&[false, true, true], 0), Some(1));
-        assert_eq!(next_ready(&[false, true, true], 2), Some(2));
-        assert_eq!(next_ready(&[true, false, false], 1), Some(0));
-        assert_eq!(next_ready(&[false, false], 0), None);
-        assert_eq!(next_ready(&[], 0), None);
-        assert_eq!(next_ready(&[true, false], usize::MAX), Some(0));
+        let pick = |slots: &[bool], start| next_ready(slots.len(), start, |i| slots[i]);
+        assert_eq!(pick(&[false, true, true], 0), Some(1));
+        assert_eq!(pick(&[false, true, true], 2), Some(2));
+        assert_eq!(pick(&[true, false, false], 1), Some(0));
+        assert_eq!(pick(&[false, false], 0), None);
+        assert_eq!(pick(&[], 0), None);
+        assert_eq!(pick(&[true, false], usize::MAX), Some(0));
     }
 }

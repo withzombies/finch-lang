@@ -1,0 +1,19 @@
+/// Return the number of set bits in a 64-bit unsigned value.
+/// Each step clears the least significant set bit.
+pub func countOnes(_ value: UInt) -> Int {
+    var bits = value
+    var count = 0
+    while bits != UInt(0) {
+        bits = bits & (bits - UInt(1))
+        count += 1
+    }
+    return count
+}
+
+@Test
+func populationCountUsesAll64Bits() {
+    #expect(countOnes(UInt(0)) == 0)
+    #expect(countOnes(UInt(13)) == 3)
+    #expect(countOnes(UInt(0) &- UInt(1)) == 64)
+    #expect(countOnes(UInt(1) << UInt(63)) == 1)
+}

@@ -71,7 +71,21 @@ impl Closure {
                 crate::arc::header::rt_make_shared(env.cast::<ObjHeader>());
             }
         }
-        Some(Self { fn_ptr, env })
+        // SAFETY: The thunk is non-null and we just retained the shared env.
+        // KANI: proof_stream_thunk_env_claims
+        Some(unsafe { Self::from_owned(fn_ptr, env) })
+    }
+
+    /// Adopts a transferred closure claim. Dropping a queued callback that
+    /// never runs releases the same claim as dropping an invoked callback.
+    ///
+    /// # Safety
+    /// The thunk must be valid for the arity and slot types used at invocation.
+    /// The caller transfers one shared environment claim or a null environment.
+    // SAFETY: Only called for a valid typed thunk and an owned shared capture.
+    // KANI: proof_stream_thunk_env_claims
+    pub(crate) unsafe fn from_owned(fn_ptr: *const (), env: *mut u8) -> Self {
+        Self { fn_ptr, env }
     }
 
     fn retain_env_for_call(&self) {
@@ -121,8 +135,10 @@ impl Closure {
         // KANI: proof_stream_thunk_env_claims
         let f: RtUnaryThunk =
             unsafe { core::mem::transmute::<*const (), RtUnaryThunk>(self.fn_ptr) };
-        let arg_ptr = arg.as_mut_ptr();
+        // Finish mutating the box before borrowing its inline slot. A
+        // subsequent &mut ElemBox would invalidate the pointer handed to f.
         arg.forget_value();
+        let arg_ptr = arg.as_mut_ptr();
         let r = with_outcome(out_ops.elem_size, |outcome| {
             // SAFETY: `arg_ptr` holds an owned value that moves into the callee.
             // KANI: proof_stream_thunk_env_claims
@@ -147,10 +163,10 @@ impl Closure {
         // KANI: proof_stream_thunk_env_claims
         let f: RtBinaryThunk =
             unsafe { core::mem::transmute::<*const (), RtBinaryThunk>(self.fn_ptr) };
-        let a_ptr = a.as_mut_ptr();
-        let b_ptr = b.as_mut_ptr();
         a.forget_value();
         b.forget_value();
+        let a_ptr = a.as_mut_ptr();
+        let b_ptr = b.as_mut_ptr();
         let r = with_outcome(out_ops.elem_size, |outcome| {
             // SAFETY: Both slots hold owned values that move into the callee.
             // KANI: proof_stream_thunk_env_claims

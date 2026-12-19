@@ -27,6 +27,43 @@ func add(_ a: Int, b: Int) -> Int {
 }
 
 #[test]
+fn test_imports_preserve_their_attribute() {
+    let src = "import  time\n@Test    import  helpers.data\n@Test import json\n";
+    assert_eq!(
+        fmt_default(src),
+        "import time\n@Test import helpers.data\n@Test import json\n"
+    );
+}
+
+#[test]
+fn tuple_projections_attach_subscripts_and_calls() {
+    let src = "let item = split.0 [1]\nlet reply = callbacks.1 (item)\nlet empty: [Int] = []\n";
+    let expected = "let item = split.0[1]\nlet reply = callbacks.1(item)\nlet empty: [Int] = []\n";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn contextual_actor_and_move_preserve_calls_and_argument_labels() {
+    let src = "\
+pub  actor queue < T >{
+var actor:T
+}
+func run( actor :Job ){
+send(move   actor,job:move   batch,move:move( actor ))
+}
+";
+    let expected = "\
+pub actor queue<T> {
+    var actor: T
+}
+func run(actor: Job) {
+    send(move actor, job: move batch, move: move(actor))
+}
+";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
 fn distinguishes_generics_from_comparisons_and_nested_gtgt() {
     let src = "\
 func twice< T : Scored & Send , U >( _ item : T ) -> Result< T , StartupError< U >> where T.Item == Int {
@@ -726,4 +763,16 @@ func build(_ item: Item, _ traceparent: String, _ raw: String) {
 }
 ";
     assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
+fn f_strings_keep_source_labels_nested_quotes_and_sign_flags() {
+    let literal = r##"f"{{{ value+1 = : 08,d}}} {f"{call("x")!r}"}""##;
+    let source = format!("func   test(){{ print( {literal} ) }}");
+    let formatted = fmt_default(&source);
+    assert!(formatted.contains(literal), "{formatted}");
+    let multiline = "f\"\"\"\n    line {name:👩🏽‍💻^{width}.3s}\n    \"\"\"";
+    assert!(
+        fmt_default(&format!("func test() {{\n    print({multiline})\n}}\n")).contains(multiline)
+    );
 }

@@ -1,12 +1,13 @@
 //! Rust-backed `regex` C-ABI primitives for Finch (`finch-rt`):
 //! - Bounded compiled regex cache (`RegexCache`, FIFO-evicting at 256 entries)
-//! - `rt_batt_regex_validate`
-//! - `rt_batt_regex_is_match`
-//! - `rt_batt_regex_find_all`
-//! - `rt_batt_regex_captures`
-//! - `rt_batt_regex_replace`
-//! - `rt_batt_regex_split`
+//! - `rt_regex_validate`
+//! - `rt_regex_is_match`
+//! - `rt_regex_find_all`
+//! - `rt_regex_captures`
+//! - `rt_regex_replace`
+//! - `rt_regex_split`
 
+use crate::batteries::input::{Input, buffer_export};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -16,7 +17,7 @@ use regex::{Regex, RegexBuilder};
 use crate::batteries::wire::{
     ERR_INVALID_INPUT, ERR_REGEX_SYNTAX, RegexFlags, encode_regex_captures_matched_payload,
     encode_regex_find_all_payload, encode_regex_split_payload, encode_regex_validate_payload,
-    parse_regex_flags, read_str_obj, validate_non_negative_limit, wire_err, wire_ok,
+    parse_regex_flags, validate_non_negative_limit, wire_err, wire_ok,
 };
 
 /// Maximum number of compiled regular expressions retained in the process cache.
@@ -77,29 +78,23 @@ fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, String
     Ok(arc)
 }
 
-/// Validates and compiles a regular expression pattern with `flags`
-/// (`bit0=case_insensitive`, `bit1=multi_line`, `bit2=dot_matches_newline`),
-/// caching the compiled automaton in the bounded runtime cache.
-///
-/// Wire response (`[UInt8]`):
-/// `[1, group_count_u32_be, ...(has_name_u8, name_len_u16_be, name_utf8)...]`
-/// or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `pattern` must be null or a valid live Finch `String` / `[UInt8]` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_validate(
-    pattern: *const ObjHeader,
-    flags: i64,
-) -> *mut ObjHeader {
+buffer_export! {
+    /// Validates and compiles a regular expression pattern with `flags`
+    /// (`bit0=case_insensitive`, `bit1=multi_line`, `bit2=dot_matches_newline`),
+    /// caching the compiled automaton in the bounded runtime cache.
+    ///
+    /// Wire response (`[UInt8]`):
+    /// `[1, group_count_u32_be, ...(has_name_u8, name_len_u16_be, name_utf8)...]`
+    /// or `[0, err_code, ..utf8_msg]`.
+    fn rt_regex_validate(pattern: input, flags: i64) -> *mut ObjHeader => regex_validate;
+}
+
+fn regex_validate(pattern: Input<'_>, flags: i64) -> *mut ObjHeader {
     let parsed_flags = match parse_regex_flags(flags) {
         Ok(f) => f,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `pattern` is null or a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let pat = match unsafe { read_str_obj(pattern) } {
+    let pat = match pattern.text() {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
     };
@@ -113,27 +108,18 @@ pub unsafe extern "C" fn rt_batt_regex_validate(
     }
 }
 
-/// Tests whether `pattern` (with `flags`) matches anywhere in `text`.
-///
-/// Returns `1` on match, `0` on non-match, or `-1` on invalid flags/UTF-8/pattern.
-///
-/// # Safety
-/// `pattern` and `text` must be null or valid live Finch `String` / `[UInt8]` `BufferHeader`s.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_is_match(
-    pattern: *const ObjHeader,
-    flags: i64,
-    text: *const ObjHeader,
-) -> i64 {
+buffer_export! {
+    /// Tests whether `pattern` (with `flags`) matches anywhere in `text`.
+    ///
+    /// Returns `1` on match, `0` on non-match, or `-1` on invalid flags/UTF-8/pattern.
+    fn rt_regex_is_match(pattern: input, flags: i64, text: input) -> i64 => regex_is_match;
+}
+
+fn regex_is_match(pattern: Input<'_>, flags: i64, text: Input<'_>) -> i64 {
     let Ok(parsed_flags) = parse_regex_flags(flags) else {
         return -1;
     };
-    // SAFETY: Caller guarantees `pattern` and `text` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (Ok(pat), Ok(haystack)) = (unsafe { read_str_obj(pattern) }, unsafe {
-        read_str_obj(text)
-    }) else {
+    let (Ok(pat), Ok(haystack)) = (pattern.text(), text.text()) else {
         return -1;
     };
     let Ok(re) = compile_cached(pat, parsed_flags) else {
@@ -142,21 +128,25 @@ pub unsafe extern "C" fn rt_batt_regex_is_match(
     if re.is_match(haystack) { 1 } else { 0 }
 }
 
-/// Finds non-overlapping matches of `pattern` in `text` (at most `max_matches` when `> 0`;
-/// all matches when `max_matches == 0`).
-///
-/// Wire response (`[UInt8]`):
-/// `[1, count_u32_be, ...(start_u64_be, end_u64_be)...]`
-/// or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `pattern` and `text` must be null or valid live Finch `String` / `[UInt8]` `BufferHeader`s.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_find_all(
-    pattern: *const ObjHeader,
+buffer_export! {
+    /// Finds non-overlapping matches of `pattern` in `text` (at most `max_matches` when `> 0`;
+    /// all matches when `max_matches == 0`).
+    ///
+    /// Wire response (`[UInt8]`):
+    /// `[1, count_u32_be, ...(start_u64_be, end_u64_be)...]`
+    /// or `[0, err_code, ..utf8_msg]`.
+    fn rt_regex_find_all(
+        pattern: input,
+        flags: i64,
+        text: input,
+        max_matches: i64,
+    ) -> *mut ObjHeader => regex_find_all;
+}
+
+fn regex_find_all(
+    pattern: Input<'_>,
     flags: i64,
-    text: *const ObjHeader,
+    text: Input<'_>,
     max_matches: i64,
 ) -> *mut ObjHeader {
     let parsed_flags = match parse_regex_flags(flags) {
@@ -167,11 +157,7 @@ pub unsafe extern "C" fn rt_batt_regex_find_all(
         Ok(l) => l,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `pattern` and `text` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (pat_res, text_res) = (unsafe { read_str_obj(pattern) }, unsafe {
-        read_str_obj(text)
-    });
+    let (pat_res, text_res) = (pattern.text(), text.text());
     let pat = match pat_res {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
@@ -199,31 +185,26 @@ pub unsafe extern "C" fn rt_batt_regex_find_all(
     }
 }
 
-/// Finds the first match of `pattern` in `text` and returns all capture groups.
-///
-/// Wire response (`[UInt8]`):
-/// - No match: `[1, 0]`
-/// - Matched: `[1, 1, group_count_u32_be, ...(present_u8, start_u64_be, end_u64_be, name_len_u16_be, name_utf8)...]`
-/// - Error: `[0, err_code, ..utf8_msg]`
-///
-/// # Safety
-/// `pattern` and `text` must be null or valid live Finch `String` / `[UInt8]` `BufferHeader`s.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_captures(
-    pattern: *const ObjHeader,
-    flags: i64,
-    text: *const ObjHeader,
-) -> *mut ObjHeader {
+buffer_export! {
+    /// Finds the first match of `pattern` in `text` and returns all capture groups.
+    ///
+    /// Wire response (`[UInt8]`):
+    /// - No match: `[1, 0]`
+    /// - Matched: `[1, 1, group_count_u32_be, ...(present_u8, start_u64_be, end_u64_be, name_len_u16_be, name_utf8)...]`
+    /// - Error: `[0, err_code, ..utf8_msg]`
+    fn rt_regex_captures(
+        pattern: input,
+        flags: i64,
+        text: input,
+    ) -> *mut ObjHeader => regex_captures;
+}
+
+fn regex_captures(pattern: Input<'_>, flags: i64, text: Input<'_>) -> *mut ObjHeader {
     let parsed_flags = match parse_regex_flags(flags) {
         Ok(f) => f,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `pattern` and `text` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (pat_res, text_res) = (unsafe { read_str_obj(pattern) }, unsafe {
-        read_str_obj(text)
-    });
+    let (pat_res, text_res) = (pattern.text(), text.text());
     let pat = match pat_res {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
@@ -249,20 +230,25 @@ pub unsafe extern "C" fn rt_batt_regex_captures(
     }
 }
 
-/// Replaces matches of `pattern` in `text` with `replacement` (`limit == 0` replaces all;
-/// `limit > 0` replaces at most `limit` occurrences).
-///
-/// Wire response (`[UInt8]`): `[1, ..replaced_utf8]` or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `pattern`, `text`, and `replacement` must be null or valid live Finch `BufferHeader`s.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_replace(
-    pattern: *const ObjHeader,
+buffer_export! {
+    /// Replaces matches of `pattern` in `text` with `replacement` (`limit == 0` replaces all;
+    /// `limit > 0` replaces at most `limit` occurrences).
+    ///
+    /// Wire response (`[UInt8]`): `[1, ..replaced_utf8]` or `[0, err_code, ..utf8_msg]`.
+    fn rt_regex_replace(
+        pattern: input,
+        flags: i64,
+        text: input,
+        replacement: input,
+        limit: i64,
+    ) -> *mut ObjHeader => regex_replace;
+}
+
+fn regex_replace(
+    pattern: Input<'_>,
     flags: i64,
-    text: *const ObjHeader,
-    replacement: *const ObjHeader,
+    text: Input<'_>,
+    replacement: Input<'_>,
     limit: i64,
 ) -> *mut ObjHeader {
     let parsed_flags = match parse_regex_flags(flags) {
@@ -273,13 +259,7 @@ pub unsafe extern "C" fn rt_batt_regex_replace(
         Ok(l) => l,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees all object handles are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (pat_res, text_res, rep_res) = (
-        unsafe { read_str_obj(pattern) },
-        unsafe { read_str_obj(text) },
-        unsafe { read_str_obj(replacement) },
-    );
+    let (pat_res, text_res, rep_res) = (pattern.text(), text.text(), replacement.text());
     let pat = match pat_res {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
@@ -300,23 +280,22 @@ pub unsafe extern "C" fn rt_batt_regex_replace(
     wire_ok(replaced.as_bytes())
 }
 
-/// Splits `text` by matches of `pattern` (`limit == 0` returns all parts;
-/// `limit > 0` returns at most `limit` parts).
-///
-/// Wire response (`[UInt8]`):
-/// `[1, count_u32_be, ...(len_u32_be, part_utf8)...]`
-/// or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `pattern` and `text` must be null or valid live Finch `String` / `[UInt8]` `BufferHeader`s.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_regex_flags_and_wire_payloads
-pub unsafe extern "C" fn rt_batt_regex_split(
-    pattern: *const ObjHeader,
-    flags: i64,
-    text: *const ObjHeader,
-    limit: i64,
-) -> *mut ObjHeader {
+buffer_export! {
+    /// Splits `text` by matches of `pattern` (`limit == 0` returns all parts;
+    /// `limit > 0` returns at most `limit` parts).
+    ///
+    /// Wire response (`[UInt8]`):
+    /// `[1, count_u32_be, ...(len_u32_be, part_utf8)...]`
+    /// or `[0, err_code, ..utf8_msg]`.
+    fn rt_regex_split(
+        pattern: input,
+        flags: i64,
+        text: input,
+        limit: i64,
+    ) -> *mut ObjHeader => regex_split;
+}
+
+fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *mut ObjHeader {
     let parsed_flags = match parse_regex_flags(flags) {
         Ok(f) => f,
         Err((code, msg)) => return wire_err(code, msg),
@@ -325,11 +304,7 @@ pub unsafe extern "C" fn rt_batt_regex_split(
         Ok(l) => l,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `pattern` and `text` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (pat_res, text_res) = (unsafe { read_str_obj(pattern) }, unsafe {
-        read_str_obj(text)
-    });
+    let (pat_res, text_res) = (pattern.text(), text.text());
     let pat = match pat_res {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),

@@ -11,11 +11,11 @@ use finch_bindgen::{
     BindingPackageSummary, DependencySpec, FinchManifest, RustPackageConfig, WorkspaceSection,
     generate_rust_external_module, is_workspace_only_manifest, read_workspace_section_from_path,
 };
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::collect::SemaContext;
 use finch_sema::{
-    DefId, ExternalModuleSummary, ModuleId, ModuleInput, PackageInput, SemaConfig, SemaOutput,
-    TypedPackage, closures, collect, derive, exit_check, infer, isolation, module_loader, traits,
+    DefId, ExternalModuleSummary, HirModule, ModuleId, ModuleInput, PackageAnalysis, PackageInput,
+    SemaConfig, analyze_loaded_package, module_loader, target_env_for,
 };
 use finch_syntax::TargetEnv;
 use finch_syntax::ast::{self, DeclKind, ImplItem};
@@ -35,7 +35,9 @@ pub struct OpenDocument {
 
 /// Complete semantic + syntactic snapshot for one Finch package.
 pub struct AnalysisSnapshot {
-    pub sema: SemaOutput,
+    pub source_map: SourceMap,
+    pub diagnostics: DiagnosticBag,
+    pub hir_modules: BTreeMap<ModuleId, HirModule>,
     pub ctx: SemaContext,
     pub ast_files: HashMap<FileId, ast::SourceFile>,
     /// Map from declaration/member span to its attached `///` doc comment.
@@ -547,7 +549,7 @@ impl Workspace {
             }
         }
 
-        let is_good = snapshot.sema.is_ok();
+        let is_good = !snapshot.diagnostics.has_errors();
         let prev_published = self
             .package_caches
             .get(pkg_key)
@@ -592,6 +594,11 @@ impl Workspace {
         };
 
         let canon_doc_path = canonical_or_normalized(&path);
+        if module_loader::toolchain_manifest_member(&canon_doc_path).is_some() {
+            return PackageRootKey::SingleFile {
+                canonical_file: canon_doc_path,
+            };
+        }
 
         // 1. Walk ALL ancestors looking for a `[package]` `finch.toml`.
         //    Never stop early at `workspace_roots` (the user may have opened `src/`
@@ -751,10 +758,24 @@ impl Workspace {
             PackageRootKey::SingleFile { canonical_file } => {
                 let (file_name, text) =
                     read_single_file_source(canonical_file, overlays, trigger_uri);
-                (
-                    PackageInput::single_file(file_name, text),
-                    PackageLoadExtras::default(),
-                )
+                let mut input = PackageInput::single_file(file_name, text);
+                if let Some((member, _)) = module_loader::toolchain_manifest_member(canonical_file)
+                    && let Some((_, files)) = module_loader::embedded_stdlib_sources(member)
+                    && let Some(module) = input.modules.first_mut()
+                {
+                    for &(name, _) in files {
+                        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../..")
+                            .join(name);
+                        let sibling = canonical_or_normalized(&path);
+                        if &sibling != canonical_file {
+                            module
+                                .files
+                                .push(read_single_file_source(&sibling, overlays, None));
+                        }
+                    }
+                }
+                (input, PackageLoadExtras::default())
             }
             PackageRootKey::SingleDocument { uri } => {
                 let text = overlays
@@ -822,7 +843,7 @@ impl Workspace {
             external_modules: &mut input.external_modules,
             extras: &mut extras,
         };
-        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx);
+        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx, true);
 
         ensure_non_empty_package(&mut input, overlays, trigger_uri);
         (input, extras)
@@ -896,7 +917,7 @@ impl Workspace {
             external_modules: &mut input.external_modules,
             extras: &mut extras,
         };
-        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx);
+        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx, true);
 
         // Add the standalone target file itself as the isolated root module.
         input.modules.push(ModuleInput {
@@ -1021,12 +1042,13 @@ fn load_local_dependencies(
     manifest_dir: &Path,
     manifest: &FinchManifest,
     dep_ctx: &mut DepLoadContext<'_>,
+    include_dev: bool,
 ) {
     let enclosing_ws = find_enclosing_workspace(manifest_dir);
     let all_deps = manifest
         .dependencies
         .iter()
-        .chain(manifest.dev_dependencies.iter());
+        .chain(manifest.dev_dependencies.iter().filter(|_| include_dev));
 
     for (dep_name, dep_spec) in all_deps {
         let Some(dep_dir) =
@@ -1088,7 +1110,7 @@ fn load_local_dependencies(
                 dep_ctx.external_modules,
                 dep_ctx.extras,
             );
-            load_local_dependencies(&canon_dep, dm, dep_ctx);
+            load_local_dependencies(&canon_dep, dm, dep_ctx, false);
         }
     }
 }
@@ -1551,8 +1573,7 @@ fn build_preferred_uri_map(overlays: &HashMap<String, OpenDocument>) -> HashMap<
     map
 }
 
-/// Runs the complete 10-pass `finch-sema` pipeline and retains `SemaOutput`,
-/// `SemaContext`, parsed ASTs, and doc-comment tables for LSP queries.
+/// Keep declarations, typed bodies and parsed files for editor queries.
 pub fn run_full_analysis(
     input: &PackageInput,
     config: SemaConfig,
@@ -1561,7 +1582,7 @@ pub fn run_full_analysis(
     run_full_analysis_with_extras(input, config, preferred_uris, &PackageLoadExtras::default())
 }
 
-/// Runs the complete 10-pass `finch-sema` pipeline with loaded Rust FFI binding
+/// Run semantic analysis with loaded Rust FFI binding
 /// metadata and error records attached to the resulting [`AnalysisSnapshot`].
 pub fn run_full_analysis_with_extras(
     input: &PackageInput,
@@ -1582,49 +1603,23 @@ fn run_full_analysis_with_extras_and_scope(
     let mut bag = DiagnosticBag::new();
     let target_env = target_env_for(config.target);
 
-    // 1. Load & parse all files, verify acyclic import graph.
-    let loaded = module_loader::load_package(input, target_env, &mut bag);
+    let loaded = module_loader::load_editor_package(input, target_env, &mut bag);
+    let PackageAnalysis {
+        ctx,
+        modules: hir_modules,
+    } = analyze_loaded_package(&loaded, &mut bag);
 
-    // Extract ASTs, doc comments, and FileId <-> ModuleId mapping before consuming `loaded`.
-    let mut ast_files: HashMap<FileId, ast::SourceFile> = HashMap::new();
-    let mut doc_comments: HashMap<Span, String> = HashMap::new();
-    let mut file_to_module: HashMap<FileId, ModuleId> = HashMap::new();
-
-    for (&mid, lm) in &loaded.modules {
-        for sf in &lm.files {
-            file_to_module.insert(sf.file, mid);
-            collect_doc_comments_from_ast(sf, &mut doc_comments);
-            ast_files.insert(sf.file, sf.clone());
+    // Analysis only borrows the syntax trees, so the snapshot can own them.
+    let mut ast_files = HashMap::new();
+    let mut doc_comments = HashMap::new();
+    let mut file_to_module = HashMap::new();
+    for (mid, module) in loaded.modules {
+        for file in module.files {
+            file_to_module.insert(file.file, mid);
+            collect_doc_comments_from_ast(&file, &mut doc_comments);
+            ast_files.insert(file.file, file);
         }
     }
-
-    // 2. Seed prelude/stdlib/externals & collect declarations.
-    let mut ctx = SemaContext::new(&loaded);
-    collect::collect_package(&mut ctx, &loaded, &mut bag);
-
-    // 3. Expand compiler-synthesized traits before coherence.
-    let pending_synthesis = derive::expand_synthesized_traits(&mut ctx, &mut bag);
-
-    // 4. Coherence checking, special trait rules, associated-type inference.
-    traits::check_traits_and_coherence(&mut ctx, &mut bag);
-
-    // 5. Verify stored fields of synthesized types conform to their requested traits.
-    derive::verify_synthesized_field_bounds(&ctx, &pending_synthesis, &mut bag);
-
-    // 6. Bidirectional type checking -> typed HIR.
-    let mut hir_modules = infer::check_all_bodies(&mut ctx, &mut bag);
-
-    // 7. Derived `Send`, cycle reachability, `Drop` acyclicity, module state checks.
-    isolation::derive_type_facts_and_check_module_state(&mut ctx, &hir_modules, &mut bag);
-
-    // 8. Interprocedural callback summaries, closure captures, `par let` & `Scope`.
-    closures::analyze_closures_and_callbacks(&mut ctx, &mut hir_modules, &mut bag);
-
-    // 9. Region-based CFG isolation dataflow for `sending T`.
-    isolation::check_region_isolation(&ctx, &hir_modules, &mut bag);
-
-    // 10. Transitive `onExit` & `Drop.drop` verifier.
-    exit_check::verify_exit_actions_and_drops(&mut ctx, &hir_modules, &mut bag);
 
     // Surface any `[rust.<pkg>]` bindgen errors directly on `import <pkg>` statements
     // instead of leaving only a generic unknown-module error.
@@ -1683,25 +1678,6 @@ fn run_full_analysis_with_extras_and_scope(
         }
     }
 
-    let def_names: HashMap<DefId, String> = ctx
-        .defs
-        .iter()
-        .map(|(&id, info)| (id, info.name.clone()))
-        .collect();
-
-    let package = TypedPackage {
-        package_id: ctx.package_id,
-        package_name: ctx.package_name.clone(),
-        root_module: ctx.root_module,
-        modules: hir_modules,
-        def_names,
-        type_facts: ctx.type_facts.clone(),
-        conformances: ctx.conformances.clone(),
-        callback_summaries: ctx.callback_summaries.clone(),
-        exit_summaries: ctx.exit_summaries.clone(),
-        metrics: ctx.metrics.clone(),
-    };
-
     // Build URI <-> FileId maps from `loaded.source_map`.
     let mut uri_to_file = HashMap::new();
     let mut file_to_uri = HashMap::new();
@@ -1743,14 +1719,10 @@ fn run_full_analysis_with_extras_and_scope(
         file_to_uri.insert(fid, uri);
     }
 
-    let sema = SemaOutput {
-        package,
+    AnalysisSnapshot {
         source_map: loaded.source_map,
         diagnostics: bag,
-    };
-
-    AnalysisSnapshot {
-        sema,
+        hir_modules,
         ctx,
         ast_files,
         doc_comments,
@@ -1875,23 +1847,6 @@ fn collect_doc_comments_from_ast(sf: &ast::SourceFile, out: &mut HashMap<Span, S
             }
             DeclKind::Import(_) | DeclKind::Error => {}
         }
-    }
-}
-
-fn target_env_for(target: SupportedTarget) -> TargetEnv<'static> {
-    match target {
-        SupportedTarget::MacOsArm64 => TargetEnv {
-            os: "macOS",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxArm64 => TargetEnv {
-            os: "Linux",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxX86_64 => TargetEnv {
-            os: "Linux",
-            arch: "x86_64",
-        },
     }
 }
 

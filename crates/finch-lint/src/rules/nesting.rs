@@ -8,7 +8,7 @@
 
 use finch_diagnostics::Span;
 use finch_syntax::ast::{
-    self, Block, Decl, DeclKind, Expr, ExprKind, IfCondition, ImplItem, Stmt, StmtKind, StringPart,
+    self, Block, Decl, DeclKind, Expr, ExprKind, IfCondition, ImplItem, Stmt, StmtKind,
 };
 
 use crate::LintCode;
@@ -333,7 +333,7 @@ impl NestingVisitor<'_, '_> {
             }
             ExprKind::InterpolatedString(parts) => {
                 for p in parts {
-                    if let StringPart::Expr(e) = p {
+                    for e in p.expressions() {
                         self.visit_expr(e);
                     }
                 }

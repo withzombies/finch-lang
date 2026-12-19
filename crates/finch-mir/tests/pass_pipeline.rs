@@ -1,0 +1,360 @@
+//! Pass order must be identical for direct MIR builders and lowered Finch.
+use finch_abi::symbols;
+use finch_mir::{
+    BlockId, ClassKind, FieldDef, FuncId, HandoffArg, HandoffMeta, HandoffMode, LocalId,
+    MirBuilder, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue, Span,
+    StatementKind, TerminatorKind, run_function_pipeline, run_module_pipeline,
+};
+
+const S: Span = Span::DUMMY;
+
+fn sender() -> (MirModule, MirBuilder, LocalId) {
+    let mut m = MirModule::new("handoff_alias");
+    let chan = m.add_opaque("Channel<String>", false, true, false, false, false);
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "send",
+        vec![
+            (None, MirType::OpaqueHandle(chan), S),
+            (None, MirType::Bool, S),
+        ],
+        MirType::Void,
+        S,
+    );
+    let alias = b.new_local(MirType::String, true, None, S);
+    (m, b, alias)
+}
+
+fn send_and_retire(b: &mut MirBuilder, alias: LocalId, ok: BlockId) {
+    let payload = b.new_temp(MirType::String, None, S);
+    b.assign(payload, Rvalue::Use(Operand::copy_local(alias)), S);
+    b.publish(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(1)),
+            Operand::move_local(payload),
+        ],
+        None,
+        ok,
+        None,
+        None,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![alias],
+                relies_on_drain: true,
+            }],
+        }),
+        S,
+    );
+}
+
+fn drop_blocks(f: &MirFunction, alias: LocalId) -> Vec<BlockId> {
+    let mut drops = Vec::new();
+    for block in &f.blocks {
+        for stmt in &block.statements {
+            if let StatementKind::RcDec { place, .. } = &stmt.kind
+                && place.is_local()
+                && place.local == alias
+            {
+                drops.push(block.id);
+            }
+        }
+    }
+    drops
+}
+
+#[test]
+fn reinitializing_a_retired_alias_restores_cleanup_in_a_later_block() {
+    let (m, mut b, alias) = sender();
+    let refill = b.new_block();
+    let done = b.new_block();
+    b.assign(alias, Rvalue::Use(Operand::const_str("first")), S);
+    send_and_retire(&mut b, alias, refill);
+    b.switch_to_block(refill);
+    b.assign(alias, Rvalue::Use(Operand::const_str("second")), S);
+    b.goto(done, S);
+    b.switch_to_block(done);
+    b.ret(S);
+
+    let mut f = b.finish();
+    run_function_pipeline(&m, &mut f).expect("the replacement owns a new claim");
+    assert_eq!(drop_blocks(&f, alias), [BlockId::ENTRY, done]);
+}
+
+#[test]
+fn returning_into_a_retired_alias_initializes_only_the_success_edge() {
+    let (mut m, mut b, alias) = sender();
+    let ok = b.new_block();
+    let err = b.new_block();
+    let cancel = b.new_block();
+    b.assign(alias, Rvalue::Use(Operand::const_str("request")), S);
+    let request = b.new_temp(MirType::String, None, S);
+    b.assign(request, Rvalue::Use(Operand::copy_local(alias)), S);
+    let mut meta = HandoffMeta::transfer(0);
+    meta.args[0].aliases.push(alias);
+    b.publish(
+        MirCallee::Direct(FuncId::new(1)),
+        vec![Operand::move_local(request)],
+        Some(Place::local(alias)),
+        ok,
+        Some(err),
+        Some(cancel),
+        Some(meta),
+        S,
+    );
+    b.switch_to_block(ok);
+    b.ret(S);
+    b.switch_to_block(err);
+    b.propagate_error(None, S);
+    b.switch_to_block(cancel);
+    b.propagate_cancel(S);
+
+    m.add_function(b.finish());
+    let mut echo = MirBuilder::new_function(
+        FuncId::new(1),
+        "echo",
+        vec![(None, MirType::String, S)],
+        MirType::String,
+        S,
+    );
+    echo.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(LocalId::new(1))),
+        S,
+    );
+    echo.ret(S);
+    m.add_function(echo.finish());
+    let stats = run_module_pipeline(&mut m).expect("the old claim is already gone");
+    assert_eq!(stats.arc.replacements_ordered, 0);
+    assert_eq!(drop_blocks(&m.functions[0], alias), [BlockId::ENTRY, ok]);
+}
+
+#[test]
+fn an_explicit_second_release_after_publication_is_still_an_error() {
+    let (m, mut b, alias) = sender();
+    let done = b.new_block();
+    b.assign(alias, Rvalue::Use(Operand::const_str("message")), S);
+    send_and_retire(&mut b, alias, done);
+    b.switch_to_block(done);
+    b.rc_dec(alias, false, S);
+    b.ret(S);
+
+    let mut f = b.finish();
+    let errors = run_function_pipeline(&m, &mut f).expect_err("duplicate release");
+    assert!(errors.iter().any(|e| e.block == done
+        && e.kind == finch_mir::VerifyErrorKind::UninitializedRead { local: alias }));
+}
+
+#[test]
+fn loop_backedge_preserves_the_drop_before_each_publication() {
+    let (m, mut b, alias) = sender();
+    let init = b.new_block();
+    let send = b.new_block();
+    let again = b.new_block();
+    let done = b.new_block();
+    b.goto(init, S);
+    b.switch_to_block(init);
+    b.assign(alias, Rvalue::Use(Operand::const_str("message")), S);
+    b.goto(send, S);
+    b.switch_to_block(send);
+    send_and_retire(&mut b, alias, again);
+    b.switch_to_block(again);
+    b.switch_int(
+        Operand::copy_local(LocalId::new(2)),
+        vec![(1, init)],
+        done,
+        S,
+    );
+    b.switch_to_block(done);
+    b.ret(S);
+
+    let mut f = b.finish();
+    let stats = run_function_pipeline(&m, &mut f).expect("each iteration retires its alias");
+    assert_eq!(drop_blocks(&f, alias), [send]);
+    assert_eq!(stats.arc.drop_flags_materialized, 0);
+}
+
+#[test]
+fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
+    let (m, mut b, alias) = sender();
+    let send = b.new_block();
+    let done = b.new_block();
+    b.assign(alias, Rvalue::Use(Operand::const_str("message")), S);
+    b.switch_int(
+        Operand::copy_local(LocalId::new(2)),
+        vec![(1, send)],
+        done,
+        S,
+    );
+    b.switch_to_block(send);
+    send_and_retire(&mut b, alias, done);
+    b.switch_to_block(done);
+    b.ret(S);
+
+    let mut f = b.finish();
+    let stats = run_function_pipeline(&m, &mut f).expect("only the bypass still needs cleanup");
+    assert_eq!(stats.arc.drop_flags_materialized, 1);
+    let TerminatorKind::SwitchInt { targets, .. } = &f.blocks[done.index()]
+        .terminator
+        .as_ref()
+        .expect("guarded cleanup")
+        .kind
+    else {
+        panic!("expected an exit drop flag");
+    };
+    assert_eq!(drop_blocks(&f, alias), [send, targets[0].1]);
+}
+
+#[test]
+fn conditional_replacement_keeps_the_handoff_with_the_send() {
+    let mut m = MirModule::new("conditional_send");
+    let chan = m.add_opaque("Channel<String>", false, true, false, false, false);
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "send",
+        vec![
+            (None, MirType::Bool, S),
+            (None, MirType::OpaqueHandle(chan), S),
+        ],
+        MirType::Void,
+        S,
+    );
+    let value = b.new_local(MirType::String, true, None, S);
+    let init = b.new_block();
+    let join = b.new_block();
+    let done = b.new_block();
+    b.switch_int(
+        Operand::copy_local(LocalId::new(1)),
+        vec![(1, init)],
+        join,
+        S,
+    );
+    b.switch_to_block(init);
+    b.assign(value, Rvalue::Use(Operand::const_str("old")), S);
+    b.goto(join, S);
+    b.switch_to_block(join);
+    // Replacing a maybe-initialized string splits this block to guard its drop.
+    b.assign(value, Rvalue::Use(Operand::const_str("new")), S);
+    b.publish(
+        MirCallee::runtime(symbols::RT_CHANNEL_SEND),
+        vec![
+            Operand::copy_local(LocalId::new(2)),
+            Operand::move_local(value),
+        ],
+        None,
+        done,
+        None,
+        None,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: true,
+            }],
+        }),
+        S,
+    );
+    b.switch_to_block(done);
+    b.ret(S);
+    m.add_function(b.finish());
+
+    let stats = run_module_pipeline(&mut m).expect("guarded replacement must preserve handoff");
+    assert_eq!(stats.handoff.flushes_inserted, 1);
+    let send = m.functions[0].blocks.iter().find(|bb| matches!(
+        bb.terminator.as_ref().map(|t| &t.kind),
+        Some(TerminatorKind::Call { callee, .. }) if callee.runtime_name() == Some(symbols::RT_CHANNEL_SEND)
+    )).expect("send");
+    assert_ne!(send.id, join);
+    assert!(
+        send.statements
+            .iter()
+            .any(|s| matches!(s.kind, StatementKind::FlushSuspects))
+    );
+}
+
+#[test]
+fn actor_fields_are_published_by_both_pipeline_entry_points() {
+    let mut m = MirModule::new("actors");
+    let actor = m.add_class(
+        "Inbox",
+        vec![
+            FieldDef::mutable("message", MirType::String),
+            FieldDef::mutable("count", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::Actor,
+        S,
+    );
+    let mut b = MirBuilder::new_function(FuncId::new(0), "init", vec![], MirType::Class(actor), S);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::AllocClass {
+            class_id: actor,
+            fields: vec![Operand::const_str("hello"), Operand::const_i64(0)],
+        },
+        S,
+    );
+    b.ret(S);
+    let mut func = b.finish();
+    m.add_function(func.clone());
+    run_function_pipeline(&m, &mut func).expect("standalone actor");
+    run_module_pipeline(&mut m).expect("actor in module");
+    assert_eq!(m.functions[0], func);
+    let statements = &func.blocks[0].statements;
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|s| matches!(s.kind, StatementKind::MakeShared(_)))
+            .count(),
+        1
+    );
+    assert!(matches!(statements[1].kind, StatementKind::MakeShared(_)));
+    assert!(matches!(statements[2].kind, StatementKind::FlushSuspects));
+}
+
+#[test]
+fn recursive_call_borrows_its_own_storage_parameter() {
+    let mut m = MirModule::new("storage");
+    let mutex = m.add_class(
+        "Mutex",
+        vec![],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::MutexStorage,
+        S,
+    );
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "again",
+        vec![(None, MirType::Class(mutex), S)],
+        MirType::Void,
+        S,
+    );
+    let arg = LocalId::new(1);
+    b.func_mut().borrowed_params.insert(arg);
+    let done = b.new_block();
+    b.call(
+        MirCallee::Direct(FuncId::new(0)),
+        vec![Operand::copy_local(arg)],
+        None,
+        done,
+        None,
+        None,
+        false,
+        S,
+    );
+    b.switch_to_block(done);
+    b.ret(S);
+    m.add_function(b.finish());
+    let stats = run_module_pipeline(&mut m).expect("recursive borrow");
+    assert_eq!(stats.arc.rc_incs_inserted, 0);
+    assert_eq!(stats.arc.rc_decs_inserted, 0);
+}

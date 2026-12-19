@@ -39,8 +39,7 @@ use crate::collections::set::{
 use crate::collections::string::{
     alloc_string_buffer_raw, rt_string_byte_len, rt_string_bytes_ptr, rt_string_cmp, rt_string_eq,
     rt_string_has_prefix, rt_string_has_suffix, string_as_bytes, string_as_str,
-    string_free_storage_only, u8_array_as_slice, validate_raw_utf8_input,
-    validate_utf8_slice_range,
+    string_free_storage_only, validate_raw_utf8_input, validate_utf8_slice_range,
 };
 use crate::collections::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
 
@@ -548,7 +547,7 @@ pub(super) fn proof_string_utf8_validation_and_slice_bounds() {
     }
 }
 
-/// Proves `u8_array_as_slice`, `rt_string_from_utf8_array` null guards, and single-allocation
+/// Proves `Input::bytes`, `rt_string_from_utf8_array` null guards, and single-allocation
 /// UTF-8 decoding across null/empty handles and symbolic 0..=3-byte `Array<UInt8>` buffers.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
@@ -564,7 +563,8 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
     let ops = array_elem_ops_copy::<u8>();
     // SAFETY: Null pointers are explicitly guarded; `arr` has capacity 3 and is freed once.
     unsafe {
-        assert!(u8_array_as_slice(EMPTY_BUFFER_HANDLE).is_empty());
+        let empty = EMPTY_BUFFER_HANDLE.cast::<ObjHeader>().cast_const();
+        assert!(crate::ffi::Input::from_slot(&empty).bytes().is_empty());
 
         let arr = alloc_array_buffer_raw(3, ops, &ARRAY_ACYCLIC_DESC);
         assert!(!arr.is_null());
@@ -577,13 +577,16 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
         }
         (*arr).len = len;
 
-        let borrowed = u8_array_as_slice(arr);
+        let slot = arr.cast::<ObjHeader>().cast_const();
+        let input = crate::ffi::Input::from_slot(&slot);
+        let borrowed = input.bytes();
         assert_eq!(borrowed.len(), len);
         for (i, &byte) in borrowed.iter().enumerate() {
             assert_eq!(byte, raw[i]);
         }
 
-        if let Ok(s) = core::str::from_utf8(borrowed) {
+        assert_eq!(input.text(), core::str::from_utf8(&raw[..len]));
+        if let Ok(s) = input.text() {
             let handle = alloc_string_buffer_raw(s);
             assert_eq!(string_as_bytes(handle).len(), len);
             if !handle.is_null() {
@@ -592,6 +595,51 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
         }
 
         array_free_storage_only(arr.cast::<ObjHeader>());
+    }
+}
+
+/// Check the ABI conversion across the full Int domain. Exercise each C
+/// entry point at Int.min on empty or multi-byte input. Skip only the
+/// process-wide free-hook registry, keeping the real string allocator.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::string::string_from_str,
+        crate::collections::string::alloc_string_buffer_raw
+    )
+)]
+pub(super) fn proof_string_cluster_counts() {
+    use crate::collections::string::{
+        rt_string_drop_first, rt_string_drop_last, rt_string_prefix, rt_string_suffix,
+    };
+    let count: i64 = kani::any();
+    let n = crate::collections::string::cluster_count_from_abi(count as usize);
+    assert_eq!(n, if count < 0 { 0 } else { count as usize });
+    let from_end: bool = kani::any();
+    let drop: bool = kani::any();
+    let text = if kani::any() { "" } else { "é" };
+    let input = alloc_string_buffer_raw(text);
+    let bits = i64::MIN as usize;
+    // SAFETY: Input and result are either the empty sentinel or fresh, live
+    // strings. Each nonempty buffer is deallocated exactly once below.
+    unsafe {
+        let output = match (from_end, drop) {
+            (false, false) => rt_string_prefix(input, bits),
+            (true, false) => rt_string_suffix(input, bits),
+            (false, true) => rt_string_drop_first(input, bits),
+            (true, true) => rt_string_drop_last(input, bits),
+        };
+        let expected = if drop { text } else { "" };
+        assert_eq!(string_as_str(output), expected);
+        assert_eq!(output.is_null(), expected.is_empty());
+        if !output.is_null() {
+            string_free_storage_only(output.cast::<ObjHeader>());
+        }
+        if !input.is_null() {
+            string_free_storage_only(input.cast::<ObjHeader>());
+        }
     }
 }
 
@@ -656,4 +704,5 @@ pub(super) fn run_smoke_proofs() {
     proof_string_utf8_validation_and_slice_bounds();
     proof_string_from_utf8_array_slice_kernel();
     proof_string_concat_cmp_and_c_abi_null_guards();
+    proof_string_cluster_counts();
 }

@@ -13,6 +13,7 @@
 //! - Normalization (`NFC`, `NFD`, `NFKC`, `NFKD`) is explicit via
 //!   `unicode-normalization`.
 
+use crate::ffi::Input;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cmp::Ordering as CmpOrdering;
 use std::str::Utf8Error;
@@ -572,53 +573,138 @@ pub unsafe extern "C" fn rt_string_cluster_count(handle: *const BufferHeader) ->
     s.graphemes(true).count()
 }
 
-/// Returns a newly owned Finch `String` containing the first `cluster_count`
-/// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
-///
-/// # Safety
-/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_string_concat_cmp_and_c_abi_null_guards
-pub unsafe extern "C" fn rt_string_prefix(
-    handle: *const BufferHeader,
-    cluster_count: usize,
-) -> *mut BufferHeader {
-    if handle.is_null() || cluster_count == 0 {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    // SAFETY: Caller guarantees `handle` is a live `String` buffer.
-    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-    let s = unsafe { string_as_str(handle) };
-    let mut end = 0usize;
-    for g in s.graphemes(true).take(cluster_count) {
-        end += g.len();
-    }
-    string_from_str(&s[..end])
+crate::batteries::input::buffer_export! {
+    /// Read a byte of a UTF-8 view. Trap on either out-of-bounds direction.
+    fn rt_string_byte_at(bytes: bytes, index: i64) -> u8 => byte_at;
 }
 
-/// Returns a newly owned Finch `String` containing the last `cluster_count`
+pub(crate) fn checked_byte_at(bytes: &[u8], index: i64) -> Option<u8> {
+    bytes.get(usize::try_from(index).ok()?).copied()
+}
+
+fn byte_at(bytes: &[u8], index: i64) -> u8 {
+    checked_byte_at(bytes, index).unwrap_or_else(|| crate::trap::string_index(index, bytes.len()))
+}
+
+crate::batteries::input::buffer_export! {
+    /// Reads a single extended grapheme at a cursor's UTF-8 byte offset.
+    /// Finch advances by the returned byte length, always on a cluster boundary.
+    fn rt_string_cluster_at(text: text, offset: i64) -> *mut BufferHeader => cluster_at;
+}
+
+fn cluster_at(text: Result<&str, core::str::Utf8Error>, offset: i64) -> *mut BufferHeader {
+    let Some(tail) = text
+        .ok()
+        .and_then(|s| s.get(usize::try_from(offset).ok()?..))
+    else {
+        return EMPTY_BUFFER_HANDLE;
+    };
+    tail.graphemes(true)
+        .next()
+        .map_or(EMPTY_BUFFER_HANDLE, string_from_str)
+}
+
+enum CountFrom {
+    Start,
+    End,
+}
+
+/// All four C entry points receive the bits of a signed Finch Int in a
+/// word-sized argument. Clamp negative counts before iterating.
+pub(crate) fn cluster_count_from_abi(bits: usize) -> usize {
+    bits.cast_signed().max(0).cast_unsigned()
+}
+
+/// Walk only the requested end. Cluster lengths sum to at most the text's
+/// length, and the cut always falls on a UTF-8 boundary.
+fn split_clusters(text: &str, bits: usize, from: CountFrom) -> (&str, &str) {
+    let count = cluster_count_from_abi(bits);
+    if count == 0 {
+        return match from {
+            CountFrom::Start => ("", text),
+            CountFrom::End => (text, ""),
+        };
+    }
+    let clusters = text.graphemes(true);
+    let cut = match from {
+        CountFrom::Start => clusters.take(count).map(str::len).sum(),
+        CountFrom::End => text.len() - clusters.rev().take(count).map(str::len).sum::<usize>(),
+    };
+    text.split_at(cut)
+}
+
+/// Returns a newly owned Finch `String` containing the first `count`
 /// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
 ///
 /// # Safety
 /// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
 #[unsafe(no_mangle)]
-// KANI: proof_string_concat_cmp_and_c_abi_null_guards
+// SAFETY: The caller lends a live string or the null empty sentinel.
+// KANI: proof_string_cluster_counts
+pub unsafe extern "C" fn rt_string_prefix(
+    handle: *const BufferHeader,
+    count: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // KANI: proof_string_cluster_counts
+    let text = unsafe { string_as_str(handle) };
+    let (selected, _) = split_clusters(text, count, CountFrom::Start);
+    string_from_str(selected)
+}
+
+/// Returns a newly owned Finch `String` containing the last `count`
+/// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+// SAFETY: The caller lends a live string or the null empty sentinel.
+// KANI: proof_string_cluster_counts
 pub unsafe extern "C" fn rt_string_suffix(
     handle: *const BufferHeader,
-    cluster_count: usize,
+    count: usize,
 ) -> *mut BufferHeader {
-    if handle.is_null() || cluster_count == 0 {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    // SAFETY: Caller guarantees `handle` is a live `String` buffer.
-    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-    let s = unsafe { string_as_str(handle) };
-    let mut byte_len = 0usize;
-    for g in s.graphemes(true).rev().take(cluster_count) {
-        byte_len += g.len();
-    }
-    let start = s.len().saturating_sub(byte_len);
-    string_from_str(&s[start..])
+    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // KANI: proof_string_cluster_counts
+    let text = unsafe { string_as_str(handle) };
+    let (_, selected) = split_clusters(text, count, CountFrom::End);
+    string_from_str(selected)
+}
+
+/// Returns a newly owned `String` dropping the first `count` extended grapheme clusters.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+// SAFETY: The caller lends a live string or the null empty sentinel.
+// KANI: proof_string_cluster_counts
+pub unsafe extern "C" fn rt_string_drop_first(
+    handle: *const BufferHeader,
+    count: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // KANI: proof_string_cluster_counts
+    let text = unsafe { string_as_str(handle) };
+    let (_, selected) = split_clusters(text, count, CountFrom::Start);
+    string_from_str(selected)
+}
+
+/// Returns a newly owned `String` dropping the last `count` extended grapheme clusters.
+///
+/// # Safety
+/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
+#[unsafe(no_mangle)]
+// SAFETY: The caller lends a live string or the null empty sentinel.
+// KANI: proof_string_cluster_counts
+pub unsafe extern "C" fn rt_string_drop_last(
+    handle: *const BufferHeader,
+    count: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // KANI: proof_string_cluster_counts
+    let text = unsafe { string_as_str(handle) };
+    let (selected, _) = split_clusters(text, count, CountFrom::End);
+    string_from_str(selected)
 }
 
 /// Steps one extended grapheme cluster starting at `*byte_offset`, advancing
@@ -716,35 +802,6 @@ pub unsafe extern "C" fn rt_string_slice_utf8(
     true
 }
 
-/// Borrows the contiguous byte slice of a Finch `Array<UInt8>` `BufferHeader`
-/// (returning `&[]` for null or empty buffers).
-///
-/// # Safety
-/// `bytes_buf` must be null or a valid, live Finch `Array<UInt8>` `BufferHeader`
-/// whose storage is not mutated for the lifetime `'a`.
-#[inline]
-// KANI: proof_string_from_utf8_array_slice_kernel
-pub(crate) unsafe fn u8_array_as_slice<'a>(bytes_buf: *const BufferHeader) -> &'a [u8] {
-    if bytes_buf.is_null() {
-        return &[];
-    }
-    // SAFETY: Caller guarantees `bytes_buf` is a live `Array<UInt8>` buffer.
-    // KANI: proof_string_from_utf8_array_slice_kernel
-    let len = unsafe { crate::collections::array::rt_array_len(bytes_buf) };
-    if len == 0 {
-        return &[];
-    }
-    // SAFETY: Caller guarantees `bytes_buf` is a live `Array<UInt8>` buffer.
-    // KANI: proof_string_from_utf8_array_slice_kernel
-    let ptr = unsafe { crate::collections::array::rt_array_data_ptr(bytes_buf) };
-    if ptr.is_null() {
-        return &[];
-    }
-    // SAFETY: `ptr` points to `len` initialized `u8` elements in `bytes_buf`.
-    // KANI: proof_string_from_utf8_array_slice_kernel
-    unsafe { core::slice::from_raw_parts(ptr, len) }
-}
-
 /// Strictly validates and decodes a Finch `Array<UInt8>` into a newly owned
 /// `String` handle using a single allocation (`core::str::from_utf8`).
 ///
@@ -766,10 +823,11 @@ pub unsafe extern "C" fn rt_string_from_utf8_array(
     if out_handle.is_null() {
         return false;
     }
-    // SAFETY: Caller guarantees `bytes_buf` is null or a live `Array<UInt8>` buffer.
+    let slot = bytes_buf.cast::<ObjHeader>();
+    // SAFETY: The caller keeps the input immutable for this conversion.
     // KANI: proof_string_from_utf8_array_slice_kernel
-    let bytes = unsafe { u8_array_as_slice(bytes_buf) };
-    let Ok(s) = core::str::from_utf8(bytes) else {
+    let input = unsafe { Input::from_slot(&slot) };
+    let Ok(s) = input.text() else {
         // SAFETY: Caller guarantees `out_handle` is non-null and writable.
         // KANI: proof_string_from_utf8_array_slice_kernel
         unsafe {
@@ -798,10 +856,11 @@ pub unsafe extern "C" fn rt_string_from_utf8_array(
 pub unsafe extern "C" fn rt_string_from_utf8_lossy_array(
     bytes_buf: *const BufferHeader,
 ) -> *mut BufferHeader {
-    // SAFETY: Caller guarantees `bytes_buf` is null or a live `Array<UInt8>` buffer.
+    let slot = bytes_buf.cast::<ObjHeader>();
+    // SAFETY: The caller keeps the input immutable for this conversion.
     // KANI: proof_string_from_utf8_array_slice_kernel
-    let bytes = unsafe { u8_array_as_slice(bytes_buf) };
-    let cow = String::from_utf8_lossy(bytes);
+    let input = unsafe { Input::from_slot(&slot) };
+    let cow = String::from_utf8_lossy(input.bytes());
     string_from_str(&cow)
 }
 
@@ -1009,45 +1068,6 @@ pub unsafe extern "C" fn rt_string_replacing(
         return string_from_str(s);
     }
     string_from_str(&s.replace(t, r))
-}
-
-/// Returns a newly owned `String` dropping the first `count` extended grapheme clusters.
-///
-/// # Safety
-/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_string_concat_cmp_and_c_abi_null_guards
-pub unsafe extern "C" fn rt_string_drop_first(
-    handle: *const BufferHeader,
-    count: usize,
-) -> *mut BufferHeader {
-    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
-    let s = unsafe { string_as_str(handle) };
-    let mut start = 0usize;
-    for g in s.graphemes(true).take(count) {
-        start += g.len();
-    }
-    string_from_str(&s[start..])
-}
-
-/// Returns a newly owned `String` dropping the last `count` extended grapheme clusters.
-///
-/// # Safety
-/// `handle` must be null or a valid, live Finch `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_string_concat_cmp_and_c_abi_null_guards
-pub unsafe extern "C" fn rt_string_drop_last(
-    handle: *const BufferHeader,
-    count: usize,
-) -> *mut BufferHeader {
-    // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
-    let s = unsafe { string_as_str(handle) };
-    let mut dropped = 0usize;
-    for g in s.graphemes(true).rev().take(count) {
-        dropped += g.len();
-    }
-    let end = s.len().saturating_sub(dropped);
-    string_from_str(&s[..end])
 }
 
 /// Returns a newly owned `String` repeating `handle` `count` times (`count <= 0` -> empty).

@@ -29,7 +29,8 @@ struct RaceState {
 /// Runs two zero-argument closures as racing children; returns the winner's
 /// value or `Err` if neither produced one (both cancelled / caller interrupted).
 fn race(a: Closure, b: Closure, out_ops: ElemOps) -> Result<ElemBox, ()> {
-    let scope = Scope::begin(None);
+    let _external_wake = crate::sync::actor::waits::interruptible();
+    let scope = Scope::begin_boundary(None).map_err(|_| ())?;
     let state = Arc::new(Monitor::new(RaceState::default()));
     let winner = Arc::new(AtomicBool::new(false));
     let mut spawned = 0usize;
@@ -68,9 +69,9 @@ fn race(a: Closure, b: Closure, out_ops: ElemOps) -> Result<ElemBox, ()> {
             None
         }
     });
-    scope.cancel();
-    let _ = scope.drain();
-    scope.end();
+    if scope.finish_boundary().is_some() {
+        return Err(());
+    }
     match waited {
         Ok(Some(v)) => Ok(v),
         _ => Err(()),

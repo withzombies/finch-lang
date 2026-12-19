@@ -2,6 +2,7 @@
 //! destruction worklist, publication promotion, lazy CoW demotion, per-task
 //! Bacon–Rajan cycle collection, and heap outcome records.
 
+pub(crate) mod actors;
 pub mod cycles;
 pub mod header;
 pub mod outcome;

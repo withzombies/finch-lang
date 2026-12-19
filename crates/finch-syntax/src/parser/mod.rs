@@ -2,10 +2,13 @@
 
 pub mod decl;
 pub mod expr;
+mod fields;
 pub mod pat;
 pub mod stmt;
 pub mod trailing_closure;
 pub mod ty;
+
+use std::borrow::Cow;
 
 use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, FileId, Span};
 
@@ -17,7 +20,7 @@ use crate::lexer::token::{Keyword, Token, TokenKind};
 pub struct Parser<'src> {
     file_id: FileId,
     source: &'src str,
-    tokens: Vec<Token>,
+    tokens: Cow<'src, [Token]>,
     pos: usize,
     /// When a `>>` token is split to close nested generic lists (`A<B<C>>`),
     /// holds the span of the remaining second `>` token.
@@ -45,14 +48,14 @@ pub(crate) struct ParserCheckpoint {
 
 impl<'src> Parser<'src> {
     /// Creates a new parser for `file_id`, original `source`, and lexed/preprocessed `tokens`.
-    pub fn new(file_id: FileId, source: &'src str, tokens: Vec<Token>) -> Self {
+    pub fn new(file_id: FileId, source: &'src str, tokens: impl Into<Cow<'src, [Token]>>) -> Self {
         let eof_pos = source.len() as u32;
         let eof_span = Span::point(file_id, BytePos(eof_pos));
         let eof_token = Token::new(TokenKind::Eof, eof_span, false, false);
         Self {
             file_id,
             source,
-            tokens,
+            tokens: tokens.into(),
             pos: 0,
             pending_gt: None,
             grouping_depth: 0,
@@ -277,39 +280,13 @@ impl<'src> Parser<'src> {
     /// Consumes an identifier or contextual label keyword (such as `for`, `in`, `default`, etc.)
     /// when appearing as a parameter external label or argument label (`lookup(for: 7)`, `cursor(in: scope)`).
     pub(crate) fn eat_label_ident(&mut self) -> Option<Ident> {
-        match self.cur_kind() {
-            TokenKind::Ident(_) => {
-                let tok = self.bump();
-                if let TokenKind::Ident(name) = tok.kind {
-                    Some(Ident::new(name, tok.span))
-                } else {
-                    None
-                }
-            }
-            // In Swift/Finch, argument labels like `for:`, `in:`, `where:`, `case:` are legal
-            // (see `guide/src/functions-and-closures.md`: `readScore(for id: Int)`, `cursor(in: scope)`).
-            TokenKind::Kw(kw)
-                if matches!(
-                    kw,
-                    Keyword::For
-                        | Keyword::In
-                        | Keyword::Where
-                        | Keyword::Case
-                        | Keyword::Init
-                        | Keyword::Static
-                        | Keyword::Import
-                        | Keyword::Any
-                        | Keyword::Sending
-                        | Keyword::Weak
-                        | Keyword::Par
-                ) =>
-            {
-                let kw = *kw;
-                let tok = self.bump();
-                Some(Ident::new(kw.as_str(), tok.span))
-            }
-            _ => None,
+        if let TokenKind::Kw(kw) = self.cur_kind()
+            && Self::is_label_name(self.cur_kind())
+        {
+            let kw = *kw;
+            return Some(Ident::new(kw.as_str(), self.bump().span));
         }
+        self.eat_ident()
     }
 
     /// Checks whether a token kind can be used as an external argument label.
@@ -326,7 +303,6 @@ impl<'src> Parser<'src> {
                         | Keyword::Static
                         | Keyword::Import
                         | Keyword::Any
-                        | Keyword::Sending
                         | Keyword::Weak
                         | Keyword::Par
                 )
@@ -451,6 +427,11 @@ impl<'src> Parser<'src> {
         }
     }
 
+    /// `actor` is an ordinary identifier except at the start of a declaration.
+    fn at_actor_decl(&self) -> bool {
+        matches!(self.cur_kind(), TokenKind::Ident(name) if name == "actor")
+    }
+
     /// Synchronizes to the next likely declaration start after a parse error.
     pub(crate) fn sync_to_next_decl(&mut self) {
         while !self.at_eof() {
@@ -472,7 +453,8 @@ impl<'src> Parser<'src> {
                 ) | TokenKind::At
                     | TokenKind::DocComment(_)
                     | TokenKind::RBrace
-            ) {
+            ) || self.at_actor_decl()
+            {
                 break;
             }
             if self.cur_has_leading_newline() {

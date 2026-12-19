@@ -1,27 +1,28 @@
-//! Derived `Send` facts, Tarjan SCC cycle reachability (`can_cycle` / `reaches_cycle`),
+//! Derived `Send` facts, strong reference cycle reachability (`can_cycle` / `reaches_cycle`),
 //! module-level state validation (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`), and region-based CFG isolation
-//! dataflow for `sending T` transfers (`guide/src/isolation-and-sending.md`, `guide/src/isolation-and-sending.md#value-sharing-with-send`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
+//! dataflow for caller-side `move` transfers (`guide/src/isolation-and-sending.md`, `guide/src/isolation-and-sending.md#value-sharing-with-send`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hir::{
-    CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
-    HirModule, HirPattern, HirPatternKind, HirStmt, HirStmtKind, TypeFacts,
-};
-use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
+use crate::graph::Dependencies;
+use crate::hir::{HirModule, TypeFacts};
+use crate::ids::{DefId, ModuleId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
+mod storage;
+pub(crate) use storage::{has_unbounded_drop, ty_has_drop};
+
 // ============================================================================
-// Part 1: Derived `Send`, Tarjan SCC Cycle Facts, `Drop` Acyclicity & Module State
+// Part 1: Derived `Send`, Cycle Facts, `Drop` Acyclicity & Module State
 // ============================================================================
 
 /// Computes `TypeFacts` (`is_send`, `can_cycle`, `reaches_cycle`, `has_drop`) for all
-/// nominal user types via Tarjan SCC over strong storage edges (excluding `weak var`),
+/// nominal user types via strongly connected components over strong storage edges (excluding `weak var`),
 /// validates `Drop` acyclicity, and checks module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 pub fn derive_type_facts_and_check_module_state(
     ctx: &mut SemaContext,
@@ -92,63 +93,45 @@ pub fn derive_type_facts_and_check_module_state(
         }
     }
 
-    // 3. Run Tarjan's SCC algorithm to compute `can_cycle`.
-    let sccs = tarjan_scc(&nodes, &strong_edges);
-    let mut can_cycle: HashMap<DefId, bool> = HashMap::new();
-    for scc in &sccs {
-        let is_cyclic = if scc.len() > 1 {
-            true
-        } else {
-            let u = scc[0];
-            strong_edges
-                .get(&u)
-                .is_some_and(|es| es.iter().any(|(v, _)| *v == u))
-        };
-        for &u in scc {
-            // Only cycles involving at least one class (reference type) or recursive heap node
-            // can form a runtime reference cycle; record `can_cycle` for all SCC members.
-            let has_class = scc.iter().any(|d| ctx.classes.contains_key(d));
-            can_cycle.insert(u, is_cyclic && has_class);
-        }
-    }
+    // 3. A strong storage cycle needs at least one class to form a runtime
+    // reference cycle. All types in that component can participate.
+    let graph = Dependencies::build(nodes.iter().copied(), |id| {
+        strong_edges
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|(to, _)| *to)
+    });
+    let can_cycle: HashSet<_> = graph
+        .cycles
+        .iter()
+        .filter(|component| component.iter().any(|d| ctx.classes.contains_key(d)))
+        .flatten()
+        .copied()
+        .collect();
 
-    // 4. Compute `reaches_cycle` and witness `cycle_path` via DFS/fixed-point.
-    let mut reaches_cycle: HashMap<DefId, bool> = HashMap::new();
-    let mut cycle_path: HashMap<DefId, Vec<String>> = HashMap::new();
-    for &u in &nodes {
-        if can_cycle.get(&u).copied().unwrap_or(false) {
-            reaches_cycle.insert(u, true);
-            cycle_path.insert(u, vec![ctx.def_name(u)]);
-        } else if let Some(reasons) = direct_opaque_cycle.get(&u) {
-            reaches_cycle.insert(u, true);
-            cycle_path.insert(u, reasons.clone());
-        } else {
-            reaches_cycle.insert(u, false);
+    // 4. Walk outwards from cycles. The first path to each type is shortest.
+    let mut cycle_path = direct_opaque_cycle;
+    let mut pending = VecDeque::new();
+    for &id in &nodes {
+        if can_cycle.contains(&id) {
+            cycle_path.insert(id, vec![ctx.def_name(id)]);
+        }
+        if cycle_path.contains_key(&id) {
+            pending.push_back(id);
         }
     }
-    loop {
-        let mut changed = false;
-        for &u in &nodes {
-            if reaches_cycle[&u] {
+    while let Some(child) = pending.pop_front() {
+        for &parent in graph.users(child) {
+            if cycle_path.contains_key(&parent) {
                 continue;
             }
-            if let Some(es) = strong_edges.get(&u) {
-                for (v, field_name) in es {
-                    if reaches_cycle.get(v).copied().unwrap_or(false) {
-                        reaches_cycle.insert(u, true);
-                        let mut p = vec![format!("{}.{field_name}", ctx.def_name(u))];
-                        if let Some(vp) = cycle_path.get(v) {
-                            p.extend(vp.iter().cloned());
-                        }
-                        cycle_path.insert(u, p);
-                        changed = true;
-                        break;
-                    }
-                }
+            if let Some((_, field)) = strong_edges[&parent].iter().find(|(id, _)| *id == child) {
+                let mut path = vec![format!("{}.{field}", ctx.def_name(parent))];
+                path.extend(cycle_path[&child].iter().cloned());
+                cycle_path.insert(parent, path);
+                pending.push_back(parent);
             }
-        }
-        if !changed {
-            break;
         }
     }
 
@@ -165,21 +148,22 @@ pub fn derive_type_facts_and_check_module_state(
     let mut send_cond_map: HashMap<DefId, Vec<usize>> = HashMap::new();
     let mut non_send_reason: HashMap<DefId, Option<String>> = HashMap::new();
 
-    // Seed: classes are NEVER `Send`; structs & enums start optimistically `true` for fixed-point.
+    // Sharing is a greatest fixed point. An isolated handle stops the walk.
+    // All other references require immutable storage and shareable contents.
     for &u in &nodes {
-        if ctx.classes.contains_key(&u) {
-            is_send_map.insert(u, false);
-            non_send_reason.insert(
-                u,
-                Some(format!(
-                    "class `{}` is task-local and never `Send`",
-                    ctx.def_name(u)
+        let reason = ctx
+            .classes
+            .get(&u)
+            .and_then(|class| match class_sharing(ctx, class) {
+                ReferenceSharing::Mutable(field) => Some(format!(
+                    "class `{}` has mutable field `{}`",
+                    class.name, field
                 )),
-            );
-        } else {
-            is_send_map.insert(u, true);
-            non_send_reason.insert(u, None);
-        }
+                ReferenceSharing::Cursor => Some("a traversal cursor is task-local".to_string()),
+                ReferenceSharing::Isolated | ReferenceSharing::CheckFields => None,
+            });
+        is_send_map.insert(u, reason.is_none());
+        non_send_reason.insert(u, reason);
     }
 
     loop {
@@ -207,10 +191,12 @@ pub fn derive_type_facts_and_check_module_state(
         ctx.type_facts.insert(
             u,
             TypeFacts {
+                is_actor: ctx.classes.get(&u).is_some_and(|c| c.is_actor),
+                can_transfer: false,
                 is_send: is_send_map.get(&u).copied().unwrap_or(false),
                 send_conditional_params: send_cond_map.remove(&u).unwrap_or_default(),
-                can_cycle: can_cycle.get(&u).copied().unwrap_or(false),
-                reaches_cycle: reaches_cycle.get(&u).copied().unwrap_or(false),
+                can_cycle: can_cycle.contains(&u),
+                reaches_cycle: cycle_path.contains_key(&u),
                 has_drop: drop_classes.contains(&u),
                 non_send_reason: non_send_reason.remove(&u).flatten(),
                 cycle_path: cycle_path.remove(&u).unwrap_or_default(),
@@ -218,30 +204,34 @@ pub fn derive_type_facts_and_check_module_state(
         );
     }
 
-    // 8. Validate `Drop` acyclicity requirement (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
-    // `reaches_cycle` MUST be `false` for every class implementing `Drop`!
-    for conf in &ctx.conformances {
-        if conf.trait_def == WellKnown::Drop.def_id()
-            && let Some(cdef) = conf.target_ty.nominal_def()
-            && let Some(facts) = ctx.type_facts.get(&cdef)
-            && facts.reaches_cycle
-        {
-            let path_str = if facts.cycle_path.is_empty() {
-                ctx.def_name(cdef)
-            } else {
-                facts.cycle_path.join(" -> ")
-            };
-            bag.emit(
-                Diagnostic::error(format!(
-                    "cannot implement `Drop` for class `{}` because its storage can reach a strong reference cycle",
-                    ctx.def_name(cdef)
-                ))
-                .with_code("E0401")
-                .with_primary_label(conf.span, "`Drop` requires `reaches_cycle == false`")
-                .with_note(format!("possible cycle path: {path_str}")),
-            );
+    // Compute transfer eligibility separately: a private class with mutable
+    // fields may be transferable even though it cannot be shared.
+    for &def in &nodes {
+        let ty = if ctx.classes.contains_key(&def) {
+            Ty::Class {
+                def,
+                args: Vec::new(),
+            }
+        } else if ctx.structs.contains_key(&def) {
+            Ty::Struct {
+                def,
+                args: Vec::new(),
+            }
+        } else {
+            Ty::Enum {
+                def,
+                args: Vec::new(),
+            }
+        };
+        let ok =
+            crate::ownership::can_transfer(ctx, &WhereEnv::default(), &ty, &mut HashSet::new());
+        if let Some(facts) = ctx.type_facts.get_mut(&def) {
+            facts.can_transfer = ok;
         }
     }
+
+    // 8. The nominal graph alone cannot prove a specialized Drop impl safe.
+    storage::check_drop_acyclicity(ctx, bag);
 
     // 9. Validate module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)!
     check_module_level_state(ctx, hir_modules, bag);
@@ -295,66 +285,62 @@ fn collect_strong_ty_edges(
     }
 }
 
-fn tarjan_scc(nodes: &[DefId], edges: &HashMap<DefId, Vec<(DefId, String)>>) -> Vec<Vec<DefId>> {
-    struct State {
-        index: usize,
-        indices: HashMap<DefId, usize>,
-        lowlink: HashMap<DefId, usize>,
-        on_stack: HashSet<DefId>,
-        stack: Vec<DefId>,
-        sccs: Vec<Vec<DefId>>,
-    }
+/// Both early trait checks and the fixed point use the same storage rule.
+/// Only an ordinary class with fixed fields needs a recursive payload check.
+pub(crate) enum ReferenceSharing<'a> {
+    Isolated,
+    CheckFields,
+    Mutable(&'a str),
+    Cursor,
+}
 
-    fn strongconnect(v: DefId, edges: &HashMap<DefId, Vec<(DefId, String)>>, st: &mut State) {
-        st.indices.insert(v, st.index);
-        st.lowlink.insert(v, st.index);
-        st.index += 1;
-        st.stack.push(v);
-        st.on_stack.insert(v);
-
-        if let Some(neighs) = edges.get(&v) {
-            for &(w, _) in neighs {
-                if !st.indices.contains_key(&w) {
-                    strongconnect(w, edges, st);
-                    let lw = st.lowlink[&w];
-                    let lv = st.lowlink[&v];
-                    st.lowlink.insert(v, lv.min(lw));
-                } else if st.on_stack.contains(&w) {
-                    let iw = st.indices[&w];
-                    let lv = st.lowlink[&v];
-                    st.lowlink.insert(v, lv.min(iw));
-                }
-            }
-        }
-
-        if st.lowlink[&v] == st.indices[&v] {
-            let mut scc = Vec::new();
-            while let Some(w) = st.stack.pop() {
-                st.on_stack.remove(&w);
-                scc.push(w);
-                if w == v {
-                    break;
-                }
-            }
-            st.sccs.push(scc);
+impl ReferenceSharing<'_> {
+    pub(crate) fn allows(self, fields_are_send: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Isolated => true,
+            Self::CheckFields => fields_are_send(),
+            Self::Mutable(_) | Self::Cursor => false,
         }
     }
+}
 
-    let mut st = State {
-        index: 0,
-        indices: HashMap::new(),
-        lowlink: HashMap::new(),
-        on_stack: HashSet::new(),
-        stack: Vec::new(),
-        sccs: Vec::new(),
-    };
-
-    for &n in nodes {
-        if !st.indices.contains_key(&n) {
-            strongconnect(n, edges, &mut st);
+pub(crate) fn reference_sharing<'a>(
+    is_actor: bool,
+    fields: impl IntoIterator<Item = (&'a str, bool, bool)>,
+    is_cursor: impl FnOnce() -> bool,
+) -> ReferenceSharing<'a> {
+    if is_actor {
+        return ReferenceSharing::Isolated;
+    }
+    for (name, is_var, is_weak) in fields {
+        if is_var || is_weak {
+            return ReferenceSharing::Mutable(name);
         }
     }
-    st.sccs
+    if is_cursor() {
+        ReferenceSharing::Cursor
+    } else {
+        ReferenceSharing::CheckFields
+    }
+}
+
+pub(crate) fn class_sharing<'a>(
+    ctx: &SemaContext,
+    class: &'a crate::collect::ClassInfo,
+) -> ReferenceSharing<'a> {
+    reference_sharing(
+        class.is_actor,
+        class
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.is_var, f.is_weak)),
+        || {
+            ctx.impls.values().any(|imp| {
+                imp.trait_def == Some(WellKnown::Cursor.def_id())
+                    && imp.target_nominal == Some(class.def_id)
+            })
+        },
+    )
 }
 
 fn eval_nominal_send(
@@ -362,22 +348,34 @@ fn eval_nominal_send(
     def: DefId,
     current_send: &HashMap<DefId, bool>,
 ) -> (bool, Vec<usize>, Option<String>) {
+    if crate::closures::checked_route_action(ctx, def) {
+        return (true, vec![], None);
+    }
     let mut cond_params = Vec::new();
-    if let Some(s) = ctx.structs.get(&def) {
-        let tp_indices: HashMap<crate::ids::TypeParamId, usize> = s
-            .generics
+    let storage = if let Some(c) = ctx.classes.get(&def) {
+        if c.is_actor {
+            return (true, vec![], None);
+        }
+        Some((&c.name, &c.generics, &c.fields))
+    } else {
+        ctx.structs
+            .get(&def)
+            .map(|s| (&s.name, &s.generics, &s.fields))
+    };
+    if let Some((name, generics, fields)) = storage {
+        let tp_indices: HashMap<crate::ids::TypeParamId, usize> = generics
             .iter()
             .enumerate()
             .map(|(i, g)| (g.id, i))
             .collect();
-        for f in &s.fields {
+        for f in fields {
             if let Err(reason) =
                 check_field_ty_send(ctx, &f.ty, &tp_indices, current_send, &mut cond_params)
             {
                 return (
                     false,
                     vec![],
-                    Some(format!("field `{}.{}`: {reason}", s.name, f.name)),
+                    Some(format!("field `{name}.{}`: {reason}", f.name)),
                 );
             }
         }
@@ -432,7 +430,7 @@ fn check_field_ty_send(
             }
         }
         Ty::Fn { .. } => Err("unrestricted function type admits mutable captures".to_string()),
-        Ty::Class { def, .. } => Err(format!("class `{}` is task-local", ctx.def_name(*def))),
+        Ty::Class { .. } if ctx.is_actor(ty) => Ok(()),
         Ty::Existential { is_send, .. } => {
             if *is_send {
                 Ok(())
@@ -457,7 +455,7 @@ fn check_field_ty_send(
             }
             Ok(())
         }
-        Ty::Struct { def, args } | Ty::Enum { def, args } => {
+        Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
             if let Some(&ok) = current_send.get(def) {
                 if !ok {
                     return Err(format!("`{}` is not `Send`", ctx.def_name(*def)));
@@ -521,7 +519,13 @@ fn check_module_level_state(
             }
 
             // Allowed form 1: direct `Atomic(const)` or `Service<State>()` constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)
-            if is_direct_allowed_module_handle(&ml.init) {
+            if matches!(
+                ml.const_val,
+                Some(
+                    crate::hir::ConstValue::ModuleAtomic { .. }
+                        | crate::hir::ConstValue::ModuleService { .. }
+                )
+            ) {
                 continue;
             }
 
@@ -593,29 +597,6 @@ fn check_module_level_state(
     }
 }
 
-fn is_direct_allowed_module_handle(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::Call {
-            target: CallTarget::Direct { def_id, .. },
-            args,
-            ..
-        } => {
-            if *def_id == WellKnown::Service.def_id() {
-                return true;
-            }
-            if *def_id == WellKnown::Atomic.def_id() {
-                return args.len() == 1
-                    && matches!(
-                        args[0].kind,
-                        HirExprKind::IntLit { .. } | HirExprKind::Unary { .. }
-                    );
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
 fn ty_contains_def(ctx: &SemaContext, ty: &Ty, target: DefId) -> bool {
     match ty {
         Ty::Opaque { def, args } => {
@@ -648,840 +629,4 @@ fn ty_contains_def(ctx: &SemaContext, ty: &Ty, target: DefId) -> bool {
     }
 }
 
-// ============================================================================
-// Part 2: Region-Based CFG Isolation Dataflow (`guide/src/isolation-and-sending.md`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`)
-// ============================================================================
-
-/// Region state at a program point for one function body.
-#[derive(Debug, Clone, Default)]
-struct RegionState {
-    /// Union-find parent map over locals participating in non-Send regions.
-    parent: HashMap<LocalId, LocalId>,
-    /// Regions attached to caller / external task-local state (cannot be transferred).
-    caller_attached: HashSet<LocalId>,
-    /// Locals whose region has been transferred (`sending`) and are now unavailable:
-    /// maps local -> (transfer_span, description_of_transfer).
-    transferred: HashMap<LocalId, (Span, String)>,
-    /// Active `onExit` captured locals that MUST remain alive through enclosing `scoped` cleanup!
-    active_on_exit_locals: HashSet<LocalId>,
-}
-
-impl RegionState {
-    fn find(&mut self, x: LocalId) -> LocalId {
-        let Some(&p) = self.parent.get(&x) else {
-            self.parent.insert(x, x);
-            return x;
-        };
-        if p == x {
-            return x;
-        }
-        let root = self.find(p);
-        self.parent.insert(x, root);
-        root
-    }
-
-    fn find_immut(&self, mut x: LocalId) -> LocalId {
-        while let Some(&p) = self.parent.get(&x) {
-            if p == x {
-                break;
-            }
-            x = p;
-        }
-        x
-    }
-
-    fn merge(&mut self, a: LocalId, b: LocalId) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra == rb {
-            return;
-        }
-        self.parent.insert(rb, ra);
-        if self.caller_attached.remove(&rb) {
-            self.caller_attached.insert(ra);
-        }
-    }
-
-    fn all_in_region(&self, target: LocalId) -> Vec<LocalId> {
-        let root = self.find_immut(target);
-        let mut out: Vec<LocalId> = self
-            .parent
-            .keys()
-            .copied()
-            .filter(|&k| self.find_immut(k) == root)
-            .collect();
-        if !out.contains(&target) {
-            out.push(target);
-        }
-        out
-    }
-
-    fn is_caller_attached(&self, x: LocalId) -> bool {
-        let root = self.find_immut(x);
-        self.caller_attached.contains(&root)
-    }
-
-    /// Rebinds `slot` to a fresh disconnected region (without reviving stale aliases!).
-    fn reset_local_fresh(&mut self, slot: LocalId) {
-        // Detach `slot` from old equivalence class by remapping any children of `slot`.
-        let old_members = self.all_in_region(slot);
-        let others: Vec<LocalId> = old_members.into_iter().filter(|&m| m != slot).collect();
-        if let Some(&new_root) = others.first() {
-            let was_attached = self.is_caller_attached(slot);
-            for m in &others {
-                self.parent.insert(*m, new_root);
-            }
-            if was_attached {
-                self.caller_attached.insert(new_root);
-            }
-        }
-        self.parent.insert(slot, slot);
-        self.caller_attached.remove(&slot);
-        self.transferred.remove(&slot);
-    }
-
-    /// Control-flow join: transitive closure of alias partitions + union of transferred sets!
-    fn join(a: &Self, b: &Self) -> Self {
-        let mut out = a.clone();
-        // Merge every pair of locals in the same region in `b`.
-        let mut b_groups: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
-        for &loc in b.parent.keys() {
-            let root = b.find_immut(loc);
-            b_groups.entry(root).or_default().push(loc);
-        }
-        for (root, members) in b_groups {
-            let b_att = b.caller_attached.contains(&root);
-            if let Some(&first) = members.first() {
-                for &m in &members[1..] {
-                    out.merge(first, m);
-                }
-                if b_att {
-                    let r = out.find(first);
-                    out.caller_attached.insert(r);
-                }
-            }
-        }
-        for (&loc, info) in &b.transferred {
-            out.transferred.entry(loc).or_insert_with(|| info.clone());
-        }
-        out.active_on_exit_locals
-            .extend(b.active_on_exit_locals.iter().copied());
-        out
-    }
-}
-
-/// Runs region-based isolation checking on every function body in `hir_modules`.
-pub fn check_region_isolation(
-    ctx: &SemaContext,
-    hir_modules: &BTreeMap<ModuleId, HirModule>,
-    bag: &mut DiagnosticBag,
-) {
-    for hmod in hir_modules.values() {
-        for f in &hmod.functions {
-            check_fn_isolation(ctx, f, bag);
-        }
-        for imp in &hmod.impls {
-            for m in &imp.methods {
-                check_fn_isolation(ctx, m, bag);
-            }
-        }
-        for tr in &hmod.traits {
-            for m in &tr.methods {
-                check_fn_isolation(ctx, m, bag);
-            }
-        }
-    }
-}
-
-fn check_fn_isolation(ctx: &SemaContext, func: &HirFunction, bag: &mut DiagnosticBag) {
-    let Some(body) = &func.body else {
-        return;
-    };
-    let where_env = WhereEnv::build(
-        ctx,
-        &func.generics,
-        &func.where_predicates,
-        func.span,
-        &mut DiagnosticBag::new(),
-    );
-    let mut state = RegionState::default();
-
-    // Parameters:
-    // - `sending` parameters start DISCONNECTED (`!caller_attached`).
-    // - Ordinary non-`Send` parameters start ATTACHED to caller (`caller_attached = true`).
-    for loc in &func.locals {
-        if (loc.is_param || loc.is_self) && !is_ty_send(ctx, &loc.ty, &where_env) {
-            state.parent.insert(loc.id, loc.id);
-            if !loc.is_sending {
-                state.caller_attached.insert(loc.id);
-            }
-        }
-    }
-
-    let mut checker = RegionChecker {
-        ctx,
-        func,
-        where_env,
-        bag,
-    };
-    let tail_roots = checker.check_block(body, &mut state);
-    if func.ret_sending
-        && let Some(tail) = &body.tail_expr
-        && checker.is_non_send(&tail.ty)
-    {
-        checker.transfer_roots(
-            &tail_roots,
-            tail.span,
-            "returning `sending` value",
-            &mut state,
-        );
-    }
-}
-
-struct RegionChecker<'a> {
-    ctx: &'a SemaContext,
-    func: &'a HirFunction,
-    where_env: WhereEnv,
-    bag: &'a mut DiagnosticBag,
-}
-
-impl<'a> RegionChecker<'a> {
-    fn is_non_send(&self, ty: &Ty) -> bool {
-        !ty.is_error() && !is_ty_send(self.ctx, ty, &self.where_env)
-    }
-
-    fn local_name(&self, loc: LocalId) -> String {
-        self.func
-            .locals
-            .get(loc.index())
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| format!("{loc}"))
-    }
-
-    fn check_block(&mut self, blk: &HirBlock, state: &mut RegionState) -> Vec<LocalId> {
-        for stmt in &blk.stmts {
-            self.check_stmt(stmt, state);
-        }
-        if let Some(tail) = &blk.tail_expr {
-            self.check_expr(tail, state)
-        } else {
-            vec![]
-        }
-    }
-
-    fn check_stmt(&mut self, stmt: &HirStmt, state: &mut RegionState) {
-        match &stmt.kind {
-            HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
-                let rhs_roots = init
-                    .as_ref()
-                    .map(|e| self.check_expr(e, state))
-                    .unwrap_or_default();
-                let mut bound_locals = Vec::new();
-                collect_pattern_locals(pattern, &mut bound_locals);
-                for loc in bound_locals {
-                    if self.is_non_send(&self.func.locals[loc.index()].ty) {
-                        state.parent.insert(loc, loc);
-                        for &r in &rhs_roots {
-                            state.merge(loc, r);
-                        }
-                    }
-                }
-            }
-            HirStmtKind::ParLet { local, init, .. } => {
-                // `par let` child expression runs on a new task:
-                // check its arguments and reject non-Send unless transferred via `sending`!
-                let roots = self.check_expr(init, state);
-                let init_ty = &self.func.locals[local.index()].ty;
-                if self.is_non_send(init_ty) {
-                    state.parent.insert(*local, *local);
-                    for &r in &roots {
-                        state.merge(*local, r);
-                    }
-                }
-            }
-            HirStmtKind::Assign { target, value, .. } => {
-                let rhs_roots = self.check_expr(value, state);
-                match target {
-                    HirAssignTarget::Local(loc) => {
-                        if self.is_non_send(&self.func.locals[loc.index()].ty) {
-                            state.reset_local_fresh(*loc);
-                            for &r in &rhs_roots {
-                                state.merge(*loc, r);
-                            }
-                        }
-                    }
-                    HirAssignTarget::Field { receiver, .. } => {
-                        // Storing into a field (including `weak var`! `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`) merges
-                        // the receiver's region with the stored value's region!
-                        let rec_roots = self.check_expr(receiver, state);
-                        for &rr in &rec_roots {
-                            for &vr in &rhs_roots {
-                                state.merge(rr, vr);
-                            }
-                        }
-                    }
-                    HirAssignTarget::Index {
-                        receiver, index, ..
-                    } => {
-                        let rec_roots = self.check_expr(receiver, state);
-                        let _ = self.check_expr(index, state);
-                        for &rr in &rec_roots {
-                            for &vr in &rhs_roots {
-                                state.merge(rr, vr);
-                            }
-                        }
-                    }
-                    HirAssignTarget::Tuple(elems) => {
-                        for e in elems {
-                            if let HirAssignTarget::Local(loc) = e {
-                                state.reset_local_fresh(*loc);
-                                for &r in &rhs_roots {
-                                    state.merge(*loc, r);
-                                }
-                            }
-                        }
-                    }
-                    HirAssignTarget::Wildcard => {}
-                }
-            }
-            HirStmtKind::Return(opt_expr) => {
-                if let Some(expr) = opt_expr {
-                    let roots = self.check_expr(expr, state);
-                    if self.func.ret_sending && self.is_non_send(&expr.ty) {
-                        self.transfer_roots(&roots, expr.span, "returning `sending` value", state);
-                    }
-                }
-            }
-            HirStmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                let mut else_state = state.clone();
-                for cond in conditions {
-                    self.check_condition(cond, state);
-                }
-                self.check_block(else_body, &mut else_state);
-            }
-            HirStmtKind::While { conditions, body } => {
-                // Iterate loop body twice to catch sending the same object across iterations (`guide/src/isolation-and-sending.md`)!
-                let mut loop_state = state.clone();
-                for _ in 0..2 {
-                    let mut iter_state = loop_state.clone();
-                    for cond in conditions {
-                        self.check_condition(cond, &mut iter_state);
-                    }
-                    self.check_block(body, &mut iter_state);
-                    let joined = RegionState::join(&loop_state, &iter_state);
-                    if joined.transferred.len() == loop_state.transferred.len()
-                        && joined.parent == loop_state.parent
-                    {
-                        loop_state = joined;
-                        break;
-                    }
-                    loop_state = joined;
-                }
-                *state = loop_state;
-            }
-            HirStmtKind::For {
-                pattern,
-                iterable,
-                body,
-                ..
-            } => {
-                let _ = self.check_expr(iterable, state);
-                let mut loop_state = state.clone();
-                let mut bound = Vec::new();
-                collect_pattern_locals(pattern, &mut bound);
-                for _ in 0..2 {
-                    let mut iter_state = loop_state.clone();
-                    for &loc in &bound {
-                        iter_state.reset_local_fresh(loc);
-                    }
-                    self.check_block(body, &mut iter_state);
-                    let joined = RegionState::join(&loop_state, &iter_state);
-                    if joined.transferred.len() == loop_state.transferred.len()
-                        && joined.parent == loop_state.parent
-                    {
-                        loop_state = joined;
-                        break;
-                    }
-                    loop_state = joined;
-                }
-                *state = loop_state;
-            }
-            HirStmtKind::Expr(expr) => {
-                let _ = self.check_expr(expr, state);
-            }
-            HirStmtKind::Break | HirStmtKind::Continue => {}
-        }
-    }
-
-    fn check_condition(&mut self, cond: &HirCondition, state: &mut RegionState) {
-        match cond {
-            HirCondition::Expr(e) => {
-                let _ = self.check_expr(e, state);
-            }
-            HirCondition::Let { local, value } => {
-                let roots = self.check_expr(value, state);
-                if self.is_non_send(&self.func.locals[local.index()].ty) {
-                    state.parent.insert(*local, *local);
-                    for &r in &roots {
-                        state.merge(*local, r);
-                    }
-                }
-            }
-            HirCondition::Case { pattern, value } => {
-                let roots = self.check_expr(value, state);
-                let mut bound = Vec::new();
-                collect_pattern_locals(pattern, &mut bound);
-                for loc in bound {
-                    if self.is_non_send(&self.func.locals[loc.index()].ty) {
-                        state.parent.insert(loc, loc);
-                        for &r in &roots {
-                            state.merge(loc, r);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Evaluates `expr`, checking that no transferred (unavailable) local is read,
-    /// performing any `sending` transfers, and returning the set of non-Send region roots
-    /// reachable from the result value!
-    fn check_expr(&mut self, expr: &HirExpr, state: &mut RegionState) -> Vec<LocalId> {
-        match &expr.kind {
-            HirExprKind::Local(loc) => {
-                if let Some((t_span, t_desc)) = state.transferred.get(loc).cloned() {
-                    let name = self.local_name(*loc);
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "cannot use `{name}` after its region was transferred via `sending`"
-                        ))
-                        .with_code("E0410")
-                        .with_primary_label(
-                            expr.span,
-                            format!("use of `{name}` after exclusive transfer"),
-                        )
-                        .with_secondary_label(
-                            t_span,
-                            format!("region transferred here ({t_desc})"),
-                        ),
-                    );
-                }
-                if self.is_non_send(&expr.ty) {
-                    vec![*loc]
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::FieldAccess { receiver, .. }
-            | HirExprKind::ComputedPropAccess { receiver, .. }
-            | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::OptionalChainField { receiver, .. }
-            | HirExprKind::OptionalChainTupleIndex { receiver, .. }
-            | HirExprKind::Unary {
-                operand: receiver, ..
-            }
-            | HirExprKind::Propagate(receiver)
-            | HirExprKind::ForceUnwrap(receiver)
-            | HirExprKind::Expect { expr: receiver, .. }
-            | HirExprKind::BoxExistential {
-                inner: receiver, ..
-            } => {
-                let roots = self.check_expr(receiver, state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Binary { lhs, rhs, .. } => {
-                let mut roots = self.check_expr(lhs, state);
-                roots.extend(self.check_expr(rhs, state));
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Index {
-                receiver, index, ..
-            } => {
-                let roots = self.check_expr(receiver, state);
-                let _ = self.check_expr(index, state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-                let mut roots = Vec::new();
-                for e in elems {
-                    roots.extend(self.check_expr(e, state));
-                }
-                merge_root_slice(&roots, state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::DictLit(pairs) => {
-                let mut roots = Vec::new();
-                for (k, v) in pairs {
-                    roots.extend(self.check_expr(k, state));
-                    roots.extend(self.check_expr(v, state));
-                }
-                merge_root_slice(&roots, state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::InterpolatedString(parts) => {
-                for p in parts {
-                    if let crate::hir::HirStringPart::Expr(e) = p {
-                        let _ = self.check_expr(e, state);
-                    }
-                }
-                vec![]
-            }
-            HirExprKind::FuncRef { receiver, .. } => {
-                if let Some(r) = receiver {
-                    self.check_expr(r, state)
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Call {
-                callee,
-                receiver,
-                target,
-                args,
-            } => {
-                // Special handling for prelude `scoped` so `onExit:` captures are protected
-                // against `sending` transfers inside the `scoped` body (`guide/src/functions-and-closures.md#closures`, `guide/src/isolation-and-sending.md`)!
-                let is_prelude_scoped = matches!(
-                    target,
-                    CallTarget::Direct { def_id, .. }
-                        if *def_id == WellKnown::Scoped.def_id()
-                            || *def_id == WellKnown::ScopedAcquire.def_id()
-                );
-                if is_prelude_scoped
-                    && args.len() >= 2
-                    && let Some(on_exit_arg) = args.last()
-                {
-                    let mut protected = Vec::new();
-                    if let HirExprKind::Closure { captures, .. } = &on_exit_arg.kind {
-                        for cap in captures {
-                            if self.is_non_send(&cap.ty) {
-                                protected.push(cap.local);
-                            }
-                        }
-                    }
-                    let prev_active = state.active_on_exit_locals.clone();
-                    state.active_on_exit_locals.extend(protected);
-                    let mut roots = Vec::new();
-                    for a in args {
-                        roots.extend(self.check_expr(a, state));
-                    }
-                    state.active_on_exit_locals = prev_active;
-                    return if self.is_non_send(&expr.ty) {
-                        roots
-                    } else {
-                        vec![]
-                    };
-                }
-
-                let mut all_arg_roots = Vec::new();
-                let mut non_sending_with_spans: Vec<(LocalId, Span)> = Vec::new();
-                if let Some(c) = callee {
-                    let c_roots = self.check_expr(c, state);
-                    for &root in &c_roots {
-                        non_sending_with_spans.push((root, c.span));
-                    }
-                    all_arg_roots.extend(c_roots);
-                }
-                if let Some(r) = receiver {
-                    let r_roots = self.check_expr(r, state);
-                    for &root in &r_roots {
-                        non_sending_with_spans.push((root, r.span));
-                    }
-                    all_arg_roots.extend(r_roots);
-                }
-
-                // Determine which parameter indices are `sending`!
-                let sending_flags: Vec<bool> = match target {
-                    CallTarget::Direct { def_id, .. }
-                    | CallTarget::TraitConformance {
-                        method_def: def_id, ..
-                    }
-                    | CallTarget::GenericTrait {
-                        method_def: def_id, ..
-                    }
-                    | CallTarget::ExistentialWitness {
-                        method_def: def_id, ..
-                    } => self
-                        .ctx
-                        .funcs
-                        .get(def_id)
-                        .map(|f| f.params.iter().map(|p| p.is_sending).collect())
-                        .unwrap_or_default(),
-                    CallTarget::Indirect => callee
-                        .as_ref()
-                        .and_then(|c| match &c.ty {
-                            Ty::Fn { param_sending, .. } => Some(param_sending.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
-
-                let mut per_arg_roots = Vec::with_capacity(args.len());
-                for a in args {
-                    per_arg_roots.push(self.check_expr(a, state));
-                }
-
-                // Check for overlapping arguments when one or more is `sending`!
-                let mut sent_regions: HashSet<LocalId> = HashSet::new();
-                for (i, roots) in per_arg_roots.iter().enumerate() {
-                    let is_sending = sending_flags.get(i).copied().unwrap_or(false);
-                    if is_sending && self.is_non_send(&args[i].ty) {
-                        for &r in roots {
-                            let rep = state.find(r);
-                            if !sent_regions.insert(rep) {
-                                self.bag.emit(
-                                    Diagnostic::error(
-                                        "overlapping arguments cannot transfer the same region twice in one call",
-                                    )
-                                    .with_code("E0411")
-                                    .with_primary_label(args[i].span, "aliases an already-transferred argument in this call"),
-                                );
-                            }
-                        }
-                        self.transfer_roots(
-                            roots,
-                            args[i].span,
-                            "passed to `sending` parameter",
-                            state,
-                        );
-                    } else {
-                        for &r in roots {
-                            non_sending_with_spans.push((r, args[i].span));
-                        }
-                        all_arg_roots.extend(roots.iter().copied());
-                    }
-                }
-
-                // Also reject overlap between any `sending` argument and any non-`sending` argument
-                // or receiver in the same call (`guide/src/isolation-and-sending.md#reading-compiler-isolation-diagnostics`)!
-                if !sent_regions.is_empty() {
-                    let mut reported_overlap = HashSet::new();
-                    for (r, arg_span) in non_sending_with_spans {
-                        let rep = state.find(r);
-                        if sent_regions.contains(&rep) && reported_overlap.insert((rep, arg_span)) {
-                            self.bag.emit(
-                                Diagnostic::error(
-                                    "overlapping arguments cannot access an alias of a region being transferred via `sending` in the same call",
-                                )
-                                .with_code("E0411")
-                                .with_primary_label(
-                                    arg_span,
-                                    "aliases a `sending` argument in this call",
-                                ),
-                            );
-                        }
-                    }
-                }
-
-                // Merge regions of aggregate constructors (`StructInit`, `ClassInit`, `EnumVariant`, `StructCopy`)
-                // and conservatively connect non-`sending` non-Send arguments to opaque call results.
-                merge_root_slice(&all_arg_roots, state);
-
-                if self.is_non_send(&expr.ty) {
-                    all_arg_roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::OptionalChainCall { receiver, args, .. } => {
-                let mut roots = self.check_expr(receiver, state);
-                for a in args {
-                    roots.extend(self.check_expr(a, state));
-                }
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Closure { captures, body, .. } => {
-                let mut cap_roots = Vec::new();
-                for cap in captures {
-                    if let Some((t_span, t_desc)) = state.transferred.get(&cap.local).cloned() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "closure captures `{}` after its region was transferred via `sending`",
-                                cap.name
-                            ))
-                            .with_code("E0410")
-                            .with_primary_label(cap.span, "captured after transfer")
-                            .with_secondary_label(t_span, format!("transferred here ({t_desc})")),
-                        );
-                    }
-                    if self.is_non_send(&cap.ty) {
-                        cap_roots.push(cap.local);
-                    }
-                }
-                merge_root_slice(&cap_roots, state);
-                // Check closure body on a forked state; if closure transfers a captured outer local,
-                // propagate that transfer back to the enclosing state!
-                let mut inner_state = state.clone();
-                self.check_block(body, &mut inner_state);
-                for cap in captures {
-                    if let Some(info) = inner_state.transferred.get(&cap.local) {
-                        for alias in state.all_in_region(cap.local) {
-                            state.transferred.insert(alias, info.clone());
-                        }
-                    }
-                }
-                cap_roots
-            }
-            HirExprKind::Block(b) => {
-                let roots = self.check_block(b, state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::If {
-                conditions,
-                then_branch,
-                else_branch,
-            } => {
-                let mut then_state = state.clone();
-                let mut else_state = state.clone();
-                for c in conditions {
-                    self.check_condition(c, &mut then_state);
-                    if let HirCondition::Expr(e) = c {
-                        let _ = self.check_expr(e, &mut else_state);
-                    }
-                }
-                let mut roots = self.check_block(then_branch, &mut then_state);
-                if let Some(eb) = else_branch {
-                    roots.extend(self.check_expr(eb, &mut else_state));
-                }
-                *state = RegionState::join(&then_state, &else_state);
-                if self.is_non_send(&expr.ty) {
-                    roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::Match { subject, arms } => {
-                let subj_roots = self.check_expr(subject, state);
-                let mut joined: Option<RegionState> = None;
-                let mut out_roots = Vec::new();
-                for arm in arms {
-                    let mut arm_state = state.clone();
-                    let mut bound = Vec::new();
-                    collect_pattern_locals(&arm.pattern, &mut bound);
-                    for loc in bound {
-                        if self.is_non_send(&self.func.locals[loc.index()].ty) {
-                            arm_state.parent.insert(loc, loc);
-                            for &r in &subj_roots {
-                                arm_state.merge(loc, r);
-                            }
-                        }
-                    }
-                    if let Some(g) = &arm.guard {
-                        let _ = self.check_expr(g, &mut arm_state);
-                    }
-                    out_roots.extend(self.check_expr(&arm.body, &mut arm_state));
-                    joined = Some(match joined {
-                        None => arm_state,
-                        Some(prev) => RegionState::join(&prev, &arm_state),
-                    });
-                }
-                if let Some(j) = joined {
-                    *state = j;
-                }
-                if self.is_non_send(&expr.ty) {
-                    out_roots
-                } else {
-                    vec![]
-                }
-            }
-            HirExprKind::IntLit { .. }
-            | HirExprKind::FloatLit(_)
-            | HirExprKind::BoolLit(_)
-            | HirExprKind::NilLit
-            | HirExprKind::StringLit(_)
-            | HirExprKind::ModuleLet(_)
-            | HirExprKind::EnumUnit { .. }
-            | HirExprKind::Error => vec![],
-        }
-    }
-
-    fn transfer_roots(
-        &mut self,
-        roots: &[LocalId],
-        span: Span,
-        desc: &str,
-        state: &mut RegionState,
-    ) {
-        for &r in roots {
-            if state.is_caller_attached(r) {
-                let name = self.local_name(r);
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "cannot transfer `{name}` via `sending`: region is attached to caller or external aliases"
-                    ))
-                    .with_code("E0412")
-                    .with_primary_label(span, "transfer requires a disconnected region")
-                    .with_help("mark the incoming parameter as `sending` or construct a fresh disconnected value"),
-                );
-            }
-            let aliases = state.all_in_region(r);
-            for &alias in &aliases {
-                if state.active_on_exit_locals.contains(&alias) {
-                    let aname = self.local_name(alias);
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "cannot transfer `{aname}` via `sending` while an enclosing `onExit:` action still needs it"
-                        ))
-                        .with_code("E0413")
-                        .with_primary_label(span, "transferred while still captured by `onExit:`"),
-                    );
-                }
-                state.transferred.insert(alias, (span, desc.to_string()));
-            }
-        }
-    }
-}
-
-fn merge_root_slice(roots: &[LocalId], state: &mut RegionState) {
-    if let Some(&first) = roots.first() {
-        for &r in &roots[1..] {
-            state.merge(first, r);
-        }
-    }
-}
-
-fn collect_pattern_locals(pat: &HirPattern, out: &mut Vec<LocalId>) {
-    match &pat.kind {
-        HirPatternKind::Binding(loc) => out.push(*loc),
-        HirPatternKind::Tuple(elems)
-        | HirPatternKind::EnumCase { args: elems, .. }
-        | HirPatternKind::Or(elems) => {
-            for e in elems {
-                collect_pattern_locals(e, out);
-            }
-        }
-        HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
-    }
-}
+pub use crate::ownership::check_region_isolation;

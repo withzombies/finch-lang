@@ -1,7 +1,9 @@
 /// Pure-Finch binary data manipulation, big/little-endian `ByteWriter` and
-/// `ByteReader`, bit-exact IEEE-754 binary64 encoding/decoding, ULEB128 and
+/// `ByteReader`, bit-exact IEEE-754 binary32 and binary64 encoding/decoding, ULEB128 and
 /// ZigZag varints, Python `struct`-style `pack`/`unpack`/`calcSize`, composable
 /// `BinaryPackable` trait, and canonical `hexdump`.
+
+import endian
 
 /// Errors returned by binary readers, writers, and `struct`-style pack/unpack operations.
 pub enum PackError: Equatable, Debug {
@@ -45,12 +47,7 @@ impl Display for PackError {
 }
 
 /// Byte order used for multi-byte numeric serialization.
-pub enum Endian: Equatable, Debug {
-    /// Most-significant byte first (network byte order).
-    case big
-    /// Least-significant byte first.
-    case little
-}
+pub typealias Endian = endian.Endian
 
 /// Composable binary serialization contract for structured types.
 pub trait BinaryPackable {
@@ -99,27 +96,6 @@ func hexLowerTable() -> [String] {
     ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
 }
 
-func asciiCharsTable() -> [String] {
-    [
-        "\0", "\u{01}", "\u{02}", "\u{03}", "\u{04}", "\u{05}", "\u{06}", "\u{07}",
-        "\u{08}", "\t", "\n", "\u{0B}", "\u{0C}", "\r", "\u{0E}", "\u{0F}",
-        "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}",
-        "\u{18}", "\u{19}", "\u{1A}", "\u{1B}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{1F}",
-        " ", "!", "\"", "#", "$", "%", "&", "'",
-        "(", ")", "*", "+", ",", "-", ".", "/",
-        "0", "1", "2", "3", "4", "5", "6", "7",
-        "8", "9", ":", ";", "<", "=", ">", "?",
-        "@", "A", "B", "C", "D", "E", "F", "G",
-        "H", "I", "J", "K", "L", "M", "N", "O",
-        "P", "Q", "R", "S", "T", "U", "V", "W",
-        "X", "Y", "Z", "[", "\\", "]", "^", "_",
-        "`", "a", "b", "c", "d", "e", "f", "g",
-        "h", "i", "j", "k", "l", "m", "n", "o",
-        "p", "q", "r", "s", "t", "u", "v", "w",
-        "x", "y", "z", "{", "|", "}", "~", "\u{7F}",
-    ]
-}
-
 // ---- ByteWriter ----
 
 /// Mutable binary encoder writing integers, IEEE-754 floats, varints, C-strings,
@@ -166,23 +142,17 @@ impl ByteWriter {
 
     /// Appends a single signed 8-bit integer in two's complement.
     pub func writeI8(_ value: Int8) {
-        self.buffer = self.buffer.appending(UInt8(value))
+        self.buffer = self.buffer.appending(UInt8(truncatingIfNeeded: value))
     }
 
     /// Appends a 16-bit unsigned integer in big-endian byte order.
     pub func writeU16BE(_ value: UInt16) {
-        let u = UInt64(value)
-        self.buffer = self.buffer
-            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
-            .appending(UInt8(u & UInt64(0xFF)))
+        self.buffer = endian.appendU16(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 16-bit unsigned integer in little-endian byte order.
     pub func writeU16LE(_ value: UInt16) {
-        let u = UInt64(value)
-        self.buffer = self.buffer
-            .appending(UInt8(u & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
+        self.buffer = endian.appendU16(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 16-bit unsigned integer in the specified `endian` byte order.
@@ -195,37 +165,27 @@ impl ByteWriter {
 
     /// Appends a 16-bit signed integer in big-endian byte order.
     pub func writeI16BE(_ value: Int16) {
-        self.writeU16BE(UInt16(value))
+        self.buffer = endian.appendI16(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 16-bit signed integer in little-endian byte order.
     pub func writeI16LE(_ value: Int16) {
-        self.writeU16LE(UInt16(value))
+        self.buffer = endian.appendI16(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 16-bit signed integer in the specified `endian` byte order.
     pub func writeI16(_ value: Int16, endian: Endian) {
-        self.writeU16(UInt16(value), endian: endian)
+        self.writeU16(UInt16(truncatingIfNeeded: value), endian: endian)
     }
 
     /// Appends a 32-bit unsigned integer in big-endian byte order.
     pub func writeU32BE(_ value: UInt32) {
-        let u = UInt64(value)
-        self.buffer = self.buffer
-            .appending(UInt8((u >> UInt64(24)) & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(16)) & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
-            .appending(UInt8(u & UInt64(0xFF)))
+        self.buffer = endian.appendU32(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 32-bit unsigned integer in little-endian byte order.
     pub func writeU32LE(_ value: UInt32) {
-        let u = UInt64(value)
-        self.buffer = self.buffer
-            .appending(UInt8(u & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(8)) & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(16)) & UInt64(0xFF)))
-            .appending(UInt8((u >> UInt64(24)) & UInt64(0xFF)))
+        self.buffer = endian.appendU32(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 32-bit unsigned integer in the specified `endian` byte order.
@@ -238,43 +198,27 @@ impl ByteWriter {
 
     /// Appends a 32-bit signed integer in big-endian byte order.
     pub func writeI32BE(_ value: Int32) {
-        self.writeU32BE(UInt32(value))
+        self.buffer = endian.appendI32(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 32-bit signed integer in little-endian byte order.
     pub func writeI32LE(_ value: Int32) {
-        self.writeU32LE(UInt32(value))
+        self.buffer = endian.appendI32(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 32-bit signed integer in the specified `endian` byte order.
     pub func writeI32(_ value: Int32, endian: Endian) {
-        self.writeU32(UInt32(value), endian: endian)
+        self.writeU32(UInt32(truncatingIfNeeded: value), endian: endian)
     }
 
     /// Appends a 64-bit unsigned integer in big-endian byte order.
     pub func writeU64BE(_ value: UInt64) {
-        self.buffer = self.buffer
-            .appending(UInt8((value >> UInt64(56)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(48)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(40)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(32)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(24)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(16)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(8)) & UInt64(0xFF)))
-            .appending(UInt8(value & UInt64(0xFF)))
+        self.buffer = endian.appendU64(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 64-bit unsigned integer in little-endian byte order.
     pub func writeU64LE(_ value: UInt64) {
-        self.buffer = self.buffer
-            .appending(UInt8(value & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(8)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(16)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(24)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(32)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(40)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(48)) & UInt64(0xFF)))
-            .appending(UInt8((value >> UInt64(56)) & UInt64(0xFF)))
+        self.buffer = endian.appendU64(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 64-bit unsigned integer in the specified `endian` byte order.
@@ -287,27 +231,42 @@ impl ByteWriter {
 
     /// Appends a 64-bit signed integer in big-endian byte order.
     pub func writeI64BE(_ value: Int64) {
-        self.writeU64BE(UInt64(value))
+        self.buffer = endian.appendI64(value, to: self.buffer, order: .big)
     }
 
     /// Appends a 64-bit signed integer in little-endian byte order.
     pub func writeI64LE(_ value: Int64) {
-        self.writeU64LE(UInt64(value))
+        self.buffer = endian.appendI64(value, to: self.buffer, order: .little)
     }
 
     /// Appends a 64-bit signed integer in the specified `endian` byte order.
     pub func writeI64(_ value: Int64, endian: Endian) {
-        self.writeU64(UInt64(value), endian: endian)
+        self.writeU64(UInt64(truncatingIfNeeded: value), endian: endian)
+    }
+
+    /// Appends an IEEE-754 binary32 float in big-endian byte order.
+    pub func writeF32BE(_ value: Float32) {
+        self.buffer = endian.appendF32(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends an IEEE-754 binary32 float in little-endian byte order.
+    pub func writeF32LE(_ value: Float32) {
+        self.buffer = endian.appendF32(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends an IEEE-754 binary32 float in the specified `endian` byte order.
+    pub func writeF32(_ value: Float32, endian: Endian) {
+        self.writeU32(value.toBits(), endian: endian)
     }
 
     /// Appends an IEEE-754 binary64 float in big-endian byte order.
     pub func writeF64BE(_ value: Float64) {
-        self.writeU64BE(float64ToBits(value))
+        self.buffer = endian.appendF64(value, to: self.buffer, order: .big)
     }
 
     /// Appends an IEEE-754 binary64 float in little-endian byte order.
     pub func writeF64LE(_ value: Float64) {
-        self.writeU64LE(float64ToBits(value))
+        self.buffer = endian.appendF64(value, to: self.buffer, order: .little)
     }
 
     /// Appends an IEEE-754 binary64 float in the specified `endian` byte order.
@@ -358,9 +317,9 @@ impl ByteWriter {
 
     /// Appends a signed 64-bit integer using ZigZag encoding followed by ULEB128.
     pub func writeZigZagVarint(_ value: Int64) {
-        let raw = UInt64(value)
+        let raw = UInt64(truncatingIfNeeded: value)
         let shifted = raw << UInt64(1)
-        let signMask: UInt64 = if value < Int64(0) { UInt64(-1) } else { UInt64(0) }
+        let signMask: UInt64 = if value < Int64(0) { 0xffff_ffff_ffff_ffff } else { 0 }
         self.writeUleb128(shifted ^ signMask)
     }
 
@@ -464,185 +423,138 @@ impl ByteReader {
     /// Reads a single signed 8-bit integer in two's complement.
     pub func readI8() -> Result<Int8, PackError> {
         let u = self.readU8()?
-        return .ok(Int8(u))
+        return .ok(Int8(truncatingIfNeeded: u))
     }
 
     /// Reads a 16-bit unsigned integer in big-endian byte order.
     pub func readU16BE() -> Result<UInt16, PackError> {
-        if self.remaining() < 2 {
-            return .err(.unexpectedEof(2, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        self.cursor += 2
-        return .ok(UInt16((b0 << UInt64(8)) | b1))
+        self.readU16(endian: .big)
     }
 
     /// Reads a 16-bit unsigned integer in little-endian byte order.
     pub func readU16LE() -> Result<UInt16, PackError> {
-        if self.remaining() < 2 {
-            return .err(.unexpectedEof(2, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        self.cursor += 2
-        return .ok(UInt16(b0 | (b1 << UInt64(8))))
+        self.readU16(endian: .little)
     }
 
     /// Reads a 16-bit unsigned integer in the specified `endian` byte order.
-    pub func readU16(endian: Endian) -> Result<UInt16, PackError> {
-        match endian {
-            case .big => self.readU16BE()
-            case .little => self.readU16LE()
+    pub func readU16(endian order: Endian) -> Result<UInt16, PackError> {
+        guard let value = endian.readU16(self.data, at: self.cursor, order: order) else {
+            return .err(.unexpectedEof(2, self.remaining()))
         }
+        self.cursor += 2
+        return .ok(value)
     }
 
     /// Reads a 16-bit signed integer in big-endian byte order.
     pub func readI16BE() -> Result<Int16, PackError> {
-        let u = self.readU16BE()?
-        return .ok(Int16(u))
+        self.readI16(endian: .big)
     }
 
     /// Reads a 16-bit signed integer in little-endian byte order.
     pub func readI16LE() -> Result<Int16, PackError> {
-        let u = self.readU16LE()?
-        return .ok(Int16(u))
+        self.readI16(endian: .little)
     }
 
     /// Reads a 16-bit signed integer in the specified `endian` byte order.
     pub func readI16(endian: Endian) -> Result<Int16, PackError> {
         let u = self.readU16(endian: endian)?
-        return .ok(Int16(u))
+        return .ok(Int16(truncatingIfNeeded: u))
     }
 
     /// Reads a 32-bit unsigned integer in big-endian byte order.
     pub func readU32BE() -> Result<UInt32, PackError> {
-        if self.remaining() < 4 {
-            return .err(.unexpectedEof(4, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        let b2 = UInt64(self.data[self.cursor + 2])
-        let b3 = UInt64(self.data[self.cursor + 3])
-        self.cursor += 4
-        let v = (b0 << UInt64(24)) | (b1 << UInt64(16)) | (b2 << UInt64(8)) | b3
-        return .ok(UInt32(v))
+        self.readU32(endian: .big)
     }
 
     /// Reads a 32-bit unsigned integer in little-endian byte order.
     pub func readU32LE() -> Result<UInt32, PackError> {
-        if self.remaining() < 4 {
-            return .err(.unexpectedEof(4, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        let b2 = UInt64(self.data[self.cursor + 2])
-        let b3 = UInt64(self.data[self.cursor + 3])
-        self.cursor += 4
-        let v = b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
-        return .ok(UInt32(v))
+        self.readU32(endian: .little)
     }
 
     /// Reads a 32-bit unsigned integer in the specified `endian` byte order.
-    pub func readU32(endian: Endian) -> Result<UInt32, PackError> {
-        match endian {
-            case .big => self.readU32BE()
-            case .little => self.readU32LE()
+    pub func readU32(endian order: Endian) -> Result<UInt32, PackError> {
+        guard let value = endian.readU32(self.data, at: self.cursor, order: order) else {
+            return .err(.unexpectedEof(4, self.remaining()))
         }
+        self.cursor += 4
+        return .ok(value)
     }
 
     /// Reads a 32-bit signed integer in big-endian byte order.
     pub func readI32BE() -> Result<Int32, PackError> {
-        let u = self.readU32BE()?
-        return .ok(Int32(u))
+        self.readI32(endian: .big)
     }
 
     /// Reads a 32-bit signed integer in little-endian byte order.
     pub func readI32LE() -> Result<Int32, PackError> {
-        let u = self.readU32LE()?
-        return .ok(Int32(u))
+        self.readI32(endian: .little)
     }
 
     /// Reads a 32-bit signed integer in the specified `endian` byte order.
     pub func readI32(endian: Endian) -> Result<Int32, PackError> {
         let u = self.readU32(endian: endian)?
-        return .ok(Int32(u))
+        return .ok(Int32(truncatingIfNeeded: u))
     }
 
     /// Reads a 64-bit unsigned integer in big-endian byte order.
     pub func readU64BE() -> Result<UInt64, PackError> {
-        if self.remaining() < 8 {
-            return .err(.unexpectedEof(8, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        let b2 = UInt64(self.data[self.cursor + 2])
-        let b3 = UInt64(self.data[self.cursor + 3])
-        let b4 = UInt64(self.data[self.cursor + 4])
-        let b5 = UInt64(self.data[self.cursor + 5])
-        let b6 = UInt64(self.data[self.cursor + 6])
-        let b7 = UInt64(self.data[self.cursor + 7])
-        self.cursor += 8
-        let hi = (b0 << UInt64(56)) | (b1 << UInt64(48)) | (b2 << UInt64(40)) | (b3 << UInt64(32))
-        let lo = (b4 << UInt64(24)) | (b5 << UInt64(16)) | (b6 << UInt64(8)) | b7
-        return .ok(hi | lo)
+        self.readU64(endian: .big)
     }
 
     /// Reads a 64-bit unsigned integer in little-endian byte order.
     pub func readU64LE() -> Result<UInt64, PackError> {
-        if self.remaining() < 8 {
-            return .err(.unexpectedEof(8, self.remaining()))
-        }
-        let b0 = UInt64(self.data[self.cursor])
-        let b1 = UInt64(self.data[self.cursor + 1])
-        let b2 = UInt64(self.data[self.cursor + 2])
-        let b3 = UInt64(self.data[self.cursor + 3])
-        let b4 = UInt64(self.data[self.cursor + 4])
-        let b5 = UInt64(self.data[self.cursor + 5])
-        let b6 = UInt64(self.data[self.cursor + 6])
-        let b7 = UInt64(self.data[self.cursor + 7])
-        self.cursor += 8
-        let lo = b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
-        let hi = (b4 << UInt64(32)) | (b5 << UInt64(40)) | (b6 << UInt64(48)) | (b7 << UInt64(56))
-        return .ok(hi | lo)
+        self.readU64(endian: .little)
     }
 
     /// Reads a 64-bit unsigned integer in the specified `endian` byte order.
-    pub func readU64(endian: Endian) -> Result<UInt64, PackError> {
-        match endian {
-            case .big => self.readU64BE()
-            case .little => self.readU64LE()
+    pub func readU64(endian order: Endian) -> Result<UInt64, PackError> {
+        guard let value = endian.readU64(self.data, at: self.cursor, order: order) else {
+            return .err(.unexpectedEof(8, self.remaining()))
         }
+        self.cursor += 8
+        return .ok(value)
     }
 
     /// Reads a 64-bit signed integer in big-endian byte order.
     pub func readI64BE() -> Result<Int64, PackError> {
-        let u = self.readU64BE()?
-        return .ok(Int64(u))
+        self.readI64(endian: .big)
     }
 
     /// Reads a 64-bit signed integer in little-endian byte order.
     pub func readI64LE() -> Result<Int64, PackError> {
-        let u = self.readU64LE()?
-        return .ok(Int64(u))
+        self.readI64(endian: .little)
     }
 
     /// Reads a 64-bit signed integer in the specified `endian` byte order.
     pub func readI64(endian: Endian) -> Result<Int64, PackError> {
         let u = self.readU64(endian: endian)?
-        return .ok(Int64(u))
+        return .ok(Int64(truncatingIfNeeded: u))
+    }
+
+    /// Reads an IEEE-754 binary32 float in big-endian byte order.
+    pub func readF32BE() -> Result<Float32, PackError> {
+        self.readF32(endian: .big)
+    }
+
+    /// Reads an IEEE-754 binary32 float in little-endian byte order.
+    pub func readF32LE() -> Result<Float32, PackError> {
+        self.readF32(endian: .little)
+    }
+
+    /// Reads an IEEE-754 binary32 float in the specified `endian` byte order.
+    pub func readF32(endian: Endian) -> Result<Float32, PackError> {
+        let bits = self.readU32(endian: endian)?
+        return .ok(Float32.fromBits(bits))
     }
 
     /// Reads an IEEE-754 binary64 float in big-endian byte order.
     pub func readF64BE() -> Result<Float64, PackError> {
-        let bits = self.readU64BE()?
-        return .ok(float64FromBits(bits))
+        self.readF64(endian: .big)
     }
 
     /// Reads an IEEE-754 binary64 float in little-endian byte order.
     pub func readF64LE() -> Result<Float64, PackError> {
-        let bits = self.readU64LE()?
-        return .ok(float64FromBits(bits))
+        self.readF64(endian: .little)
     }
 
     /// Reads an IEEE-754 binary64 float in the specified `endian` byte order.
@@ -665,16 +577,12 @@ impl ByteReader {
 
     /// Reads bytes up to (and consuming) the first occurrence of `delimiter`, returning the bytes before it.
     pub func readUntilByte(_ delimiter: UInt8) -> Result<[UInt8], PackError> {
-        var idx = self.cursor
-        while idx < self.data.count {
-            if self.data[idx] == delimiter {
-                let slice = self.data.slice(self.cursor..<idx)
-                self.cursor = idx + 1
-                return .ok(slice)
-            }
-            idx += 1
+        guard let idx = self.data.firstIndex(of: delimiter, in: self.cursor..<self.data.count) else {
+            return .err(.delimiterNotFound(delimiter))
         }
-        return .err(.delimiterNotFound(delimiter))
+        let slice = self.data.slice(self.cursor..<idx)
+        self.cursor = idx + 1
+        return .ok(slice)
     }
 
     /// Reads a NUL-terminated byte sequence (consuming the trailing `0x00`).
@@ -682,50 +590,46 @@ impl ByteReader {
         self.readUntilByte(UInt8(0))
     }
 
-    /// Reads a NUL-terminated ASCII C-string (consuming the trailing `0x00`).
+    /// Reads a NUL-terminated UTF-8 C-string (consuming the trailing `0x00`).
     pub func readCString() -> Result<String, PackError> {
         let saved = self.cursor
         let raw = self.readUntilByte(UInt8(0))?
-        let table = asciiCharsTable()
-        var parts: [String] = []
-        for b in raw {
-            let code = Int(b)
-            if code >= 128 {
-                self.cursor = saved
-                return .err(.invalidUtf8)
-            }
-            parts = parts.appending(table[code])
+        guard let text = String.fromUtf8(raw) else {
+            self.cursor = saved
+            return .err(.invalidUtf8)
         }
-        return .ok(parts.join(""))
+        return .ok(text)
     }
 
     /// Reads an unsigned LEB128 varint (1 to 10 bytes), rejecting overflow above 64 bits.
     pub func readUleb128() -> Result<UInt64, PackError> {
+        // Keep the public cursor at the beginning of the field until we
+        // know its full width. At bit 63 only one payload bit still fits.
+        var next = self.cursor
         var result = UInt64(0)
         var shift = UInt64(0)
-        var step = 0
-        while step <= 9 {
-            let b = self.readU8()?
-            let low = UInt64(b) & UInt64(0x7F)
-            if step == 9 && low > UInt64(1) {
+        while next < self.data.count {
+            let byte = self.data[next]
+            next += 1
+            if shift == UInt64(63) && byte > UInt8(1) {
                 return .err(.invalidVarint)
             }
-            result = result | (low << shift)
-            if (UInt64(b) & UInt64(0x80)) == UInt64(0) {
+            result = result | (UInt64(byte & UInt8(0x7f)) << shift)
+            if byte < UInt8(0x80) {
+                self.cursor = next
                 return .ok(result)
             }
             shift += UInt64(7)
-            step += 1
         }
-        return .err(.invalidVarint)
+        return .err(.unexpectedEof(1, 0))
     }
 
     /// Reads a ZigZag-encoded signed 64-bit varint.
     pub func readZigZagVarint() -> Result<Int64, PackError> {
         let u = self.readUleb128()?
         let half = u >> UInt64(1)
-        let mask: UInt64 = if (u & UInt64(1)) != UInt64(0) { UInt64(-1) } else { UInt64(0) }
-        return .ok(Int64(half ^ mask))
+        let mask: UInt64 = if (u & UInt64(1)) != UInt64(0) { 0xffff_ffff_ffff_ffff } else { 0 }
+        return .ok(Int64(truncatingIfNeeded: half ^ mask))
     }
 }
 
@@ -1057,28 +961,17 @@ pub func unpack(_ fmt: String, _ data: [UInt8]) -> Result<[PackValue], PackError
 
 // ---- Canonical Hexdump ----
 
-func formatHexOffset(_ offset: Int, hex: [String]) -> String {
-    var parts: [String] = []
-    var shift = 28
-    while shift >= 0 {
-        parts = parts.appending(hex[(offset >> shift) & 0x0F])
-        shift -= 4
-    }
-    return parts.join("")
-}
-
 /// Formats `data` as a canonical `hexdump -C`-style 16-byte-per-line hex + ASCII dump.
 pub func hexdump(_ data: [UInt8]) -> String {
     if data.isEmpty {
         return ""
     }
     let hex = hexLowerTable()
-    let ascii = asciiCharsTable()
     var lines: [String] = []
     var offset = 0
     while offset < data.count {
-        var line: [String] = [formatHexOffset(offset, hex: hex), "  "]
-        var asciiCol: [String] = []
+        var line: [String] = [f"{offset:08x}", "  "]
+        var asciiCol: [UInt8] = []
         var col = 0
         while col < 16 {
             if col == 8 {
@@ -1090,18 +983,14 @@ pub func hexdump(_ data: [UInt8]) -> String {
                 line = line.appending(hex[(b >> 4) & 0x0F])
                 line = line.appending(hex[b & 0x0F])
                 line = line.appending(" ")
-                if b >= 32 && b <= 126 {
-                    asciiCol = asciiCol.appending(ascii[b])
-                } else {
-                    asciiCol = asciiCol.appending(".")
-                }
+                asciiCol = asciiCol.appending(if b >= 32 && b <= 126 { data[idx] } else { 46 })
             } else {
                 line = line.appending("   ")
             }
             col += 1
         }
         line = line.appending(" |")
-        line = line.appending(asciiCol.join(""))
+        line = line.appending(String.fromUtf8(asciiCol) ?? "")
         line = line.appending("|")
         lines = lines.appending(line.join(""))
         offset += 16
@@ -1248,6 +1137,25 @@ func byteWriterReaderU64AndI64BigAndLittleEndian() {
 }
 
 @Test
+func signedMinimaWithCallerSelectedByteOrder() {
+    let lo16: Int16 = -32_768
+    let lo32: Int32 = -2_147_483_648
+    let lo64: Int64 = -9_223_372_036_854_775_808
+    let writer = ByteWriter.empty()
+    writer.writeI16(lo16, endian: .little)
+    writer.writeI32(lo32, endian: .big)
+    writer.writeI64(lo64, endian: .little)
+
+    let data = writer.toBytes()
+    #expect(sameBytes(data, [0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128]))
+    let reader = ByteReader.fromBytes(data)
+    #expect(reader.readI16(endian: .little).unwrapOr(0) == lo16)
+    #expect(reader.readI32(endian: .big).unwrapOr(0) == lo32)
+    #expect(reader.readI64(endian: .little).unwrapOr(0) == lo64)
+    #expect(reader.isAtEnd())
+}
+
+@Test
 func ieee754Float64KnownExactBitVectors() {
     // Canonical IEEE-754 binary64 bit patterns
     #expect(float64ToBits(0.0) == UInt64(0x0000000000000000))
@@ -1259,7 +1167,13 @@ func ieee754Float64KnownExactBitVectors() {
     #expect(float64ToBits(3.141592653589793) == UInt64(0x400921FB54442D18))
     #expect(float64ToBits(1.0 / 0.0) == UInt64(0x7FF0000000000000))
     #expect(float64ToBits(-1.0 / 0.0) == u64FromHalves(0xFFF00000, 0x00000000))
-    #expect(float64ToBits(0.0 / 0.0) == UInt64(0x7FF8000000000000))
+    // Arithmetic produces a quiet NaN. Its sign differs on ARM64 and
+    // x86-64. Explicit bit conversions must preserve both sign and payload.
+    let quietNaN = UInt64(0x7FF8000000000000)
+    #expect((float64ToBits(0.0 / 0.0) & quietNaN) == quietNaN)
+    let negativePayload = u64FromHalves(0xFFF80001, 0x10203040)
+    #expect(float64ToBits(float64FromBits(quietNaN)) == quietNaN)
+    #expect(float64ToBits(float64FromBits(negativePayload)) == negativePayload)
 
     // First-class Float64 methods & IEEE-754 classification properties
     let nanVal = 0.0 / 0.0
@@ -1387,6 +1301,24 @@ func byteReaderReadUntilByteAndMissingDelimiter() {
 }
 
 @Test
+func float32ConsumesExactlyFourBytes() {
+    // Two independent wire representations of 1.0 followed by a sentinel.
+    let r = ByteReader.fromBytes([0x3f, 0x80, 0, 0, 0, 0, 0x80, 0x3f, 0xab])
+    let zero = Float32.fromBits(0)
+    #expect(r.readF32BE().unwrapOr(zero).toBits() == UInt32(0x3f800000))
+    #expect(r.position() == 4)
+    #expect(r.readF32LE().unwrapOr(zero).toBits() == UInt32(0x3f800000))
+    #expect(r.position() == 8)
+    #expect(r.readU8().unwrapOr(0) == UInt8(0xab))
+    #expect(r.isAtEnd())
+
+    let short = ByteReader.fromBytes([0, 0, 0])
+    #expect(short.readF32BE().err() == .some(.unexpectedEof(4, 3)))
+    #expect(short.readF32LE().err() == .some(.unexpectedEof(4, 3)))
+    #expect(short.position() == 0)
+}
+
+@Test
 func uleb128EncodingAndDecodingEdgeCases() {
     let samples: [UInt64] = [
         UInt64(0),
@@ -1397,7 +1329,7 @@ func uleb128EncodingAndDecodingEdgeCases() {
         UInt64(16384),
         UInt64(624485),
         UInt64(0xFFFFFFFF),
-        UInt64(-1),
+        0xffff_ffff_ffff_ffff,
     ]
     let w = ByteWriter.empty()
     for s in samples {
@@ -1427,6 +1359,27 @@ func uleb128RejectsOverflowVarint() {
         case _ => false
     }
     #expect(isOverflow)
+    #expect(bad.position() == 0)
+}
+
+@Test
+func incompleteVarintsKeepTheCursorAtTheStartOfTheField() {
+    // The first byte belongs to a previous field. Retry both decoders at
+    // each possible truncation of a ten-byte value.
+    var input: [UInt8] = [42]
+    for _ in 0..<10 {
+        let r = ByteReader.fromBytes(input)
+        #expect(r.readU8().unwrapOr(0) == UInt8(42))
+        #expect(r.readUleb128().err() == .some(.unexpectedEof(1, 0)))
+        #expect(r.position() == 1)
+        #expect(r.readZigZagVarint().err() == .some(.unexpectedEof(1, 0)))
+        #expect(r.position() == 1)
+        input = input.appending(UInt8(0x80))
+    }
+    let tooLong = ByteReader.fromBytes(input.appending(UInt8(0)))
+    #expect(tooLong.skip(1).isOk)
+    #expect(tooLong.readUleb128().err() == .some(.invalidVarint))
+    #expect(tooLong.position() == 1)
 }
 
 @Test
@@ -1730,7 +1683,13 @@ func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
     }
     #expect(r.isAtEnd())
 
-    // readCString rejects non-ASCII bytes with .invalidUtf8 and restores cursor
+    let writer = ByteWriter.empty()
+    #expect(writer.writeCString("Łódź 🐦").isOk)
+    let reader = ByteReader.fromBytes(writer.toBytes())
+    #expect(reader.readCString().unwrapOr("") == "Łódź 🐦")
+    #expect(reader.isAtEnd())
+
+    // Malformed UTF-8 leaves the field available for a raw read.
     let r2 = ByteReader.fromBytes([0xFF, 0x00])
     let isBadUtf8 = match r2.readCString() {
         case .err(.invalidUtf8) => true
@@ -1738,4 +1697,5 @@ func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
     }
     #expect(isBadUtf8)
     #expect(r2.position() == 0)
+    #expect(sameBytes(r2.readCStringBytes().unwrapOr([]), [0xff]))
 }

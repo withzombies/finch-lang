@@ -1,0 +1,364 @@
+/// Repeatable, task-local sampling for tests, simulations and games.
+import crypto
+import endian
+
+pub enum RandomError: Debug, Equatable {
+    case emptyPopulation
+    case emptyRange
+    case invalidSampleCount(Int, Int)
+    case invalidByteCount(Int)
+    case entropy(CryptoError)
+}
+
+impl Display for RandomError {
+    func description() -> String {
+        match self {
+            case .emptyPopulation => "cannot choose from an empty population"
+            case .emptyRange => "random integer range is empty"
+            case let .invalidSampleCount(n, size) => "cannot sample \(n) positions from \(size) items"
+            case let .invalidByteCount(n) => "byte count \(n) is outside 0...67108864"
+            case let .entropy(error) => "OS seed unavailable: \(error)"
+        }
+    }
+}
+
+/// A source supplies uniform, independently drawn words. Bounded operations
+/// may retry, so a source must advance on every call.
+pub trait RandomSource {
+    func nextU64() -> UInt64
+
+    func coin() -> Bool { (self.nextU64() >> 63) != 0 }
+
+    func unit() -> Float64 {
+        Float64(self.nextU64() >> 11) / 9007199254740992.0
+    }
+
+    func int(in range: Range<Int>) -> Result<Int, RandomError> {
+        guard let bounds = RandomIntBounds.checked(range.lowerBound, range.upperBound, closed: false) else {
+            return .err(.emptyRange)
+        }
+        return .ok(draw(bounds, using: self))
+    }
+
+    func int(through range: ClosedRange<Int>) -> Result<Int, RandomError> {
+        guard let bounds = RandomIntBounds.checked(range.lowerBound, range.upperBound, closed: true) else {
+            return .err(.emptyRange)
+        }
+        return .ok(draw(bounds, using: self))
+    }
+
+    func choice<T>(_ items: [T]) -> Result<T, RandomError> {
+        if items.isEmpty { return .err(.emptyPopulation) }
+        let index = self.int(in: 0..<items.count)?
+        return .ok(items[index])
+    }
+
+    func shuffled<T>(_ items: [T]) -> [T] {
+        var out = items
+        var remaining = items.count
+        while remaining > 1 {
+            let index = indexBelow(remaining, using: self)
+            remaining -= 1
+            let selected = out[index]
+            out[index] = out[remaining]
+            out[remaining] = selected
+        }
+        return out
+    }
+
+    func sample<T>(_ items: [T], count: Int) -> Result<[T], RandomError> {
+        if count < 0 || count > items.count {
+            return .err(.invalidSampleCount(count, items.count))
+        }
+        var pool = items
+        var remaining = items.count
+        var out: [T] = []
+        for _ in 0..<count {
+            let index = indexBelow(remaining, using: self)
+            out = out.appending(pool[index])
+            remaining -= 1
+            if index != remaining { pool[index] = pool[remaining] }
+        }
+        return .ok(out)
+    }
+
+    func bytes(_ count: Int) -> Result<[UInt8], RandomError> {
+        if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
+        var out: [UInt8] = []
+        while out.count < count {
+            let block = endian.encodeU64(self.nextU64(), order: .little)
+            let remaining = count - out.count
+            if remaining < 8 {
+                out = out.appending(contentsOf: block.slice(0..<remaining))
+            } else {
+                out = out.appending(contentsOf: block)
+            }
+        }
+        return .ok(out)
+    }
+}
+
+func draw<R: RandomSource>(_ bounds: RandomIntBounds, using source: R) -> Int {
+    if let only = bounds.singleton() { return only }
+    while true {
+        if let value = bounds.accept(source.nextU64()) { return value }
+    }
+    return 0
+}
+
+func indexBelow<R: RandomSource>(_ count: Int, using source: R) -> Int {
+    guard let bounds = RandomIntBounds.checked(0, count, closed: false) else {
+        precondition(false)
+        return 0
+    }
+    return draw(bounds, using: source)
+}
+
+/// SplitMix64 by Sebastiano Vigna. Start at the supplied seed, including zero.
+pub class SplitMix64 {
+    var state: UInt64
+}
+
+impl SplitMix64 {
+    pub static func seeded(_ seed: UInt64) -> SplitMix64 { SplitMix64(state: seed) }
+}
+
+impl RandomSource for SplitMix64 {
+    func nextU64() -> UInt64 {
+        let increment: UInt64 = 0x9e3779b97f4a7c15
+        let first: UInt64 = 0xbf58476d1ce4e5b9
+        let second: UInt64 = 0x94d049bb133111eb
+        self.state = self.state &+ increment
+        var z = self.state
+        z = (z ^ (z >> 30)) &* first
+        z = (z ^ (z >> 27)) &* second
+        return z ^ (z >> 31)
+    }
+}
+
+/// xoshiro256++ 1.0 by David Blackman and Sebastiano Vigna.
+pub class Xoshiro256PlusPlus {
+    var a: UInt64
+    var b: UInt64
+    var c: UInt64
+    var d: UInt64
+}
+
+impl Xoshiro256PlusPlus {
+    pub static func seeded(_ seed: UInt64) -> Xoshiro256PlusPlus {
+        let s = SplitMix64.seeded(seed)
+        return Xoshiro256PlusPlus(a: s.nextU64(), b: s.nextU64(), c: s.nextU64(), d: s.nextU64())
+    }
+}
+
+impl RandomSource for Xoshiro256PlusPlus {
+    func nextU64() -> UInt64 {
+        let sum = self.a &+ self.d
+        let result = ((sum << 23) | (sum >> 41)) &+ self.a
+        let cross = self.c ^ self.a
+        let tail = self.d ^ self.b
+        self.a = self.a ^ tail
+        self.c = cross ^ (self.b << 17)
+        self.b = self.b ^ cross
+        self.d = (tail << 45) | (tail >> 19)
+        return result
+    }
+}
+
+pub typealias Rng = Xoshiro256PlusPlus
+pub typealias SmallRng = SplitMix64
+
+func fromSeed(_ seed: Result<UInt64, CryptoError>) -> Result<Rng, RandomError> {
+    match seed {
+        case let .ok(word) => .ok(Rng.seeded(word))
+        case let .err(error) => .err(.entropy(error))
+    }
+}
+
+/// Read the OS once to seed a fresh task-local generator.
+pub func create() -> Result<Rng, RandomError> { fromSeed(crypto.randomU64()) }
+
+pub func nextU64() -> Result<UInt64, RandomError> {
+    let rng = create()?
+    return .ok(rng.nextU64())
+}
+
+pub func coin() -> Result<Bool, RandomError> {
+    let rng = create()?
+    return .ok(rng.coin())
+}
+
+pub func unit() -> Result<Float64, RandomError> {
+    let rng = create()?
+    return .ok(rng.unit())
+}
+
+pub func int(in range: Range<Int>) -> Result<Int, RandomError> {
+    if range.isEmpty { return .err(.emptyRange) }
+    if range.lowerBound + 1 == range.upperBound { return .ok(range.lowerBound) }
+    let rng = create()?
+    return rng.int(in: range)
+}
+
+pub func int(through range: ClosedRange<Int>) -> Result<Int, RandomError> {
+    if range.isEmpty { return .err(.emptyRange) }
+    if range.lowerBound == range.upperBound { return .ok(range.lowerBound) }
+    let rng = create()?
+    return rng.int(through: range)
+}
+
+pub func choice<T>(_ items: [T]) -> Result<T, RandomError> {
+    if items.isEmpty { return .err(.emptyPopulation) }
+    if items.count == 1 { return .ok(items[0]) }
+    let rng = create()?
+    return rng.choice(items)
+}
+
+pub func shuffled<T>(_ items: [T]) -> Result<[T], RandomError> {
+    if items.count <= 1 { return .ok(items) }
+    let rng = create()?
+    return .ok(rng.shuffled(items))
+}
+
+pub func sample<T>(_ items: [T], count: Int) -> Result<[T], RandomError> {
+    if count < 0 || count > items.count { return .err(.invalidSampleCount(count, items.count)) }
+    if count == 0 { return .ok([]) }
+    if items.count == 1 { return .ok(items) }
+    let rng = create()?
+    return rng.sample(items, count: count)
+}
+
+pub func bytes(_ count: Int) -> Result<[UInt8], RandomError> {
+    if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
+    if count == 0 { return .ok([]) }
+    let rng = create()?
+    return rng.bytes(count)
+}
+
+class ScriptedWords {
+    let words: [UInt64]
+    var draws: Int = 0
+}
+
+impl RandomSource for ScriptedWords {
+    func nextU64() -> UInt64 {
+        let index = self.draws
+        self.draws += 1
+        return self.words[index]
+    }
+}
+
+@Test
+func publishedZeroSeedVectorsAndAliasSharing() {
+    let small = SmallRng.seeded(0)
+    let alias = small
+    let first: UInt64 = 0xe220a8397b1dcdaf
+    #expect(small.nextU64() == first)
+    #expect(alias.nextU64() == UInt64(0x6e789e6aa1b965f4))
+    let game = Rng.seeded(0)
+    #expect(game.nextU64() == UInt64(0x53175d61490b23df))
+    #expect(game.nextU64() == UInt64(0x61da6f3dc380d507))
+    #expect(SplitMix64.seeded(0).nextU64() == first)
+}
+
+@Test
+func boundsRetryAndBothSignedExtremes() {
+    let max: UInt64 = 0xffffffffffffffff
+    let sign = UInt64(1) << 63
+    let words = ScriptedWords(words: [3, 4, 0, max, sign, sign - 1, sign])
+    // 2^64 % 6 = 4. Three must be rejected, four is accepted.
+    #expect(words.int(in: 1..<7) == .ok(5))
+    #expect(words.draws == 2)
+    let lo = -9223372036854775808
+    let hi = 9223372036854775807
+    #expect(words.int(through: lo...hi) == .ok(lo))
+    #expect(words.int(through: lo...hi) == .ok(hi))
+    #expect(words.int(through: lo...hi) == .ok(0))
+    #expect(words.int(in: lo..<1) == .ok(-1))
+    #expect(words.int(in: lo..<1) == .ok(0))
+    #expect(words.draws == 7)
+    #expect(crypto.randomInt(in: lo..<1).isOk)
+    #expect(crypto.randomInt(in: lo..<hi).isOk)
+    #expect(crypto.randomInt(min: hi - 1, maxExclusive: hi) == .ok(hi - 1))
+}
+
+@Test
+func validationAndSingletonsNeedNoDraws() {
+    let source = ScriptedWords(words: [])
+    let empty: [Int] = []
+    #expect(source.int(in: 7..<7) == .err(.emptyRange))
+    #expect(source.int(through: 7...6) == .err(.emptyRange))
+    #expect(source.int(in: -1..<0) == .ok(-1))
+    #expect(source.int(through: 7...7) == .ok(7))
+    #expect(source.choice(empty) == .err(.emptyPopulation))
+    #expect(source.choice([7]) == .ok(7))
+    #expect(source.shuffled(empty) == empty)
+    #expect(source.shuffled([7]) == [7])
+    #expect(source.sample([7], count: -1).isErr)
+    #expect(source.sample([7], count: 2).isErr)
+    #expect(source.sample([7], count: 0).unwrapOr([9]).isEmpty)
+    #expect(source.sample([7], count: 1).unwrapOr([]) == [7])
+    #expect(source.bytes(-1).isErr)
+    #expect(source.bytes(67108865).isErr)
+    #expect(source.bytes(0).unwrapOr([42]).isEmpty)
+    #expect(source.draws == 0)
+    #expect(int(in: 1..<1) == .err(.emptyRange))
+    #expect(int(through: 9223372036854775807...9223372036854775807) == .ok(9223372036854775807))
+    #expect(choice(empty) == .err(.emptyPopulation))
+    #expect(sample(empty, count: 0).unwrapOr([1]).isEmpty)
+    #expect(bytes(0).unwrapOr([1]).isEmpty)
+    #expect(bytes(67108865).isErr)
+    match fromSeed(.err(.invalidParameter("seed failed"))) {
+        case let .err(.entropy(.invalidParameter(reason))) => #expect(reason == "seed failed")
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func scriptedPartialBlocksAndUnitEndpoints() {
+    let high: UInt64 = 0xffffffffffffffff
+    let source = ScriptedWords(words: [0, high, 0, high, 0x0807060504030201, 0x0b0a09, 42])
+    #expect(!source.coin())
+    #expect(source.coin())
+    #expect(source.unit() == 0.0)
+    #expect(source.unit() == 0.9999999999999999)
+    let expected: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    #expect(source.bytes(11).unwrapOr([]) == expected)
+    #expect(source.nextU64() == UInt64(42))
+    #expect(source.draws == 7)
+}
+
+@Test
+func fisherYatesVisitsAllSixPermutationsOnce() {
+    let items = [1, 2, 3]
+    var seen: [Int] = []
+    for first in 1...3 {
+        for second in 0...1 {
+            let words = ScriptedWords(words: [UInt64(first), UInt64(second)])
+            let deck = words.shuffled(items)
+            let code = deck[0] * 100 + deck[1] * 10 + deck[2]
+            #expect(!seen.contains(code))
+            seen = seen.appending(code)
+            #expect(words.draws == 2)
+        }
+    }
+    #expect(seen.count == 6)
+    #expect(items == [1, 2, 3])
+    let draw = ScriptedWords(words: [1, 0])
+    #expect(draw.sample(items, count: 3).unwrapOr([]) == [2, 1, 3])
+    #expect(draw.draws == 2)
+    let duplicates = ScriptedWords(words: [0])
+    #expect(duplicates.sample([9, 9], count: 2).unwrapOr([]) == [9, 9])
+}
+
+func replay(_ seed: UInt64) -> [Int] {
+    let source = Rng.seeded(seed)
+    return source.shuffled([0, 1, 2, 3, 4, 5])
+}
+
+@Test
+func independentSourcesReplayAcrossTasks() {
+    par let first = replay(41)
+    par let second = replay(41)
+    #expect(first == second)
+}

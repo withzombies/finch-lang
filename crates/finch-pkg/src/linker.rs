@@ -2,6 +2,8 @@
 //! (`target/{debug,release}/deps/lib<pkg>.a` + `.meta` + `.fingerprint`),
 //! incremental `Fresh` tracking, and native executable linking.
 
+mod fingerprint;
+
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -10,20 +12,15 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
-use finch_bindgen::{
-    BindgenError, GeneratedPackageBinding, RustPackageConfig, build_generated_wrapper_staticlib,
-    generate_rust_external_module,
-};
-use finch_codegen::{
-    CodegenError, CodegenOptions, EntryMode, LinkError, LinkOptions, LinkedExecutable, OptLevel,
-    compile_module, link_executable,
-};
+use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
+use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_executable};
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
-use finch_mir::{LowerOptions, lower_typed_package};
 use finch_sema::{
-    ExternalModuleSummary, ModuleInput, ModuleSummary, PackageInput, SemaConfig, SemaOutput,
-    check_package,
+    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, SemaConfig,
+    SemaOutput, check_package_for,
 };
+pub use finchc::ResolvedRustDep as ResolvedRustBinding;
+use finchc::backend::{LoweringError, Product};
 use finchc::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
@@ -33,16 +30,6 @@ use crate::workspace::{
 
 /// Compiler version embedded in build fingerprints and `.meta` artifacts.
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Resolved `[rust.<pkg>]` dependency ready for semantic checking and staticlib linking.
-#[derive(Debug, Clone)]
-pub struct ResolvedRustBinding {
-    pub package_name: String,
-    pub manifest_dir: PathBuf,
-    pub config: RustPackageConfig,
-    pub binding: GeneratedPackageBinding,
-    pub external_module: ExternalModuleSummary,
-}
 
 /// Verified package `.meta` JSON file written to `target/{debug,release}/deps/<pkg>.meta`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,15 +55,6 @@ impl BuildConfig {
     /// Returns `"release"` or `"debug"`.
     pub const fn profile_dir_name(&self) -> &'static str {
         if self.release { "release" } else { "debug" }
-    }
-
-    /// Returns the Cranelift optimization level for this profile.
-    pub const fn opt_level(&self) -> OptLevel {
-        if self.release {
-            OptLevel::Speed
-        } else {
-            OptLevel::None
-        }
     }
 }
 
@@ -157,6 +135,15 @@ impl From<WorkspaceError> for BuildError {
 impl From<BindgenError> for BuildError {
     fn from(err: BindgenError) -> Self {
         Self::Bindgen(err)
+    }
+}
+
+impl From<LoweringError> for BuildError {
+    fn from(error: LoweringError) -> Self {
+        Self::MirLowering {
+            source_map: error.source_map,
+            diagnostics: error.diagnostics,
+        }
     }
 }
 
@@ -267,10 +254,14 @@ pub fn check_workspace_packages(
                 eprintln!("{line}");
                 report.status_lines.push(line);
 
-                let (pkg_input, _rust_list) =
-                    assemble_library_package_input(ws, dep_pkg, &mut rust_cache)?;
-                let sema = run_sema_checked(&pkg_input, ws.target)?;
-                write_package_meta_only(ws, dep_pkg, &sema, config)?;
+                let (pkg_input, _rust_list) = assemble_library_package_input(
+                    ws,
+                    dep_pkg,
+                    &mut rust_cache,
+                    ImportGraph::Production,
+                )?;
+                let sema = run_sema_reporting(&pkg_input, ws.target, ImportGraph::Production)?;
+                write_check_metadata(ws, dep_pkg, &sema, config)?;
                 report.checked_packages.push(dep_pkg.name.clone());
             }
         }
@@ -284,9 +275,14 @@ pub fn check_workspace_packages(
             eprintln!("{line}");
             report.status_lines.push(line);
 
-            let (pkg_input, _rust_list) =
-                assemble_binary_package_input(ws, pkg, bin, &mut rust_cache)?;
-            let _ = run_sema_checked(&pkg_input, ws.target)?;
+            let (pkg_input, _rust_list) = assemble_binary_package_input(
+                ws,
+                pkg,
+                bin,
+                &mut rust_cache,
+                ImportGraph::Production,
+            )?;
+            let _ = run_sema_reporting(&pkg_input, ws.target, ImportGraph::Production)?;
             if !report.checked_packages.contains(&pkg.name) {
                 report.checked_packages.push(pkg.name.clone());
             }
@@ -372,14 +368,67 @@ pub fn build_single_binary(
     session.build_binary(pkg, bin)
 }
 
+/// Resolve the same runtime and companions for a production or test binary.
+/// Cache entries live for one command. The next invocation asks Cargo to
+/// check the whole Rust dependency graph, even on a Finch cache hit.
+#[derive(Default)]
+pub(crate) struct NativeLibraries {
+    runtime: Option<PathBuf>,
+    wrappers: BTreeMap<String, PathBuf>,
+}
+
+impl NativeLibraries {
+    pub(crate) fn link_options(
+        &mut self,
+        ws: &Workspace,
+        config: &BuildConfig,
+        output: &Path,
+        bindings: &[ResolvedRustBinding],
+    ) -> Result<LinkOptions, BuildError> {
+        let runtime = match &self.runtime {
+            Some(path) => path,
+            None => self
+                .runtime
+                .insert(locate_runtime_lib(&RuntimeSearchConfig {
+                    explicit_path: config.runtime_lib.clone(),
+                    env_override: None,
+                    exe_path_override: None,
+                    workspace_search_start: None,
+                    release: config.release,
+                    allow_cargo_build: true,
+                })?),
+        };
+        let mut options = LinkOptions::new(ws.target, output).with_runtime_lib(runtime);
+        for dep in bindings {
+            let archive = match self.wrappers.entry(dep.package_name.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(build_generated_wrapper_staticlib(
+                        &dep.binding,
+                        ws.target,
+                        &ws.cache_dir,
+                        config.release,
+                    )?)
+                }
+            };
+            options.extra_libs.push(archive.clone());
+        }
+        Ok(options)
+    }
+}
+
 struct BuildSession<'a> {
     ws: &'a Workspace,
     config: &'a BuildConfig,
     built_libs: BTreeMap<String, BuiltLibrary>,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
-    rust_archives: BTreeMap<String, PathBuf>,
-    runtime_lib: Option<PathBuf>,
+    native: NativeLibraries,
     report: BuildReport,
+}
+
+struct BinaryLink {
+    options: LinkOptions,
+    fingerprint: String,
 }
 
 impl<'a> BuildSession<'a> {
@@ -389,8 +438,7 @@ impl<'a> BuildSession<'a> {
             config,
             built_libs: BTreeMap::new(),
             rust_cache: BTreeMap::new(),
-            rust_archives: BTreeMap::new(),
-            runtime_lib: None,
+            native: NativeLibraries::default(),
             report: BuildReport::default(),
         }
     }
@@ -403,45 +451,20 @@ impl<'a> BuildSession<'a> {
         self.profile_dir().join("deps")
     }
 
-    fn ensure_runtime_lib(&mut self) -> Result<PathBuf, BuildError> {
-        if let Some(existing) = &self.runtime_lib {
-            return Ok(existing.clone());
-        }
-        let rt = locate_runtime_lib(&RuntimeSearchConfig {
-            explicit_path: self.config.runtime_lib.clone(),
-            env_override: None,
-            exe_path_override: None,
-            workspace_search_start: None,
-            release: self.config.release,
-            allow_cargo_build: true,
-        })?;
-        self.runtime_lib = Some(rt.clone());
-        Ok(rt)
-    }
-
-    fn ensure_rust_archives(
+    fn prepare_binary_link(
         &mut self,
+        output: &Path,
         bindings: &[ResolvedRustBinding],
-    ) -> Result<Vec<PathBuf>, BuildError> {
-        let mut archives = Vec::with_capacity(bindings.len());
-        for b in bindings {
-            if let Some(cached) = self.rust_archives.get(&b.package_name) {
-                archives.push(cached.clone());
-                continue;
-            }
-            let archive = build_generated_wrapper_staticlib(
-                &b.binding,
-                &b.manifest_dir,
-                &b.config,
-                self.ws.target,
-                &self.ws.cache_dir,
-                self.config.release,
-            )?;
-            self.rust_archives
-                .insert(b.package_name.clone(), archive.clone());
-            archives.push(archive);
-        }
-        Ok(archives)
+        source_key: &str,
+    ) -> Result<BinaryLink, BuildError> {
+        let options = self
+            .native
+            .link_options(self.ws, self.config, output, bindings)?;
+        let fingerprint = fingerprint::binary(source_key, &options)?;
+        Ok(BinaryLink {
+            options,
+            fingerprint,
+        })
     }
 
     fn ensure_library_built(&mut self, pkg: &PackageInfo) -> Result<BuiltLibrary, BuildError> {
@@ -464,15 +487,21 @@ impl<'a> BuildSession<'a> {
         }
 
         // 2. Resolve `[rust.*]` bindings for `pkg` and compute deterministic fingerprint.
-        let (pkg_input, rust_bindings) =
-            assemble_library_package_input(self.ws, pkg, &mut self.rust_cache)?;
-        let fingerprint = compute_library_fingerprint(
+        let (pkg_input, rust_bindings) = assemble_library_package_input(
+            self.ws,
             pkg,
+            &mut self.rust_cache,
+            ImportGraph::Production,
+        )?;
+        let fingerprint = fingerprint::compute(
+            pkg,
+            None,
+            &pkg_input,
             self.ws.target,
             self.config,
             &upstream_fps,
             &rust_bindings,
-        )?;
+        );
 
         let deps_dir = self.deps_dir();
         let archive_path = deps_dir.join(format!("lib{}.a", pkg.name));
@@ -519,24 +548,12 @@ impl<'a> BuildSession<'a> {
         eprintln!("{line}");
         self.report.status_lines.push(line);
 
-        let sema = run_sema_checked(&pkg_input, self.ws.target)?;
+        let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
 
-        let lower_opts = LowerOptions {
-            debug_assertions: !self.config.release,
-            optimize: self.config.release,
-            test_mode: false,
-        };
-        let mir_module = lower_typed_package(&sema.package, &lower_opts).map_err(|bag| {
-            BuildError::MirLowering {
-                source_map: sema.source_map,
-                diagnostics: bag,
-            }
-        })?;
-
-        let cg_opts = CodegenOptions::for_target(self.ws.target)
-            .with_opt_level(self.config.opt_level())
-            .with_entry_mode(EntryMode::Library);
-        let compiled_obj = compile_module(&mir_module, &cg_opts)?;
+        let meta_file = build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
+        let compiled_obj = Product::Library
+            .lower(sema, self.ws.target, self.config.release)?
+            .emit()?;
 
         fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
             action: "create deps directory",
@@ -546,7 +563,6 @@ impl<'a> BuildSession<'a> {
 
         archive_object_to_staticlib(&pkg.name, &compiled_obj.object_bytes, &archive_path)?;
 
-        let meta_file = build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
         write_json_atomic(&meta_path, &meta_file)?;
         write_bytes_atomic(&fingerprint_path, fingerprint.as_bytes())?;
 
@@ -580,26 +596,42 @@ impl<'a> BuildSession<'a> {
         }
 
         // 2. Assemble full binary `PackageInput` and compute binary fingerprint.
-        let (pkg_input, rust_bindings) =
-            assemble_binary_package_input(self.ws, pkg, bin, &mut self.rust_cache)?;
-        let fingerprint = compute_binary_fingerprint(
+        let (pkg_input, rust_bindings) = assemble_binary_package_input(
+            self.ws,
             pkg,
             bin,
+            &mut self.rust_cache,
+            ImportGraph::Production,
+        )?;
+        let source_key = fingerprint::compute(
+            pkg,
+            Some(bin),
+            &pkg_input,
             self.ws.target,
             self.config,
             &dep_fps,
             &rust_bindings,
-        )?;
+        );
 
         let profile_dir = self.profile_dir();
         let deps_dir = self.deps_dir();
         let binary_path = profile_dir.join(&bin.name);
         let fp_path = deps_dir.join(format!("{}.bin.fingerprint", bin.name));
 
-        if binary_path.is_file()
-            && fp_path.is_file()
-            && let Ok(stored_fp) = fs::read_to_string(&fp_path)
-            && stored_fp.trim() == fingerprint
+        // Validate native archives on a possible hit. On a cold build, report
+        // Finch diagnostics before invoking Cargo or looking for a runtime.
+        let stored = fs::read_to_string(&fp_path).ok();
+        let candidate = if binary_path.is_file()
+            && stored
+                .as_ref()
+                .is_some_and(|key| key.starts_with(&source_key))
+        {
+            Some(self.prepare_binary_link(&binary_path, &rust_bindings, &source_key)?)
+        } else {
+            None
+        };
+        if let Some(link) = &candidate
+            && stored.as_ref() == Some(&link.fingerprint)
         {
             if self.config.verbose {
                 let line = format!(
@@ -624,40 +656,23 @@ impl<'a> BuildSession<'a> {
         eprintln!("{line}");
         self.report.status_lines.push(line);
 
-        let sema = run_sema_checked(&pkg_input, self.ws.target)?;
-        let lower_opts = LowerOptions {
-            debug_assertions: !self.config.release,
-            optimize: self.config.release,
-            test_mode: false,
+        let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
+        let compiled_obj = Product::Binary
+            .lower(sema, self.ws.target, self.config.release)?
+            .emit()?;
+
+        let link = match candidate {
+            Some(link) => link,
+            None => self.prepare_binary_link(&binary_path, &rust_bindings, &source_key)?,
         };
-        let mir_module = lower_typed_package(&sema.package, &lower_opts).map_err(|bag| {
-            BuildError::MirLowering {
-                source_map: sema.source_map,
-                diagnostics: bag,
-            }
-        })?;
-
-        let cg_opts = CodegenOptions::for_target(self.ws.target)
-            .with_opt_level(self.config.opt_level())
-            .with_entry_mode(EntryMode::RuntimeMain);
-        let compiled_obj = compile_module(&mir_module, &cg_opts)?;
-
-        let runtime_lib = self.ensure_runtime_lib()?;
-        let rust_archives = self.ensure_rust_archives(&rust_bindings)?;
-
-        let mut link_opts =
-            LinkOptions::new(self.ws.target, &binary_path).with_runtime_lib(&runtime_lib);
-        for archive in &rust_archives {
-            link_opts = link_opts.with_extra_lib(archive);
-        }
-        let linked: LinkedExecutable = link_executable(&compiled_obj, &link_opts)?;
+        let linked: LinkedExecutable = link_executable(&compiled_obj, &link.options)?;
 
         fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
             action: "create deps directory",
             path: deps_dir.clone(),
             source,
         })?;
-        write_bytes_atomic(&fp_path, fingerprint.as_bytes())?;
+        write_bytes_atomic(&fp_path, link.fingerprint.as_bytes())?;
 
         Ok(BuiltBinary {
             package_name: pkg.name.clone(),
@@ -668,12 +683,23 @@ impl<'a> BuildSession<'a> {
     }
 }
 
-/// Runs `finch_sema::check_package` and converts diagnostics to [`BuildError::Diagnostics`].
+pub(crate) fn run_sema_reporting(
+    pkg_input: &PackageInput,
+    target: SupportedTarget,
+    graph: ImportGraph,
+) -> Result<SemaOutput, BuildError> {
+    let checked = run_sema_checked(pkg_input, target, graph)?;
+    finchc::driver::report_warnings(&checked, ColorMode::Plain);
+    Ok(checked)
+}
+
+/// Runs `finch_sema::check_package_for` and converts diagnostics to [`BuildError::Diagnostics`].
 pub fn run_sema_checked(
     pkg_input: &PackageInput,
     target: SupportedTarget,
+    graph: ImportGraph,
 ) -> Result<SemaOutput, BuildError> {
-    let sema = check_package(pkg_input, SemaConfig { target });
+    let sema = check_package_for(pkg_input, SemaConfig { target }, graph);
     if !sema.is_ok() {
         return Err(BuildError::Diagnostics {
             source_map: sema.source_map,
@@ -688,20 +714,10 @@ pub fn assemble_library_package_input(
     ws: &Workspace,
     pkg: &PackageInfo,
     rust_cache: &mut BTreeMap<String, ResolvedRustBinding>,
+    graph: ImportGraph,
 ) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
-    let mut modules = load_library_modules(pkg, &pkg.name)?;
-    let mut collector = DepCollector::new(rust_cache);
-    collector.collect_package_rust_deps(pkg, ws.target)?;
-    collector.collect_transitive_deps(ws, pkg, false)?;
-    modules.extend(collector.dep_modules);
-
-    let input = PackageInput {
-        package_name: pkg.name.clone(),
-        root_module_name: pkg.name.clone(),
-        modules,
-        external_modules: collector.external_modules,
-    };
-    Ok((input, collector.rust_bindings))
+    let modules = load_library_modules(pkg, &pkg.name)?;
+    assemble_package_input(ws, pkg, pkg.name.clone(), modules, rust_cache, graph)
 }
 
 /// Assembles a [`PackageInput`] for a binary target + its package's library (if any) +
@@ -711,50 +727,43 @@ pub fn assemble_binary_package_input(
     pkg: &PackageInfo,
     bin: &BinTarget,
     rust_cache: &mut BTreeMap<String, ResolvedRustBinding>,
+    graph: ImportGraph,
 ) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
-    let mut modules = Vec::new();
-    let root_module_name: String;
-
-    if pkg.targets.lib.is_some() {
-        // Package has a library target (`src/lib.finch`): include the library as `<pkg>`
-        // and the binary entry as `__bin_<bin.name>` so the binary can `import <pkg>`.
-        root_module_name = format!("__bin_{}", bin.name);
-        let bin_src = fs::read_to_string(&bin.path).map_err(|source| BuildError::Io {
-            action: "read binary source",
-            path: bin.path.clone(),
-            source,
-        })?;
-        modules.push(ModuleInput {
-            name: root_module_name.clone(),
-            package_name: Some(pkg.name.clone()),
-            files: vec![(bin.path.display().to_string(), bin_src)],
-        });
-        let lib_mods = load_library_modules(pkg, &pkg.name)?;
-        modules.extend(lib_mods);
-    } else if bin.is_default_main {
-        // Pure binary package without `src/lib.finch`: `src/main.finch` shares root module `<pkg>`
-        // with any sibling `.finch` files and non-`bin` subdirectories under `src/`.
-        root_module_name = pkg.name.clone();
-        let main_mods = load_pure_main_modules(pkg)?;
-        modules.extend(main_mods);
+    // A standalone main shares its module with sibling source files. All
+    // other entry points live in their own module and can import the library.
+    let (root, modules) = if pkg.targets.lib.is_none() && bin.is_default_main {
+        (pkg.name.clone(), load_pure_main_modules(pkg)?)
     } else {
-        // Additional binary `src/bin/<name>.finch` in a package without `src/lib.finch`.
-        root_module_name = format!("__bin_{}", bin.name);
-        let bin_src = fs::read_to_string(&bin.path).map_err(|source| BuildError::Io {
+        let root = format!("__bin_{}", bin.name);
+        let source = fs::read_to_string(&bin.path).map_err(|source| BuildError::Io {
             action: "read binary source",
             path: bin.path.clone(),
             source,
         })?;
-        modules.push(ModuleInput {
-            name: root_module_name.clone(),
+        let mut modules = vec![ModuleInput {
+            name: root.clone(),
             package_name: Some(pkg.name.clone()),
-            files: vec![(bin.path.display().to_string(), bin_src)],
-        });
-    }
+            files: vec![(bin.path.display().to_string(), source)],
+        }];
+        if pkg.targets.lib.is_some() {
+            modules.extend(load_library_modules(pkg, &pkg.name)?);
+        }
+        (root, modules)
+    };
+    assemble_package_input(ws, pkg, root, modules, rust_cache, graph)
+}
 
+fn assemble_package_input(
+    ws: &Workspace,
+    pkg: &PackageInfo,
+    root_module_name: String,
+    mut modules: Vec<ModuleInput>,
+    rust_cache: &mut BTreeMap<String, ResolvedRustBinding>,
+    graph: ImportGraph,
+) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
     let mut collector = DepCollector::new(rust_cache);
     collector.collect_package_rust_deps(pkg, ws.target)?;
-    collector.collect_transitive_deps(ws, pkg, false)?;
+    collector.collect_transitive_deps(ws, pkg, graph == ImportGraph::Tests)?;
     modules.extend(collector.dep_modules);
 
     let input = PackageInput {
@@ -801,15 +810,8 @@ impl<'a> DepCollector<'a> {
             let resolved = if let Some(cached) = self.rust_cache.get(rust_alias) {
                 cached.clone()
             } else {
-                let (binding, external) =
-                    generate_rust_external_module(&pkg.manifest_dir, rust_alias, rust_cfg, target)?;
-                let item = ResolvedRustBinding {
-                    package_name: rust_alias.clone(),
-                    manifest_dir: pkg.manifest_dir.clone(),
-                    config: rust_cfg.clone(),
-                    binding,
-                    external_module: external,
-                };
+                let item =
+                    ResolvedRustBinding::resolve(&pkg.manifest_dir, rust_alias, rust_cfg, target)?;
                 self.rust_cache.insert(rust_alias.clone(), item.clone());
                 item
             };
@@ -860,19 +862,24 @@ impl<'a> DepCollector<'a> {
     }
 }
 
-fn write_package_meta_only(
+fn write_check_metadata(
     ws: &Workspace,
     pkg: &PackageInfo,
     sema: &SemaOutput,
     config: &BuildConfig,
 ) -> Result<(), BuildError> {
-    let deps_dir = ws.target_dir.join(config.profile_dir_name()).join("deps");
-    fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
-        action: "create deps directory",
-        path: deps_dir.clone(),
+    // A check can describe edits that never get built. Keep it separate
+    // from the metadata paired with the last successful static archive.
+    let check_dir = ws
+        .target_dir
+        .join(config.profile_dir_name())
+        .join("deps/check");
+    fs::create_dir_all(&check_dir).map_err(|source| BuildError::Io {
+        action: "create check metadata directory",
+        path: check_dir.clone(),
         source,
     })?;
-    let meta_path = deps_dir.join(format!("{}.meta", pkg.name));
+    let meta_path = check_dir.join(format!("{}.meta", pkg.name));
     let meta_file = build_package_meta_file(pkg, &sema.package, ws.target, "check");
     write_json_atomic(&meta_path, &meta_file)
 }
@@ -963,151 +970,6 @@ pub fn archive_object_to_staticlib(
     })?;
 
     Ok(())
-}
-
-fn compute_library_fingerprint(
-    pkg: &PackageInfo,
-    target: SupportedTarget,
-    config: &BuildConfig,
-    upstream_fps: &BTreeMap<String, String>,
-    rust_bindings: &[ResolvedRustBinding],
-) -> Result<String, BuildError> {
-    let mut hasher = Fnv1aHasher::new();
-    hasher.update_str("finch-lib-v1");
-    hasher.update_str(COMPILER_VERSION);
-    hasher.update_u64(u64::from(ABI_VERSION));
-    hasher.update_str(target.canonical_triple());
-    hasher.update_str(config.profile_dir_name());
-    hasher.update_str(&pkg.name);
-    hasher.update_str(&pkg.version);
-
-    let manifest_bytes = fs::read(&pkg.manifest_path).map_err(|source| BuildError::Io {
-        action: "read manifest for fingerprint",
-        path: pkg.manifest_path.clone(),
-        source,
-    })?;
-    hasher.update_bytes(&manifest_bytes);
-
-    let lib_mods = load_library_modules(pkg, &pkg.name)?;
-    for m in &lib_mods {
-        hasher.update_str(&m.name);
-        for (file_name, content) in &m.files {
-            hasher.update_str(file_name);
-            hasher.update_str(content);
-        }
-    }
-
-    for (dep_name, dep_fp) in upstream_fps {
-        hasher.update_str("dep:");
-        hasher.update_str(dep_name);
-        hasher.update_str(dep_fp);
-    }
-
-    for rb in rust_bindings {
-        hasher.update_str("rust:");
-        hasher.update_str(&rb.package_name);
-        hasher.update_u64(rb.binding.summary.fingerprint);
-    }
-
-    Ok(hasher.finish_hex())
-}
-
-fn compute_binary_fingerprint(
-    pkg: &PackageInfo,
-    bin: &BinTarget,
-    target: SupportedTarget,
-    config: &BuildConfig,
-    dep_fps: &BTreeMap<String, String>,
-    rust_bindings: &[ResolvedRustBinding],
-) -> Result<String, BuildError> {
-    let mut hasher = Fnv1aHasher::new();
-    hasher.update_str("finch-bin-v1");
-    hasher.update_str(COMPILER_VERSION);
-    hasher.update_u64(u64::from(ABI_VERSION));
-    hasher.update_str(target.canonical_triple());
-    hasher.update_str(config.profile_dir_name());
-    hasher.update_str(&pkg.name);
-    hasher.update_str(&bin.name);
-
-    let manifest_bytes = fs::read(&pkg.manifest_path).map_err(|source| BuildError::Io {
-        action: "read manifest for fingerprint",
-        path: pkg.manifest_path.clone(),
-        source,
-    })?;
-    hasher.update_bytes(&manifest_bytes);
-
-    if pkg.targets.lib.is_none() && bin.is_default_main {
-        let mods = load_pure_main_modules(pkg)?;
-        for m in &mods {
-            hasher.update_str(&m.name);
-            for (file_name, content) in &m.files {
-                hasher.update_str(file_name);
-                hasher.update_str(content);
-            }
-        }
-    } else {
-        let bin_bytes = fs::read(&bin.path).map_err(|source| BuildError::Io {
-            action: "read binary source for fingerprint",
-            path: bin.path.clone(),
-            source,
-        })?;
-        hasher.update_bytes(&bin_bytes);
-    }
-
-    for (dep_name, dep_fp) in dep_fps {
-        hasher.update_str("dep:");
-        hasher.update_str(dep_name);
-        hasher.update_str(dep_fp);
-    }
-
-    for rb in rust_bindings {
-        hasher.update_str("rust:");
-        hasher.update_str(&rb.package_name);
-        hasher.update_u64(rb.binding.summary.fingerprint);
-    }
-
-    Ok(hasher.finish_hex())
-}
-
-struct Fnv1aHasher {
-    lo: u64,
-    hi: u64,
-}
-
-impl Fnv1aHasher {
-    const fn new() -> Self {
-        Self {
-            lo: 0xcbf2_9ce4_8422_2325,
-            hi: 0x8422_2325_cbf2_9ce4,
-        }
-    }
-
-    fn update_bytes(&mut self, bytes: &[u8]) {
-        self.update_u64(bytes.len() as u64);
-        for &b in bytes {
-            self.lo ^= u64::from(b);
-            self.lo = self.lo.wrapping_mul(0x0100_0000_01b3);
-            self.hi ^= u64::from(b).wrapping_add(0x9e);
-            self.hi = self.hi.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-
-    fn update_str(&mut self, s: &str) {
-        self.update_bytes(s.as_bytes());
-    }
-
-    fn update_u64(&mut self, value: u64) {
-        for b in value.to_le_bytes() {
-            self.lo ^= u64::from(b);
-            self.lo = self.lo.wrapping_mul(0x0100_0000_01b3);
-            self.hi ^= u64::from(b) ^ 0x5a;
-            self.hi = self.hi.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-
-    fn finish_hex(&self) -> String {
-        format!("{:016x}{:016x}", self.hi, self.lo)
-    }
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), BuildError> {

@@ -8,6 +8,8 @@
 /// RFC 5869 `hkdfSha256`, `deriveSharedSessionKey`, and `Argon2id` PHC password
 /// hashing with OWASP interactive defaults.
 
+import endian
+import strings
 import encoding
 import mem
 
@@ -48,17 +50,8 @@ impl Display for CryptoError {
 // ---- Internal Wire Helpers ----
 
 func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
-    let ascii = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    var parts: [String] = []
-    for b in bytes {
-        let code = Int(b)
-        if code < 128 {
-            parts = parts.appending(ascii.slice(utf8: code..<(code + 1)) ?? "?")
-        } else {
-            parts = parts.appending("?")
-        }
-    }
-    return parts.join("")
+    // These diagnostic protocols use one question mark per non-ASCII byte.
+    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
 }
 
 func decodeCryptoWire(_ wire: [UInt8]) -> Result<[UInt8], CryptoError> {
@@ -100,63 +93,67 @@ pub func randomBytes(_ count: Int) -> Result<[UInt8], CryptoError> {
     if count < 0 {
         return .err(.invalidParameter("randomBytes count must be non-negative"))
     }
-    return decodeCryptoWire(__rt_random_bytes(count))
+    return decodeCryptoWire(rt_crypto_random_bytes(count))
 }
 
 /// Generates a uniformly random 64-bit unsigned integer from the OS CSPRNG.
 pub func randomU64() -> Result<UInt64, CryptoError> {
     let raw = randomBytes(8)?
-    let b0 = UInt64(raw[0])
-    let b1 = UInt64(raw[1])
-    let b2 = UInt64(raw[2])
-    let b3 = UInt64(raw[3])
-    let b4 = UInt64(raw[4])
-    let b5 = UInt64(raw[5])
-    let b6 = UInt64(raw[6])
-    let b7 = UInt64(raw[7])
-    let lo = b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
-    let hi = b4 | (b5 << UInt64(8)) | (b6 << UInt64(16)) | (b7 << UInt64(24))
-    return .ok(lo | (hi << UInt64(32)))
+    guard let value = endian.readU64(raw, at: 0, order: .little) else {
+        return .err(.invalidParameter("OS returned fewer than eight random bytes"))
+    }
+    return .ok(value)
 }
 
-/// Generates a uniformly distributed random `Int` in `[min, maxExclusive)` using
-/// modulo-bias-free rejection sampling.
+/// Pure interval mapping shared by OS draws and repeatable simulations.
+/// Flipping the sign bit maps Int.min...Int.max to 0...UInt64.max in order.
+/// A width of zero is reserved for the entire 64-bit domain.
+pub struct RandomIntBounds {
+    let base: UInt64
+    let width: UInt64
+    let threshold: UInt64
+}
+
+impl RandomIntBounds {
+    pub static func checked(_ low: Int, _ high: Int, closed: Bool) -> RandomIntBounds? {
+        if low > high || (low == high && !closed) { return nil }
+        let sign = UInt64(1) << 63
+        let first = UInt64(truncatingIfNeeded: low) ^ sign
+        let last = UInt64(truncatingIfNeeded: high) ^ sign
+        let width = if closed { (last - first) &+ 1 } else { last - first }
+        let threshold = if width == 0 { UInt64(0) } else { (UInt64(0) &- width) % width }
+        return .some(RandomIntBounds(base: first, width: width, threshold: threshold))
+    }
+
+    /// A singleton needs no draw.
+    pub func singleton() -> Int? {
+        if self.width == 1 { return .some(Int(truncatingIfNeeded: self.base ^ (UInt64(1) << 63))) }
+        return nil
+    }
+
+    /// A rejected word returns nil. Retry with a fresh word.
+    pub func accept(_ word: UInt64) -> Int? {
+        if word < self.threshold { return nil }
+        let offset = if self.width == 0 { word } else { word % self.width }
+        return .some(Int(truncatingIfNeeded: (self.base + offset) ^ (UInt64(1) << 63)))
+    }
+}
+
+/// Generates a uniform Int in the half-open interval using OS words only.
 pub func randomInt(min: Int, maxExclusive: Int) -> Result<Int, CryptoError> {
-    if maxExclusive <= min {
+    guard let bounds = RandomIntBounds.checked(min, maxExclusive, closed: false) else {
         return .err(.invalidParameter("randomInt requires maxExclusive > min"))
     }
-    let span = UInt64(maxExclusive - min)
-    if span == UInt64(1) {
-        return .ok(min)
-    }
-    // Unbiased rejection sampling: discard values below `(2^64 % span) == (0 &- span) % span`
-    let threshold = (UInt64(0) &- span) % span
+    if let only = bounds.singleton() { return .ok(only) }
     while true {
-        let sample = randomU64()?
-        if sample >= threshold {
-            let offset = Int(sample % span)
-            return .ok(min + offset)
-        }
+        if let result = bounds.accept(randomU64()?) { return .ok(result) }
     }
-    return .ok(min)
+    return .err(.invalidParameter("unavailable OS entropy"))
 }
 
-/// Generates a uniformly distributed random `Int` inside the half-open `range` (`low..<high`).
+/// Generates a uniform Int from the endpoints without visiting any elements.
 pub func randomInt(in range: Range<Int>) -> Result<Int, CryptoError> {
-    var hasLow = false
-    var low = 0
-    var count = 0
-    for v in range {
-        if !hasLow {
-            low = v
-            hasLow = true
-        }
-        count += 1
-    }
-    if !hasLow || count <= 0 {
-        return .err(.invalidParameter("randomInt range must be non-empty"))
-    }
-    return randomInt(min: low, maxExclusive: low + count)
+    return randomInt(min: range.lowerBound, maxExclusive: range.upperBound)
 }
 
 /// Generates `byteCount` random bytes encoded as `2 * byteCount` lowercase hex characters.
@@ -284,7 +281,7 @@ func aeadSealDetached(
     if nonce.count != 12 {
         return .err(.invalidNonceLength(12, nonce.count))
     }
-    return decodeCryptoWire(__rt_aead_seal(alg, key.raw, nonce, aad, plaintext))
+    return decodeCryptoWire(rt_crypto_aead_seal(alg, key.raw, nonce, aad, plaintext))
 }
 
 func aeadOpenDetached(
@@ -300,7 +297,7 @@ func aeadOpenDetached(
     if ciphertext.count < 16 {
         return .err(.authenticationFailed)
     }
-    return decodeCryptoWire(__rt_aead_open(alg, key.raw, nonce, aad, ciphertext))
+    return decodeCryptoWire(rt_crypto_aead_open(alg, key.raw, nonce, aad, ciphertext))
 }
 
 /// RFC 8439 ChaCha20-Poly1305 AEAD cipher (sensible default).
@@ -509,7 +506,7 @@ impl Ed25519VerifyingKey {
 
 impl SignatureVerifier for Ed25519VerifyingKey {
     func verify(message: [UInt8], signature: [UInt8]) -> Bool {
-        __rt_ed25519_verify(self.raw, message, signature) == 1
+        rt_crypto_ed25519_verify(self.raw, message, signature) == 1
     }
 }
 
@@ -531,7 +528,7 @@ impl Ed25519SigningKey {
         if seed32.count != 32 {
             return .err(.invalidKeyLength(32, seed32.count))
         }
-        let pubBytes = decodeCryptoWire(__rt_ed25519_pubkey(seed32))?
+        let pubBytes = decodeCryptoWire(rt_crypto_ed25519_pubkey(seed32))?
         return .ok(Ed25519SigningKey(seed: seed32, pubBytes: pubBytes))
     }
 
@@ -543,7 +540,7 @@ impl Ed25519SigningKey {
 
 impl DigitalSigner for Ed25519SigningKey {
     func sign(_ message: [UInt8]) -> Result<[UInt8], CryptoError> {
-        decodeCryptoWire(__rt_ed25519_sign(self.seed, message))
+        decodeCryptoWire(rt_crypto_ed25519_sign(self.seed, message))
     }
 }
 
@@ -599,7 +596,7 @@ impl X25519SecretKey {
         if bytes.count != 32 {
             return .err(.invalidKeyLength(32, bytes.count))
         }
-        let pubBytes = decodeCryptoWire(__rt_x25519_pubkey(bytes))?
+        let pubBytes = decodeCryptoWire(rt_crypto_x25519_pubkey(bytes))?
         return .ok(X25519SecretKey(raw: bytes, pubBytes: pubBytes))
     }
 
@@ -611,7 +608,7 @@ impl X25519SecretKey {
     /// Computes the 32-byte X25519 Diffie-Hellman shared secret with `peerPublic`,
     /// rejecting low-order peer keys that produce an all-zero shared secret.
     pub func diffieHellman(peerPublic: X25519PublicKey) -> Result<[UInt8], CryptoError> {
-        let wire = __rt_x25519_dh(self.raw, peerPublic.raw)
+        let wire = rt_crypto_x25519_dh(self.raw, peerPublic.raw)
         if wire.isEmpty {
             return .err(.invalidParameter("empty runtime response"))
         }
@@ -648,7 +645,7 @@ pub func hkdfSha256(
     if outputLength < 1 || outputLength > 8160 {
         return .err(.invalidParameter("hkdfSha256 outputLength must be in 1..=8160"))
     }
-    return decodeCryptoWire(__rt_hkdf_sha256(ikm, salt, info, outputLength))
+    return decodeCryptoWire(rt_crypto_hkdf_sha256(ikm, salt, info, outputLength))
 }
 
 /// Derives `outputLength` bytes using RFC 5869 HKDF-SHA256 with empty salt.
@@ -709,7 +706,7 @@ impl Argon2Params {
 pub func hashPassword(_ password: String, params: Argon2Params) -> Result<String, CryptoError> {
     let salt = randomBytes(16)?
     return decodePasswordWire(
-        __rt_argon2id_hash(
+        rt_crypto_argon2id_hash(
             password.utf8.toArray(),
             salt,
             params.mCostKib,
@@ -730,7 +727,7 @@ pub func hashPassword(_ password: String) -> Result<String, CryptoError> {
 /// Returns `.ok(true)` on match, `.ok(false)` on mismatch, or `.err(.passwordHashError(_))`
 /// when `phcHash` is malformed or uses an unsupported algorithm.
 pub func verifyPassword(_ password: String, against phcHash: String) -> Result<Bool, CryptoError> {
-    let status = __rt_argon2id_verify(password.utf8.toArray(), phcHash)
+    let status = rt_crypto_argon2id_verify(password.utf8.toArray(), phcHash)
     if status == 1 {
         return .ok(true)
     }
@@ -740,7 +737,7 @@ pub func verifyPassword(_ password: String, against phcHash: String) -> Result<B
     return .err(.passwordHashError("invalid or unsupported Argon2id PHC hash string"))
 }
 
-// ---- Unit Tests (22 @Test cases) ----
+// ---- Unit Tests ----
 
 func mustHex(_ hex: String) -> [UInt8] {
     match encoding.decodeHex(hex) {
@@ -751,6 +748,11 @@ func mustHex(_ hex: String) -> [UInt8] {
 
 func sameBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
     mem.constantTimeEq(a, b)
+}
+
+@Test
+func asciiDiagnosticsPreserveControlBytesAndReplaceEachHighByte() {
+    #expect(decodeAsciiLossy([0, 65, 127, 128, 255, 66]) == "\u{0}A\u{7f}??B")
 }
 
 @Test
@@ -775,6 +777,26 @@ func randomBytesU64HexAndRejectNegative() {
         case .err(_) => #expect(false)
     }
     #expect(randomU64().isOk)
+}
+
+@Test
+func randomBoundsPreserveBothHalvesOfTheSignedRange() {
+    let low = -9_223_372_036_854_775_808
+    let high = 9_223_372_036_854_775_807
+    let sign: UInt64 = 0x8000_0000_0000_0000
+    guard let all = RandomIntBounds.checked(low, high, closed: true) else {
+        #expect(false)
+        return
+    }
+    #expect(all.accept(0) == .some(low))
+    #expect(all.accept(sign - 1) == .some(-1))
+    #expect(all.accept(sign) == .some(0))
+    #expect(all.accept(0xffff_ffff_ffff_ffff) == .some(high))
+    guard let one = RandomIntBounds.checked(low, low, closed: true) else {
+        #expect(false)
+        return
+    }
+    #expect(one.singleton() == .some(low))
 }
 
 @Test

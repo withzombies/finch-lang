@@ -194,6 +194,7 @@ impl RawMutexCore {
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
+            super::actor::waits::check_mutex_wait(me);
             let _wait_res = hooks.park_waiter(&current_waiter, /* respect_cancel = */ true);
             hooks.retire_waiter(&current_waiter);
 
@@ -1019,7 +1020,8 @@ pub unsafe extern "C" fn rt_mutex_unlock_multi(mutexes: *const *mut RtMutex, cou
 /// # Safety
 /// `mutex` must be null or a valid pointer from `rt_mutex_new` not yet freed.
 // KANI: proof_mutex_c_abi_single_lifecycle_and_free
-pub unsafe fn rt_mutex_free(mutex: *mut RtMutex) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_mutex_free(mutex: *mut RtMutex) {
     if !mutex.is_null() {
         // SAFETY: Caller transfers ownership from `rt_mutex_new`.
         // KANI: proof_mutex_c_abi_single_lifecycle_and_free

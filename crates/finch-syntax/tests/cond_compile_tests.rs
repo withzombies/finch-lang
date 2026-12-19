@@ -184,3 +184,31 @@ func poller() -> String { "epoll" }
     assert!(!bag2.has_errors(), "{:?}", bag2.diagnostics());
     assert_eq!(linux_ast.decls.len(), 1);
 }
+
+#[test]
+fn preprocessing_preserves_token_storage_spans_trivia_and_eof() {
+    use finch_syntax::cond_compile::has_directives;
+    let file = FileId::new(0);
+    let mut bag = DiagnosticBag::new();
+    let env = TargetEnv::new("Linux", "arm64");
+    let plain = lex(file, "#expect(foo == 1)\n#\"#if\"#", &mut bag);
+    assert!(!has_directives(&plain));
+    let before = plain.clone();
+    let storage = plain.as_ptr();
+    let same = preprocess(plain, env, &mut bag);
+    assert_eq!(same.as_ptr(), storage);
+    assert_eq!(same, before);
+
+    let src = "start\n#if os(macOS)\nignored\n#else\nchosen\n#endif\nend";
+    let raw = lex(file, src, &mut bag);
+    assert!(has_directives(&raw));
+    let storage = raw.as_ptr();
+    let expected: Vec<_> = raw.iter().filter(|t| {
+        matches!(&t.kind, TokenKind::Eof)
+            || matches!(&t.kind, TokenKind::Ident(s) if matches!(s.as_str(), "start" | "chosen" | "end"))
+    }).cloned().collect();
+    let active = preprocess(raw, env, &mut bag);
+    assert_eq!(active.as_ptr(), storage);
+    assert_eq!(active, expected);
+    assert!(!bag.has_errors());
+}

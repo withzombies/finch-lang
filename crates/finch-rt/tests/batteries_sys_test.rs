@@ -1,9 +1,9 @@
 //! Comprehensive native + Miri verification suite for Wave 1C `batteries_sys`:
-//! - `rt_batt_fs_op` (all 14 ops + error codes)
-//! - `rt_batt_watch_poll` (real macOS `kqueue` `EVFILT_VNODE` + snapshot diffing)
-//! - `rt_batt_datetime_now_utc` & `rt_batt_datetime_tz_info` (real UTC & TZif)
-//! - `rt_batt_sqlite_open` / `close` / `query` (real `-lsqlite3` TLV + batch)
-//! - `rt_batt_http_exchange` (real `-lcurl` against local HTTP server)
+//! - Direct filesystem and temporary resource operations
+//! - `rt_watch_poll` (real macOS `kqueue` `EVFILT_VNODE` + snapshot diffing)
+//! - `rt_datetime_now_utc` & `rt_datetime_read_tzif` and `rt_datetime_system_tz` (real UTC & TZif)
+//! - `rt_sqlite_open` / `close` / `query` (real `-lsqlite3` TLV + batch)
+//! - `rt_http_exchange` (real `-lcurl` against local HTTP server)
 //! - Concrete smoke execution of every Kani proof in `src/kani_proofs/batteries_sys.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -33,8 +33,8 @@ use batteries_sys::wire_sys::{
     alloc_u8_array_handle, encode_sql_params_wire, read_bytes_handle,
 };
 use batteries_sys::{
-    rt_batt_datetime_now_utc, rt_batt_datetime_tz_info, rt_batt_fs_op, rt_batt_http_exchange,
-    rt_batt_sqlite_close, rt_batt_sqlite_open, rt_batt_sqlite_query, rt_batt_watch_poll,
+    fs_rt::*, rt_datetime_now_utc, rt_datetime_read_tzif, rt_datetime_system_tz, rt_http_exchange,
+    rt_sqlite_close, rt_sqlite_open, rt_sqlite_query, rt_watch_poll,
 };
 
 /// Owned RC=1 Finch handle guard that releases the handle via `rt_rc_dec` on drop.
@@ -109,33 +109,19 @@ fn build_watch_paths_wire(paths: &[&str]) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn miri_safe_fs_op_c_abi_and_validation() {
-    // Invalid op -> err_code 5
-    let res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(99, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    });
-    let b = res.to_bytes();
-    assert_eq!(b[0], WIRE_ERR);
-    assert_eq!(b[1], FS_ERR_INVALID_INPUT);
-
-    // Invalid flags for write_bytes -> err_code 5
+fn miri_safe_fs_c_abi_and_validation() {
+    // Invalid permission modes fail before contacting the OS.
     let p = OwnedHandle::from_str("/tmp/ignored");
-    let res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(2, p.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 99)
-    });
+    let res = OwnedHandle::take(unsafe { rt_fs_set_permissions(p.as_const(), -1) });
     assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
     // NUL byte in path -> err_code 5
     let bad_p = OwnedHandle::from_str("abc\0def");
-    let res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(1, bad_p.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    });
+    let res = OwnedHandle::take(unsafe { rt_fs_read_bytes(bad_p.as_const()) });
     assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
-    // system_temp_dir (op = 13): real OS path natively, honest unavailable error under Miri
-    let tmp = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(13, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    });
+    // system_temp_dir: real OS path natively, honest unavailable error under Miri
+    let tmp = OwnedHandle::take(unsafe { rt_fs_system_temp_dir() });
     let tmp_bytes = tmp.to_bytes();
     #[cfg(not(miri))]
     {
@@ -150,20 +136,14 @@ fn miri_safe_fs_op_c_abi_and_validation() {
     // Invalid create_temp prefix containing '/' -> err_code 5
     let bad_prefix = OwnedHandle::from_str("../escape");
     let res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            14,
-            EMPTY_OBJ_HANDLE,
-            bad_prefix.as_const(),
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
+        rt_fs_create_temp_file(EMPTY_OBJ_HANDLE, bad_prefix.as_const(), EMPTY_OBJ_HANDLE)
     });
     assert_eq!(res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 }
 
 #[test]
 fn miri_safe_datetime_and_tz_validation() {
-    let now = OwnedHandle::take(unsafe { rt_batt_datetime_now_utc() });
+    let now = OwnedHandle::take(unsafe { rt_datetime_now_utc() });
     let bytes = now.to_bytes();
     assert_eq!(bytes.len(), 12);
     let sec = i64::from_be_bytes(bytes[0..8].try_into().unwrap());
@@ -174,14 +154,14 @@ fn miri_safe_datetime_and_tz_validation() {
     assert_eq!(sec, 0);
     assert!(nsec < 1_000_000_000, "unexpected UTC nsec={nsec}");
 
-    // op = 0: detect system timezone
-    let sys_tz = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(0, EMPTY_OBJ_HANDLE) });
+    // detect system timezone
+    let sys_tz = OwnedHandle::take(unsafe { rt_datetime_system_tz() });
     let tz_bytes = sys_tz.to_bytes();
     assert_eq!(tz_bytes[0], WIRE_OK);
     let tz_str = std::str::from_utf8(&tz_bytes[1..]).unwrap();
     assert!(!tz_str.is_empty());
 
-    // op = 1: reject path traversal, leading slash, NUL, empty
+    // reject path traversal, leading slash, NUL, empty
     for bad in [
         "",
         "/etc/passwd",
@@ -190,15 +170,15 @@ fn miri_safe_datetime_and_tz_validation() {
         "UTC\0x",
     ] {
         let h = OwnedHandle::from_str(bad);
-        let r = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, h.as_const()) });
+        let r = OwnedHandle::take(unsafe { rt_datetime_read_tzif(h.as_const()) });
         let rb = r.to_bytes();
         assert_eq!(rb[0], WIRE_ERR, "expected error for bad tz `{bad:?}`");
         assert_eq!(rb[1], FS_ERR_INVALID_INPUT);
     }
 
-    // op = 1: valid UTC TZif (real file natively; honest unavailable error under Miri)
+    // valid UTC TZif (real file natively; honest unavailable error under Miri)
     let utc = OwnedHandle::from_str("UTC");
-    let tzif = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, utc.as_const()) });
+    let tzif = OwnedHandle::take(unsafe { rt_datetime_read_tzif(utc.as_const()) });
     let tb = tzif.to_bytes();
     #[cfg(not(miri))]
     {
@@ -210,33 +190,29 @@ fn miri_safe_datetime_and_tz_validation() {
     {
         assert_eq!(tb[0..2], [WIRE_ERR, FS_ERR_OTHER]);
     }
-
-    // unknown op
-    let bad_op = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(99, EMPTY_OBJ_HANDLE) });
-    assert_eq!(bad_op.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 }
 
 #[test]
 fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
     // Watch: empty wire returns [1, 0, 0, 0, 0]
-    let w_empty = OwnedHandle::take(unsafe { rt_batt_watch_poll(EMPTY_OBJ_HANDLE, 0) });
+    let w_empty = OwnedHandle::take(unsafe { rt_watch_poll(EMPTY_OBJ_HANDLE, 0) });
     assert_eq!(w_empty.to_bytes(), vec![WIRE_OK, 0, 0, 0, 0]);
 
     // Watch: malformed truncated wire returns err_code 5
     let bad_wire = OwnedHandle::from_bytes(&[0, 0, 0, 2, 0, 0]);
-    let w_bad = OwnedHandle::take(unsafe { rt_batt_watch_poll(bad_wire.as_const(), 0) });
+    let w_bad = OwnedHandle::take(unsafe { rt_watch_poll(bad_wire.as_const(), 0) });
     assert_eq!(w_bad.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
     // SQLite: invalid open flags
     let mem = OwnedHandle::from_str(":memory:");
-    let s_bad_flag = OwnedHandle::take(unsafe { rt_batt_sqlite_open(mem.as_const(), 99) });
+    let s_bad_flag = OwnedHandle::take(unsafe { rt_sqlite_open(mem.as_const(), 99) });
     assert_eq!(
         s_bad_flag.to_bytes()[0..2],
         [WIRE_ERR, FS_ERR_INVALID_INPUT]
     );
 
     // SQLite: open in-memory + query + close (real -lsqlite3 natively; honest unavailable error under Miri)
-    let s_open = OwnedHandle::take(unsafe { rt_batt_sqlite_open(EMPTY_OBJ_HANDLE, 2) });
+    let s_open = OwnedHandle::take(unsafe { rt_sqlite_open(EMPTY_OBJ_HANDLE, 2) });
     let open_b = s_open.to_bytes();
     #[cfg(not(miri))]
     {
@@ -248,9 +224,8 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         let sql = OwnedHandle::from_str("SELECT ?1 AS val");
         let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
         let params = OwnedHandle::from_bytes(&params_vec);
-        let q = OwnedHandle::take(unsafe {
-            rt_batt_sqlite_query(db_id, sql.as_const(), params.as_const())
-        });
+        let q =
+            OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sql.as_const(), params.as_const()) });
         let qb = q.to_bytes();
         assert_eq!(qb[0], WIRE_OK);
         let mut r = WireReader::new(&qb[1..]);
@@ -262,7 +237,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         assert_eq!(r.read_u8().unwrap(), SQL_TAG_INT);
         assert_eq!(r.read_i64_be().unwrap(), 77);
 
-        let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) });
+        let s_close = OwnedHandle::take(unsafe { rt_sqlite_close(db_id) });
         assert_eq!(s_close.to_bytes(), vec![WIRE_OK]);
     }
     #[cfg(miri)]
@@ -271,11 +246,9 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         let sql = OwnedHandle::from_str("SELECT ?1 AS val");
         let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
         let params = OwnedHandle::from_bytes(&params_vec);
-        let q = OwnedHandle::take(unsafe {
-            rt_batt_sqlite_query(1, sql.as_const(), params.as_const())
-        });
+        let q = OwnedHandle::take(unsafe { rt_sqlite_query(1, sql.as_const(), params.as_const()) });
         assert_eq!(q.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
-        let s_close = OwnedHandle::take(unsafe { rt_batt_sqlite_close(1) });
+        let s_close = OwnedHandle::take(unsafe { rt_sqlite_close(1) });
         assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
     }
 
@@ -284,7 +257,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
     let bad_url = OwnedHandle::from_str("file:///etc/passwd");
     let req_ok = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 1000, &[], b""));
     let h_bad_url = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(get.as_const(), bad_url.as_const(), req_ok.as_const())
+        rt_http_exchange(get.as_const(), bad_url.as_const(), req_ok.as_const())
     });
     assert_eq!(h_bad_url.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
@@ -297,7 +270,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         b"",
     ));
     let h_bad_hdr = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(get.as_const(), ok_url.as_const(), bad_hdr_req.as_const())
+        rt_http_exchange(get.as_const(), ok_url.as_const(), bad_hdr_req.as_const())
     });
     assert_eq!(h_bad_hdr.to_bytes()[0..2], [WIRE_ERR, FS_ERR_INVALID_INPUT]);
 
@@ -305,7 +278,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
     {
         // Under Miri, non-empty watch and libcurl HTTP FFI honestly report unavailability.
         let w_wire = OwnedHandle::from_bytes(&build_watch_paths_wire(&["/tmp/miri_file"]));
-        let w_res = OwnedHandle::take(unsafe { rt_batt_watch_poll(w_wire.as_const(), 10) });
+        let w_res = OwnedHandle::take(unsafe { rt_watch_poll(w_wire.as_const(), 10) });
         assert_eq!(w_res.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
 
         let post = OwnedHandle::from_str("POST");
@@ -317,7 +290,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
             b"miri-body",
         ));
         let h_unavail = OwnedHandle::take(unsafe {
-            rt_batt_http_exchange(post.as_const(), ok_url.as_const(), req_echo.as_const())
+            rt_http_exchange(post.as_const(), ok_url.as_const(), req_echo.as_const())
         });
         assert_eq!(h_unavail.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
     }
@@ -494,181 +467,120 @@ fn miri_real_unsafe_http_and_sqlite_kernels() {
 
 #[cfg(not(miri))]
 #[test]
-fn native_fs_all_14_ops_end_to_end() {
-    // op 14: create_temp dir (flags = 1)
+fn native_fs_operations_end_to_end() {
+    // create_temp dir (flags = 1)
     let prefix = OwnedHandle::from_str("finch_fs_test_");
-    let suffix = OwnedHandle::from_str("_dir");
-    let tmp_dir_res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            14,
-            EMPTY_OBJ_HANDLE,
-            prefix.as_const(),
-            suffix.as_const(),
-            1,
-        )
-    });
+    let tmp_dir_res =
+        OwnedHandle::take(unsafe { rt_fs_create_temp_dir(EMPTY_OBJ_HANDLE, prefix.as_const()) });
     let td_bytes = tmp_dir_res.to_bytes();
     assert_eq!(td_bytes[0], WIRE_OK);
     let root_dir = std::str::from_utf8(&td_bytes[1..]).unwrap().to_owned();
     assert!(root_dir.contains("finch_fs_test_"));
-    assert!(root_dir.ends_with("_dir"));
 
-    // op 4: mkdir (single & recursive)
+    // mkdir (single & recursive)
     let sub_a = format!("{root_dir}/sub_a");
     let sub_nested = format!("{root_dir}/deep/nested/dir");
     let h_sub_a = OwnedHandle::from_str(&sub_a);
     let h_sub_nested = OwnedHandle::from_str(&sub_nested);
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(4, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_create_dir(h_sub_a.as_const()) }).to_bytes(),
         vec![WIRE_OK]
     );
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(
-                4,
-                h_sub_nested.as_const(),
-                EMPTY_OBJ_HANDLE,
-                EMPTY_OBJ_HANDLE,
-                1,
-            )
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_create_dir_all(h_sub_nested.as_const()) }).to_bytes(),
         vec![WIRE_OK]
     );
 
-    // op 2: write_bytes (create/truncate=0, append=1, atomic=2, create_new=3)
+    // write_bytes (create/truncate=0, append=1, atomic=2, create_new=3)
     let file_a = format!("{root_dir}/alpha.txt");
     let h_file_a = OwnedHandle::from_str(&file_a);
     let d1 = OwnedHandle::from_bytes(b"hello");
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d1.as_const(), 0)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_write_bytes(h_file_a.as_const(), d1.as_const()) })
+            .to_bytes(),
         vec![WIRE_OK]
     );
     let d2 = OwnedHandle::from_bytes(b" world");
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d2.as_const(), 1)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_append_bytes(h_file_a.as_const(), d2.as_const()) })
+            .to_bytes(),
         vec![WIRE_OK]
     );
 
-    // op 1: read_bytes
-    let read1 = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            1,
-            h_file_a.as_const(),
-            EMPTY_OBJ_HANDLE,
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    // read_bytes
+    let read1 = OwnedHandle::take(unsafe { rt_fs_read_bytes(h_file_a.as_const()) }).to_bytes();
     assert_eq!(read1[0], WIRE_OK);
     assert_eq!(&read1[1..], b"hello world");
 
     // op 2 flags=2: atomic write overwrite
     let d3 = OwnedHandle::from_bytes(b"atomic-contents");
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d3.as_const(), 2)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_write_atomic(h_file_a.as_const(), d3.as_const()) })
+            .to_bytes(),
         vec![WIRE_OK]
     );
-    let read2 = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            1,
-            h_file_a.as_const(),
-            EMPTY_OBJ_HANDLE,
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    let read2 = OwnedHandle::take(unsafe { rt_fs_read_bytes(h_file_a.as_const()) }).to_bytes();
     assert_eq!(&read2[1..], b"atomic-contents");
 
     // op 2 flags=3: create_new fails on existing file with FS_ERR_ALREADY_EXISTS (4)
-    let create_new_err = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(2, h_file_a.as_const(), EMPTY_OBJ_HANDLE, d1.as_const(), 3)
-    })
-    .to_bytes();
+    let create_new_err =
+        OwnedHandle::take(unsafe { rt_fs_create_file(h_file_a.as_const(), d1.as_const()) })
+            .to_bytes();
     assert_eq!(create_new_err[0..2], [WIRE_ERR, FS_ERR_ALREADY_EXISTS]);
 
     // op 1 on directory -> FS_ERR_IS_DIRECTORY (3)
-    let dir_read_err = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(1, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    let dir_read_err =
+        OwnedHandle::take(unsafe { rt_fs_read_bytes(h_sub_a.as_const()) }).to_bytes();
     assert_eq!(dir_read_err[0..2], [WIRE_ERR, FS_ERR_IS_DIRECTORY]);
 
     // op 1 on missing file -> FS_ERR_NOT_FOUND (1)
     let missing_path = format!("{root_dir}/does_not_exist.txt");
     let h_missing = OwnedHandle::from_str(&missing_path);
-    let not_found = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            1,
-            h_missing.as_const(),
-            EMPTY_OBJ_HANDLE,
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    let not_found = OwnedHandle::take(unsafe { rt_fs_read_bytes(h_missing.as_const()) }).to_bytes();
     assert_eq!(not_found[0..2], [WIRE_ERR, FS_ERR_NOT_FOUND]);
 
-    // op 3: metadata on missing -> 27 bytes [1, 0, 0, ...]
-    let meta_missing = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            3,
-            h_missing.as_const(),
-            EMPTY_OBJ_HANDLE,
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    // metadata on missing -> 27 bytes [1, 0, 0, ...]
+    let meta_missing =
+        OwnedHandle::take(unsafe { rt_fs_metadata(h_missing.as_const()) }).to_bytes();
     assert_eq!(meta_missing.len(), 27);
     assert_eq!(meta_missing[0], WIRE_OK);
     assert_eq!(meta_missing[1], 0);
     assert!(meta_missing[2..].iter().all(|&b| b == 0));
 
-    // op 7: copy_file
+    // Every name below selects the same open inode. The source must
+    // survive all three calls even if one name is a symlink.
+    let original = std::fs::read(&file_a).unwrap();
+    let hard = format!("{root_dir}/hard-link");
+    let soft = format!("{root_dir}/soft-link");
+    std::fs::hard_link(&file_a, &hard).unwrap();
+    std::os::unix::fs::symlink(&file_a, &soft).unwrap();
+    for dest in [&file_a, &hard, &soft] {
+        let alias = OwnedHandle::from_str(dest);
+        // SAFETY: Both owned string claims remain live through the call.
+        let result =
+            OwnedHandle::take(unsafe { rt_fs_copy_file(h_file_a.as_const(), alias.as_const()) })
+                .to_bytes();
+        assert_eq!(&result[..2], &[WIRE_ERR, FS_ERR_INVALID_INPUT]);
+        assert_eq!(std::fs::read(&file_a).unwrap(), original);
+    }
+    std::fs::remove_file(hard).unwrap();
+    std::fs::remove_file(soft).unwrap();
+
+    // copy_file
     let file_b = format!("{root_dir}/beta.txt");
     let h_file_b = OwnedHandle::from_str(&file_b);
-    let cp = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            7,
-            h_file_a.as_const(),
-            h_file_b.as_const(),
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    let cp =
+        OwnedHandle::take(unsafe { rt_fs_copy_file(h_file_a.as_const(), h_file_b.as_const()) })
+            .to_bytes();
     assert_eq!(cp[0], WIRE_OK);
     assert_eq!(u64::from_be_bytes(cp[1..9].try_into().unwrap()), 15);
 
-    // op 6: rename
+    // rename
     let file_c = format!("{root_dir}/gamma.txt");
     let h_file_c = OwnedHandle::from_str(&file_c);
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(
-                6,
-                h_file_b.as_const(),
-                h_file_c.as_const(),
-                EMPTY_OBJ_HANDLE,
-                0,
-            )
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_rename(h_file_b.as_const(), h_file_c.as_const()) })
+            .to_bytes(),
         vec![WIRE_OK]
     );
 
@@ -676,29 +588,15 @@ fn native_fs_all_14_ops_end_to_end() {
     let link_p = format!("{root_dir}/link_to_alpha");
     let h_link = OwnedHandle::from_str(&link_p);
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(
-                8,
-                h_file_a.as_const(),
-                h_link.as_const(),
-                EMPTY_OBJ_HANDLE,
-                0,
-            )
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_symlink(h_file_a.as_const(), h_link.as_const()) })
+            .to_bytes(),
         vec![WIRE_OK]
     );
-    let rlink = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(9, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    let rlink = OwnedHandle::take(unsafe { rt_fs_read_link(h_link.as_const()) }).to_bytes();
     assert_eq!(rlink[0], WIRE_OK);
     assert_eq!(std::str::from_utf8(&rlink[1..]).unwrap(), file_a);
 
-    let canon = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(10, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    let canon = OwnedHandle::take(unsafe { rt_fs_canonicalize(h_link.as_const()) }).to_bytes();
     assert_eq!(canon[0], WIRE_OK);
     assert!(
         std::str::from_utf8(&canon[1..])
@@ -706,57 +604,31 @@ fn native_fs_all_14_ops_end_to_end() {
             .ends_with("/alpha.txt")
     );
 
-    // op 3: stat (flags=0) follows symlink -> file; lstat (flags=1) -> symlink
-    let stat_link = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(3, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    // stat (flags=0) follows symlink -> file; lstat (flags=1) -> symlink
+    let stat_link = OwnedHandle::take(unsafe { rt_fs_metadata(h_link.as_const()) }).to_bytes();
     assert_eq!(stat_link.len(), 27);
     assert_eq!(stat_link[1], 1);
     assert_eq!(stat_link[2], FS_KIND_FILE);
     assert_eq!(u64::from_be_bytes(stat_link[3..11].try_into().unwrap()), 15);
 
-    let lstat_link = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(3, h_link.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 1)
-    })
-    .to_bytes();
+    let lstat_link =
+        OwnedHandle::take(unsafe { rt_fs_symlink_metadata(h_link.as_const()) }).to_bytes();
     assert_eq!(lstat_link.len(), 27);
     assert_eq!(lstat_link[1], 1);
     assert_eq!(lstat_link[2], FS_KIND_SYMLINK);
 
-    // op 12: set_permissions (chmod 0o750)
+    // set_permissions (chmod 0o750)
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(
-                12,
-                h_file_a.as_const(),
-                EMPTY_OBJ_HANDLE,
-                EMPTY_OBJ_HANDLE,
-                0o750,
-            )
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_set_permissions(h_file_a.as_const(), 0o750) }).to_bytes(),
         vec![WIRE_OK]
     );
-    let meta_after = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(
-            3,
-            h_file_a.as_const(),
-            EMPTY_OBJ_HANDLE,
-            EMPTY_OBJ_HANDLE,
-            0,
-        )
-    })
-    .to_bytes();
+    let meta_after = OwnedHandle::take(unsafe { rt_fs_metadata(h_file_a.as_const()) }).to_bytes();
     let mode = u32::from_be_bytes(meta_after[11..15].try_into().unwrap());
     assert_eq!(mode & 0o7777, 0o750);
 
-    // op 11: list_dir sorted deterministically
+    // list_dir sorted deterministically
     let h_root = OwnedHandle::from_str(&root_dir);
-    let listed = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(11, h_root.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    let listed = OwnedHandle::take(unsafe { rt_fs_list_dir(h_root.as_const()) }).to_bytes();
     assert_eq!(listed[0], WIRE_OK);
     let mut r = WireReader::new(&listed[1..]);
     let count = r.read_u32_be().unwrap();
@@ -777,43 +649,31 @@ fn native_fs_all_14_ops_end_to_end() {
         ]
     );
 
-    // op 14: create_temp file inside root_dir with 0o600
+    // create_temp file inside root_dir with 0o600
     let fpre = OwnedHandle::from_str("tmp_");
     let fsuf = OwnedHandle::from_str(".dat");
     let tmp_f = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(14, h_root.as_const(), fpre.as_const(), fsuf.as_const(), 0)
+        rt_fs_create_temp_file(h_root.as_const(), fpre.as_const(), fsuf.as_const())
     })
     .to_bytes();
     assert_eq!(tmp_f[0], WIRE_OK);
     let tmp_file_path = std::str::from_utf8(&tmp_f[1..]).unwrap().to_owned();
     let h_tmp_f = OwnedHandle::from_str(&tmp_file_path);
-    let meta_tf = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(3, h_tmp_f.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-    })
-    .to_bytes();
+    let meta_tf = OwnedHandle::take(unsafe { rt_fs_metadata(h_tmp_f.as_const()) }).to_bytes();
     let tf_mode = u32::from_be_bytes(meta_tf[11..15].try_into().unwrap());
     assert_eq!(tf_mode & 0o777, 0o600);
 
-    // op 5: remove file (0), remove empty dir (1), remove_dir_all (2)
+    // remove file (0), remove empty dir (1), remove_dir_all (2)
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(5, h_tmp_f.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 0)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_remove_file(h_tmp_f.as_const()) }).to_bytes(),
         vec![WIRE_OK]
     );
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(5, h_sub_a.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 1)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_remove_dir(h_sub_a.as_const()) }).to_bytes(),
         vec![WIRE_OK]
     );
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_fs_op(5, h_root.as_const(), EMPTY_OBJ_HANDLE, EMPTY_OBJ_HANDLE, 2)
-        })
-        .to_bytes(),
+        OwnedHandle::take(unsafe { rt_fs_remove_dir_all(h_root.as_const()) }).to_bytes(),
         vec![WIRE_OK]
     );
 }
@@ -821,67 +681,82 @@ fn native_fs_all_14_ops_end_to_end() {
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 #[test]
 fn native_kqueue_watch_poll_detects_create_and_modify() {
+    use batteries_sys::wire_sys::{WATCH_KIND_CREATED, WATCH_KIND_MODIFIED};
+    use batteries_sys::{rt_watch_close, rt_watch_open, rt_watch_read};
     use std::fs;
+    use std::io::Write;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
-    // Create temp directory via rt_batt_fs_op
-    let pre = OwnedHandle::from_str("finch_watch_");
-    let dir_res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(14, EMPTY_OBJ_HANDLE, pre.as_const(), EMPTY_OBJ_HANDLE, 1)
-    })
-    .to_bytes();
-    assert_eq!(dir_res[0], WIRE_OK);
-    let watch_dir = std::str::from_utf8(&dir_res[1..]).unwrap().to_owned();
-    let existing_file = format!("{watch_dir}/existing.txt");
-    fs::write(&existing_file, b"v1").unwrap();
-
-    // 1. Timeout with no changes returns 0 events cleanly.
-    let wire_bytes = build_watch_paths_wire(&[&watch_dir]);
-    let h_wire = OwnedHandle::from_bytes(&wire_bytes);
-    let idle = OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 30) }).to_bytes();
-    assert_eq!(idle, vec![WIRE_OK, 0, 0, 0, 0]);
-
-    // 2. Creating a new file in watched directory triggers exact WATCH_KIND_CREATED event.
-    let new_file_bg = format!("{watch_dir}/created_item.txt");
-    let handle = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
-        fs::write(&new_file_bg, b"hello-kqueue").unwrap();
-    });
-    let ev_res =
-        OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 2_000) }).to_bytes();
-    handle.join().unwrap();
-
-    assert_eq!(ev_res[0], WIRE_OK);
-    let mut r = WireReader::new(&ev_res[1..]);
-    let ev_count = r.read_u32_be().unwrap();
-    assert!(ev_count >= 1, "expected at least 1 kqueue watch event");
-    let mut saw_created = false;
-    for _ in 0..ev_count {
-        let kind = r.read_u8().unwrap();
-        let _fflags = r.read_u32_be().unwrap();
-        let path = r.read_len_prefixed_str().unwrap();
-        if kind == 1 && path.ends_with("/created_item.txt") {
-            saw_created = true;
+    fn assert_event(batch: &[u8], kind: u8, path: &str) {
+        let mut reader = WireReader::new(batch);
+        assert_eq!(reader.read_u8().unwrap(), WIRE_OK, "{batch:?}");
+        let mut events = Vec::new();
+        for _ in 0..reader.read_u32_be().unwrap() {
+            let event_kind = reader.read_u8().unwrap();
+            let _flags = reader.read_u32_be().unwrap();
+            events.push((event_kind, reader.read_len_prefixed_str().unwrap()));
         }
+        assert_eq!(reader.remaining(), 0);
+        assert!(
+            events.contains(&(kind, path)),
+            "expected {kind} on {path}, got {events:?}"
+        );
     }
-    assert!(saw_created, "expected created event for created_item.txt");
 
-    // 3. Modifying an existing child file triggers WATCH_KIND_MODIFIED event.
-    let mod_file_bg = existing_file.clone();
-    let handle2 = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
-        fs::write(&mod_file_bg, b"v2-updated-content").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let watch_dir = dir.path().to_str().unwrap();
+    let existing = format!("{watch_dir}/existing.txt");
+    let created = format!("{watch_dir}/created_item.txt");
+    fs::write(&existing, b"v1").unwrap();
+    let paths = OwnedHandle::from_bytes(&build_watch_paths_wire(&[watch_dir]));
+
+    // SAFETY: paths owns the live, immutable array for each call.
+    let idle = OwnedHandle::take(unsafe { rt_watch_poll(paths.as_const(), 30) }).to_bytes();
+    assert_eq!(idle, [WIRE_OK, 0, 0, 0, 0]);
+
+    // The registration is active before creation, including between reads.
+    // SAFETY: paths owns the live, immutable array for this call.
+    let opened = OwnedHandle::take(unsafe { rt_watch_open(paths.as_const(), 64) }).to_bytes();
+    let mut reader = WireReader::new(&opened);
+    assert_eq!(reader.read_u8().unwrap(), WIRE_OK);
+    let id = reader.read_i64_be().unwrap();
+    assert!(id > 0);
+    assert_eq!(reader.remaining(), 0);
+    fs::write(&created, b"hello-kqueue").unwrap();
+    // SAFETY: id is an open subscription and this test is its only reader.
+    let first = OwnedHandle::take(unsafe { rt_watch_read(id, 2_000) }).to_bytes();
+    assert_event(&first, WATCH_KIND_CREATED, &created);
+
+    // A one-shot poll has no registration callback. Continue appending
+    // until it returns, so either thread can start first. The receive timeout
+    // only limits the write rate and disconnect wakes the writer immediately.
+    let file = OwnedHandle::from_bytes(&build_watch_paths_wire(&[&existing]));
+    let mut append = fs::OpenOptions::new().append(true).open(&existing).unwrap();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let writer = thread::spawn(move || {
+        loop {
+            append.write_all(b"+").unwrap();
+            if !matches!(
+                stopped.recv_timeout(Duration::from_millis(5)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        }
     });
-    let ev_res2 =
-        OwnedHandle::take(unsafe { rt_batt_watch_poll(h_wire.as_const(), 2_000) }).to_bytes();
-    handle2.join().unwrap();
-    assert_eq!(ev_res2[0], WIRE_OK);
-    let mut r2 = WireReader::new(&ev_res2[1..]);
-    let ev_count2 = r2.read_u32_be().unwrap();
-    assert!(ev_count2 >= 1, "expected modify event on existing.txt");
+    // SAFETY: file owns the live, immutable path array throughout the poll.
+    let once = OwnedHandle::take(unsafe { rt_watch_poll(file.as_const(), 2_000) }).to_bytes();
+    drop(stop);
+    writer.join().unwrap();
 
-    let _ = fs::remove_dir_all(&watch_dir);
+    // SAFETY: id is still open and the previous read has finished.
+    let next = OwnedHandle::take(unsafe { rt_watch_read(id, 2_000) }).to_bytes();
+    // SAFETY: the sole owner closes this handle after both reads.
+    assert_eq!(unsafe { rt_watch_close(id) }, 0);
+    assert_event(&once, WATCH_KIND_MODIFIED, &existing);
+    assert_event(&next, WATCH_KIND_MODIFIED, &existing);
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
@@ -889,7 +764,7 @@ fn native_kqueue_watch_poll_detects_create_and_modify() {
 fn native_datetime_tzif_reads_real_zoneinfo() {
     for tz in ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"] {
         let h_tz = OwnedHandle::from_str(tz);
-        let res = OwnedHandle::take(unsafe { rt_batt_datetime_tz_info(1, h_tz.as_const()) });
+        let res = OwnedHandle::take(unsafe { rt_datetime_read_tzif(h_tz.as_const()) });
         let bytes = res.to_bytes();
         assert_eq!(
             bytes[0], WIRE_OK,
@@ -904,8 +779,7 @@ fn native_datetime_tzif_reads_real_zoneinfo() {
 #[test]
 fn native_sqlite_real_queries_tlv_and_readonly() {
     // 1. In-memory DB: multi-statement batch + parameterized all-5-TLV roundtrip.
-    let open_res =
-        OwnedHandle::take(unsafe { rt_batt_sqlite_open(EMPTY_OBJ_HANDLE, 2) }).to_bytes();
+    let open_res = OwnedHandle::take(unsafe { rt_sqlite_open(EMPTY_OBJ_HANDLE, 2) }).to_bytes();
     assert_eq!(open_res[0], WIRE_OK);
     let db_id = i64::from_be_bytes(open_res[1..9].try_into().unwrap());
 
@@ -914,7 +788,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
          INSERT INTO items (n, f, t, b, opt) VALUES (10, 1.5, 'seed', X'DEADBEEF', NULL);",
     );
     let batch_res = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, batch_sql.as_const(), EMPTY_OBJ_HANDLE)
+        rt_sqlite_query(db_id, batch_sql.as_const(), EMPTY_OBJ_HANDLE)
     })
     .to_bytes();
     assert_eq!(batch_res[0], WIRE_OK);
@@ -935,7 +809,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     .unwrap();
     let h_params = OwnedHandle::from_bytes(&params_bytes);
     let ins_res = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, ins_sql.as_const(), h_params.as_const())
+        rt_sqlite_query(db_id, ins_sql.as_const(), h_params.as_const())
     })
     .to_bytes();
     assert_eq!(ins_res[0], WIRE_OK);
@@ -954,7 +828,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     .unwrap();
     let h_empty_params = OwnedHandle::from_bytes(&empty_params_bytes);
     let ins2 = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, ins_sql.as_const(), h_empty_params.as_const())
+        rt_sqlite_query(db_id, ins_sql.as_const(), h_empty_params.as_const())
     })
     .to_bytes();
     assert_eq!(ins2[0], WIRE_OK);
@@ -962,10 +836,9 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     // SELECT back row 2 and verify every column name and TLV cell!
     let sel_sql = OwnedHandle::from_str("SELECT id, n, f, t, b, opt FROM items WHERE id = ?1");
     let sel_p = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(2)]).unwrap());
-    let sel_res = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, sel_sql.as_const(), sel_p.as_const())
-    })
-    .to_bytes();
+    let sel_res =
+        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sel_sql.as_const(), sel_p.as_const()) })
+            .to_bytes();
     assert_eq!(sel_res[0], WIRE_OK);
     let mut sr = WireReader::new(&sel_res[1..]);
     let _changes = sr.read_i64_be().unwrap();
@@ -993,10 +866,9 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
 
     // Verify empty text & empty blob on row 3 stayed Text & Blob (not Null)
     let sel_p3 = OwnedHandle::from_bytes(&encode_sql_params_wire(&[SqlValue::Int(3)]).unwrap());
-    let sel_res3 = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, sel_sql.as_const(), sel_p3.as_const())
-    })
-    .to_bytes();
+    let sel_res3 =
+        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, sel_sql.as_const(), sel_p3.as_const()) })
+            .to_bytes();
     let mut sr3 = WireReader::new(&sel_res3[1..]);
     let _ = sr3.read_i64_be().unwrap();
     let _ = sr3.read_i64_be().unwrap();
@@ -1018,22 +890,21 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
 
     // Syntax error returns WIRE_ERR + non-zero SQLite code + message
     let bad_sql = OwnedHandle::from_str("SELEC FROMM ???");
-    let err_res = OwnedHandle::take(unsafe {
-        rt_batt_sqlite_query(db_id, bad_sql.as_const(), EMPTY_OBJ_HANDLE)
-    })
-    .to_bytes();
+    let err_res =
+        OwnedHandle::take(unsafe { rt_sqlite_query(db_id, bad_sql.as_const(), EMPTY_OBJ_HANDLE) })
+            .to_bytes();
     assert_eq!(err_res[0], WIRE_ERR);
     assert_ne!(err_res[1], 0);
     assert!(!err_res[2..].is_empty());
 
     // Close DB
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) }).to_bytes(),
+        OwnedHandle::take(unsafe { rt_sqlite_close(db_id) }).to_bytes(),
         vec![WIRE_OK]
     );
     // Double close fails cleanly
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_batt_sqlite_close(db_id) }).to_bytes()[0],
+        OwnedHandle::take(unsafe { rt_sqlite_close(db_id) }).to_bytes()[0],
         WIRE_ERR
     );
 
@@ -1041,44 +912,38 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     let pre = OwnedHandle::from_str("finch_sql_");
     let suf = OwnedHandle::from_str(".db");
     let db_path_res = OwnedHandle::take(unsafe {
-        rt_batt_fs_op(14, EMPTY_OBJ_HANDLE, pre.as_const(), suf.as_const(), 0)
+        rt_fs_create_temp_file(EMPTY_OBJ_HANDLE, pre.as_const(), suf.as_const())
     })
     .to_bytes();
     let db_path = std::str::from_utf8(&db_path_res[1..]).unwrap().to_owned();
     let h_db_path = OwnedHandle::from_str(&db_path);
 
-    let rw_open =
-        OwnedHandle::take(unsafe { rt_batt_sqlite_open(h_db_path.as_const(), 0) }).to_bytes();
+    let rw_open = OwnedHandle::take(unsafe { rt_sqlite_open(h_db_path.as_const(), 0) }).to_bytes();
     assert_eq!(rw_open[0], WIRE_OK);
     let rw_id = i64::from_be_bytes(rw_open[1..9].try_into().unwrap());
     let init_sql =
         OwnedHandle::from_str("CREATE TABLE kv(k TEXT, v INT); INSERT INTO kv VALUES('a', 1);");
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_sqlite_query(rw_id, init_sql.as_const(), EMPTY_OBJ_HANDLE)
-        })
-        .to_bytes()[0],
+        OwnedHandle::take(unsafe { rt_sqlite_query(rw_id, init_sql.as_const(), EMPTY_OBJ_HANDLE) })
+            .to_bytes()[0],
         WIRE_OK
     );
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_batt_sqlite_close(rw_id) }).to_bytes(),
+        OwnedHandle::take(unsafe { rt_sqlite_close(rw_id) }).to_bytes(),
         vec![WIRE_OK]
     );
 
-    let ro_open =
-        OwnedHandle::take(unsafe { rt_batt_sqlite_open(h_db_path.as_const(), 1) }).to_bytes();
+    let ro_open = OwnedHandle::take(unsafe { rt_sqlite_open(h_db_path.as_const(), 1) }).to_bytes();
     assert_eq!(ro_open[0], WIRE_OK);
     let ro_id = i64::from_be_bytes(ro_open[1..9].try_into().unwrap());
     let ro_write = OwnedHandle::from_str("INSERT INTO kv VALUES('b', 2);");
     assert_eq!(
-        OwnedHandle::take(unsafe {
-            rt_batt_sqlite_query(ro_id, ro_write.as_const(), EMPTY_OBJ_HANDLE)
-        })
-        .to_bytes()[0],
+        OwnedHandle::take(unsafe { rt_sqlite_query(ro_id, ro_write.as_const(), EMPTY_OBJ_HANDLE) })
+            .to_bytes()[0],
         WIRE_ERR
     );
     assert_eq!(
-        OwnedHandle::take(unsafe { rt_batt_sqlite_close(ro_id) }).to_bytes(),
+        OwnedHandle::take(unsafe { rt_sqlite_close(ro_id) }).to_bytes(),
         vec![WIRE_OK]
     );
 
@@ -1159,7 +1024,7 @@ fn native_http_exchange_real_libcurl_local_server() {
         b"",
     ));
     let res1 = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(get.as_const(), url1.as_const(), req1.as_const())
+        rt_http_exchange(get.as_const(), url1.as_const(), req1.as_const())
     })
     .to_bytes();
     assert_eq!(res1[0], WIRE_OK);
@@ -1193,7 +1058,7 @@ fn native_http_exchange_real_libcurl_local_server() {
         b"payload-123",
     ));
     let res2 = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(post.as_const(), url2.as_const(), req2.as_const())
+        rt_http_exchange(post.as_const(), url2.as_const(), req2.as_const())
     })
     .to_bytes();
     assert_eq!(res2[0], WIRE_OK);
@@ -1211,7 +1076,7 @@ fn native_http_exchange_real_libcurl_local_server() {
     let url3 = OwnedHandle::from_str(&format!("http://{addr}/redir"));
     let req3 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 5_000, &[], b""));
     let res3 = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(get.as_const(), url3.as_const(), req3.as_const())
+        rt_http_exchange(get.as_const(), url3.as_const(), req3.as_const())
     })
     .to_bytes();
     assert_eq!(res3[0], WIRE_OK);
@@ -1220,7 +1085,7 @@ fn native_http_exchange_real_libcurl_local_server() {
     // 4. GET /redir with follow_redirects=true -> 200 "arrived" and only final headers
     let req4 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, true, 5_000, &[], b""));
     let res4 = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(get.as_const(), url3.as_const(), req4.as_const())
+        rt_http_exchange(get.as_const(), url3.as_const(), req4.as_const())
     })
     .to_bytes();
     assert_eq!(res4[0], WIRE_OK);
@@ -1244,7 +1109,7 @@ fn native_http_exchange_real_libcurl_local_server() {
     let url5 = OwnedHandle::from_str(&format!("http://{addr}/ping"));
     let req5 = OwnedHandle::from_bytes(&build_http_req_wire(HTTP_VER_1_1, false, 5_000, &[], b""));
     let res5 = OwnedHandle::take(unsafe {
-        rt_batt_http_exchange(head.as_const(), url5.as_const(), req5.as_const())
+        rt_http_exchange(head.as_const(), url5.as_const(), req5.as_const())
     })
     .to_bytes();
     assert_eq!(res5[0], WIRE_OK);

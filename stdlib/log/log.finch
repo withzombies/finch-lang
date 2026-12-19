@@ -136,52 +136,17 @@ pub enum AttrScalar: Equatable, Debug {
 
 /// Formats a `Float64` cleanly as a decimal string (e.g. `0.75` -> `"0.75"`, `3.0` -> `"3.0"`).
 func formatFloat64(_ value: Float64) -> String {
-    if value != value {
-        return "NaN"
+    if value.isNaN { return "NaN" }
+    var text = f"{value:.6f}"
+    if text == "-0.000000" { return "0.0" }
+    while text.hasSuffix("0") && !text.hasSuffix(".0") {
+        text = text.dropLast(1)
     }
-    var neg = false
-    var mag = value
-    if mag < 0.0 {
-        neg = true
-        mag = 0.0 - mag
-    }
-    if mag >= 1_000_000_000_000.0 {
-        return if neg { "-inf" } else { "inf" }
-    }
-    let scaled = Int(mag * 1_000_000.0 + 0.5)
-    let whole = scaled / 1_000_000
-    var frac = scaled % 1_000_000
-    let prefix = if neg && scaled != 0 { "-" } else { "" }
-    if frac == 0 {
-        return "\(prefix)\(whole).0"
-    }
-    // Build 6-digit fractional part and strip trailing zeros.
-    var digits: [Int] = []
-    var rem = frac
-    var k = 0
-    while k < 6 {
-        digits = digits.appending(rem % 10)
-        rem = rem / 10
-        k += 1
-    }
-    // digits[0] is least significant; find first non-zero from 0..6
-    var start = 0
-    while start < 6 && digits[start] == 0 {
-        start += 1
-    }
-    var fracStr = ""
-    var idx = 5
-    while idx >= start {
-        fracStr = fracStr + "\(digits[idx])"
-        idx -= 1
-    }
-    return "\(prefix)\(whole).\(fracStr)"
+    return text
 }
 
 func formatFloat64Json(_ value: Float64) -> String {
-    if value != value || value >= 1_000_000_000_000.0 || value <= -1_000_000_000_000.0 {
-        return "null"
-    }
+    if !value.isFinite { return "null" }
     return formatFloat64(value)
 }
 
@@ -355,11 +320,6 @@ impl LogRecord {
 
 // ---- Strict RFC 8259 JSON Escaping ----
 
-func hexDigitLower(_ nibble: Int) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    return digits[nibble & 15]
-}
-
 /// Escapes `text` according to RFC 8259 JSON string rules, preserving valid UTF-8 sequences.
 pub func escapeJsonString(_ text: String) -> String {
     let bytes = text.utf8.toArray()
@@ -384,9 +344,7 @@ pub func escapeJsonString(_ text: String) -> String {
         } else if b == 9 {
             replacement = .some("\\t")
         } else if b < 32 {
-            let hi = hexDigitLower(b / 16)
-            let lo = hexDigitLower(b % 16)
-            replacement = .some("\\u00" + hi + lo)
+            replacement = .some(f"\\u{b:04x}")
         }
         if let esc = replacement {
             if runStart < i {
@@ -509,7 +467,7 @@ pub struct ConsoleSink<F: LogFormatter> {
     pub let formatter: F
 }
 
-impl < F: LogFormatter > LogSink for ConsoleSink<F> {
+impl<F: LogFormatter> LogSink for ConsoleSink<F> {
     func emit(_ record: LogRecord) {
         print(self.formatter.format(record))
     }
@@ -526,7 +484,7 @@ pub func jsonConsoleSink() -> ConsoleSink<JsonLogFormatter> {
 }
 
 /// Thread-safe in-memory sink backed by `Mutex<[LogRecord]>` for testing and inspection.
-pub struct MemorySink {
+pub class MemorySink {
     let storage: Mutex<[LogRecord]>
 }
 
@@ -587,7 +545,7 @@ pub struct LevelFilterSink<S: LogSink> {
     pub let minLevel: Level
 }
 
-impl < S: LogSink > LogSink for LevelFilterSink<S> {
+impl<S: LogSink> LogSink for LevelFilterSink<S> {
     func emit(_ record: LogRecord) {
         if record.level.rank() >= self.minLevel.rank() {
             self.inner.emit(record)
@@ -601,7 +559,7 @@ pub struct FanoutSink<A: LogSink, B: LogSink> {
     pub let second: B
 }
 
-impl < A: LogSink, B: LogSink > LogSink for FanoutSink<A, B> {
+impl<A: LogSink, B: LogSink> LogSink for FanoutSink<A, B> {
     func emit(_ record: LogRecord) {
         self.first.emit(record)
         self.second.emit(record)
@@ -644,7 +602,7 @@ func isSensitiveKey(_ key: String, sensitiveKeys: [String]) -> Bool {
     return false
 }
 
-impl < S: LogSink > LogSink for RedactingSink<S> {
+impl<S: LogSink> LogSink for RedactingSink<S> {
     func emit(_ record: LogRecord) {
         var scrubbed: [Attr] = []
         for attr in record.attrs {
@@ -668,6 +626,11 @@ impl < S: LogSink > LogSink for RedactingSink<S> {
 
 // ---- Structured Logger ----
 
+class LoggerCounts {
+    let sequenceCounter: Atomic<Int>
+    let activeOps: Atomic<Int>
+}
+
 /// Immutable value-builder logger parameterized by any `Send`-safe `LogSink`.
 ///
 /// Copying or deriving child loggers via `.withTarget(...)`, `.with(attrs:)`, and
@@ -679,8 +642,8 @@ pub struct Logger<S: LogSink> {
     pub let target: String
     pub let baseAttrs: [Attr]
     pub let clockOrigin: Instant
-    let sequenceCounter: Atomic<Int>
-    let activeOps: Atomic<Int>
+    let counts: LoggerCounts
+    let context: tasks.Scoped<[Attr]>? = nil
 }
 
 /// Console logger formatting records with `TextFormatter`.
@@ -752,8 +715,7 @@ pub func makeLogger<S: LogSink>(sink: S, target: String, minLevel: Level) -> Log
         target: target,
         baseAttrs: emptyAttrs,
         clockOrigin: Instant.now(),
-        sequenceCounter: Atomic(0),
-        activeOps: Atomic(0)
+        counts: LoggerCounts(sequenceCounter: Atomic(0), activeOps: Atomic(0))
     )
 }
 
@@ -780,7 +742,12 @@ pub func loggerWithMinLevel<S: LogSink>(_ logger: Logger<S>, _ level: Level) -> 
     logger.copy(minLevel: level)
 }
 
-impl < S: LogSink > Logger<S> {
+impl<S: LogSink> Logger<S> {
+    /// Read the current task's inherited attributes when emitting each record.
+    pub func withContext(_ key: tasks.Scoped<[Attr]>) -> Self {
+        self.copy(context: .some(key))
+    }
+
     /// Returns a derived logger writing under `target` while sharing the sink and clock.
     pub func withTarget(_ target: String) -> Self {
         self.copy(target: target)
@@ -809,7 +776,7 @@ impl < S: LogSink > Logger<S> {
 
     /// Returns the count of currently in-flight scoped operations tracked by this logger.
     pub func activeOperationCount() -> Int {
-        self.activeOps.read()
+        self.counts.activeOps.read()
     }
 
     /// Emits a log record at `level` with `msg` and only the logger's inherited attributes.
@@ -823,10 +790,14 @@ impl < S: LogSink > Logger<S> {
         if level.rank() < self.minLevel.rank() {
             return
         }
-        let seq = self.sequenceCounter.add(1)
+        let seq = self.counts.sequenceCounter.add(1)
         let now = Instant.now()
         let elapsed = now.elapsedMicros(since: self.clockOrigin)
-        let allAttrs = mergeAttrs(self.baseAttrs, attrs)
+        let inherited = match self.context {
+            case let .some(key) => mergeAttrs(self.baseAttrs, key.value())
+            case .none => self.baseAttrs
+        }
+        let allAttrs = mergeAttrs(inherited, attrs)
         let record = LogRecord(
             level: level,
             target: self.target,
@@ -893,12 +864,12 @@ impl < S: LogSink > Logger<S> {
     pub func withLoggedOperation<T>(_ name: String, _ body: () -> T) -> T {
         self.info("op.start", attrs: [Attr.str("op", name)])
         let start = Instant.now()
-        let activeCounter = self.activeOps
-        _ = activeCounter.add(1)
+        let counts = self.counts
+        _ = counts.activeOps.add(1)
         let outcome = scoped {
             body()
         } onExit: {
-            _ = activeCounter.add(-1)
+            _ = counts.activeOps.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         self.info("op.finish", attrs: [Attr.str("op", name), Attr.int("elapsed_us", durMicros)])
@@ -1438,4 +1409,31 @@ func logErgonomicTypealiasesFactoriesAndWithAttrs() {
     audited.info("login", attrs: [Attr.str("user", "ada"), Attr.str("token", "secret")])
     #expect(auditSink.count() == 1)
     #expect(auditSink.records()[0].attrs == [Attr.str("user", "ada"), Attr.str("token", "[REDACTED]")])
+}
+
+@Test
+func logTaskAttributesFollowTheWorkerAndRestoreAfterExit() {
+    let (base, sink) = memoryLogger(target: "context")
+    let key = tasks.Scoped<[Attr]>(default: [])
+    let logger = base.withContext(key)
+    let traceID = Attr.str("trace_id", "request-7")
+    key.withValue([traceID]) {
+        par let emitted = logger.info("inside")
+        let _ = emitted
+    }
+    logger.info("outside")
+    let records = sink.records()
+    #expect(records.count == 2)
+    #expect(records[0].attrs == [traceID])
+    #expect(records[1].attrs.isEmpty)
+}
+
+@Test
+func finiteLargeFieldsStayNumericInTextAndJson() {
+    #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
+    #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
+    #expect(formatFloat64Json(0.00000125) == "0.000001")
+    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.0 / 0.0) == "null")
+    #expect(formatFloat64Json(1.0 / 0.0) == "null")
 }

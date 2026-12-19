@@ -1,13 +1,9 @@
 //! Sans-IO `rustls` TLS 1.2 / 1.3 byte-pump engine C-ABI intrinsics for Finch
 //! (`stdlib/tls/tls.finch`).
 //!
-//! Exposes the 5 exact sans-IO C-ABI symbols:
-//! 1. `rt_batt_tls_client_new`
-//! 2. `rt_batt_tls_server_new`
-//! 3. `rt_batt_tls_io`
-//! 4. `rt_batt_tls_free`
-//! 5. `rt_batt_tls_self_signed_cert`
+//! Each TLS call has one purpose. Session lookup and locking are shared.
 
+use crate::batteries::input::{Input, buffer_export};
 use std::collections::HashMap;
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -24,8 +20,8 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 use crate::batteries::wire::{
     ERR_INTERNAL, ERR_INVALID_INPUT, encode_len_prefixed_pair, encode_tls_io_step_payload,
-    encode_tls_session_info_payload, parse_tls_alpn_wire, parse_tls_client_config_wire,
-    read_bytes_obj, read_str_obj, wire_err, wire_ok,
+    encode_tls_session_info_payload, parse_tls_alpn_wire, parse_tls_client_config_wire, wire_err,
+    wire_ok,
 };
 
 struct TlsSession {
@@ -159,23 +155,22 @@ fn drain_inbound_plaintext(
     Ok(())
 }
 
-/// Creates a sans-IO `rustls::ClientConnection`, drains the initial ClientHello
-/// ciphertext, and stores the session handle.
-///
-/// Wire response: `[1, session_id_i64_be, ..initial_outbound_ciphertext]` or
-/// `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `server_name` and `config_wire` must each be null or a valid live Finch `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_tls_wire_parsing_and_encoding
-pub unsafe extern "C" fn rt_batt_tls_client_new(
-    server_name: *const ObjHeader,
-    config_wire: *const ObjHeader,
+buffer_export! {
+    /// Creates a sans-IO `rustls::ClientConnection`, drains the initial ClientHello
+    /// ciphertext, and stores the session handle.
+    ///
+    /// Wire response: `[1, session_id_i64_be, ..initial_outbound_ciphertext]` or
+    /// `[0, err_code, ..utf8_msg]`.
+    fn rt_tls_client_new(
+        server_name: text,
+        config_wire: bytes,
+    ) -> *mut ObjHeader => tls_client_new;
+}
+
+fn tls_client_new(
+    sni_res: Result<&str, core::str::Utf8Error>,
+    wire_bytes: &[u8],
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `server_name` and `config_wire` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_tls_wire_parsing_and_encoding
-    let (sni_res, wire_bytes) = unsafe { (read_str_obj(server_name), read_bytes_obj(config_wire)) };
     let sni_str = match sni_res {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid utf-8 server name"),
@@ -291,29 +286,19 @@ pub unsafe extern "C" fn rt_batt_tls_client_new(
     wire_ok(&payload)
 }
 
-/// Creates a sans-IO `rustls::ServerConnection` from PEM cert chain + private
-/// key + ALPN wire list, storing it in the session handle table.
-///
-/// Wire response: `[1, session_id_i64_be]` or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `cert_pem`, `key_pem`, and `alpn_wire` must each be null or a valid live Finch `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_tls_wire_parsing_and_encoding
-pub unsafe extern "C" fn rt_batt_tls_server_new(
-    cert_pem: *const ObjHeader,
-    key_pem: *const ObjHeader,
-    alpn_wire: *const ObjHeader,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees all handles are null or live `BufferHeader`s.
-    // KANI: proof_batteries_tls_wire_parsing_and_encoding
-    let (cert_bytes, key_bytes, alpn_bytes) = unsafe {
-        (
-            read_bytes_obj(cert_pem),
-            read_bytes_obj(key_pem),
-            read_bytes_obj(alpn_wire),
-        )
-    };
+buffer_export! {
+    /// Creates a sans-IO `rustls::ServerConnection` from PEM cert chain + private
+    /// key + ALPN wire list, storing it in the session handle table.
+    ///
+    /// Wire response: `[1, session_id_i64_be]` or `[0, err_code, ..utf8_msg]`.
+    fn rt_tls_server_new(
+        cert_pem: bytes,
+        key_pem: bytes,
+        alpn_wire: bytes,
+    ) -> *mut ObjHeader => tls_server_new;
+}
+
+fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mut ObjHeader {
     let alpn_protocols = match parse_tls_alpn_wire(alpn_bytes) {
         Ok(a) => a,
         Err((code, msg)) => return wire_err(code, msg),
@@ -367,133 +352,140 @@ pub unsafe extern "C" fn rt_batt_tls_server_new(
     wire_ok(&session_id.to_be_bytes())
 }
 
-/// Executes a sans-IO TLS byte-pump operation on `session_id`:
-/// - `op = 1`: `feed_ciphertext_and_step` -> `[1, state_u8, out_cipher_len_u32_be, ..out_cipher, plain_len_u32_be, ..plain]`
-/// - `op = 2`: `write_plaintext` -> `[1, ..out_cipher]`
-/// - `op = 3`: `send_close_notify` -> `[1, ..out_cipher]`
-/// - `op = 4`: `session_info` -> `[1, state_u8, proto_u8, alpn_len_u16_be, ..alpn]`
-///
-/// # Safety
-/// `data` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_tls_wire_parsing_and_encoding
-pub unsafe extern "C" fn rt_batt_tls_io(
-    session_id: i64,
-    op: i64,
-    data: *const ObjHeader,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `data` is null or a live `BufferHeader`.
-    // KANI: proof_batteries_tls_wire_parsing_and_encoding
-    let in_bytes = unsafe { read_bytes_obj(data) };
-
+fn with_session(id: i64, action: impl FnOnce(&mut TlsSession) -> *mut ObjHeader) -> *mut ObjHeader {
     let Ok(mut map) = session_table().lock() else {
         return wire_err(ERR_INTERNAL, "tls session table poisoned");
     };
-    let Some(session) = map.get_mut(&session_id) else {
+    let Some(session) = map.get_mut(&id) else {
         return wire_err(ERR_INVALID_INPUT, "unknown tls session id");
     };
+    action(session)
+}
 
-    match op {
-        1 => {
-            let mut remaining = in_bytes;
-            let mut plain = Vec::new();
-            let mut out_cipher = Vec::new();
-            loop {
-                if !remaining.is_empty() {
-                    let mut cursor = Cursor::new(remaining);
-                    match session.conn.read_tls(&mut cursor) {
-                        Ok(n) => {
-                            let consumed = cursor.position() as usize;
-                            remaining = &remaining[consumed..];
-                            if n == 0 && !remaining.is_empty() {
-                                return wire_err(ERR_INTERNAL, "tls read_tls made no progress");
-                            }
-                        }
-                        Err(e) => {
-                            return wire_err(ERR_INTERNAL, &format!("tls read_tls failed: {e}"));
-                        }
-                    }
-                }
+buffer_export! {
+    fn rt_tls_feed_ciphertext(id: i64, data: bytes) -> *mut ObjHeader => feed_ciphertext;
+}
 
-                match session.conn.process_new_packets() {
-                    Ok(io_state) => {
-                        if io_state.plaintext_bytes_to_read() > 0 || io_state.peer_has_closed() {
-                            if let Err(msg) = drain_inbound_plaintext(
-                                &mut session.conn,
-                                &mut plain,
-                                &mut session.peer_closed,
-                            ) {
-                                return wire_err(ERR_INTERNAL, &msg);
-                            }
-                            if io_state.peer_has_closed() {
-                                session.peer_closed = true;
-                            }
+fn feed_ciphertext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
+    with_session(id, |session| {
+        let mut remaining = in_bytes;
+        let mut plain = Vec::new();
+        let mut out_cipher = Vec::new();
+        loop {
+            if !remaining.is_empty() {
+                let mut cursor = Cursor::new(remaining);
+                match session.conn.read_tls(&mut cursor) {
+                    Ok(n) => {
+                        let consumed = cursor.position() as usize;
+                        remaining = &remaining[consumed..];
+                        if n == 0 && !remaining.is_empty() {
+                            return wire_err(ERR_INTERNAL, "tls read_tls made no progress");
                         }
                     }
                     Err(e) => {
-                        return wire_err(ERR_INVALID_INPUT, &format!("tls protocol error: {e}"));
+                        return wire_err(ERR_INTERNAL, &format!("tls read_tls failed: {e}"));
                     }
                 }
+            }
 
-                match drain_outbound_tls(&mut session.conn) {
-                    Ok(chunk) => out_cipher.extend_from_slice(&chunk),
-                    Err(msg) => return wire_err(ERR_INTERNAL, &msg),
+            match session.conn.process_new_packets() {
+                Ok(io_state) => {
+                    if io_state.plaintext_bytes_to_read() > 0 || io_state.peer_has_closed() {
+                        if let Err(msg) = drain_inbound_plaintext(
+                            &mut session.conn,
+                            &mut plain,
+                            &mut session.peer_closed,
+                        ) {
+                            return wire_err(ERR_INTERNAL, &msg);
+                        }
+                        if io_state.peer_has_closed() {
+                            session.peer_closed = true;
+                        }
+                    }
                 }
-
-                if remaining.is_empty() {
-                    break;
+                Err(e) => {
+                    return wire_err(ERR_INVALID_INPUT, &format!("tls protocol error: {e}"));
                 }
             }
 
-            let state_u8 = if session.peer_closed {
-                2u8
-            } else if session.conn.is_handshaking() {
-                0u8
-            } else {
-                1u8
-            };
-            match encode_tls_io_step_payload(state_u8, &out_cipher, &plain) {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
-        }
-        2 => {
-            if !in_bytes.is_empty()
-                && let Err(e) = session.conn.writer().write_all(in_bytes)
-            {
-                return wire_err(ERR_INTERNAL, &format!("tls write plaintext failed: {e}"));
-            }
             match drain_outbound_tls(&mut session.conn) {
-                Ok(out_cipher) => wire_ok(&out_cipher),
-                Err(msg) => wire_err(ERR_INTERNAL, &msg),
+                Ok(chunk) => out_cipher.extend_from_slice(&chunk),
+                Err(msg) => return wire_err(ERR_INTERNAL, &msg),
+            }
+
+            if remaining.is_empty() {
+                break;
             }
         }
-        3 => {
-            session.conn.send_close_notify();
-            match drain_outbound_tls(&mut session.conn) {
-                Ok(out_cipher) => wire_ok(&out_cipher),
-                Err(msg) => wire_err(ERR_INTERNAL, &msg),
-            }
+
+        let state_u8 = if session.peer_closed {
+            2u8
+        } else if session.conn.is_handshaking() {
+            0u8
+        } else {
+            1u8
+        };
+        match encode_tls_io_step_payload(state_u8, &out_cipher, &plain) {
+            Ok(payload) => wire_ok(&payload),
+            Err((code, msg)) => wire_err(code, msg),
         }
-        4 => {
-            let state_u8 = if session.conn.is_handshaking() {
-                0u8
-            } else {
-                1u8
-            };
-            let proto_u8 = match session.conn.protocol_version() {
-                Some(ProtocolVersion::TLSv1_2) => 12u8,
-                Some(ProtocolVersion::TLSv1_3) => 13u8,
-                _ => 0u8,
-            };
-            let alpn = session.conn.alpn_protocol().unwrap_or(&[]);
-            match encode_tls_session_info_payload(state_u8, proto_u8, alpn) {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
+    })
+}
+
+buffer_export! {
+    fn rt_tls_write_plaintext(id: i64, data: bytes) -> *mut ObjHeader => write_plaintext;
+}
+
+fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
+    with_session(id, |session| {
+        if !in_bytes.is_empty()
+            && let Err(e) = session.conn.writer().write_all(in_bytes)
+        {
+            return wire_err(ERR_INTERNAL, &format!("tls write plaintext failed: {e}"));
         }
-        _ => wire_err(ERR_INVALID_INPUT, "unknown tls io operation"),
-    }
+        match drain_outbound_tls(&mut session.conn) {
+            Ok(out_cipher) => wire_ok(&out_cipher),
+            Err(msg) => wire_err(ERR_INTERNAL, &msg),
+        }
+    })
+}
+
+buffer_export! {
+    fn rt_tls_send_close_notify(id: i64) -> *mut ObjHeader => send_close_notify;
+}
+
+fn send_close_notify(id: i64) -> *mut ObjHeader {
+    with_session(id, |session| {
+        session.conn.send_close_notify();
+        match drain_outbound_tls(&mut session.conn) {
+            Ok(out_cipher) => wire_ok(&out_cipher),
+            Err(msg) => wire_err(ERR_INTERNAL, &msg),
+        }
+    })
+}
+
+buffer_export! {
+    fn rt_tls_session_info(id: i64) -> *mut ObjHeader => session_info;
+}
+
+fn session_info(id: i64) -> *mut ObjHeader {
+    with_session(id, |session| {
+        let state_u8 = if session.conn.is_handshaking() {
+            0u8
+        } else {
+            1u8
+        };
+        let proto_u8 = match session.conn.protocol_version() {
+            Some(ProtocolVersion::TLSv1_2) => 12u8,
+            Some(ProtocolVersion::TLSv1_3) => 13u8,
+            _ => 0u8,
+        };
+        let alpn = session.conn.alpn_protocol().unwrap_or(&[]);
+        match encode_tls_session_info_payload(state_u8, proto_u8, alpn) {
+            Ok(payload) => wire_ok(&payload),
+            Err((code, msg)) => wire_err(code, msg),
+        }
+    })
 }
 
 /// Frees a TLS session handle idempotently, returning `[1]`.
@@ -502,29 +494,26 @@ pub unsafe extern "C" fn rt_batt_tls_io(
 /// Pure scalar C-ABI entry point; returns a freshly owned RC=1 `[UInt8]` handle.
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_wire_ok_and_err_encoding
-pub unsafe extern "C" fn rt_batt_tls_free(session_id: i64) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_tls_free(session_id: i64) -> *mut ObjHeader {
     if let Ok(mut map) = session_table().lock() {
         let _ = map.remove(&session_id);
     }
     wire_ok(&[])
 }
 
-/// Generates a self-signed X.509 certificate and private key in PEM format for
-/// comma-separated SANs (e.g. `"localhost,127.0.0.1"`).
-///
-/// Wire response: `[1, cert_len_u32_be, ..cert_pem, key_len_u32_be, ..key_pem]`
-/// or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `hostnames_csv` must be null or a valid live Finch `String` / `[UInt8]` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_tls_wire_parsing_and_encoding
-pub unsafe extern "C" fn rt_batt_tls_self_signed_cert(
-    hostnames_csv: *const ObjHeader,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `hostnames_csv` is null or a live `BufferHeader`.
-    // KANI: proof_batteries_tls_wire_parsing_and_encoding
-    let csv = match unsafe { read_str_obj(hostnames_csv) } {
+buffer_export! {
+    /// Generates a self-signed X.509 certificate and private key in PEM format for
+    /// comma-separated SANs (e.g. `"localhost,127.0.0.1"`).
+    ///
+    /// Wire response: `[1, cert_len_u32_be, ..cert_pem, key_len_u32_be, ..key_pem]`
+    /// or `[0, err_code, ..utf8_msg]`.
+    fn rt_tls_self_signed_cert(
+        hostnames_csv: input,
+    ) -> *mut ObjHeader => tls_self_signed_cert;
+}
+
+fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {
+    let csv = match hostnames_csv.text() {
         Ok(s) => s,
         Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid utf-8 hostnames"),
     };

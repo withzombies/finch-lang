@@ -8,7 +8,7 @@ import sync
 import tasks
 
 /// Lock-free one-shot latch guaranteeing at most one caller claims execution.
-pub struct OnceFlag {
+pub class OnceFlag {
     let claims: Atomic<Int>
 }
 
@@ -39,7 +39,7 @@ impl OnceFlag {
 }
 
 /// Thread-safe bounded token bucket for non-blocking admission control.
-pub struct TokenBucket {
+pub class TokenBucket {
     let maxTokens: Int
     let tokens: Mutex<Int>
 }
@@ -98,7 +98,7 @@ impl TokenBucket {
 }
 
 /// Thread-safe bounded FIFO queue backed by a `Mutex<[T]>`.
-pub struct BoundedQueue<T: Send> {
+pub class BoundedQueue<T: Send> {
     let maxCapacity: Int
     let storage: Mutex<[T]>
 }
@@ -208,18 +208,22 @@ func shardIndexFor<K: Hashable>(_ key: K) -> Int {
     return shardMask(hasher.finish())
 }
 
-/// 32-shard hash-striped concurrent set backed by `[Mutex<Set<T>>]`.
+class SetShard<T: Hashable & Send> {
+    let entries: Mutex<Set<T>>
+}
+
+/// 32-shard concurrent set with one lock per shard.
 pub struct ConcurrentSet<T: Hashable & Send> {
-    let shards: [Mutex<Set<T>>]
+    let shards: [SetShard<T>]
 }
 
 /// Creates an empty 32-shard `ConcurrentSet<T>`.
 pub func makeConcurrentSet<T: Hashable & Send>() -> ConcurrentSet<T> {
-    var shards: [Mutex<Set<T>>] = []
+    var shards: [SetShard<T>] = []
     var i = 0
     while i < 32 {
         let empty: Set<T> = Set()
-        shards = shards.appending(Mutex(empty))
+        shards = shards.appending(SetShard(entries: Mutex(empty)))
         i += 1
     }
     return ConcurrentSet(shards: shards)
@@ -246,7 +250,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     /// Atomically inserts `value`, returning `true` iff it was not previously present.
     pub func insert(_ value: T) -> Bool {
         let idx = shardIndexFor(value)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if current.contains(value) {
                 return (current, false)
             }
@@ -268,7 +272,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     /// Atomically removes `value`, returning `true` iff it was present and removed.
     pub func remove(_ value: T) -> Bool {
         let idx = shardIndexFor(value)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if !current.contains(value) {
                 return (current, false)
             }
@@ -279,14 +283,14 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     /// Returns `true` if `value` is currently present in its shard.
     pub func contains(_ value: T) -> Bool {
         let idx = shardIndexFor(value)
-        return self.shards[idx].read().contains(value)
+        return self.shards[idx].entries.read().contains(value)
     }
 
     /// Returns the total element count summed across all shards.
     pub func count() -> Int {
         var total = 0
         for shard in self.shards {
-            total += shard.read().count
+            total += shard.entries.read().count
         }
         return total
     }
@@ -294,7 +298,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     /// Returns `true` when every shard is currently empty.
     pub func isEmpty() -> Bool {
         for shard in self.shards {
-            if !shard.read().isEmpty {
+            if !shard.entries.read().isEmpty {
                 return false
             }
         }
@@ -307,7 +311,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
         let n = self.shards.count
         var i = 0
         while i < n {
-            _ = self.shards[i].update { _ in empty }
+            _ = self.shards[i].entries.update { _ in empty }
             i += 1
         }
     }
@@ -316,7 +320,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     pub func toArray() -> [T] {
         var out: [T] = []
         for shard in self.shards {
-            let chunk = shard.read().toArray()
+            let chunk = shard.entries.read().toArray()
             if !chunk.isEmpty {
                 out = out.appending(contentsOf: chunk)
             }
@@ -328,24 +332,28 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     pub func toSet() -> Set<T> {
         var out: Set<T> = Set()
         for shard in self.shards {
-            out = out.union(shard.read())
+            out = out.union(shard.entries.read())
         }
         return out
     }
 }
 
-/// 32-shard hash-striped concurrent dictionary backed by `[Mutex<[K: V]>]`.
+class MapShard<K: Hashable & Send, V: Send> {
+    let entries: Mutex<[K: V]>
+}
+
+/// 32-shard concurrent dictionary with one lock per shard.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
-    let shards: [Mutex<[K: V]>]
+    let shards: [MapShard<K, V>]
 }
 
 /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
 pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
-    var shards: [Mutex<[K: V]>] = []
+    var shards: [MapShard<K, V>] = []
     var i = 0
     while i < 32 {
         let empty: [K: V] = [:]
-        shards = shards.appending(Mutex(empty))
+        shards = shards.appending(MapShard(entries: Mutex(empty)))
         i += 1
     }
     return ConcurrentMap(shards: shards)
@@ -375,19 +383,19 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Returns the value associated with `key`, or `nil` if absent.
     pub func get(_ key: K) -> V? {
         let idx = shardIndexFor(key)
-        return self.shards[idx].read()[key]
+        return self.shards[idx].entries.read()[key]
     }
 
     /// Returns `true` if `key` is currently present in its shard.
     pub func containsKey(_ key: K) -> Bool {
         let idx = shardIndexFor(key)
-        return self.shards[idx].read().containsKey(key)
+        return self.shards[idx].entries.read().containsKey(key)
     }
 
     /// Inserts or replaces the value for `key`, returning the previous value if any.
     pub func set(_ key: K, _ value: V) -> V? {
         let idx = shardIndexFor(key)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             let prev = current[key]
             return (current.inserting(value, forKey: key), prev)
         }
@@ -396,7 +404,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
     pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
         let idx = shardIndexFor(key)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if current.containsKey(key) {
                 return (current, false)
             }
@@ -407,7 +415,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Returns the existing value for `key`, or inserts and returns `make()` when absent.
     pub func getOrInsert(_ key: K, default make: () -> V) -> V {
         let idx = shardIndexFor(key)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if let existing = current[key] {
                 return (current, existing)
             }
@@ -420,7 +428,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// returning the newly stored value.
     pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
         let idx = shardIndexFor(key)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if let existing = current[key] {
                 let next = update(existing)
                 return (current.inserting(next, forKey: key), next)
@@ -433,7 +441,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Removes `key` from its shard, returning its previous value if present.
     pub func remove(_ key: K) -> V? {
         let idx = shardIndexFor(key)
-        return self.shards[idx].withLock { current in
+        return self.shards[idx].entries.withLock { current in
             if !current.containsKey(key) {
                 return (current, nil)
             }
@@ -446,7 +454,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     pub func count() -> Int {
         var total = 0
         for shard in self.shards {
-            total += shard.read().count
+            total += shard.entries.read().count
         }
         return total
     }
@@ -454,7 +462,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Returns `true` when every shard is currently empty.
     pub func isEmpty() -> Bool {
         for shard in self.shards {
-            if !shard.read().isEmpty {
+            if !shard.entries.read().isEmpty {
                 return false
             }
         }
@@ -467,7 +475,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
         let n = self.shards.count
         var i = 0
         while i < n {
-            _ = self.shards[i].update { _ in empty }
+            _ = self.shards[i].entries.update { _ in empty }
             i += 1
         }
     }
@@ -476,7 +484,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     pub func keys() -> [K] {
         var out: [K] = []
         for shard in self.shards {
-            let chunk = shard.read().keys()
+            let chunk = shard.entries.read().keys()
             if !chunk.isEmpty {
                 out = out.appending(contentsOf: chunk)
             }
@@ -488,7 +496,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     pub func values() -> [V] {
         var out: [V] = []
         for shard in self.shards {
-            let chunk = shard.read().values()
+            let chunk = shard.entries.read().values()
             if !chunk.isEmpty {
                 out = out.appending(contentsOf: chunk)
             }
@@ -500,7 +508,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     pub func snapshot() -> [K: V] {
         var out: [K: V] = [:]
         for shard in self.shards {
-            out = out.merging(shard.read())
+            out = out.merging(shard.entries.read())
         }
         return out
     }
@@ -617,19 +625,23 @@ func syncAtomic32ConcurrentGreenThreads() {
     #expect(fetchedSum.read() == 51040)
 }
 
+class SharedBalance {
+    let value: Mutex<Int>
+}
+
 @Test
 func syncMutexReadUpdateAndWithLock() {
-    let shared = Mutex(10)
+    let shared = SharedBalance(value: Mutex(10))
     let alias = shared
-    #expect(shared.read() == 10)
+    #expect(shared.value.read() == 10)
 
-    let previous = alias.update { v in v + 5 }
+    let previous = alias.value.update { v in v + 5 }
     #expect(previous == 10)
-    #expect(shared.read() == 15)
+    #expect(shared.value.read() == 15)
 
-    let extracted = shared.withLock { v in (0, v) }
+    let extracted = shared.value.withLock { v in (0, v) }
     #expect(extracted == 15)
-    #expect(shared.read() == 0)
+    #expect(shared.value.read() == 0)
 }
 
 @Test

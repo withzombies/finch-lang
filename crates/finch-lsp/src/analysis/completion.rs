@@ -1,7 +1,7 @@
 //! Context-aware `textDocument/completion`:
 //! 1. Dot-member completion (`receiver.`) with incomplete-source recovery
 //! 2. Leading-dot enum case completion (`.`)
-//! 3. Identifier, prelude, stdlib module, and exact 35 Finch keyword completion.
+//! 3. Identifier, prelude, stdlib module, and Finch keyword completion.
 
 use std::collections::HashSet;
 
@@ -12,8 +12,8 @@ use finch_sema::{DefId, ModuleId, Ty, WellKnown};
 use crate::analysis::{
     FINCH_KEYWORDS, STDLIB_MODULES, builtin_method_key, builtin_properties_for_ty,
     find_enclosing_function, find_innermost_expr, format_func_sig, format_struct_copy_sig,
-    is_ident_continue, is_visible_from, resolve_module_qualifier, resolve_qualified_def,
-    resolve_visible_type, well_known_doc,
+    in_test_body, is_ident_continue, is_visible_from, resolve_module_qualifier,
+    resolve_qualified_def, resolve_visible_type, well_known_doc,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -58,10 +58,23 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
     let trigger = classify_trigger(&text, cursor_byte);
 
     let file_id = snap.file_id_for_uri(uri);
+    if text
+        .get(..cursor_byte)
+        .is_some_and(|before| before.ends_with(':'))
+        && let Some(fid) = file_id
+        && let Some(items) = format_presentations(&snap, fid, BytePos::new(cursor_byte as u32))
+    {
+        return CompletionList {
+            is_incomplete: false,
+            items,
+        };
+    }
     let mod_id = file_id
         .and_then(|fid| snap.module_for_file(fid))
         .unwrap_or(snap.ctx.root_module);
 
+    let in_test =
+        file_id.is_some_and(|id| in_test_body(&snap, id, BytePos::new(cursor_byte as u32)));
     let items = match trigger {
         CompletionTrigger::ImportModule { prefix } => {
             complete_import_module(&snap, mod_id, &prefix)
@@ -79,10 +92,13 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
                 text: &text,
                 file_id,
                 mod_id,
+                in_test,
             };
             complete_dot_member(&dctx, dot_offset, is_optional_chain, &prefix)
         }
-        CompletionTrigger::LeadingDot { prefix } => complete_leading_dot(&snap, mod_id, &prefix),
+        CompletionTrigger::LeadingDot { prefix } => {
+            complete_leading_dot(&snap, mod_id, &prefix, in_test)
+        }
         CompletionTrigger::Identifier { prefix } => complete_identifiers(
             &snap,
             last_good.as_deref(),
@@ -90,6 +106,7 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
             mod_id,
             BytePos::new(cursor_byte as u32),
             &prefix,
+            in_test,
         ),
     };
 
@@ -97,6 +114,71 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
         is_incomplete: false,
         items,
     }
+}
+
+/// Only a field's own colon starts the presentation. A call label or
+/// dictionary key inside the expression keeps regular Finch completion.
+fn format_presentations(
+    snap: &AnalysisSnapshot,
+    file: FileId,
+    pos: BytePos,
+) -> Option<Vec<CompletionItem>> {
+    use finch_sema::hir::{HirExprKind, HirStringPart};
+    let function = find_enclosing_function(snap, file, pos)?;
+    let (expr, _) = find_innermost_expr(function, file, pos)?;
+    let HirExprKind::InterpolatedString(parts) = &expr.kind else {
+        return None;
+    };
+    let field = parts.iter().find_map(|part| match part {
+        HirStringPart::Formatted(field) if field.spec.colon.is_some_and(|span| span.end == pos) => {
+            Some(field)
+        }
+        _ => None,
+    })?;
+    let choices: &[(&str, &str)] = match (&field.value.ty, field.conversion) {
+        (Ty::Int(_), None) => &[
+            ("d", "Decimal"),
+            (",d", "Decimal with thousands separators"),
+            ("b", "Binary"),
+            ("o", "Octal"),
+            ("x", "Hexadecimal"),
+            ("X", "Uppercase hexadecimal"),
+            ("#06x", "Padded hexadecimal with prefix"),
+        ],
+        (Ty::Float64, None) => &[
+            ("f", "Fixed point"),
+            ("F", "Uppercase fixed point"),
+            ("e", "Scientific"),
+            ("E", "Uppercase scientific"),
+            ("g", "General"),
+            ("G", "Uppercase general"),
+            ("%", "Percentage"),
+            (".2f", "Two decimal places"),
+            (".1%", "Percentage with one decimal place"),
+        ],
+        (Ty::Bool, None) => &[],
+        _ => &[
+            ("s", "Text"),
+            ("<", "Left align"),
+            (">", "Right align"),
+            ("^", "Center"),
+        ],
+    };
+    Some(
+        choices
+            .iter()
+            .map(|&(code, detail)| CompletionItem {
+                label: code.to_owned(),
+                kind: Some(CompletionItemKind::Value as u8),
+                detail: Some(detail.to_owned()),
+                documentation: None,
+                sort_text: None,
+                filter_text: None,
+                insert_text: Some(code.to_owned()),
+                insert_text_format: None,
+            })
+            .collect(),
+    )
 }
 
 fn classify_trigger(text: &str, cursor_byte: usize) -> CompletionTrigger {
@@ -107,7 +189,11 @@ fn classify_trigger(text: &str, cursor_byte: usize) -> CompletionTrigger {
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     let current_line = before.get(line_start..).unwrap_or("");
     let trimmed_line = current_line.trim_start_matches([' ', '\t']);
-    if let Some(after_kw) = trimmed_line.strip_prefix("import")
+    let import_line = trimmed_line
+        .strip_prefix("@Test")
+        .filter(|rest| rest.starts_with([' ', '\t']))
+        .map_or(trimmed_line, str::trim_start);
+    if let Some(after_kw) = import_line.strip_prefix("import")
         && after_kw
             .as_bytes()
             .first()
@@ -240,7 +326,7 @@ impl<'a> DotCollector<'a> {
         );
     }
 
-    fn collect_type_members(&mut self, receiver_ty: &Ty) {
+    fn collect_type_members(&mut self, receiver_ty: &Ty, is_self: bool) {
         // 1. Built-in properties (`count`, `isEmpty`, `utf8`, `scalars`, `first`, `last`, `isSome`, `isOk`, ...).
         for (prop_name, prop_ty, prop_doc) in builtin_properties_for_ty(self.ctx, receiver_ty) {
             self.push_item(
@@ -344,7 +430,9 @@ impl<'a> DotCollector<'a> {
                 }
             } else if let Some(cl) = self.ctx.classes.get(&def_id) {
                 for f in &cl.fields {
-                    if !is_visible_from(f.vis, cl.module_id, self.mod_id) {
+                    if (cl.is_actor && !is_self)
+                        || !is_visible_from(f.vis, cl.module_id, self.mod_id)
+                    {
                         continue;
                     }
                     let doc = self.snap.doc_for_span(f.span).map(MarkupContent::markdown);
@@ -497,16 +585,7 @@ impl<'a> DotCollector<'a> {
     fn collect_static_type_members(&mut self, type_def: DefId) {
         if let Some(en) = self.ctx.enums.get(&type_def) {
             for case in &en.cases {
-                let detail = if case.payload.is_empty() {
-                    en.name.clone()
-                } else {
-                    let ps: Vec<String> = case
-                        .payload
-                        .iter()
-                        .map(|t| self.ctx.display_ty(t))
-                        .collect();
-                    format!("({}) -> {}", ps.join(", "), en.name)
-                };
+                let detail = format_enum_case_detail(self.ctx, &en.name, case);
                 let label = if case.payload.is_empty() {
                     case.name.clone()
                 } else {
@@ -552,6 +631,7 @@ struct DotContext<'a> {
     text: &'a str,
     file_id: Option<FileId>,
     mod_id: ModuleId,
+    in_test: bool,
 }
 
 fn complete_dot_member(
@@ -569,7 +649,7 @@ fn complete_dot_member(
     if let Some(ident) = simple_recv_ident.as_deref() {
         if let Some(qual_mod) = preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len())
             && let Some(type_def) =
-                resolve_qualified_def(&dctx.snap.ctx, dctx.mod_id, qual_mod, ident)
+                resolve_qualified_def(&dctx.snap.ctx, dctx.mod_id, qual_mod, ident, dctx.in_test)
         {
             collector.collect_static_type_members(type_def);
             if !collector.items.is_empty() {
@@ -578,7 +658,9 @@ fn complete_dot_member(
             }
         }
         // 2. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `json.`, imported user/Rust module).
-        if let Some(target_mod) = resolve_module_qualifier(&dctx.snap.ctx, dctx.mod_id, ident) {
+        if let Some(target_mod) =
+            resolve_module_qualifier(&dctx.snap.ctx, dctx.mod_id, ident, dctx.in_test)
+        {
             collector.collect_module_members(target_mod);
             if !collector.items.is_empty() {
                 sort_completion_items(&mut collector.items);
@@ -586,7 +668,9 @@ fn complete_dot_member(
             }
         }
         // 3. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, user enum/struct static methods).
-        if let Some(type_def) = resolve_visible_type(&dctx.snap.ctx, dctx.mod_id, ident) {
+        if let Some(type_def) =
+            resolve_visible_type(&dctx.snap.ctx, dctx.mod_id, ident, dctx.in_test)
+        {
             collector.collect_static_type_members(type_def);
             if !collector.items.is_empty() {
                 sort_completion_items(&mut collector.items);
@@ -607,7 +691,25 @@ fn complete_dot_member(
         } else {
             raw_ty
         };
-        collector.collect_type_members(&effective_ty);
+        collector.collect_type_members(&effective_ty, simple_recv_ident.as_deref() == Some("self"));
+        for sig in super::iteration_methods(
+            dctx.snap,
+            &effective_ty,
+            dctx.file_id,
+            BytePos::new(dot_offset as u32),
+        ) {
+            collector.push_func_sig(sig, CompletionItemKind::Method, "2");
+        }
+        for sig in super::range_methods(
+            dctx.snap,
+            dctx.mod_id,
+            &effective_ty,
+            dctx.file_id,
+            BytePos::new(dot_offset as u32),
+            dctx.in_test,
+        ) {
+            collector.push_func_sig(&sig, CompletionItemKind::Method, "2");
+        }
     }
 
     sort_completion_items(&mut collector.items);
@@ -683,7 +785,10 @@ fn lookup_ident_ty_in_snapshot(
         {
             return Some(owner.clone());
         }
-        if let Some(local) = func.locals.iter().find(|l| l.name == ident)
+        if let Some(local) = func
+            .locals
+            .iter()
+            .find(|l| !l.is_temporary && l.name == ident)
             && !local.ty.is_error()
             && !local.ty.contains_infer()
         {
@@ -771,7 +876,7 @@ fn complete_import_module(
     };
 
     // 1. All built-in / embedded standard library modules.
-    for std_mod in STDLIB_MODULES {
+    for &(std_mod, _) in STDLIB_MODULES {
         if matches(std_mod) && seen.insert(std_mod.to_string()) {
             items.push(CompletionItem {
                 label: std_mod.to_string(),
@@ -826,6 +931,7 @@ fn complete_leading_dot(
     snap: &AnalysisSnapshot,
     mod_id: ModuleId,
     prefix: &str,
+    in_test: bool,
 ) -> Vec<CompletionItem> {
     let prefix_lower = prefix.to_ascii_lowercase();
     let mut items = Vec::new();
@@ -874,6 +980,9 @@ fn complete_leading_dot(
     let mut visible_mods = vec![mod_id];
     if let Some(scope) = snap.ctx.modules.get(&mod_id) {
         visible_mods.extend(scope.imports.iter().copied());
+        if in_test {
+            visible_mods.extend(scope.test_imports.iter().copied());
+        }
     }
     for mid in visible_mods {
         let Some(scope) = snap.ctx.modules.get(&mid) else {
@@ -927,6 +1036,7 @@ fn complete_identifiers(
     mod_id: ModuleId,
     pos: BytePos,
     prefix: &str,
+    in_test: bool,
 ) -> Vec<CompletionItem> {
     let prefix_lower = prefix.to_ascii_lowercase();
     let mut items = Vec::new();
@@ -940,7 +1050,10 @@ fn complete_identifiers(
     if let Some(fid) = file_id {
         if let Some(func) = find_enclosing_function(snap, fid, pos) {
             for local in &func.locals {
-                if matches(&local.name) && seen.insert(format!("local:{}", local.name)) {
+                if !local.is_temporary
+                    && matches(&local.name)
+                    && seen.insert(format!("local:{}", local.name))
+                {
                     items.push(CompletionItem {
                         label: local.name.clone(),
                         kind: Some(CompletionItemKind::Variable as u8),
@@ -959,7 +1072,10 @@ fn complete_identifiers(
             && let Some(func) = find_enclosing_function(lg, lg_fid, pos)
         {
             for local in &func.locals {
-                if matches(&local.name) && seen.insert(format!("local:{}", local.name)) {
+                if !local.is_temporary
+                    && matches(&local.name)
+                    && seen.insert(format!("local:{}", local.name))
+                {
                     items.push(CompletionItem {
                         label: local.name.clone(),
                         kind: Some(CompletionItemKind::Variable as u8),
@@ -975,8 +1091,32 @@ fn complete_identifiers(
         }
     }
 
-    // 2. Current module declarations + prelude functions & types.
-    for target_mod in [mod_id, ModuleId::PRELUDE] {
+    // 2. Local declarations, the prelude and public names in visible standard modules.
+    let scope = snap.ctx.modules.get(&mod_id);
+    let visible = |def_id| {
+        snap.ctx
+            .defs
+            .get(&def_id)
+            .is_some_and(|d| is_visible_from(d.vis, d.module_id, mod_id))
+    };
+    let standard_imports = scope
+        .into_iter()
+        .flat_map(|scope| {
+            scope
+                .imports
+                .iter()
+                .chain(scope.test_imports.iter().filter(|_| in_test))
+        })
+        .filter(|id| {
+            snap.ctx
+                .modules
+                .get(id)
+                .is_some_and(|m| m.package_id == finch_sema::PackageId::STD)
+        });
+    for target_mod in [mod_id, ModuleId::PRELUDE]
+        .into_iter()
+        .chain(standard_imports.copied())
+    {
         let Some(scope) = snap.ctx.modules.get(&target_mod) else {
             continue;
         };
@@ -984,7 +1124,9 @@ fn complete_identifiers(
 
         for ids in scope.funcs_by_base.values() {
             for &def_id in ids {
-                if let Some(sig) = snap.ctx.funcs.get(&def_id) {
+                if let Some(sig) = snap.ctx.funcs.get(&def_id)
+                    && visible(def_id)
+                {
                     if !matches(&sig.name) {
                         continue;
                     }
@@ -1011,7 +1153,7 @@ fn complete_identifiers(
         }
 
         for (name, &def_id) in &scope.values {
-            if !matches(name) {
+            if !matches(name) || !visible(def_id) {
                 continue;
             }
             if let Some(ml) = snap.ctx.module_lets.get(&def_id)
@@ -1031,7 +1173,7 @@ fn complete_identifiers(
         }
 
         for (name, &def_id) in &scope.types {
-            if !matches(name) {
+            if !matches(name) || !visible(def_id) {
                 continue;
             }
             if seen.insert(format!("type:{name}")) {
@@ -1091,8 +1233,16 @@ fn complete_identifiers(
         }
     }
 
-    // 4. Stdlib modules & imported modules.
-    for std_mod in STDLIB_MODULES {
+    // 4. Avoid suggesting a test-only import as a production dependency.
+    for &(std_mod, _) in STDLIB_MODULES {
+        if !in_test
+            && scope.is_some_and(|scope| {
+                scope.test_import_spans.contains_key(std_mod)
+                    && !scope.imported_names.contains_key(std_mod)
+            })
+        {
+            continue;
+        }
         if matches(std_mod) && seen.insert(format!("mod:{std_mod}")) {
             items.push(CompletionItem {
                 label: std_mod.to_string(),
@@ -1107,7 +1257,11 @@ fn complete_identifiers(
         }
     }
     if let Some(scope) = snap.ctx.modules.get(&mod_id) {
-        for imp_name in scope.imported_names.keys() {
+        for imp_name in scope
+            .imported_names
+            .keys()
+            .chain(scope.test_imported_names.keys().filter(|_| in_test))
+        {
             if matches(imp_name) && seen.insert(format!("mod:{imp_name}")) {
                 items.push(CompletionItem {
                     label: imp_name.clone(),
@@ -1123,7 +1277,7 @@ fn complete_identifiers(
         }
     }
 
-    // 5. Exact 35 Finch keywords.
+    // 5. Reserved and contextual keywords.
     for kw in FINCH_KEYWORDS {
         if matches(kw) && seen.insert(format!("kw:{kw}")) {
             items.push(CompletionItem {
@@ -1167,7 +1321,7 @@ fn format_enum_case_detail(
     if case.payload.is_empty() {
         enum_name.to_string()
     } else {
-        let ps: Vec<String> = case.payload.iter().map(|t| ctx.display_ty(t)).collect();
+        let ps: Vec<String> = super::case_parameters(ctx, case);
         format!("({}) -> {enum_name}", ps.join(", "))
     }
 }
@@ -1189,8 +1343,8 @@ fn def_completion_kind(ctx: &SemaContext, def_id: DefId) -> CompletionItemKind {
 fn type_kind_label(ctx: &SemaContext, def_id: DefId) -> &'static str {
     if ctx.structs.contains_key(&def_id) {
         "struct"
-    } else if ctx.classes.contains_key(&def_id) {
-        "class"
+    } else if let Some(cl) = ctx.classes.get(&def_id) {
+        if cl.is_actor { "actor" } else { "class" }
     } else if ctx.enums.contains_key(&def_id) {
         "enum"
     } else if ctx.traits.contains_key(&def_id) {

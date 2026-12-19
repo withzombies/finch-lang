@@ -84,6 +84,8 @@ pub struct LintArgs {
 /// Arguments for `finchc test`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
+    pub workers: Option<usize>,
+    pub filter: Option<String>,
     pub path: Option<PathBuf>,
     pub release: bool,
     pub runtime_lib: Option<PathBuf>,
@@ -413,6 +415,22 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
         match arg {
             "-h" | "--help" => return Ok(Command::Help(Some("test".to_string()))),
             "--release" => out.release = true,
+            "--filter" => out.filter = Some(take_value(args, &mut i, arg)?),
+            _ if arg.starts_with("--filter=") => out.filter = Some(arg[9..].to_owned()),
+            "--serial" | "--jobs" | "-j" => {
+                let value = if arg == "--serial" {
+                    "1".to_owned()
+                } else {
+                    take_value(args, &mut i, arg)?
+                };
+                crate::testing::set_worker_count(&mut out.workers, &value)
+                    .map_err(CliError::new)?;
+            }
+            _ if arg.starts_with("--jobs=") => {
+                crate::testing::set_worker_count(&mut out.workers, &arg[7..])
+                    .map_err(CliError::new)?;
+            }
+
             "--no-cache" => out.no_cache = true,
             "--runtime-lib" => {
                 let val = take_value(args, &mut i, arg)?;
@@ -724,6 +742,9 @@ Usage: finchc test [<path>] [options]
 Build and run `@Test` suites in a `.finch` file or `finch.toml` package.
 
 Options:
+  --filter <substring>      Select by function or indexed case name
+  --jobs <count>, -j        Run cases in at most this many independent processes
+  --serial                  Run the suite in one shared process (default)
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
   --target <triple>         Target triple
@@ -867,6 +888,8 @@ mod tests {
             parse_args(["test", "--release", "--runtime-lib=/tmp/rt.a"]).unwrap(),
             Command::Test(TestArgs {
                 path: None,
+                filter: None,
+                workers: None,
                 release: true,
                 runtime_lib: Some(PathBuf::from("/tmp/rt.a")),
                 target: None,

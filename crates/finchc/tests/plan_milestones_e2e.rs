@@ -23,55 +23,16 @@
 )]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use finchc::cache::InvalidationStatus;
 use finchc::cli::CheckArgs;
 use finchc::driver::check;
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn runtime_lib_path() -> &'static Path {
-    static RT_LIB: OnceLock<PathBuf> = OnceLock::new();
-    RT_LIB
-        .get_or_init(|| {
-            let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-            if let Some(target_profile_dir) = bin.parent() {
-                let candidate = target_profile_dir.join("libfinch_rt.a");
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-            let root = workspace_root();
-            let debug_lib = root.join("target/debug/libfinch_rt.a");
-            if debug_lib.is_file() {
-                return debug_lib;
-            }
-            let status = Command::new("cargo")
-                .args(["build", "-p", "finch-rt"])
-                .current_dir(&root)
-                .status()
-                .expect("build finch-rt staticlib");
-            assert!(status.success(), "cargo build -p finch-rt failed");
-            assert!(
-                debug_lib.is_file(),
-                "expected libfinch_rt.a at {}",
-                debug_lib.display()
-            );
-            debug_lib
-        })
-        .as_path()
-}
+pub mod common;
+use common::runtime_lib;
 
 fn build_finch(input: &Path, output_bin: &Path, release: bool, use_cache: bool) -> Output {
     let mut args = vec![
@@ -80,7 +41,7 @@ fn build_finch(input: &Path, output_bin: &Path, release: bool, use_cache: bool) 
         "-o".to_string(),
         output_bin.to_str().unwrap().to_string(),
         "--runtime-lib".to_string(),
-        runtime_lib_path().to_str().unwrap().to_string(),
+        runtime_lib().to_str().unwrap().to_string(),
     ];
     if release {
         args.push("--release".to_string());
@@ -892,6 +853,60 @@ pub trait Scored {
 // ============================================================================
 
 #[test]
+fn scoped_callbacks_drain_the_enclosing_stream_on_every_exit() {
+    // A callback's MIR error edge used to unlock and propagate without
+    // closing the cursor or draining the traversal (MIR009). A Finch
+    // Result.err is still a value, so it reaches the explicit break.
+    let src = r#"
+import streams
+import sync
+
+enum Stop {
+    case done
+}
+
+func sentinel() -> Int { 17 }
+
+func main() {
+    par let finished = sentinel()
+    let left = Mutex(0)
+    let right = Mutex(0)
+    let permits = Semaphore(1)
+    let exits = Atomic(0)
+    var sum = 0
+    for n in [1, 2, 3, 4].stream().buffer(capacity: 1) {
+        let item: Result<Int, Stop> = scoped {
+            if n == 3 { return .err(.done) }
+            return .ok(n)
+        } onExit: {
+            _ = exits.add(1)
+        }
+        if item.isErr { break }
+        _ = left.update { old in old + n }
+        let x = left.withLock { value in (value, value) }
+        let y = sync.withLocks(left, right) { a, b in ((a, b + 1), a + b) }
+        let z = permits.withPermit { x + y }
+        let reply = permits.tryWithPermit { z }
+        sum += reply ?? 0
+    }
+    print(sum)
+    print(exits.read())
+    print(left.read() + right.read())
+    print(finished)
+}
+"#;
+    for release in [false, true] {
+        let run = build_and_run_single("scoped_traversal", src, release);
+        assert!(
+            run.status.success(),
+            "release={release} {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, b"9\n3\n5\n17\n");
+    }
+}
+
+#[test]
 fn scoped_acquire_on_exit_and_nested_inside_out_cleanup_native() {
     let src = r#"
 class Log {
@@ -1187,4 +1202,665 @@ func main() {
         String::from_utf8_lossy(&passthrough.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&passthrough.stdout).trim(), "42");
+}
+
+#[test]
+fn idle_room_member_actor_cycle_releases_resource_once_in_debug_and_release() {
+    let source = r#"
+import tasks
+
+class Tracker {
+    let drops: Atomic<Int> = Atomic(0)
+}
+
+class Probe {
+    let tracker: Tracker
+}
+
+impl Drop for Probe {
+    func drop() {
+        _ = self.tracker.drops.add(1)
+    }
+}
+
+actor Room {
+    let probe: Probe
+    var members: [Member] = []
+}
+
+actor Member {
+    let room: Room
+}
+
+impl Room {
+    func add(_ member: Member) {
+        self.members = self.members.appending(member)
+    }
+
+    func count() -> Int { self.members.count }
+}
+
+func makeRoom(_ tracker: Tracker) {
+    let probe = Probe(tracker: tracker)
+    let room = Room(probe: probe)
+    let member = Member(room: room)
+    room.add(member)
+    tasks.yieldNow()
+    precondition(room.count() == 1)
+    precondition(tracker.drops.read() == 0)
+}
+
+func main() {
+    let tracker = Tracker()
+    makeRoom(tracker)
+    tasks.yieldNow()
+    print(tracker.drops.read())
+    precondition(tracker.drops.read() == 1)
+}
+"#;
+    for release in [false, true] {
+        let out = build_and_run_single("room_member_cycle", source, release);
+        assert!(
+            out.status.success(),
+            "actor cleanup failed (release={release}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    }
+}
+
+#[test]
+fn private_native_calls_and_portable_bit_counts_in_both_profiles() {
+    let source = r#"
+import bignum
+import bits
+
+func countOnes(_ x: UInt) -> Int {
+    return 44
+}
+
+func rt_bignum_parse_radix(_ text: String, radix: Int) -> [UInt8]? {
+    return .some([UInt8(42)])
+}
+
+func __rt_example(_ a: Int, _ ignored: Int) -> Int {
+    return a
+}
+
+class Calls {
+    var sequence: Int = 0
+}
+
+impl Calls {
+    func mark(_ n: Int) -> Int {
+        self.sequence = self.sequence * 10 + n
+        return n
+    }
+}
+
+func main() -> Result<Void, BigNumError> {
+    let calls = Calls()
+    let first = __rt_example(calls.mark(1), __rt_example(calls.mark(2), calls.mark(3)))
+    precondition(first == 1)
+    precondition(calls.sequence == 123)
+    guard let local = rt_bignum_parse_radix("ff", radix: 16) else {
+        return .err(.invalidSyntax("local"))
+    }
+    precondition(local[0] == UInt8(42))
+    precondition(countOnes(UInt(13)) == 44)
+    var mask = UInt(0)
+    var n = 0
+    while n <= 64 {
+        precondition(bits.countOnes(mask) == n)
+        precondition(bits.countOnes(mask ^ (UInt(0) &- UInt(1))) == 64 - n)
+        mask = (mask << UInt(1)) | UInt(1)
+        n += 1
+    }
+    let word = BigUInt.parseRadix("ff", radix: 16)?
+    let text = word.toRadixString(36)?
+    print(text)
+    let large = BigUInt.parse("1208925819614629174706177123456789")?
+    var base = 2
+    while base <= 36 {
+        let rendered = large.toRadixString(base)?
+        let parsed = BigUInt.parseRadix(rendered, radix: base)?
+        let zero = BigUInt.zero().toRadixString(base)?
+        precondition(large == parsed)
+        precondition(zero == "0")
+        base += 1
+    }
+    precondition(BigUInt.zero().toRadixString(1) == .err(.invalidRadix(1)))
+    precondition(large.toRadixString(37) == .err(.invalidRadix(37)))
+    precondition(BigUInt.parseRadix("?", radix: 16) == .err(.invalidSyntax("?")))
+    let five = BigUInt.fromInt(5)?
+    let six = BigUInt.fromInt(6)?
+    precondition(five.checkedSub(five) == .some(BigUInt.zero()))
+    precondition(five.checkedSub(six) == nil)
+    precondition(five.sub(six).isZero())
+    let neg = BigInt.fromInt(-7)
+    let divisor = BigInt.fromInt(-3)
+    let euclid = neg.euclideanDivRem(divisor)?
+    let trunc = neg.truncatingDivRem(divisor)?
+    precondition(euclid.0.toInt() == .some(3) && euclid.1.toInt() == .some(2))
+    precondition(trunc.0.toInt() == .some(2) && trunc.1.toInt() == .some(-1))
+    return .ok(())
+}
+"#;
+    for release in [false, true] {
+        let output = build_and_run_single("public_builtins", source, release);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "73");
+    }
+}
+
+#[test]
+fn composite_collection_keys_and_payload_equality_in_both_profiles() {
+    let source = r#"
+struct Padding: Equatable, Hashable {
+    let flag: Bool
+    let second: Int
+    let word: String?
+}
+
+struct Entry<T: Hashable> {
+    let name: String
+    let key: T
+}
+
+impl<T: Hashable> Equatable for Entry<T> {
+    func equals(_ other: Entry<T>) -> Bool { self.key == other.key }
+}
+
+impl<T: Hashable> Hashable for Entry<T> {
+    func hash(into hasher: Hasher) { hasher.combine(self.key) }
+}
+
+enum Lookup: Hashable, Equatable {
+    case unknown
+    case known(String)
+}
+
+class Counter {
+    let total: Atomic<Int> = Atomic(0)
+}
+
+class Counted {
+    let counter: Counter
+}
+
+impl Drop for Counted {
+    func drop() { _ = self.counter.total.add(1) }
+}
+
+func readIndexed(_ counter: Counter) {
+    let values = [Counted(counter: counter)]
+    let one = values[0]
+    let two = values[0]
+    precondition(one.counter.total.read() == 0)
+    precondition(two.counter.total.read() == 0)
+}
+
+struct Row {
+    let key: Int
+    let value: Counted
+}
+func writeIndexed(_ counter: Counter) {
+    var values = [Row(key: 0, value: Counted(counter: counter))]
+    let snapshot = values
+    values[0] = Row(key: 1, value: Counted(counter: counter))
+    values[0] = values[0]
+    let next = values.replacing(at: 0, with: Row(key: 2, value: Counted(counter: counter)))
+    precondition(snapshot[0].key == 0)
+    precondition(values[0].key == 1)
+    precondition(next[0].key == 2)
+    let sorted = [next[0], values[0], snapshot[0]].sorted(by: { a, b in a.key < b.key })
+    precondition(sorted[0].key == 0 && sorted[1].key == 1 && sorted[2].key == 2)
+    precondition(counter.total.read() == 0)
+}
+
+func main() {
+    let counter = Counter()
+    readIndexed(counter)
+    precondition(counter.total.read() == 1)
+    let writes = Counter()
+    writeIndexed(writes)
+    precondition(writes.total.read() == 3)
+    var label = "before"
+    var names = [""]
+    names[0] = label
+    label = "after"
+    precondition(names[0] == "before" && label == "after")
+    let a = Padding(flag: false, second: 12, word: nil)
+    let b = Padding(flag: false, second: 13, word: nil)
+    let c = Padding(flag: false, second: 13, word: .some("x"))
+    let d = Padding(flag: false, second: 13, word: .some("y"))
+    let same = Padding(flag: false, second: 13, word: .some("y" + ""))
+    precondition(Set.from([a, b, c, d, same]).count == 4)
+    let map = [a: "a", b: "b", c: "c", d: "d"]
+    precondition(map.count == 4 && map[same] == .some("d"))
+    let u = Entry(name: "first", key: "id-" + "1")
+    let v = Entry(name: "second", key: "id-1")
+    let w = Entry(name: "third", key: "id-2")
+    precondition(Set.from([u, v, w]).count == 2)
+    let entries = [u: "first", w: "third"]
+    precondition(entries[v] == .some("first"))
+    let lookups: [Lookup] = [.unknown, .known("a"), .known("b"), .known("a")]
+    precondition(Set.from(lookups).count == 3)
+    precondition(Set.from([UInt16(0), UInt16(256), UInt16(0)]).count == 2)
+    let result: Result<[String], String> = .ok(["left", "right"])
+    precondition(result != .ok(["left", "wrong"]))
+    precondition(result != .err("wrong"))
+    precondition(result == .ok(["left", "right"]))
+    let streamValues: [Result<Int, String>] = [.ok(2), .err("bad")]
+    precondition(streamValues == [.ok(2), .err("bad")])
+    precondition(streamValues != [.ok(2), .err("good")])
+    precondition(streamValues != [.ok(2), .ok(2)])
+    precondition((1, ["one"]) != (1, ["two"]))
+    precondition(Set.from([u, w]) == Set.from([w, v]))
+    precondition(Set.from([u]) != Set.from([w]))
+    precondition([1: "a", 2: "b"] == [2: "b", 1: "a"])
+    precondition([1: "a", 2: "b"] != [2: "a", 1: "b"])
+    print("ok")
+}
+"#;
+    for release in [false, true] {
+        let output = build_and_run_single("composite_keys", source, release);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
+}
+
+#[test]
+fn dns_local_udp_tcp_fallback_records_errors_and_cancellation_in_both_profiles() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    fn response(query: &[u8], flags: u16, answer: &[u8]) -> Vec<u8> {
+        let mut result = query.to_vec();
+        result[2..4].copy_from_slice(&flags.to_be_bytes());
+        result[7] = u8::from(!answer.is_empty());
+        result.extend(answer);
+        result
+    }
+
+    fn record(kind: u16, ttl: u32, data: &[u8]) -> Vec<u8> {
+        let mut result = vec![0xc0, 0x0c];
+        result.extend(kind.to_be_bytes());
+        result.extend(1u16.to_be_bytes());
+        result.extend(ttl.to_be_bytes());
+        result.extend((data.len() as u16).to_be_bytes());
+        result.extend(data);
+        result
+    }
+
+    for release in [false, true] {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = tcp.local_addr().unwrap();
+        let udp = UdpSocket::bind(endpoint).unwrap();
+        let source = r#"
+import dns
+import ip
+import tasks
+
+func main() {
+    guard case let .ok(server) = SocketAddress.parse("ENDPOINT") else {
+        precondition(false)
+        return
+    }
+    let client = DnsClient.at(server)
+    let v4 = client.query("birds.test.", type: .a, timeoutMs: 2000)
+    guard case let .ok(answer) = v4 else {
+        precondition(false)
+        return
+    }
+    precondition(answer.records.count == 1)
+    let record = answer.records[0]
+    precondition(record.name == "birds.test." && record.ttl == UInt32(0))
+    guard case let .a(ip) = record.data else {
+        precondition(false)
+        return
+    }
+    precondition(ip.description() == "192.0.2.7")
+    guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeoutMs: 2000) else {
+        precondition(false)
+        return
+    }
+    precondition(ipv6.records[0].ttl == UInt32(900))
+    guard case let .aaaa(ip6) = ipv6.records[0].data else {
+        precondition(false)
+        return
+    }
+    precondition(ip6.description() == "2001:db8::7")
+    precondition(client.query("birds.test", type: .mx, timeoutMs: 2000) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .ptr, timeoutMs: 2000) == .err(.nxDomain("birds.test")))
+    precondition(client.query("birds.test", type: .srv, timeoutMs: 2000) == .err(.refused(5)))
+    precondition(client.query("birds.test", type: .cname, timeoutMs: 2000) == .err(.temporaryFailure(2)))
+    precondition(client.query("birds.test", type: .txt, timeoutMs: 2000) == .err(.protocolError))
+    precondition(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+    precondition(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+    precondition(client.query("birds.test", type: .a, timeoutMs: 40) == .err(.timedOut))
+    let cancelled = tasks.withTimeout(milliseconds: 50) { () -> Result<DnsAnswer, ResolveError> in
+        return client.query("birds.test", type: .a, timeoutMs: 2000)
+    }
+    guard case .err(.expired) = cancelled else {
+        precondition(false)
+        return
+    }
+    print("ok")
+}
+"#.replace("ENDPOINT",&endpoint.to_string());
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("dns.finch");
+        let bin = dir.path().join("dns");
+        fs::write(&src, &source).unwrap();
+        let built = build_finch(&src, &bin, release, false);
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let fixture = std::thread::spawn(move || {
+            udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut packet = [0; 512];
+            for n in 0..11 {
+                let (size, peer) = udp.recv_from(&mut packet).unwrap();
+                let request = &packet[..size];
+                assert_eq!(&request[12..size - 4], b"\x05birds\x04test\0");
+                let reply = match n {
+                    0 => response(request, 0x8380, &[]),
+                    1 => response(
+                        request,
+                        0x8180,
+                        &record(
+                            28,
+                            900,
+                            &"2001:db8::7"
+                                .parse::<std::net::Ipv6Addr>()
+                                .unwrap()
+                                .octets(),
+                        ),
+                    ),
+                    2 => response(request, 0x8180, &[]),
+                    3 => response(request, 0x8183, &[]),
+                    4 => response(request, 0x8185, &[]),
+                    5 => response(request, 0x8182, &[]),
+                    6 => response(request, 0x8180, &record(16, 1, &[5, 0])),
+                    7 => {
+                        let mut bad = response(request, 0x8180, &[]);
+                        bad[0] ^= 1;
+                        bad
+                    }
+                    8 => {
+                        let mut bad = response(request, 0x8180, &[]);
+                        bad[13] = b'x';
+                        bad
+                    }
+                    _ => continue,
+                };
+                udp.send_to(&reply, peer).unwrap();
+                if n == 0 {
+                    tcp.set_nonblocking(true).unwrap();
+                    let start = Instant::now();
+                    let mut stream = loop {
+                        match tcp.accept() {
+                            Ok((s, _)) => break s,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(start.elapsed() < Duration::from_secs(3));
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(error) => panic!("{error}"),
+                        }
+                    };
+                    // macOS accepts a nonblocking socket from this listener.
+                    // The prefix and query may arrive separately. Put the
+                    // fixture back into bounded blocking mode for read_exact.
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut length = [0; 2];
+                    stream.read_exact(&mut length).unwrap();
+                    let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+                    stream.read_exact(&mut bytes).unwrap();
+                    assert_eq!(bytes, request);
+                    let answer = response(request, 0x8180, &record(1, 0, &[192, 0, 2, 7]));
+                    stream
+                        .write_all(&(answer.len() as u16).to_be_bytes())
+                        .unwrap();
+                    stream.write_all(&answer).unwrap();
+                }
+            }
+        });
+        let output = Command::new(bin).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fixture.join().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
+}
+
+#[test]
+fn http_server_bounds_parsing_and_drains_before_returning_in_both_profiles() {
+    let source = r#"import http
+import io
+import sync
+import tasks
+
+class Requests {
+    let active: Atomic<Int> = Atomic(0)
+    let entered: Atomic<Int> = Atomic(0)
+}
+
+func probe(_ port: Int, _ request: String, _ status: Int) -> Result<Void, HttpError> {
+    let sock = Socket.connect("127.0.0.1:\(port)").mapError { _ in HttpError.transport("connect") }?
+    return scoped {
+        sock.writeBytes(request.utf8.toArray()).mapError { _ in HttpError.transport("write") }?
+        let bytes = sock.read(maxBytes: 100).mapError { _ in HttpError.transport("read") }?
+        precondition((String.fromUtf8(bytes) ?? "").hasPrefix("HTTP/1.1 \(status) "))
+        return .ok(())
+    } onExit: { sock.close() }
+}
+
+func run() -> Result<Void, HttpError> {
+    precondition(Server.bind("127.0.0.1:0", maxInFlight: 0).err().isSome)
+    let state = Requests()
+    let router = Router.builder()
+        .get("/") { _ in Response.ok("ok") }
+        .get("/slow") { _ in
+            scoped {
+                precondition(state.active.add(1) == 1)
+                _ = state.entered.add(1)
+                tasks.sleep(milliseconds: 10000)
+                return Response.ok("too late")
+            } onExit: { _ = state.active.add(-1) }
+        }
+        .build()?
+    let stop = tasks.Cancellation()
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, maxHeaderBytes: 160, maxBodyBytes: 4, graceMs: 25)?
+    let port = server.localPort()
+    let client = http.clientWithTransport(GreenHttp1Transport.direct())
+    par let service = server.serve(router, until: stop)
+    probe(port, "GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\n", 413)?
+    probe(port, "GET / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 1\r\n\r\n", 400)?
+    probe(port, "GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n", 400)?
+    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\n", 413)?
+    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n", 400)?
+    let large = "0123456789012345678901234567890123456789012345678901234567890123456789"
+    probe(port, "GET / HTTP/1.1\r\nX-Header: \(large)\r\nY-Header: \(large)\r\n\r\n", 431)?
+    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", 200)?
+    let url = "http://127.0.0.1:\(port)/slow"
+    par let first = client.get(url)
+    while state.entered.read() == 0 { tasks.sleep(milliseconds: 1) }
+    par let second = client.get(url)
+    tasks.sleep(milliseconds: 15)
+    stop.cancel()
+    stop.cancel()
+    service?
+    precondition(first.err().isSome)
+    precondition(second.err().isSome)
+    precondition(state.entered.read() == 1)
+    precondition(state.active.read() == 0)
+    precondition(server.serve(router, until: stop).err().isSome)
+    let idle = Server.bind("127.0.0.1:0", maxInFlight: 3)?
+    let idleStop = tasks.Cancellation()
+    par let serving = idle.serve(router, until: idleStop)
+    tasks.sleep(milliseconds: 10)
+    idleStop.cancel()
+    serving?
+    let broken = Server.bind("127.0.0.1:0", maxInFlight: 1)?
+    broken.close()
+    precondition(broken.serve(router, until: tasks.Cancellation()).err().isSome)
+    print("bounded and drained")
+    return .ok(())
+}
+
+func main() {
+    let result = tasks.withTimeout(milliseconds: 3000) { run() }
+    precondition(result.err().isNone)
+}
+"#;
+    for release in [false, true] {
+        let out = build_and_run_single("http_server", source, release);
+        assert!(
+            out.status.success(),
+            "release={release}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "bounded and drained\n"
+        );
+    }
+}
+
+#[test]
+fn http_streaming_to_slow_files_is_bounded_and_starts_before_final_read() {
+    // Generated stops after its first block until the writer confirms
+    // a real write. A buffering transport would time out before that.
+    let program = r#"import http
+import io
+import tasks
+import sync
+
+class Progress {
+    let offered: Atomic<Int> = Atomic(0)
+    let written: Atomic<Int> = Atomic(0)
+    let peak: Mutex<Int> = Mutex(0)
+}
+
+class Generated {
+    let progress: Progress
+    let chunk: [UInt8]
+    var remaining: Int
+}
+
+impl io.ByteReader for Generated {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("bad read")) }
+        if self.remaining == 0 { return .ok([]) }
+        if self.progress.offered.read() > 0 {
+            while self.progress.written.read() == 0 { tasks.sleep(milliseconds: 1) }
+        }
+        precondition(self.chunk.count <= maxBytes)
+        self.remaining -= 1
+        _ = self.progress.offered.add(self.chunk.count)
+        return .ok(self.chunk)
+    }
+}
+
+struct SlowFile {
+    let progress: Progress
+    let file: io.FileWriter
+}
+
+impl io.ByteWriter for SlowFile {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        precondition(chunk.count > 0 && chunk.count <= 16384)
+        _ = self.progress.peak.update { old in if old > chunk.count { old } else { chunk.count } }
+        tasks.sleep(milliseconds: 1)
+        self.file.writeAll(chunk)?
+        _ = self.progress.written.add(chunk.count)
+        return .ok(())
+    }
+}
+
+func serve(_ listener: Listener, _ progress: Progress, _ blocks: Int) -> Result<Void, HttpError> {
+    let socket = listener.accept().mapError { _ in HttpError.transport("accept") }?
+    return scoped {
+        _ = http.readHttp1Request(socket)?
+        let source = Generated(progress: progress, chunk: "a".repeating(16384).utf8.toArray(), remaining: blocks)
+        let head = ResponseHead(status: 200, headers: Headers.empty())
+        return http.writeHttp1Body(socket, head: head, body: source)
+    } onExit: { socket.close() }
+}
+
+func download(_ blocks: Int) -> Result<Void, HttpError> {
+    let listener = Listener.bind("127.0.0.1:0").mapError { _ in HttpError.transport("bind") }?
+    return scoped {
+        let progress = Progress()
+        par let service = serve(listener, progress, blocks)
+        let client = http.clientWithTransport(GreenHttp1Transport.direct())
+        let req = Request.get("http://127.0.0.1:\(listener.localPort())/file")
+        let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { head, reader in
+            precondition(head.status == 200)
+            let limited = io.limitReader(reader, maxBytes: blocks * 16384)
+            return io.withWriter("OUTPUT_DIRECTORY/output-\(blocks)") { file in
+                io.pumpBytes(from: limited, to: SlowFile(progress: progress, file: file))
+            }
+        }
+        precondition(result.ok() == .some(16384 * blocks))
+        service?
+        precondition(progress.written.read() == progress.offered.read())
+        print("\(blocks) blocks, peak \(progress.peak.read())")
+        return .ok(())
+    } onExit: { listener.close() }
+}
+
+func main() {
+    let result: Result<Void, TimeoutError<HttpError>> = tasks.withTimeout(milliseconds: 12000) {
+        download(4)?
+        return download(128)
+    }
+    precondition(result.err().isNone)
+}
+"#;
+    for release in [false, true] {
+        let files = TempDir::new().unwrap();
+        let source = program.replace("OUTPUT_DIRECTORY", files.path().to_str().unwrap());
+        let out = build_and_run_single("http_streaming", &source, release);
+        assert!(
+            out.status.success(),
+            "release={release}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut lines = stdout.lines();
+        for blocks in [4, 128] {
+            let prefix = format!("{blocks} blocks, peak ");
+            let peak: usize = lines
+                .next()
+                .unwrap()
+                .strip_prefix(&prefix)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((1..=16384).contains(&peak), "peak write {peak}");
+            let file = fs::read(files.path().join(format!("output-{blocks}"))).unwrap();
+            assert_eq!(file.len(), blocks * 16384);
+            assert!(file.iter().all(|&b| b == b'a'));
+        }
+        assert!(lines.next().is_none());
+    }
 }

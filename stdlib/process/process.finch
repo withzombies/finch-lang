@@ -1,11 +1,9 @@
-/// Cross-platform child process execution, native multi-stage pipelines,
-/// unified shell abstraction and argument quoting (macOS / Linux / Windows),
-/// interactive streaming `Child` handles with deterministic `Drop` cleanup,
-/// host environment / `which` utilities, and a `Send` `ProcessRunner` trait
-/// with both `OsProcessRunner` and deterministic `MockProcessRunner`.
+/// Direct process execution and native pipelines on macOS and Linux.
+/// Command text is split once. Only the explicit shell APIs evaluate scripts.
 
 import bytes
-import json
+import shlex
+import tasks
 
 // ---- Platform, Signals, Exit Status & Errors ----
 
@@ -161,6 +159,12 @@ impl Display for ExitStatus {
 
 /// Errors returned by process spawning, execution, piping, and stdio helpers.
 pub enum ProcessError: Equatable, Debug {
+    case invalidInput(String)
+    case commandLine(shlex.SplitError)
+    case stageStartFailed(Int, LaunchError)
+    case stageFailed(Int, ExitStatus, String)
+    case outputLimitExceeded(Int)
+    case incompleteOutput
     /// Executable or working directory was not found.
     case notFound(String)
     /// Permission denied executing binary or accessing working directory.
@@ -177,9 +181,38 @@ pub enum ProcessError: Equatable, Debug {
     case closed
 }
 
+/// A child that never started has no exit status.
+pub enum LaunchError: Equatable, Debug {
+    case notFound(String)
+    case permissionDenied(String)
+    case invalidInput(String)
+    case io(String)
+}
+
+impl LaunchError {
+    func asProcessError() -> ProcessError {
+        match self {
+            case let .notFound(msg) => .notFound(msg)
+            case let .permissionDenied(msg) => .permissionDenied(msg)
+            case let .invalidInput(msg) => .invalidInput(msg)
+            case let .io(msg) => .io(msg)
+        }
+    }
+}
+
+impl Display for LaunchError {
+    func description() -> String { self.asProcessError().description() }
+}
+
 impl Display for ProcessError {
     func description() -> String {
         match self {
+            case let .invalidInput(msg) => "invalid command: \(msg)"
+            case let .commandLine(problem) => problem.description()
+            case let .stageStartFailed(index, failure) => "could not start stage \(index): \(failure.description())"
+            case let .stageFailed(index, status, detail) => "stage \(index) failed (\(status.description())): \(detail)"
+            case let .outputLimitExceeded(limit) => "captured output exceeded \(limit) bytes"
+            case .incompleteOutput => "a pipe remained open after the child exited"
             case let .notFound(msg) => "process not found: \(msg)"
             case let .permissionDenied(msg) => "permission denied: \(msg)"
             case let .timedOut(ms) => "process timed out after \(ms)ms"
@@ -188,6 +221,61 @@ impl Display for ProcessError {
             case let .io(msg) => "process I/O error: \(msg)"
             case .closed => "process handle or pipe is closed"
         }
+    }
+}
+
+/// Signal registration failed, or the body reported its own error.
+pub enum SignalError<E> {
+    case registration(ProcessError)
+    case operation(E)
+}
+
+impl<E: Display> Display for SignalError<E> {
+    func description() -> String {
+        match self {
+            case let .registration(error) => "signal registration failed: \(error)"
+            case let .operation(error) => error.description()
+        }
+    }
+}
+
+func subscriptionNumber(_ signal: ProcessSignal) -> Int {
+    match signal {
+        case .interrupt => 2
+        case .terminate => 15
+        case .hangup => 1
+        case .brokenPipe => 13
+        case let .other(code) => code
+        case .kill => 0
+        case .aborted => 0
+    }
+}
+
+/// Install listeners for this call only. The first matching signal cancels
+/// stop once, leaving the body free to drain its work and flush completed data.
+pub func withSignalCancel<T, E>(
+    _ signals: [ProcessSignal],
+    _ body: (Cancellation) -> Result<T, E>
+) -> Result<T, SignalError<E>> {
+    if signals.isEmpty {
+        return .err(.registration(.io("expected at least one signal")))
+    }
+    var mask = 0
+    for signal in signals {
+        let code = subscriptionNumber(signal)
+        if code < 1 || code >= 32 {
+            return .err(.registration(.io("cannot install a listener for \(signal)")))
+        }
+        mask = mask | (1 << code)
+    }
+    let stop = tasks.Cancellation()
+    return scoped(acquire: { registerSignalCancel(mask, stop) }) { registration in
+        if registration <= 0 {
+            return .err(.registration(.io("cannot install signal listeners (errno \(-registration))")))
+        }
+        return body(stop).mapError { failure in SignalError<E>.operation(failure) }
+    } onExit: { registration in
+        if registration > 0 { precondition(rt_signal_unregister(registration)) }
     }
 }
 
@@ -229,22 +317,7 @@ func isSafePosixBareChar(_ byte: UInt8) -> Bool {
 /// single-quote wrapping (`'` escaped as `'\''`), preventing any variable
 /// expansion, globbing, or command substitution.
 pub func quotePosix(_ arg: String) -> String {
-    if arg.isEmpty {
-        return "''"
-    }
-    let raw = arg.utf8.toArray()
-    var allSafe = true
-    for b in raw {
-        if !isSafePosixBareChar(b) {
-            allSafe = false
-            break
-        }
-    }
-    if allSafe {
-        return arg
-    }
-    let escaped = arg.replacing("'", with: "'\\''")
-    return "'" + escaped + "'"
+    shlex.quotePosix(arg)
 }
 
 /// Quotes a single argument for Windows `cmd.exe` command lines, escaping
@@ -353,153 +426,59 @@ func resolveShellInvocation(_ script: String, shell: Shell, host: PlatformOs) ->
 
 // ---- Strict RFC 3629 UTF-8 Decoder & Wire Helpers ----
 
-func asciiTable128() -> String {
-    "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-}
-
-func asciiChar(_ code: Int) -> String {
-    let table = asciiTable128()
-    return table.slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func hex4Upper(_ v: Int) -> String {
-    let hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
-    let d3 = (v >> 12) & 0xF
-    let d2 = (v >> 8) & 0xF
-    let d1 = (v >> 4) & 0xF
-    let d0 = v & 0xF
-    return hex[d3] + hex[d2] + hex[d1] + hex[d0]
-}
-
-func scalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1_114_111 {
-        return nil
-    }
-    if cp >= 55_296 && cp <= 57_343 {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    if cp <= 65_535 {
-        let lit = "\"\\u" + hex4Upper(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(lit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65_536
-    let hi = 55_296 + (adjusted >> 10)
-    let lo = 56_320 + (adjusted & 1023)
-    let lit = "\"\\u" + hex4Upper(hi) + "\\u" + hex4Upper(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(lit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
 func decodeUtf8Strict(_ raw: [UInt8]) -> Result<String, ProcessError> {
-    if raw.isEmpty {
-        return .ok("")
-    }
-    var parts: [String] = []
-    var i = 0
-    while i < raw.count {
-        let b0 = Int(raw[i])
-        if b0 < 128 {
-            parts = parts.appending(asciiChar(b0))
-            i += 1
-        } else if b0 >= 194 && b0 <= 223 {
-            if i + 1 >= raw.count {
-                return .err(.invalidUtf8)
-            }
-            let b1 = Int(raw[i + 1])
-            if (b1 & 0xC0) != 0x80 {
-                return .err(.invalidUtf8)
-            }
-            let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
-            guard let ch = scalarToString(cp) else {
-                return .err(.invalidUtf8)
-            }
-            parts = parts.appending(ch)
-            i += 2
-        } else if b0 >= 224 && b0 <= 239 {
-            if i + 2 >= raw.count {
-                return .err(.invalidUtf8)
-            }
-            let b1 = Int(raw[i + 1])
-            let b2 = Int(raw[i + 2])
-            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
-                return .err(.invalidUtf8)
-            }
-            let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-            if cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) {
-                return .err(.invalidUtf8)
-            }
-            guard let ch = scalarToString(cp) else {
-                return .err(.invalidUtf8)
-            }
-            parts = parts.appending(ch)
-            i += 3
-        } else if b0 >= 240 && b0 <= 244 {
-            if i + 3 >= raw.count {
-                return .err(.invalidUtf8)
-            }
-            let b1 = Int(raw[i + 1])
-            let b2 = Int(raw[i + 2])
-            let b3 = Int(raw[i + 3])
-            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
-                return .err(.invalidUtf8)
-            }
-            let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
-            if cp < 0x10000 || cp > 0x10FFFF {
-                return .err(.invalidUtf8)
-            }
-            guard let ch = scalarToString(cp) else {
-                return .err(.invalidUtf8)
-            }
-            parts = parts.appending(ch)
-            i += 4
-        } else {
-            return .err(.invalidUtf8)
-        }
-    }
-    return .ok(parts.join(""))
+    guard let text = String.fromUtf8(raw) else { return .err(.invalidUtf8) }
+    return .ok(text)
 }
 
-func decodeUtf8Lossy(_ raw: [UInt8]) -> String {
-    match decodeUtf8Strict(raw) {
-        case let .ok(s) => s
-        case .err(_) => "<non-utf8 (\(raw.count) bytes)>"
+// Diagnostics deliberately summarize a malformed message as a whole.
+func diagnosticText(_ raw: [UInt8]) -> String {
+    if raw.count > 4096 {
+        let preview = String.fromUtf8Lossy(raw.slice(0..<4096))
+        return preview + " [truncated, \(raw.count) bytes total]"
     }
+    return String.fromUtf8(raw) ?? "<non-utf8 (\(raw.count) bytes)>"
 }
 
-func decodeWireError(_ wire: [UInt8]) -> ProcessError {
-    if wire.count < 2 {
-        return .io("malformed runtime error response")
-    }
+func launchError(_ code: Int, _ message: String) -> LaunchError {
+    if code == 1 { return .notFound(message) }
+    if code == 2 { return .permissionDenied(message) }
+    if code == 3 { return .invalidInput(message) }
+    return .io(message)
+}
+
+func decodeWireError(_ wire: [UInt8], pipeline: Bool = false) -> ProcessError {
+    let malformed = ProcessError.io("malformed runtime error response")
+    if wire.count < 2 || wire[0] != UInt8(0) { return malformed }
     let code = Int(wire[1])
-    let msgBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    let msg = decodeUtf8Lossy(msgBytes)
-    if code == 1 {
-        return .notFound(msg)
+    if code == 4 { return .closed }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(2)
+    if code == 6 {
+        if wire.count < 7 { return malformed }
+        let index = Int(r.readU32BE().unwrapOr(UInt32(64)))
+        if index >= 64 { return malformed }
+        let failure = launchError(Int(wire[6]), diagnosticText(wire.slice(7..<wire.count)))
+        if pipeline { return .stageStartFailed(index, failure) }
+        return failure.asProcessError()
     }
-    if code == 2 {
-        return .permissionDenied(msg)
+    if code == 7 || code == 8 {
+        if wire.count != 10 { return malformed }
+        let limit = Int(r.readI64BE().unwrapOr(Int64(-1)))
+        if limit < 0 { return malformed }
+        if code == 7 { return .timedOut(limit) }
+        return .outputLimitExceeded(limit)
     }
-    if code == 4 {
-        return .closed
-    }
-    return .io(msg)
+    if code == 9 { return .incompleteOutput }
+    return launchError(code, diagnosticText(wire.slice(2..<wire.count))).asProcessError()
 }
 
-func decodeStatusFromWire(_ kind: Int, _ rawCode: Int) -> ExitStatus {
-    if kind == 1 {
-        return ExitStatus.signaled(rawCode)
-    }
-    return ExitStatus.exited(rawCode)
+func decodeStatusFromWire(_ r: bytes.ByteReader) -> Result<ExitStatus, ProcessError> {
+    let kind = Int(r.readU8().mapError { _ in ProcessError.io("truncated status") }?)
+    let code = Int(r.readI32BE().mapError { _ in ProcessError.io("truncated exit code") }?)
+    if kind == 0 && code >= 0 && code <= 255 { return .ok(ExitStatus.exited(code)) }
+    if kind == 1 && code > 0 { return .ok(ExitStatus.signaled(code)) }
+    return .err(.io("invalid child status"))
 }
 
 // ---- Immutable Value-Type Command Builder ----
@@ -525,10 +504,10 @@ pub struct Command: Equatable, Debug {
     let clearEnvironment: Bool
     let envOverrides: [EnvEntry]
     let envRemovals: [String]
-    // 0 = null, 1 = inherit, 2 = piped
+    // -1 = default, 0 = null, 1 = inherit, 2 = finite input, 3 = interactive
     let stdinMode: Int
     let stdinPayload: [UInt8]
-    // 0 = piped, 1 = null, 2 = inherit
+    // -1 = default, 0 = piped, 1 = null, 2 = inherit
     let stdoutMode: Int
     // 0 = piped, 1 = null, 2 = inherit, 3 = mergeToStdout
     let stderrMode: Int
@@ -545,12 +524,24 @@ impl Command {
             clearEnvironment: false,
             envOverrides: [],
             envRemovals: [],
-            stdinMode: 0,
+            stdinMode: -1,
             stdinPayload: [],
-            stdoutMode: 0,
+            stdoutMode: -1,
             stderrMode: 0,
             timeoutMillis: 0
         )
+    }
+
+    /// Split one command into literal words. No shell fallback.
+    pub static func parse(_ line: String) -> Result<Command, ProcessError> {
+        let words = shlex.split(line).mapError { e in ProcessError.commandLine(e) }?
+        if words.isEmpty || words[0].isEmpty {
+            let raw = line.utf8.toArray()
+            var at = 0
+            while at < raw.count && (raw[at] == UInt8(32) || raw[at] == UInt8(9)) { at += 1 }
+            return .err(.commandLine(shlex.SplitError(offset: at, reason: .missingProgram)))
+        }
+        return .ok(Command.new(words[0]).args(words.slice(1..<words.count)))
     }
 
     /// Creates a command running `script` under the host default shell
@@ -595,24 +586,29 @@ impl Command {
         self.copy(workingDir: .some(dir))
     }
 
-    /// Sets or overrides a single environment variable for the child process.
+    /// Each change supersedes every earlier setting for this key.
     pub func env(_ key: String, _ value: String) -> Command {
-        self.copy(envOverrides: self.envOverrides.appending(EnvEntry(key: key, value: value)))
+        let kept = self.envOverrides.filter { entry in entry.key != key }
+        return self.copy(
+            envOverrides: kept.appending(EnvEntry(key: key, value: value)),
+            envRemovals: self.envRemovals.filter { name in name != key }
+        )
     }
 
-    /// Sets multiple environment variables from `entries`.
     pub func envs(_ entries: [String: String]) -> Command {
-        var next = self.envOverrides
+        var next = self
         for k in entries.keys() {
-            let v = entries.get(k, default: "")
-            next = next.appending(EnvEntry(key: k, value: v))
+            next = next.env(k, entries.get(k, default: ""))
         }
-        return self.copy(envOverrides: next)
+        return next
     }
 
-    /// Removes `key` from the child process environment.
     pub func envRemove(_ key: String) -> Command {
-        self.copy(envRemovals: self.envRemovals.appending(key))
+        if self.envRemovals.contains(key) { return self }
+        return self.copy(
+            envOverrides: self.envOverrides.filter { entry in entry.key != key },
+            envRemovals: self.envRemovals.appending(key)
+        )
     }
 
     /// Starts the child with an empty hermetic environment (only subsequent `.env(...)` entries are visible).
@@ -623,6 +619,11 @@ impl Command {
     /// Connects child stdin to `/dev/null` / `NUL`.
     pub func stdinNull() -> Command {
         self.copy(stdinMode: 0, stdinPayload: [])
+    }
+
+    /// Request a writable pipe for spawn or withChild.
+    pub func stdinPiped() -> Command {
+        self.copy(stdinMode: 3, stdinPayload: [])
     }
 
     /// Inherits the parent's stdin descriptor.
@@ -681,25 +682,99 @@ impl Command {
     }
 }
 
-func encodePipelineSpecWire(_ stages: [Command], forcePipedStdin: Bool) -> [UInt8] {
-    let w = bytes.ByteWriter.empty()
-    w.writeU32BE(UInt32(stages.count))
+// All variable-size fields are counted in bytes in the v1 job format.
+// Validate before building an argument array or narrowing the count to UInt32.
+func fitsProcessField(_ count: Int) -> Bool {
+    count >= 0 && count <= 4294967295
+}
+
+func validKey(_ key: String) -> Bool {
+    !key.isEmpty && !key.contains("=") && !key.contains("\u{0}")
+}
+
+/// Check the entire job before we start stage zero or consume a mock reply.
+func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Void, ProcessError> {
+    if stages.isEmpty || stages.count > 64 { return .err(.invalidInput("expected 1 to 64 commands")) }
+    var i = 0
+    for cmd in stages {
+        if !fitsProcessField(cmd.program.utf8.count) {
+            return .err(.invalidInput("program exceeds the 32-bit wire length"))
+        }
+        if cmd.program.isEmpty || cmd.program.contains("\u{0}") {
+            return .err(.invalidInput("expected a nonempty program without NUL"))
+        }
+        if cmd.timeoutMillis < 0 { return .err(.invalidInput("negative command timeout")) }
+        if cmd.argList.count > 4096 || cmd.envOverrides.count > 4096 || cmd.envRemovals.count > 4096 {
+            return .err(.invalidInput("too many arguments or environment entries"))
+        }
+        if i > 0 && cmd.stdinMode != -1 {
+            return .err(.invalidInput("only the first command can select stdin"))
+        }
+        if cmd.stdinMode == 3 && !interactive {
+            return .err(.invalidInput("writable stdin requires withChild or spawn"))
+        }
+        if i + 1 < stages.count && cmd.stdoutMode != -1 {
+            return .err(.invalidInput("intermediate stdout must feed the next command"))
+        }
+        if cmd.stderrMode == 3 && (cmd.stdoutMode != 0 || i + 1 < stages.count) {
+            return .err(.invalidInput("merge requires captured final stdout"))
+        }
+        if !fitsProcessField(cmd.stdinPayload.count) {
+            return .err(.invalidInput("stdin payload exceeds the 32-bit wire length"))
+        }
+        if let dir = cmd.workingDir {
+            if !fitsProcessField(dir.utf8.count) || dir.isEmpty || dir.contains("\u{0}") {
+                return .err(.invalidInput("invalid working directory"))
+            }
+        }
+        for value in cmd.argList {
+            if !fitsProcessField(value.utf8.count) {
+                return .err(.invalidInput("argument exceeds the 32-bit wire length"))
+            }
+            if value.contains("\u{0}") { return .err(.invalidInput("argument contains NUL")) }
+        }
+        for entry in cmd.envOverrides {
+            if !fitsProcessField(entry.key.utf8.count) || !fitsProcessField(entry.value.utf8.count) {
+                return .err(.invalidInput("environment entry exceeds the 32-bit wire length"))
+            }
+            if !validKey(entry.key) || entry.value.contains("\u{0}") {
+                return .err(.invalidInput("invalid environment entry"))
+            }
+        }
+        for name in cmd.envRemovals {
+            if !fitsProcessField(name.utf8.count) || !validKey(name) {
+                return .err(.invalidInput("invalid environment key"))
+            }
+        }
+        i += 1
+    }
+    return .ok(())
+}
+
+func encodePipelineSpecWire(
+    _ stages: [Command], interactive: Bool, timeoutMs: Int, maxOutputBytes: Int
+) -> Result<[UInt8], ProcessError> {
+    if timeoutMs < 0 || maxOutputBytes < 0 { return .err(.invalidInput("negative time or output limit")) }
+    validateStages(stages, interactive: interactive)?
     let first = stages[0]
     let last = stages[stages.count - 1]
-    var maxTimeout = 0
-    for s in stages {
-        if s.timeoutMillis > maxTimeout {
-            maxTimeout = s.timeoutMillis
+    var deadline = timeoutMs
+    for stage in stages {
+        if stage.timeoutMillis > 0 && (deadline == 0 || stage.timeoutMillis < deadline) {
+            deadline = stage.timeoutMillis
         }
     }
-    w.writeI64BE(Int64(maxTimeout))
-    let effectiveStdinMode = if forcePipedStdin && first.stdinMode == 0 { 2 } else { first.stdinMode }
-    w.writeU8(UInt8(effectiveStdinMode))
+    let defaultInput = if interactive { 3 } else { 0 }
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(stages.count))
+    w.writeI64BE(Int64(deadline))
+    w.writeI64BE(Int64(maxOutputBytes))
+    w.writeU8(UInt8(if first.stdinMode < 0 { defaultInput } else { first.stdinMode }))
     w.writeLengthPrefixedU32BE(first.stdinPayload)
-    w.writeU8(UInt8(last.stdoutMode))
-    w.writeU8(UInt8(last.stderrMode))
-
+    w.writeU8(UInt8(if last.stdoutMode < 0 { 0 } else { last.stdoutMode }))
     for stage in stages {
+        w.writeU8(UInt8(stage.stderrMode))
         w.writeLengthPrefixedU32BE(stage.program.utf8.toArray())
         w.writeU32BE(UInt32(stage.argList.count))
         for a in stage.argList {
@@ -722,7 +797,7 @@ func encodePipelineSpecWire(_ stages: [Command], forcePipedStdin: Bool) -> [UInt
             w.writeLengthPrefixedU32BE(remKey.utf8.toArray())
         }
     }
-    return w.toBytes()
+    return .ok(w.toBytes())
 }
 
 // ---- ProcessOutput & ProcessRunner Trait ----
@@ -764,50 +839,96 @@ impl ProcessOutput {
         if self.success() {
             return .ok(self)
         }
-        let detail = decodeUtf8Lossy(self.stderr).trimmed()
+        let detail = diagnosticText(self.stderr).trimmed()
         return .err(.nonZeroExit(self.status, detail))
     }
 }
 
-/// Composable `Send` contract for executing single commands and pipelines,
-/// enabling deterministic mock injection in unit tests.
-pub trait ProcessRunner: Send {
-    /// Executes a single `Command` to completion.
-    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError>
-    /// Executes a native OS pipe chain `stages[0] | stages[1] | ...` without invoking a shell.
-    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError>
+pub struct StageOutput: Equatable, Debug {
+    pub let status: ExitStatus
+    pub let stderr: [UInt8]
 }
 
-func runStagesOnOs(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
-    if stages.isEmpty {
-        return .err(.io("pipeline requires at least one command stage"))
+impl StageOutput {
+    pub func stderrText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stderr)
     }
-    var maxTimeout = 0
-    for s in stages {
-        if s.timeoutMillis > maxTimeout {
-            maxTimeout = s.timeoutMillis
+}
+
+/// The stage order is always the command order, independent of exit order.
+pub struct PipelineOutput: Equatable, Debug {
+    pub let stages: [StageOutput]
+    pub let stdout: [UInt8]
+
+    pub var lastStatus: ExitStatus { self.stages[self.stages.count - 1].status }
+}
+
+impl PipelineOutput {
+    pub init(stages: [StageOutput], stdout: [UInt8]) {
+        precondition(!stages.isEmpty)
+        self.stages = stages
+        self.stdout = stdout
+    }
+
+    pub func success() -> Bool {
+        for stage in self.stages {
+            if !stage.status.success() { return false }
         }
+        return true
     }
-    let specWire = encodePipelineSpecWire(stages, forcePipedStdin: false)
-    let wire = __rt_process_run(specWire)
+
+    pub func checkOk() -> Result<PipelineOutput, ProcessError> {
+        var i = self.stages.count
+        while i > 0 {
+            i -= 1
+            let stage = self.stages[i]
+            if !stage.status.success() {
+                return .err(.stageFailed(i, stage.status, diagnosticText(stage.stderr).trimmed()))
+            }
+        }
+        return .ok(self)
+    }
+
+    pub func stdoutText() -> Result<String, ProcessError> { decodeUtf8Strict(self.stdout) }
+
+    pub func stdoutTrimmed() -> Result<String, ProcessError> {
+        let text = self.stdoutText()?
+        return .ok(text.trimmed())
+    }
+}
+
+pub trait ProcessRunner: Send {
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError>
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError>
+
+    func runLine(_ line: String) -> Result<ProcessOutput, ProcessError> {
+        let cmd = Command.parse(line)?
+        return self.run(cmd)
+    }
+}
+
+func decodePipeline(_ wire: [UInt8], count: Int, pipeline: Bool) -> Result<PipelineOutput, ProcessError> {
     if wire.isEmpty || wire[0] != UInt8(1) {
-        return .err(decodeWireError(wire))
+        return .err(decodeWireError(wire, pipeline: pipeline))
     }
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.skip(1)
-    let termKind = Int(r.readU8().mapError { _ in ProcessError.io("truncated process status") }?)
-    let codeOrSig = Int(r.readI32BE().mapError { _ in ProcessError.io("truncated process code") }?)
-    let timedOutByte = r.readU8().mapError { _ in ProcessError.io("truncated process timeout flag") }?
-    if timedOutByte != UInt8(0) {
-        return .err(.timedOut(maxTimeout))
+    let actual = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage count") }?)
+    if count < 1 || count > 64 || actual != count { return .err(.io("invalid stage count")) }
+    var stages: [StageOutput] = []
+    while stages.count < count {
+        let index = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage index") }?)
+        if index != stages.count { return .err(.io("invalid stage order")) }
+        let status = decodeStatusFromWire(r)?
+        let diagnostic = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated stage stderr") }?
+        stages = stages.appending(StageOutput(status: status, stderr: diagnostic))
     }
-    let outBytes = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated process stdout") }?
-    let errBytes = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated process stderr") }?
-    let st = decodeStatusFromWire(termKind, codeOrSig)
-    return .ok(ProcessOutput(status: st, stdout: outBytes, stderr: errBytes))
+    let output = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated final stdout") }?
+    if r.remaining() != 0 { return .err(.io("trailing process output")) }
+    return .ok(PipelineOutput(stages: stages, stdout: output))
 }
 
-/// Real OS process runner delegating to Rust `std::process::Command`.
+/// Real OS process runner with the standard capture budget.
 pub struct OsProcessRunner: Equatable, Debug {
     let tag: Int
 }
@@ -821,11 +942,11 @@ impl OsProcessRunner {
 
 impl ProcessRunner for OsProcessRunner {
     func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
-        runStagesOnOs([cmd])
+        runCommand(cmd)
     }
 
-    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
-        runStagesOnOs(stages)
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
+        runStagesOnOs(stages, timeoutMs: 0, maxOutputBytes: 8388608)
     }
 }
 
@@ -833,11 +954,12 @@ struct MockProcessState {
     let recordedCommands: [Command]
     let recordedPipelines: [[Command]]
     let queuedReplies: [Result<ProcessOutput, ProcessError>]
+    let queuedPipelines: [Result<PipelineOutput, ProcessError>]
 }
 
 /// Thread-safe (`Send`) deterministic mock `ProcessRunner` that records all
 /// executed commands/pipelines and returns scripted responses in FIFO order.
-pub struct MockProcessRunner {
+pub class MockProcessRunner {
     let state: Mutex<MockProcessState>
 }
 
@@ -847,7 +969,8 @@ impl MockProcessRunner {
         let initial = MockProcessState(
             recordedCommands: [],
             recordedPipelines: [],
-            queuedReplies: []
+            queuedReplies: [],
+            queuedPipelines: []
         )
         return MockProcessRunner(state: Mutex(initial))
     }
@@ -868,6 +991,16 @@ impl MockProcessRunner {
     }
 
     /// Queues a scripted `Result<ProcessOutput, ProcessError>` reply.
+    pub func pushPipelineResult(_ reply: Result<PipelineOutput, ProcessError>) {
+        let _ = self.state.update { s in
+            s.copy(queuedPipelines: s.queuedPipelines.appending(reply))
+        }
+    }
+
+    pub func pushPipelineOutput(_ output: PipelineOutput) {
+        self.pushPipelineResult(.ok(output))
+    }
+
     pub func pushResult(_ reply: Result<ProcessOutput, ProcessError>) {
         let _ = self.state.update { s in
             s.copy(queuedReplies: s.queuedReplies.appending(reply))
@@ -887,7 +1020,8 @@ impl MockProcessRunner {
 
 impl ProcessRunner for MockProcessRunner {
     func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
-        self.state.withLock { s in
+        validateStages([cmd])?
+        return self.state.withLock { s in
             let nextCmds = s.recordedCommands.appending(cmd)
             if s.queuedReplies.isEmpty {
                 let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
@@ -899,52 +1033,90 @@ impl ProcessRunner for MockProcessRunner {
         }
     }
 
-    func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
-        self.state.withLock { s in
-            let nextPipes = s.recordedPipelines.appending(stages)
-            if s.queuedReplies.isEmpty {
-                let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
-                return (s.copy(recordedPipelines: nextPipes), fallback)
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
+        validateStages(stages)?
+        return self.state.withLock { s in
+            let next = s.copy(recordedPipelines: s.recordedPipelines.appending(stages))
+            if s.queuedPipelines.isEmpty {
+                let missing: Result<PipelineOutput, ProcessError> = .err(.io("no mocked pipeline queued"))
+                return (next, missing)
             }
-            let reply = s.queuedReplies[0]
-            let rest = s.queuedReplies.removingFirst()
-            return (s.copy(recordedPipelines: nextPipes, queuedReplies: rest), reply)
+            let reply = s.queuedPipelines[0]
+            let consumed = next.copy(queuedPipelines: s.queuedPipelines.removingFirst())
+            if case let .ok(out) = reply {
+                if out.stages.count != stages.count {
+                    let wrong: Result<PipelineOutput, ProcessError> = .err(.io("wrong mock stage count"))
+                    return (consumed, wrong)
+                }
+            }
+            return (consumed, reply)
         }
     }
 }
 
 // ---- Top-Level Convenience Helpers ----
 
-/// Runs `cmd` on the host OS.
-pub func runCommand(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
-    runStagesOnOs([cmd])
+/// Collect stdout and stderr, counting captured bytes before text conversion.
+pub func runCommand(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
+    let out = decodePipeline(rt_process_run(spec), count: 1, pipeline: false)?
+    let stage = out.stages[0]
+    return .ok(ProcessOutput(status: stage.status, stdout: out.stdout, stderr: stage.stderr))
 }
 
-/// Runs `program` with direct `args` (no shell interpretation).
-pub func run(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {
-    runStagesOnOs([Command.new(program).args(args)])
+/// Split the fixed command once. Supply data with `args:` or `Command.arg`.
+pub func run(_ line: String, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let cmd = Command.parse(line)?
+    return runCommand(cmd, maxOutputBytes: maxOutputBytes)
 }
 
-/// Runs `program` with `args` and returns `.err(.nonZeroExit(...))` on non-zero exit.
-pub func runChecked(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {
-    let out = run(program, args: args)?
+/// Each value, including an empty string, becomes exactly one argument.
+pub func run(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    runCommand(Command.new(program).args(args), maxOutputBytes: maxOutputBytes)
+}
+
+pub func runChecked(_ line: String, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let out = run(line, maxOutputBytes: maxOutputBytes)?
     return out.checkOk()
 }
 
-/// Runs `script` using the host default shell (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows).
-pub func shell(_ script: String) -> Result<ProcessOutput, ProcessError> {
-    runStagesOnOs([Command.shell(script)])
-}
-
-/// Runs `script` using the host default shell and checks for exit code `0`.
-pub func shellChecked(_ script: String) -> Result<ProcessOutput, ProcessError> {
-    let out = shell(script)?
+pub func runChecked(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let out = run(program, args: args, maxOutputBytes: maxOutputBytes)?
     return out.checkOk()
 }
 
-/// Runs a native multi-stage OS pipe chain `stages[0] | stages[1] | ...` without a shell.
-pub func pipeline(_ stages: [Command]) -> Result<ProcessOutput, ProcessError> {
-    runStagesOnOs(stages)
+/// Check status first, then decode stdout strictly and preserve whitespace.
+pub func runText(_ line: String, maxOutputBytes: Int = 8388608) -> Result<String, ProcessError> {
+    let out = runChecked(line, maxOutputBytes: maxOutputBytes)?
+    return out.stdoutText()
+}
+
+pub func runText(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<String, ProcessError> {
+    let out = runChecked(program, args: args, maxOutputBytes: maxOutputBytes)?
+    return out.stdoutText()
+}
+
+/// Evaluate a trusted script with /bin/sh. Double-quote "$1" etc. inside the script.
+pub func shell(_ script: String, args: [String] = [], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let cmd = Command.shell(script).arg("finch").args(args)
+    return runCommand(cmd, maxOutputBytes: maxOutputBytes)
+}
+
+pub func shellChecked(_ script: String, args: [String] = [], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+    let out = shell(script, args: args, maxOutputBytes: maxOutputBytes)?
+    return out.checkOk()
+}
+
+func runStagesOnOs(_ stages: [Command], timeoutMs: Int, maxOutputBytes: Int) -> Result<PipelineOutput, ProcessError> {
+    let spec = encodePipelineSpecWire(stages, interactive: false, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)?
+    return decodePipeline(rt_process_run(spec), count: stages.count, pipeline: true)
+}
+
+/// Connect adjacent commands directly. The earliest positive timeout covers the whole job.
+pub func pipeline(
+    _ stages: [Command], timeoutMs: Int = 0, maxOutputBytes: Int = 8388608
+) -> Result<PipelineOutput, ProcessError> {
+    runStagesOnOs(stages, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)
 }
 
 // ---- Interactive Child Process Handle (`Drop` + Scoped `withChild`) ----
@@ -968,7 +1140,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 1, data, 0)
+        let wire = rt_process_write_stdin(self.handleId, data)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -988,7 +1160,7 @@ impl Child {
     /// Closes the child's stdin pipe, delivering EOF to the child.
     pub func closeStdin() {
         if !self.closed {
-            let _ = __rt_process_child_io(self.handleId, 2, [], 0)
+            let _ = rt_process_close_stdin(self.handleId)
         }
     }
 
@@ -997,7 +1169,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 3, [], maxBytes)
+        let wire = rt_process_read_stdout(self.handleId, maxBytes)
         if wire.count < 2 || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -1012,7 +1184,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 4, [], 0)
+        let wire = rt_process_read_stdout_line(self.handleId)
         if wire.count < 2 || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -1029,7 +1201,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 5, [], maxBytes)
+        let wire = rt_process_read_stderr(self.handleId, maxBytes)
         if wire.count < 2 || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -1044,7 +1216,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 6, [], 0)
+        let wire = rt_process_read_stderr_line(self.handleId)
         if wire.count < 2 || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -1056,59 +1228,26 @@ impl Child {
         return .ok(.some(text))
     }
 
-    /// Non-blocking poll: returns `.ok(.some(status))` if exited, or `.ok(nil)` if still running.
+    /// Poll once. Only a running child returns nil.
     pub func tryWait() -> Result<ExitStatus?, ProcessError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        let wire = __rt_process_child_io(self.handleId, 7, [], 0)
-        if wire.count < 7 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire[1] == UInt8(0) {
-            return .ok(nil)
-        }
-        let r = bytes.ByteReader.fromBytes(wire)
-        let _ = r.skip(2)
-        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
-        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
-        return .ok(.some(decodeStatusFromWire(kind, code)))
+        if self.closed { return .err(.closed) }
+        return decodeWait(rt_process_try_wait(self.handleId), polling: true)
     }
 
-    /// Waits for the child to exit and returns its `ExitStatus`.
     pub func wait() -> Result<ExitStatus, ProcessError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        let wire = __rt_process_child_io(self.handleId, 8, [], 0)
-        if wire.count < 7 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        let r = bytes.ByteReader.fromBytes(wire)
-        let _ = r.skip(2)
-        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
-        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
-        return .ok(decodeStatusFromWire(kind, code))
+        if self.closed { return .err(.closed) }
+        let result = decodeWait(rt_process_wait(self.handleId), polling: false)?
+        guard let status = result else { return .err(.io("child still running after wait")) }
+        return .ok(status)
     }
 
-    /// Waits up to `timeoutMs` milliseconds for exit, returning `.err(.timedOut(timeoutMs))` if still running.
+    /// A wait timeout leaves the child running. Zero polls once.
     pub func waitWithTimeout(timeoutMs: Int) -> Result<ExitStatus, ProcessError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        let ms = if timeoutMs <= 0 { 1 } else { timeoutMs }
-        let wire = __rt_process_child_io(self.handleId, 8, [], ms)
-        if wire.count < 7 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire[1] != UInt8(0) {
-            return .err(.timedOut(ms))
-        }
-        let r = bytes.ByteReader.fromBytes(wire)
-        let _ = r.skip(2)
-        let kind = Int(r.readU8().unwrapOr(UInt8(0)))
-        let code = Int(r.readI32BE().unwrapOr(Int32(0)))
-        return .ok(decodeStatusFromWire(kind, code))
+        if self.closed { return .err(.closed) }
+        if timeoutMs < 0 { return .err(.invalidInput("negative wait timeout")) }
+        let result = decodeWait(rt_process_wait_timeout(self.handleId, timeoutMs), polling: false)?
+        guard let status = result else { return .err(.timedOut(timeoutMs)) }
+        return .ok(status)
     }
 
     /// Sends a graceful termination request (`SIGTERM` on Unix; `TerminateProcess` on Windows).
@@ -1116,7 +1255,7 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 9, [], 1)
+        let wire = rt_process_request_terminate(self.handleId)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
@@ -1128,18 +1267,27 @@ impl Child {
         if self.closed {
             return .err(.closed)
         }
-        let wire = __rt_process_child_io(self.handleId, 9, [], 0)
+        let wire = rt_process_kill(self.handleId)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return .err(decodeWireError(wire))
         }
         return .ok(())
     }
 
-    /// Idempotently kills (if still running), reaps, and releases the native child handle.
+    /// Wait for the owner to finish reaping under ordinary task control.
+    func finish() -> Result<Void, ProcessError> {
+        if self.closed { return .ok(()) }
+        let wire = rt_process_finish_child(self.handleId)
+        self.closed = true
+        if wire.isEmpty || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
+        return .ok(())
+    }
+
+    /// Idempotently signal termination. Reaping runs outside the cleanup hook.
     pub func close() {
         if !self.closed {
             self.closed = true
-            let _ = __rt_process_child_io(self.handleId, 10, [], 0)
+            let _ = rt_process_dispose_child(self.handleId)
         }
     }
 }
@@ -1148,53 +1296,104 @@ impl Drop for Child {
     func drop() {
         if !self.closed {
             self.closed = true
-            let _ = __rt_process_child_io(self.handleId, 10, [], 0)
+            let _ = rt_process_dispose_child(self.handleId)
         }
     }
 }
 
-/// Spawns `cmd` as an interactive `Child` with piped stdin/stdout/stderr.
-pub func spawn(_ cmd: Command) -> Result<Child, ProcessError> {
-    let specWire = encodePipelineSpecWire([cmd], forcePipedStdin: true)
-    let wire = __rt_process_spawn(specWire)
-    if wire.count < 13 || wire[0] != UInt8(1) {
+func decodeWait(_ wire: [UInt8], polling: Bool) -> Result<ExitStatus?, ProcessError> {
+    if wire.count != 7 || wire[0] != UInt8(1) || wire[1] > UInt8(1) {
+        return .err(decodeWireError(wire))
+    }
+    if (wire[1] == UInt8(1)) != polling { return .ok(nil) }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(2)
+    let status = decodeStatusFromWire(r)?
+    return .ok(.some(status))
+}
+
+func decodeHandle(_ wire: [UInt8]) -> Result<Child, ProcessError> {
+    if wire.count != 13 || wire[0] != UInt8(1) {
         return .err(decodeWireError(wire))
     }
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.skip(1)
-    let childId = Int(r.readI64BE().unwrapOr(Int64(0)))
-    let osPid = Int(r.readU32BE().unwrapOr(UInt32(0)))
-    return .ok(Child(handleId: childId, osPid: osPid, closed: false))
+    let id = Int(r.readI64BE().unwrapOr(Int64(0)))
+    let pid = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    if id <= 0 || pid <= 0 { return .err(.io("invalid process handle")) }
+    return .ok(Child(handleId: id, osPid: pid, closed: false))
 }
 
-/// Spawns `cmd`, runs `body(child)`, and guarantees the child is terminated and
-/// reaped on scope exit so zombie or orphan processes never leak.
-pub func withChild<T>(
-    _ cmd: Command,
-    body: (Child) -> Result<T, ProcessError>
-) -> Result<T, ProcessError> {
-    let child = spawn(cmd)?
-    return scoped {
-        body(child)
+/// Open a task-local interactive child. The limit applies to unread output.
+pub func spawn(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<Child, ProcessError> {
+    let wire = encodePipelineSpecWire([cmd], interactive: true, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
+    return decodeHandle(rt_process_spawn(wire))
+}
+
+func withManagedChild<T>(_ child: Child, body: (Child) -> Result<T, ProcessError>) -> Result<T, ProcessError> {
+    scoped {
+        let result = body(child)
+        let cleanup = child.finish()
+        return match result {
+            case let .err(error) => .err(error)
+            case let .ok(value) => cleanup.map { _ in value }
+        }
     } onExit: {
         child.close()
+    }
+}
+
+pub func withChild<T>(
+    _ cmd: Command, maxOutputBytes: Int = 8388608,
+    body: (Child) -> Result<T, ProcessError>
+) -> Result<T, ProcessError> {
+    let child = spawn(cmd, maxOutputBytes: maxOutputBytes)?
+    return withManagedChild(child, body: body)
+}
+
+pub enum OutputChunk: Equatable, Debug {
+    case stdout([UInt8])
+    case stderr([UInt8])
+}
+
+/// Consume chunks serially on this task. A UTF-8 sequence can span two chunks.
+pub func stream(
+    _ cmd: Command, _ body: (OutputChunk) -> Result<Void, ProcessError>
+) -> Result<ExitStatus, ProcessError> {
+    let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: 0)?
+    let child = decodeHandle(rt_process_stream(spec))?
+    return withManagedChild(child) { handle in
+        while true {
+            let wire = rt_process_next_chunk(handle.handleId)
+            if wire.count < 2 || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
+            if wire[1] == UInt8(0) { break }
+            let payload = wire.slice(2..<wire.count)
+            if wire[1] == UInt8(1) {
+                body(.stdout(payload))?
+            } else if wire[1] == UInt8(2) {
+                body(.stderr(payload))?
+            } else {
+                return .err(.io("invalid process stream tag"))
+            }
+        }
+        return handle.wait()
     }
 }
 
 // ---- Host Environment & Executable Discovery Helpers ----
 
 func queryHostInfo() -> (PlatformOs, Int, String) {
-    let wire = __rt_process_env_op(0, "")
+    let wire = rt_process_host_info()
     if wire.isEmpty || wire[0] != UInt8(1) {
         return (.other("unknown"), 0, "")
     }
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.skip(1)
     let osRaw = r.readLengthPrefixedU32BE().unwrapOr([])
-    let osName = decodeUtf8Lossy(osRaw)
+    let osName = String.fromUtf8Lossy(osRaw)
     let pid = Int(r.readU32BE().unwrapOr(UInt32(0)))
     let cwdRaw = r.readLengthPrefixedU32BE().unwrapOr([])
-    let cwd = decodeUtf8Lossy(cwdRaw)
+    let cwd = String.fromUtf8Lossy(cwdRaw)
     let os: PlatformOs = if osName == "macos" {
         .macos
     } else if osName == "linux" {
@@ -1224,17 +1423,17 @@ pub func currentDir() -> String {
 
 /// Looks up environment variable `key`, returning `nil` if unset.
 pub func envVar(_ key: String) -> String? {
-    let wire = __rt_process_env_op(1, key)
+    let wire = rt_process_env_var(key)
     if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
         return nil
     }
     let valBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    return .some(decodeUtf8Lossy(valBytes))
+    return .some(String.fromUtf8Lossy(valBytes))
 }
 
 /// Returns a snapshot dictionary of all environment variables in the current process.
 pub func envMap() -> [String: String] {
-    let wire = __rt_process_env_op(2, "")
+    let wire = rt_process_env_map()
     var out: [String: String] = [:]
     if wire.count < 5 || wire[0] != UInt8(1) {
         return out
@@ -1246,7 +1445,7 @@ pub func envMap() -> [String: String] {
     while i < count {
         let kb = r.readLengthPrefixedU32BE().unwrapOr([])
         let vb = r.readLengthPrefixedU32BE().unwrapOr([])
-        out = out.inserting(decodeUtf8Lossy(vb), forKey: decodeUtf8Lossy(kb))
+        out = out.inserting(String.fromUtf8Lossy(vb), forKey: String.fromUtf8Lossy(kb))
         i += 1
     }
     return out
@@ -1254,7 +1453,7 @@ pub func envMap() -> [String: String] {
 
 /// Returns the command-line arguments passed to the current Finch process.
 pub func args() -> [String] {
-    let wire = __rt_process_env_op(3, "")
+    let wire = rt_process_args()
     var out: [String] = []
     if wire.count < 5 || wire[0] != UInt8(1) {
         return out
@@ -1265,7 +1464,7 @@ pub func args() -> [String] {
     var i = 0
     while i < count {
         let ab = r.readLengthPrefixedU32BE().unwrapOr([])
-        out = out.appending(decodeUtf8Lossy(ab))
+        out = out.appending(String.fromUtf8Lossy(ab))
         i += 1
     }
     return out
@@ -1273,12 +1472,12 @@ pub func args() -> [String] {
 
 /// Searches `PATH` (and `PATHEXT` on Windows) for an executable named `binary`.
 pub func which(_ binary: String) -> String? {
-    let wire = __rt_process_env_op(4, binary)
+    let wire = rt_process_which(binary)
     if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
         return nil
     }
     let pathBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    return .some(decodeUtf8Lossy(pathBytes))
+    return .some(String.fromUtf8Lossy(pathBytes))
 }
 
 // ---- Generic Test Helpers ----
@@ -1299,7 +1498,7 @@ func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<
     return okOut.stdoutTrimmed()
 }
 
-// ---- Tests (25 tests covering all cross-platform & OS process semantics) ----
+// ---- Tests ----
 
 @Test
 func processArgvNoShellInjectionWithMetacharacters() {
@@ -1358,14 +1557,14 @@ func processRunCheckedSuccessAndFailure() {
 
 @Test
 func processHermeticClearEnvAndOverrides() {
-    let cmd = Command.shell("printf '%s|%s' \"$FINCH_CUSTOM\" \"$PATH\"")
+    let cmd = Command.new("/usr/bin/env")
         .clearEnv()
         .env("FINCH_CUSTOM", "hermetic-42")
     match runCommand(cmd) {
         case let .ok(out) => {
             #expect(out.success())
             // PATH was cleared by clearEnv()!
-            #expect(out.stdoutText() == .ok("hermetic-42|"))
+            #expect(out.stdoutText() == .ok("FINCH_CUSTOM=hermetic-42\n"))
         }
         case .err(_) => #expect(false)
     }
@@ -1383,13 +1582,13 @@ func processInheritedEnvAddAndRemove() {
     match runCommand(cmd) {
         case let .ok(out) => {
             #expect(out.success())
-            #expect(out.stdoutText() == .ok("alpha:beta:gone"))
+            #expect(out.stdoutText() == .ok("alpha:beta:"))
         }
         case .err(_) => #expect(false)
     }
 
     // Verify envRemove strips an inherited env var like PATH when not re-added after removal
-    let cmdDrop = Command.shell("printf '%s' \"$PATH\"").envRemove("PATH")
+    let cmdDrop = Command.shell("printf '%s' \"$HOME\"").envRemove("HOME")
     match runCommand(cmdDrop) {
         case let .ok(out) => {
             #expect(out.success())
@@ -1424,7 +1623,9 @@ func processStdinTextAndBytesIntoCatAndTr() {
         case .err(_) => #expect(false)
     }
 
-    let cmd2 = Command.new("tr").args(["a-z", "A-Z"]).stdinBytes("finch process".utf8.toArray())
+    let cmd2 = Command.new("tr")
+        .args(["a-z", "A-Z"])
+        .stdinBytes("finch process".utf8.toArray())
     match runCommand(cmd2) {
         case let .ok(out) => {
             #expect(out.success())
@@ -1582,7 +1783,9 @@ func processChildReadStderrLineAndChunkedStdout() {
 
 @Test
 func processStdoutNullAndStderrNullDiscardStreams() {
-    let cmd = Command.shell("echo hidden-out; echo hidden-err >&2").stdoutNull().stderrNull()
+    let cmd = Command.shell("echo hidden-out; echo hidden-err >&2")
+        .stdoutNull()
+        .stderrNull()
     match runCommand(cmd) {
         case let .ok(out) => {
             #expect(out.success())
@@ -1622,19 +1825,19 @@ func processQuotePosixWindowsCmdAndPowerShell() {
 @Test
 func processShellResolutionAcrossDialects() {
     let mac = resolveShellInvocation("echo hi", shell: .systemDefault, host: .macos)
-    #expect(mac.0 == "/bin/sh" && mac.1.count == 2 && mac.1 [0] == "-c")
+    #expect(mac.0 == "/bin/sh" && mac.1.count == 2 && mac.1[0] == "-c")
 
     let win = resolveShellInvocation("echo hi", shell: .systemDefault, host: .windows)
-    #expect(win.0 == "cmd.exe" && win.1.count == 4 && win.1 [0] == "/d" && win.1 [2] == "/c")
+    #expect(win.0 == "cmd.exe" && win.1.count == 4 && win.1[0] == "/d" && win.1[2] == "/c")
 
     let psWin = resolveShellInvocation("Get-Date", shell: .powershell, host: .windows)
-    #expect(psWin.0 == "powershell.exe" && psWin.1 [0] == "-NoProfile")
+    #expect(psWin.0 == "powershell.exe" && psWin.1[0] == "-NoProfile")
 
     let psUnix = resolveShellInvocation("Get-Date", shell: .powershell, host: .linux)
-    #expect(psUnix.0 == "pwsh" && psUnix.1 [0] == "-NoProfile")
+    #expect(psUnix.0 == "pwsh" && psUnix.1[0] == "-NoProfile")
 
     let custom = resolveShellInvocation("ls", shell: .custom("fish", ["-c"]), host: .macos)
-    #expect(custom.0 == "fish" && custom.1.count == 2 && custom.1 [1] == "ls")
+    #expect(custom.0 == "fish" && custom.1.count == 2 && custom.1[1] == "ls")
 }
 
 @Test
@@ -1663,7 +1866,8 @@ func processHostEnvironmentPidCwdArgsWhichAndPlatform() {
 func processMockProcessRunnerGenericSwap() {
     let mock = MockProcessRunner.create()
     mock.pushStdout("git version 2.45.0\n")
-    mock.pushStdout("HELLO FINCH\n")
+    let ok = StageOutput(status: ExitStatus.exited(0), stderr: [])
+    mock.pushPipelineOutput(PipelineOutput(stages: [ok, ok], stdout: "HELLO FINCH\n".utf8.toArray()))
 
     let ver = runGitVersionVia(mock)
     #expect(ver == .ok("git version 2.45.0"))
@@ -1746,4 +1950,205 @@ func processCommandBuilderImmutability() {
     #expect(branchA.arguments().count == 2 && branchA.arguments()[1] == "two")
     #expect(branchB.arguments().count == 2 && branchB.arguments()[1] == "three")
     #expect(base.cwdPath().isNone && branchB.cwdPath() == .some("/tmp"))
+}
+
+@Test
+func processParseFixedCommandsAndPassLiteralDataSeparately() {
+    let literal = #"May's notes; draft && copy || $(date)"#
+    #expect(runText("printf '%s' 'Field notes'") == .ok("Field notes"))
+    #expect(runText("printf", args: ["%s", literal]) == .ok(literal))
+    #expect(runText("printf '%s%s' ' x' ' '") == .ok(" x "))
+    #expect(runText("printf", args: ["%s", "a\n"]) == .ok("a\n"))
+    let cmd = Command.parse("printf '%s'").ok()
+    if let cmd {
+        #expect(runCommand(cmd.arg(literal)).andThen { out in out.stdoutText() } == .ok(literal))
+    } else {
+        #expect(false) }
+    let script = #"printf '%s' "$1" && printf '%s' ' done'"#
+    let out = shellChecked(script, args: [literal])
+    #expect(out.andThen { result in result.stdoutText() } == .ok(literal + " done"))
+    #expect(runText("printf '%s' '$HOME'") == .ok("$HOME"))
+    #expect(runText("printf '%s' ''") == .ok(""))
+    #expect(runText("printf '\\377'").isErr)
+    match runText("/bin/sh", args: ["-c", "printf '\\377'\nexit 5"]) {
+        case let .err(.nonZeroExit(status, _)) => #expect(status.code() == .some(5))
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processRejectedTextNeverConsumesTheMockReply() {
+    let runner = MockProcessRunner.create()
+    runner.pushStdout("ready")
+    for text in ["", "  ", "  ''", "a; b", "a||b", "x && y", "a|b", "x&y", "$(cmd)", "x>y", "x < y",
+        "x\n", "a\rb", "a\u{0}b", "a 'b", "a \\"] {
+            match runner.runLine(text) {
+                case .err(.commandLine(_)) => {}
+                case _ => #expect(false)
+            }
+        }
+    let bad = Command.new("x").arg("a\u{0}b")
+    for cmd in [bad, Command.new(""), Command.new("x").env("", "v"),
+        Command.new("x").env("a=b", "v"), Command.new("x").envRemove("a=b"),
+        Command.new("x").env("k", "a\u{0}b"), Command.new("x").cwd("a\u{0}b"),
+        Command.new("x").timeoutMs(-1)] {
+            #expect(runner.run(cmd).isErr)
+        }
+    let cat = Command.new("cat")
+    #expect(runner.pipeline([]).isErr)
+    #expect(runner.pipeline([cat.stdoutNull(), cat]).isErr)
+    #expect(runner.pipeline([cat.stdoutPiped(), cat]).isErr)
+    #expect(runner.pipeline([cat.mergeStderrToStdout(), cat]).isErr)
+    #expect(runner.pipeline([cat, cat.stdinNull()]).isErr)
+    #expect(runner.pipeline([cat, cat.stdinText("")]).isErr)
+    #expect(runner.pipeline([cat, bad]).isErr)
+    #expect(runner.recordedCommands().isEmpty)
+    #expect(runner.recordedPipelines().isEmpty)
+    #expect(runner.runLine("cat 'my file'").andThen { out in out.stdoutText() } == .ok("ready"))
+    #expect(runner.recordedCommands()[0].arguments() == ["my file"])
+}
+
+@Test
+func processPipelineCapturesEveryStatusAndDiagnostic() {
+    let read = Command.new("cat").arg("/dev/null/missing.csv")
+    let count = Command.new("wc").arg("-c")
+    guard let out = pipeline([read, count]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(out.stdoutTrimmed() == .ok("0"))
+    #expect(!out.success() && out.lastStatus.success())
+    #expect(out.stages.count == 2)
+    #expect(!out.stages[0].stderr.isEmpty && out.stages[1].stderr.isEmpty)
+    match out.checkOk() {
+        case let .err(.stageFailed(i, status, detail)) => {
+            #expect(i == 0 && !status.success() && !detail.isEmpty)
+        }
+        case _ => #expect(false)
+    }
+    let a = Command.shell("printf first >&2\nexit 3")
+    let b = Command.shell("printf second >&2\nexit 4")
+    guard let many = pipeline([a, b, count]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(many.stages[0].stderrText() == .ok("first"))
+    #expect(many.stages[1].stderrText() == .ok("second"))
+    #expect(many.checkOk() == .err(.stageFailed(1, ExitStatus.exited(4), "second")))
+    let missing = Command.new("finch-definitely-missing-program-9386")
+    match pipeline([Command.new("sleep").arg("30"), missing]) {
+        case let .err(.stageStartFailed(i, .notFound(_))) => #expect(i == 1)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processCaptureLimitsCountOnlyOwnedBytes() {
+    let cmd = Command.shell("printf ab\nprintf cd >&2")
+    #expect(runCommand(cmd, maxOutputBytes: 4).isOk)
+    #expect(runCommand(cmd, maxOutputBytes: 3) == .err(.outputLimitExceeded(3)))
+    #expect(runCommand(cmd.stdoutNull().stderrNull(), maxOutputBytes: 0).isOk)
+    #expect(runText("printf a", maxOutputBytes: 0) == .err(.outputLimitExceeded(0)))
+    #expect(runText("printf ''", maxOutputBytes: 0) == .ok(""))
+    #expect(runText("printf ''", maxOutputBytes: -1).isErr)
+    #expect(runText("printf '%s' '☀'", maxOutputBytes: 2) == .err(.outputLimitExceeded(2)))
+    let tail = Command.new("cat").stdoutNull()
+    #expect(pipeline([cmd, tail], maxOutputBytes: 2).isOk)
+    #expect(pipeline([cmd, tail], maxOutputBytes: 1) == .err(.outputLimitExceeded(1)))
+    let cat = Command.new("cat")
+    #expect(runCommand(cat.stdinBytes([UInt8(0)])).map { out in out.stdout.count } == .ok(1))
+    #expect(runCommand(cat.stdinPiped()).isErr)
+    let delay = Command.new("sleep").arg("2")
+    #expect(pipeline([delay.timeoutMs(2000), cat.timeoutMs(25)]) == .err(.timedOut(25)))
+    #expect(pipeline([delay.timeoutMs(2000), cat], timeoutMs: 15) == .err(.timedOut(15)))
+    #expect(pipeline([cat], timeoutMs: -1).isErr)
+}
+
+@Test
+func processSignalFromAnEarlyConsumerIsVisible() {
+    let result = pipeline([Command.new("yes"), Command.new("head").args(["-n", "1"])], timeoutMs: 3000)
+    guard let out = result.ok() else {
+        #expect(false)
+        return
+    }
+    #expect(out.lastStatus.success() && !out.success())
+    #expect(out.stages[0].status == ExitStatus.signaled(13))
+    #expect(out.stdoutText() == .ok("y\n"))
+}
+
+@Test
+func processStreamChunksAreSerialAndErrorsWin() {
+    var out: [UInt8] = []
+    var err: [UInt8] = []
+    let status = stream(Command.shell("printf abc\nprintf def >&2")) { chunk in
+        match chunk {
+            case let .stdout(data) => { out = out.appending(contentsOf: data) }
+            case let .stderr(data) => { err = err.appending(contentsOf: data) }
+        }
+        return .ok(())
+    }
+    #expect(status == .ok(ExitStatus.exited(0)))
+    #expect(out == "abc".utf8.toArray() && err == "def".utf8.toArray())
+    let failed = stream(Command.new("yes").timeoutMs(3000)) { _ in
+        return .err(.io("stop counting"))
+    }
+    #expect(failed == .err(.io("stop counting")))
+}
+
+@Test
+func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
+    let cat = Command.new("cat").timeoutMs(3000)
+    for cmd in [cat.stdinNull(), cat.stdinText(""), cat.stdinBytes([])] {
+        let result: Result<String?, ProcessError> = withChild(cmd) { child in
+            child.readStdoutLine()
+        }
+        #expect(result == .ok(nil))
+    }
+    let text = cat.stdinText("\nsecond\r\nlast")
+    let result: Result<ExitStatus, ProcessError> = withChild(text) { child in
+        #expect(child.readStdoutLine() == .ok(.some("")))
+        #expect(child.readStdoutLine() == .ok(.some("second")))
+        #expect(child.readStdoutLine() == .ok(.some("last")))
+        #expect(child.readStdoutLine() == .ok(nil))
+        return child.wait()
+    }
+    #expect(result == .ok(ExitStatus.exited(0)))
+    let piped: Result<ExitStatus, ProcessError> = withChild(cat.stdinPiped()) { child in
+        #expect(child.waitWithTimeout(timeoutMs: 0) == .err(.timedOut(0)))
+        #expect(child.waitWithTimeout(timeoutMs: -1).isErr)
+        child.writeStdinLine("ping")?
+        child.closeStdin()
+        #expect(child.readStdoutLine() == .ok(.some("ping")))
+        return child.wait()
+    }
+    #expect(piped == .ok(ExitStatus.exited(0)))
+    let excess: Result<String?, ProcessError> = withChild(cat.stdinText("abcd"), maxOutputBytes: 3) { child in
+        child.readStdoutLine()
+    }
+    #expect(excess == .err(.outputLimitExceeded(3)))
+}
+
+@Test
+func processFieldLengthIsCheckedBeforeNarrowing() {
+    #expect(!fitsProcessField(-1))
+    #expect(fitsProcessField(0))
+    #expect(fitsProcessField(4294967295))
+    #expect(!fitsProcessField(4294967296))
+}
+
+@Test
+func processOutputWireRejectsTruncationDuplicateStagesAndJunk() {
+    let ok: [UInt8] = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    #expect(decodePipeline(ok, count: 1, pipeline: false).isOk)
+    for end in 0..<ok.count {
+        #expect(decodePipeline(ok.slice(0..<end), count: 1, pipeline: false).isErr)
+    }
+    #expect(decodePipeline(ok.appending(UInt8(0)), count: 1, pipeline: false).isErr)
+    let two: [UInt8] = [1, 0, 0, 0, 2]
+    let first = ok.slice(5..<18)
+    let duplicate = two.appending(contentsOf: first).appending(contentsOf: ok.slice(5..<ok.count))
+    #expect(decodePipeline(duplicate, count: 2, pipeline: true).isErr)
+    #expect(decodeWait([1, 0, 0, 0, 0, 1, 0], polling: false).isErr)
+    #expect(decodeWait([1, 0, 1, 0, 0, 0, 0], polling: false).isErr)
+    #expect(decodeWait([1, 1, 2, 0, 0, 0, 1], polling: true).isErr)
 }

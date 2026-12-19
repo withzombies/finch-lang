@@ -227,6 +227,18 @@ enum CodecStatus: Encode, Decode, Debug, Equatable {
     case idle
     case active(Int)
     case failed(String)
+    case paused(minutes: Int, reason: String?)
+    case queued
+}
+
+let fallbackStatus: CodecStatus = .queued
+let fallbackNote: String? = .some("hold")
+
+struct CodecDefaults: Encode, Decode, Equatable {
+    let status: CodecStatus = fallbackStatus
+    let retry: Int? = .some(3 + 4)
+    let note: String? = fallbackNote
+    let active: Bool? = .some(true)
 }
 
 struct CodecSettings: Encode, Decode, Debug, Equatable {
@@ -334,9 +346,57 @@ func codecsSynthesizedEnumEncodeDecodeAndDebug() {
     #expect(!active.debugDescription().isEmpty)
     #expect(!failed.debugDescription().isEmpty)
 
-    #expect(json.encode(idle).isOk)
-    #expect(json.encode(active).isOk)
-    #expect(json.encode(failed).isOk)
+    #expect(json.encode(idle) == .ok(#"{"case":"idle"}"#))
+    #expect(json.encode(active) == .ok(#"{"case":"active","data":{"_0":7}}"#))
+    #expect(json.encode(failed) == .ok(#"{"case":"failed","data":{"_0":"timeout"}}"#))
+    let paused = CodecStatus.paused(minutes: 9, reason: nil)
+    let text = #"{"case":"paused","data":{"minutes":9,"reason":null}}"#
+    #expect(json.encode(paused) == .ok(text))
+    #expect(encodeWithJsonWriter(paused) == .ok(text))
+    for item in [idle, active, failed, paused, .paused(minutes: 8, reason: .some("ready"))] {
+        #expect(roundTripJson(item) == .ok(item))
+    }
+
+    let reader = MemoryReader(value: .record(["data": .record(["_0": .integer(7)]), "case": .string("active")]))
+    let decoded: Result<CodecStatus, DecodeError> = CodecStatus.decode(from: reader)
+    #expect(decoded == .ok(active))
+}
+
+@Test
+func codecsEnumRequiresExactlyTheSelectedPayload() {
+    let noTag: Result<CodecStatus, JsonError> = json.decode("{}")
+    let invalid: Result<CodecStatus, JsonError> = json.decode(#"{"case":"other"}"#)
+    let missing: Result<CodecStatus, JsonError> = json.decode(#"{"case":"paused","data":{"minutes":9}}"#)
+    let extra: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","_0":0}"#)
+    let repeated: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","case":"idle"}"#)
+    let noData: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active"}"#)
+    let unitData: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","data":{}}"#)
+    let nestedExtra: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","data":{"_0":1,"extra":2}}"#)
+    let nestedDup: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","data":{"_0":1,"_0":2}}"#)
+    let flat: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","_0":1}"#)
+    #expect(noData == .err(.missingKey("data")))
+    #expect(unitData == .err(.unknownKey("data")))
+    #expect(nestedExtra == .err(.unknownKey("extra")))
+    #expect(nestedDup == .err(.duplicateKey("_0")))
+    #expect(flat.isErr)
+    #expect(noTag == .err(.missingKey("case")))
+    #expect(invalid == .err(.invalidValue("case")))
+    #expect(missing == .err(.missingKey("reason")))
+    #expect(extra == .err(.unknownKey("_0")))
+    #expect(repeated == .err(.duplicateKey("case")))
+}
+
+@Test
+func codecsMissingKeysUseTheSameDefaultsAsConstruction() {
+    let omitted: Result<CodecDefaults, JsonError> = json.decode("{}")
+    #expect(json.encode(fallbackStatus) == .ok(#"{"case":"queued"}"#))
+    #expect(json.encode(fallbackNote) == .ok(#""hold""#))
+    #expect(omitted == .ok(CodecDefaults()))
+    #expect(omitted == .ok(CodecDefaults(status: .queued, retry: .some(7), note: .some("hold"), active: .some(true))))
+    let cleared: Result<CodecDefaults, JsonError> = json.decode(#"{"note":null}"#)
+    #expect(cleared == .ok(CodecDefaults(note: nil)))
+    let changed = CodecDefaults(status: .paused(minutes: 3, reason: .some("ready")))
+    #expect(roundTripJson(changed) == .ok(changed))
 }
 
 @Test

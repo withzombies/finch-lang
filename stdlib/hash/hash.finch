@@ -5,6 +5,9 @@
 /// Rust-backed `Sha256`, `Sha384`, `Sha512`, `Blake3`, `HmacSha256`,
 /// `HmacSha512`, and `Blake3KeyedMac` with constant-time MAC verification.
 
+import endian
+import io
+import strings
 import encoding
 import mem
 
@@ -74,55 +77,27 @@ func makeU64(hi: Int, lo: Int) -> UInt64 {
     (UInt64(hi) << UInt64(32)) | UInt64(lo)
 }
 
-func u32ToBytesBE(_ value: UInt32) -> [UInt8] {
-    let u = UInt64(value)
-    return [
-        UInt8((u >> UInt64(24)) & UInt64(0xFF)),
-        UInt8((u >> UInt64(16)) & UInt64(0xFF)),
-        UInt8((u >> UInt64(8)) & UInt64(0xFF)),
-        UInt8(u & UInt64(0xFF)),
-    ]
+// The xxHash loops admit only full words. Assert that invariant here
+// so an internal indexing bug cannot silently change a digest.
+func xxhLane(_ data: [UInt8], at offset: Int) -> UInt64 {
+    guard let word = endian.readU64(data, at: offset, order: .little) else {
+        precondition(false)
+        return 0
+    }
+    return word
 }
 
-func u64ToBytesBE(_ value: UInt64) -> [UInt8] {
-    [
-        UInt8((value >> UInt64(56)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(48)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(40)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(32)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(24)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(16)) & UInt64(0xFF)),
-        UInt8((value >> UInt64(8)) & UInt64(0xFF)),
-        UInt8(value & UInt64(0xFF)),
-    ]
-}
-
-func readU32LE(_ data: [UInt8], at offset: Int) -> UInt64 {
-    let b0 = UInt64(data[offset])
-    let b1 = UInt64(data[offset + 1])
-    let b2 = UInt64(data[offset + 2])
-    let b3 = UInt64(data[offset + 3])
-    return b0 | (b1 << UInt64(8)) | (b2 << UInt64(16)) | (b3 << UInt64(24))
-}
-
-func readU64LE(_ data: [UInt8], at offset: Int) -> UInt64 {
-    let lo = readU32LE(data, at: offset)
-    let hi = readU32LE(data, at: offset + 4)
-    return lo | (hi << UInt64(32))
+func xxhTail(_ data: [UInt8], at offset: Int) -> UInt64 {
+    guard let word = endian.readU32(data, at: offset, order: .little) else {
+        precondition(false)
+        return 0
+    }
+    return UInt64(word)
 }
 
 func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
-    let ascii = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    var parts: [String] = []
-    for b in bytes {
-        let code = Int(b)
-        if code < 128 {
-            parts = parts.appending(ascii.slice(utf8: code..<(code + 1)) ?? "?")
-        } else {
-            parts = parts.appending("?")
-        }
-    }
-    return parts.join("")
+    // These diagnostic protocols use one question mark per non-ASCII byte.
+    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
 }
 
 func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
@@ -164,7 +139,7 @@ impl Crc32 {
 
 impl ByteHasher for Crc32 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        u32ToBytesBE(crc32(data))
+        endian.encodeU32(crc32(data), order: .big)
     }
 
     func algorithmName() -> String {
@@ -174,7 +149,12 @@ impl ByteHasher for Crc32 {
 
 /// Computes the IEEE 802.3 CRC-32 checksum of `data` (`"123456789"` -> `0xCBF43926`).
 pub func crc32(_ data: [UInt8]) -> UInt32 {
-    var crc = UInt32(0xFFFFFFFF)
+    crc32Update(0, with: data)
+}
+
+/// Extend an IEEE CRC-32 checksum. Use zero before the first chunk.
+pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
+    var crc = prior ^ UInt32(0xFFFFFFFF)
     let poly = UInt32(0xEDB88320)
     for b in data {
         crc = crc ^ UInt32(b)
@@ -193,7 +173,7 @@ pub func crc32(_ data: [UInt8]) -> UInt32 {
 
 /// Computes the IEEE 802.3 CRC-32 checksum of `data` formatted as 8 lowercase hex characters.
 pub func crc32Hex(_ data: [UInt8]) -> String {
-    encoding.encodeHex(u32ToBytesBE(crc32(data)))
+    encoding.encodeHex(endian.encodeU32(crc32(data), order: .big))
 }
 
 /// 64-bit FNV-1a non-cryptographic hash function.
@@ -216,7 +196,7 @@ impl FastHasher64 for Fnv1a64 {
 
 impl ByteHasher for Fnv1a64 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        u64ToBytesBE(fnv1a64(data))
+        endian.encodeU64(fnv1a64(data), order: .big)
     }
 
     func algorithmName() -> String {
@@ -279,7 +259,7 @@ impl FastHasher64 for XxHash64 {
 
 impl ByteHasher for XxHash64 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        u64ToBytesBE(xxhash64(data, seed: self.seed))
+        endian.encodeU64(xxhash64(data, seed: self.seed), order: .big)
     }
 
     func algorithmName() -> String {
@@ -306,10 +286,10 @@ pub func xxhash64(_ data: [UInt8], seed: UInt64 = 0) -> UInt64 {
         var v4 = seed &- prime1
 
         while pos + 32 <= len {
-            v1 = xxh64Round(v1, readU64LE(data, at: pos))
-            v2 = xxh64Round(v2, readU64LE(data, at: pos + 8))
-            v3 = xxh64Round(v3, readU64LE(data, at: pos + 16))
-            v4 = xxh64Round(v4, readU64LE(data, at: pos + 24))
+            v1 = xxh64Round(v1, xxhLane(data, at: pos))
+            v2 = xxh64Round(v2, xxhLane(data, at: pos + 8))
+            v3 = xxh64Round(v3, xxhLane(data, at: pos + 16))
+            v4 = xxh64Round(v4, xxhLane(data, at: pos + 24))
             pos += 32
         }
 
@@ -325,14 +305,14 @@ pub func xxhash64(_ data: [UInt8], seed: UInt64 = 0) -> UInt64 {
     h = h &+ UInt64(len)
 
     while pos + 8 <= len {
-        let k1 = xxh64Round(UInt64(0), readU64LE(data, at: pos))
+        let k1 = xxh64Round(UInt64(0), xxhLane(data, at: pos))
         h = h ^ k1
         h = (rotl64(h, by: 27) &* prime1) &+ prime4
         pos += 8
     }
 
     if pos + 4 <= len {
-        h = h ^ (readU32LE(data, at: pos) &* prime1)
+        h = h ^ (xxhTail(data, at: pos) &* prime1)
         h = (rotl64(h, by: 23) &* prime2) &+ prime3
         pos += 4
     }
@@ -359,7 +339,48 @@ pub struct Sha256: Equatable, Debug {
     let tag: Int = 0
 }
 
+/// A task-local writer that computes one SHA-256 digest incrementally.
+pub class Sha256Writer {
+    let id: Int
+    var digest: [UInt8]? = nil
+}
+
+impl Drop for Sha256Writer {
+    func drop() {
+        let _ = rt_codec_abandon(self.id)
+    }
+}
+
+impl io.ByteWriter for Sha256Writer {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        guard self.digest == nil else { return .err(.closed) }
+        guard rt_sha256_update(self.id, chunk) == 1 else { return .err(.closed) }
+        return .ok(())
+    }
+}
+
+impl Sha256Writer {
+    /// Seal the writer and return its digest. Repeated calls return the same bytes.
+    pub func finalize() -> [UInt8] {
+        if let saved = self.digest { return saved }
+        let value = rt_sha256_finish(self.id)
+        precondition(value.count == 32)
+        self.digest = .some(value)
+        return value
+    }
+
+    /// Return the final digest as 64 lowercase hexadecimal digits.
+    pub func finalizeHex() -> String {
+        encoding.encodeHex(self.finalize())
+    }
+}
+
 impl Sha256 {
+    /// Creates a new incremental writer. Use one per message.
+    pub static func streaming() -> Sha256Writer {
+        Sha256Writer(id: rt_sha256_writer())
+    }
+
     /// Creates a `Sha256` hasher instance.
     pub static func new() -> Sha256 {
         Sha256(tag: 0)
@@ -368,7 +389,7 @@ impl Sha256 {
 
 impl ByteHasher for Sha256 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        __rt_hash_digest(0, data)
+        rt_hash_digest(0, data)
     }
 
     func algorithmName() -> String {
@@ -390,7 +411,7 @@ impl Sha384 {
 
 impl ByteHasher for Sha384 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        __rt_hash_digest(1, data)
+        rt_hash_digest(1, data)
     }
 
     func algorithmName() -> String {
@@ -412,7 +433,7 @@ impl Sha512 {
 
 impl ByteHasher for Sha512 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        __rt_hash_digest(2, data)
+        rt_hash_digest(2, data)
     }
 
     func algorithmName() -> String {
@@ -434,7 +455,7 @@ impl Blake3 {
 
 impl ByteHasher for Blake3 {
     func digest(_ data: [UInt8]) -> [UInt8] {
-        __rt_hash_digest(3, data)
+        rt_hash_digest(3, data)
     }
 
     func algorithmName() -> String {
@@ -444,7 +465,7 @@ impl ByteHasher for Blake3 {
 
 /// Computes the 32-byte SHA-256 digest of `data`.
 pub func sha256(_ data: [UInt8]) -> [UInt8] {
-    __rt_hash_digest(0, data)
+    rt_hash_digest(0, data)
 }
 
 /// Computes the 64-character lowercase hexadecimal SHA-256 digest of `data`.
@@ -454,7 +475,7 @@ pub func sha256Hex(_ data: [UInt8]) -> String {
 
 /// Computes the 48-byte SHA-384 digest of `data`.
 pub func sha384(_ data: [UInt8]) -> [UInt8] {
-    __rt_hash_digest(1, data)
+    rt_hash_digest(1, data)
 }
 
 /// Computes the 96-character lowercase hexadecimal SHA-384 digest of `data`.
@@ -464,7 +485,7 @@ pub func sha384Hex(_ data: [UInt8]) -> String {
 
 /// Computes the 64-byte SHA-512 digest of `data`.
 pub func sha512(_ data: [UInt8]) -> [UInt8] {
-    __rt_hash_digest(2, data)
+    rt_hash_digest(2, data)
 }
 
 /// Computes the 128-character lowercase hexadecimal SHA-512 digest of `data`.
@@ -474,7 +495,7 @@ pub func sha512Hex(_ data: [UInt8]) -> String {
 
 /// Computes the 32-byte BLAKE3 digest of `data`.
 pub func blake3(_ data: [UInt8]) -> [UInt8] {
-    __rt_hash_digest(3, data)
+    rt_hash_digest(3, data)
 }
 
 /// Computes the 64-character lowercase hexadecimal BLAKE3 digest of `data`.
@@ -498,7 +519,7 @@ impl HmacSha256 {
 
 impl MacAlgorithm for HmacSha256 {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(__rt_hash_hmac(0, key, data))
+        decodeHmacWire(rt_hash_hmac(0, key, data))
     }
 
     func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
@@ -523,7 +544,7 @@ impl HmacSha512 {
 
 impl MacAlgorithm for HmacSha512 {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(__rt_hash_hmac(1, key, data))
+        decodeHmacWire(rt_hash_hmac(1, key, data))
     }
 
     func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
@@ -548,7 +569,7 @@ impl Blake3KeyedMac {
 
 impl MacAlgorithm for Blake3KeyedMac {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
-        decodeHmacWire(__rt_hash_hmac(2, key, data))
+        decodeHmacWire(rt_hash_hmac(2, key, data))
     }
 
     func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
@@ -611,7 +632,7 @@ pub func verifyBlake3Keyed(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) ->
     Blake3KeyedMac().verifyMac(key: key, data: data, expectedTag: expectedTag)
 }
 
-// ---- Unit Tests (22 @Test cases) ----
+// ---- Unit Tests ----
 
 func repeatByte(_ byte: UInt8, count: Int) -> [UInt8] {
     var out: [UInt8] = []
@@ -621,6 +642,11 @@ func repeatByte(_ byte: UInt8, count: Int) -> [UInt8] {
         i += 1
     }
     return out
+}
+
+@Test
+func asciiDiagnosticsPreserveControlBytesAndReplaceEachHighByte() {
+    #expect(decodeAsciiLossy([0, 65, 127, 128, 255, 66]) == "\u{0}A\u{7f}??B")
 }
 
 @Test
@@ -840,4 +866,20 @@ func deterministicEmptyInputAcrossAllAlgorithms() {
     #expect(xxhash64(empty) == makeU64(hi: 0xEF46DB37, lo: 0x51D8E999))
     #expect(hmacSha256(key: [], data: []).count == 32)
     #expect(hmacSha512(key: [], data: []).count == 64)
+}
+
+@Test
+func streamingSha256SealsTheSharedWriter() {
+    let empty = Sha256.streaming()
+    #expect(empty.finalizeHex() == sha256Hex([]))
+    let writer = Sha256.streaming()
+    let alias = writer
+    let input = "abc".utf8.toArray()
+    #expect(writer.writeAll([]).isOk)
+    #expect(writer.writeAll(input.slice(0..<1)).isOk)
+    #expect(alias.writeAll(input.slice(1..<3)).isOk)
+    #expect(writer.finalizeHex() == sha256Hex(input))
+    #expect(alias.finalize() == sha256(input))
+    #expect(writer.writeAll(input).isErr)
+    #expect(writer.finalizeHex() == sha256Hex(input))
 }

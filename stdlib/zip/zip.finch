@@ -1,0 +1,711 @@
+/// Single-disk ZIP archives with seekable input and sequential output.
+import archive
+import bytes
+import endian
+import hash
+import io
+
+/// The directory at the end of a ZIP file locates each local file header.
+pub trait SeekableByteReader: io.ByteReader {
+    func length() -> Result<Int, IOError>
+    func seek(to offset: Int) -> Result<Void, IOError>
+}
+
+impl SeekableByteReader for bytes.ByteReader {
+    func length() -> Result<Int, IOError> { .ok(self.count()) }
+
+    func seek(to offset: Int) -> Result<Void, IOError> {
+        self.seek(offset).mapError { error in IOError.other(error.description()) }
+    }
+}
+
+struct Directory {
+    let count: Int
+    let offset: Int
+    let length: Int
+}
+
+struct Record {
+    let entry: Entry
+    let rawName: String
+    let flags: Int
+    let method: Int
+    let crc: UInt32
+    let stored: Int
+    let offset: Int
+    let bodyStart: Int = 0
+}
+
+// Fields are indexed only after checking the full fixed-size header.
+func short(_ bytes: [UInt8], _ offset: Int) -> Int {
+    Int(endian.readU16(bytes, at: offset, order: .little) ?? 0)
+}
+
+func word(_ bytes: [UInt8], _ offset: Int) -> Int {
+    Int(endian.readU32(bytes, at: offset, order: .little) ?? 0)
+}
+
+func position<R: SeekableByteReader>(_ source: R, _ offset: Int, _ name: String) -> Result<Void, ArchiveError> {
+    source.seek(to: offset).mapError { _ in ArchiveError(entry: name, issue: .io) }
+}
+
+func directory<R: SeekableByteReader>(_ source: R, _ limits: Limits) -> Result<Directory, ArchiveError> {
+    let label = "zip directory"
+    let length = source.length().mapError { _ in ArchiveError(entry: label, issue: .io) }?
+    guard length >= 22 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+    // The maximum 16-bit comment follows the 22-byte end record.
+    let start = if length > 65557 { length - 65557 } else { 0 }
+    position(source, start, label)?
+    let tail = archive.readExact(source, count: length - start, entry: label)?
+    var i = tail.count - 22
+    while i >= 0 {
+        if word(tail, i) == 0x06054b50 && short(tail, i + 20) == tail.count - i - 22 {
+            let count = short(tail, i + 10)
+            let size = word(tail, i + 12)
+            let offset = word(tail, i + 16)
+            guard short(tail, i + 4) == 0 && short(tail, i + 6) == 0 && short(tail, i + 8) == count else {
+                return .err(ArchiveError(entry: label, issue: .unsupported("multiple disks")))
+            }
+            guard count < 65535 && size < 0xffffffff && offset < 0xffffffff else {
+                return .err(ArchiveError(entry: label, issue: .unsupported("ZIP64")))
+            }
+            guard count <= limits.maxEntries else {
+                return .err(ArchiveError(entry: label, issue: .limit("entry count")))
+            }
+            guard size >= 46 * count && size + offset == start + i else {
+                return .err(ArchiveError(entry: label, issue: .malformed("central directory bounds")))
+            }
+            return .ok(Directory(count: count, offset: offset, length: size))
+        }
+        i -= 1
+    }
+    return .err(ArchiveError(entry: label, issue: .truncated))
+}
+
+// Allow metadata that does not change paths, compression, sizes or entry types.
+func checkExtras(_ data: [UInt8], _ name: String) -> Result<Void, ArchiveError> {
+    var i = 0
+    while i < data.count {
+        guard data.count - i >= 4 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("extra field header")))
+        }
+        let tag = short(data, i)
+        let size = short(data, i + 2)
+        guard size <= data.count - i - 4 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("extra field size")))
+        }
+        if tag != 0x5455 && tag != 0x7875 && tag != 0x000a && tag != 0x5855 && tag != 0x7855 {
+            return .err(ArchiveError(entry: name, issue: .unsupported("extra field \(tag)")))
+        }
+        i += size + 4
+    }
+    return .ok(())
+}
+
+func memberKind(_ raw: String, _ attributes: Int) -> Result<Kind, ArchiveError> {
+    let unix = (attributes >> 16) & 0xf000
+    // Reject symlinks, devices, DOS volume labels and Windows reparse points.
+    if (unix != 0 && unix != 0x8000 && unix != 0x4000) || (attributes & 0x408) != 0 {
+        return .err(ArchiveError(entry: raw, issue: .unsupported("special file")))
+    }
+    let directory = raw.hasSuffix("/") || (attributes & 16) != 0 || unix == 0x4000
+    if directory && unix == 0x8000 {
+        return .err(ArchiveError(entry: raw, issue: .malformed("conflicting file type")))
+    }
+    return .ok(if directory { .directory } else { .file })
+}
+
+func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Limits) -> Result<[Record], ArchiveError> {
+    position(source, info.offset, "zip directory")?
+    var records: [Record] = []
+    let index = archive.Index.new(limits)
+    var remaining = info.length
+    for ordinal in 1..<(info.count + 1) {
+        let label = "zip header \(ordinal)"
+        guard remaining >= 46 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+        let head = archive.readExact(source, count: 46, entry: label)?
+        guard word(head, 0) == 0x02014b50 else {
+            return .err(ArchiveError(entry: label, issue: .malformed("central header signature")))
+        }
+        let n = short(head, 28)
+        let x = short(head, 30)
+        let comment = short(head, 32)
+        remaining -= 46 + n + x + comment
+        guard remaining >= 0 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+        guard n <= limits.maxNameBytes else { return .err(ArchiveError(entry: label, issue: .limit("name bytes"))) }
+        let raw = archive.readExact(source, count: n, entry: label)?
+        guard let name = String.fromUtf8(raw) else {
+            return .err(ArchiveError(entry: label, issue: .malformed("non-UTF-8 name")))
+        }
+        let flags = short(head, 8)
+        let method = short(head, 10)
+        let stored = word(head, 20)
+        let size = word(head, 24)
+        let offset = word(head, 42)
+        guard short(head, 34) == 0 && short(head, 6) <= 20 && stored != 0xffffffff && size != 0xffffffff && offset != 0xffffffff else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("ZIP version, disk or size")))
+        }
+        guard method == 0 || method == 8 else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("compression method \(method)")))
+        }
+        let allowed = if method == 8 { 0x080e } else { 0x0808 }
+        guard (flags & allowed) == flags else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("encryption or flags")))
+        }
+        guard stored <= limits.maxStoredBytes else {
+            return .err(ArchiveError(entry: name, issue: .limit("stored entry bytes")))
+        }
+        if method == 0 && stored != size {
+            return .err(ArchiveError(entry: name, issue: .malformed("stored size")))
+        }
+        let kind = memberKind(name, word(head, 38))?
+        let entry = index.accept(name, kind: kind, size: size)?
+        let extras = archive.readExact(source, count: x, entry: name)?
+        checkExtras(extras, name)?
+        if comment > 0 { position(source, info.offset + info.length - remaining, name)? }
+        let crc = UInt32(word(head, 16))
+        records = records.appending(Record(entry: entry, rawName: name, flags: flags, method: method, crc: crc, stored: stored, offset: offset))
+    }
+    guard remaining == 0 else {
+        return .err(ArchiveError(entry: "zip directory", issue: .malformed("central directory length")))
+    }
+    return .ok(records.sorted(by: { a, b in a.offset < b.offset }))
+}
+
+func correctValues(_ bytes: [UInt8], _ at: Int, _ record: Record, placeholders: Bool) -> Bool {
+    let crc = word(bytes, at)
+    let stored = word(bytes, at + 4)
+    let size = word(bytes, at + 8)
+    if crc != Int(record.crc) && !(placeholders && crc == 0) { return false }
+    if stored != record.stored && !(placeholders && stored == 0) { return false }
+    return size == record.entry.size || (placeholders && size == 0)
+}
+
+// Read every local header before exposing the directory. Reject gaps and
+// overlaps instead of silently skipping a second, unindexed interpretation.
+func local<R: SeekableByteReader>(_ source: R, _ record: Record, _ end: Int) -> Result<Record, ArchiveError> {
+    let name = record.rawName
+    guard record.offset + 30 <= end else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local header bounds")))
+    }
+    position(source, record.offset, name)?
+    let head = archive.readExact(source, count: 30, entry: name)?
+    let descriptor = (record.flags & 8) != 0
+    guard word(head, 0) == 0x04034b50 && short(head, 4) <= 20 && short(head, 6) == record.flags && short(head, 8) == record.method else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local header mismatch")))
+    }
+    if !correctValues(head, 14, record, placeholders: descriptor) {
+        return .err(ArchiveError(entry: name, issue: .malformed("local sizes or CRC")))
+    }
+    let n = short(head, 26)
+    let x = short(head, 28)
+    let start = record.offset + 30 + n + x
+    let tail = start + record.stored
+    guard n == name.utf8.count && tail <= end else {
+        return .err(ArchiveError(entry: name, issue: .malformed("entry bounds")))
+    }
+    let localName = archive.readExact(source, count: n, entry: name)?
+    guard localName == name.utf8.toArray() else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local name mismatch")))
+    }
+    let extras = archive.readExact(source, count: x, entry: name)?
+    checkExtras(extras, name)?
+    if descriptor {
+        let size = end - tail
+        guard size == 12 || size == 16 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("descriptor length")))
+        }
+        position(source, tail, name)?
+        let data = archive.readExact(source, count: size, entry: name)?
+        if (size == 16 && word(data, 0) != 0x08074b50) || !correctValues(data, size - 12, record, placeholders: false) {
+            return .err(ArchiveError(entry: name, issue: .malformed("descriptor mismatch")))
+        }
+    } else if tail != end {
+        return .err(ArchiveError(entry: name, issue: .malformed("unindexed bytes")))
+    }
+    return .ok(record.copy(bodyStart: start))
+}
+
+class ZipCodec {
+    let id: Int
+    var closed: Bool = false
+}
+
+impl Drop for ZipCodec {
+    func drop() {
+        if !self.closed { let _ = rt_codec_abandon(self.id) }
+    }
+}
+
+pub class ZipReader<R: SeekableByteReader> {
+    let source: R
+    let records: [Record]
+    var slot: Int = 0
+    var current: Record? = nil
+    var inflater: ZipCodec? = nil
+    var stored: Int = 0
+    var remaining: Int = 0
+    var crc: UInt32 = 0
+    var busy: Bool = false
+    var error: ArchiveError? = nil
+}
+
+pub func reader<R: SeekableByteReader>(_ source: R) -> Result<ZipReader<R>, ArchiveError> {
+    reader(source, limits: Limits())
+}
+
+/// Validate metadata before exposing any entries. Payloads are verified as read.
+pub func reader<R: SeekableByteReader>(_ source: R, limits: Limits) -> Result<ZipReader<R>, ArchiveError> {
+    let info = directory(source, limits)?
+    let records = central(source, info, limits)?
+    let first = if records.isEmpty { info.offset } else { records[0].offset }
+    guard first == 0 else {
+        return .err(ArchiveError(entry: "zip directory", issue: .unsupported("archive prefix")))
+    }
+    var checked: [Record] = []
+    for i in 0..<records.count {
+        let next = if i + 1 < records.count { records[i + 1].offset } else { info.offset }
+        let item = local(source, records[i], next)?
+        checked = checked.appending(item)
+    }
+    return .ok(ZipReader(source: source, records: checked))
+}
+
+impl<R: SeekableByteReader> ZipReader<R> {
+    /// Inspect entries in local header order without inflating any data.
+    pub func entries() -> [Entry] {
+        self.records.map { record in record.entry }
+    }
+
+    func inflate(_ handle: ZipCodec, _ name: String, _ request: Int) -> Result<[UInt8], ArchiveError> {
+        var output: [UInt8] = []
+        while true {
+            let result = rt_zip_inflate_read(handle.id, request)
+            if result.first == .some(1) {
+                output = result.dropFirst(1)
+                if output.isEmpty {
+                    handle.closed = true
+                    if self.stored > 0 {
+                        return .err(ArchiveError(entry: name, issue: .malformed("trailing deflate bytes")))
+                    }
+                }
+                break
+            }
+            guard result.first == .some(2) else {
+                return .err(ArchiveError(entry: name, issue: .malformed("deflate stream")))
+            }
+            var input: [UInt8] = []
+            if self.stored > 0 {
+                input = archive.readChunk(self.source, count: self.stored, entry: name)?
+                self.stored -= input.count
+            }
+            guard rt_zip_inflate_feed(handle.id, input) == 1 else {
+                return .err(ArchiveError(entry: name, issue: .malformed("deflate input")))
+            }
+        }
+        return .ok(output)
+    }
+
+    func chunk(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        guard let record = self.current else { return .ok([]) }
+        let name = record.entry.name
+        let size = if maxBytes < self.remaining { maxBytes } else { self.remaining }
+        var data: [UInt8] = []
+        if let handle = self.inflater {
+            data = self.inflate(handle, name, if size == 0 { 1 } else { size })?
+        } else if size > 0 {
+            data = archive.readChunk(self.source, count: size, entry: name)?
+            self.stored -= data.count
+        }
+        if data.count > size {
+            return .err(ArchiveError(entry: name, issue: .malformed("expanded size")))
+        }
+        if data.isEmpty && self.remaining > 0 {
+            return .err(ArchiveError(entry: name, issue: .truncated))
+        }
+        self.remaining -= data.count
+        self.crc = hash.crc32Update(self.crc, with: data)
+        if self.remaining == 0 {
+            if let handle = self.inflater {
+                if !handle.closed {
+                    guard (self.inflate(handle, name, 1)?).isEmpty else {
+                        return .err(ArchiveError(entry: name, issue: .malformed("expanded size")))
+                    }
+                }
+            }
+            guard self.crc == record.crc else {
+                return .err(ArchiveError(entry: name, issue: .checksum))
+            }
+            self.current = nil
+            self.inflater = nil
+        }
+        return .ok(data)
+    }
+
+    func advance() -> Result<Entry?, ArchiveError> {
+        while self.current != nil { let _ = self.chunk(65536)? }
+        guard self.slot < self.records.count else { return .ok(nil) }
+        let record = self.records[self.slot]
+        self.slot += 1
+        position(self.source, record.bodyStart, record.entry.name)?
+        self.current = .some(record)
+        self.crc = 0
+        self.stored = record.stored
+        self.remaining = record.entry.size
+        if record.method == 8 {
+            self.inflater = .some(ZipCodec(id: rt_zip_inflate_new()))
+        }
+        return .ok(.some(record.entry))
+    }
+}
+
+impl<R: SeekableByteReader> ArchiveReader for ZipReader<R> {
+    func next() -> Result<Entry?, ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: "zip", issue: .malformed("reentrant read"))) }
+        self.busy = true
+        let result = self.advance()
+        self.error = result.err()
+        self.busy = false
+        if self.error != nil { self.inflater = nil }
+        return result
+    }
+
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: "zip", issue: .malformed("reentrant read"))) }
+        guard maxBytes > 0 else { return .err(ArchiveError(entry: "zip", issue: .malformed("read size"))) }
+        self.busy = true
+        let result = self.chunk(maxBytes)
+        self.error = result.err()
+        self.busy = false
+        if self.error != nil { self.inflater = nil }
+        return result
+    }
+}
+
+pub enum Compression: Equatable, Debug {
+    case stored
+    case deflate
+}
+
+func values(_ output: bytes.ByteWriter, _ record: Record) {
+    output.writeU32LE(record.crc)
+    output.writeU32LE(UInt32(record.stored))
+    output.writeU32LE(UInt32(record.entry.size))
+}
+
+// Bit 3 allows a data descriptor after a streamed file. The local header uses
+// zero placeholders. The central directory and descriptor carry final values.
+func header(_ record: Record, central: Bool) -> [UInt8] {
+    let result = bytes.ByteWriter.empty()
+    if central {
+        result.writeU32LE(0x02014b50)
+        result.writeU16LE(0x0314)
+    } else {
+        result.writeU32LE(0x04034b50)
+    }
+    result.writeU16LE(20)
+    result.writeU16LE(UInt16(record.flags))
+    result.writeU16LE(UInt16(record.method))
+    result.writeU16LE(0)
+    result.writeU16LE(0x0021)
+    if central {
+        values(result, record)
+    } else {
+        result.writeU32LE(0)
+        result.writeU32LE(0)
+        result.writeU32LE(0)
+    }
+    let name = record.rawName.utf8.toArray()
+    result.writeU16LE(UInt16(name.count))
+    result.writeU16LE(0)
+    if central {
+        result.writeU16LE(0)
+        result.writeU16LE(0)
+        result.writeU16LE(0)
+        result.writeU32LE(if record.entry.kind == .file { 0x81a40000 } else { 0x41ed0010 })
+        result.writeU32LE(UInt32(record.offset))
+    }
+    result.writeBytes(name)
+    return result.toBytes()
+}
+
+func descriptor(_ record: Record) -> [UInt8] {
+    let data = bytes.ByteWriter.empty()
+    data.writeU32LE(0x08074b50)
+    values(data, record)
+    return data.toBytes()
+}
+
+func endRecord(_ info: Directory) -> [UInt8] {
+    let data = bytes.ByteWriter.empty()
+    data.writeU32LE(0x06054b50)
+    data.writeU16LE(0)
+    data.writeU16LE(0)
+    data.writeU16LE(UInt16(info.count))
+    data.writeU16LE(UInt16(info.count))
+    data.writeU32LE(UInt32(info.length))
+    data.writeU32LE(UInt32(info.offset))
+    data.writeU16LE(0)
+    return data.toBytes()
+}
+
+pub class ZipWriter<W: io.ByteWriter> {
+    let output: W
+    let limits: Limits
+    let index: archive.Index
+    var offset: Int = 0
+    var records: [Record] = []
+    var closed: Bool = false
+}
+
+pub func writer<W: io.ByteWriter>(_ output: W) -> ZipWriter<W> {
+    writer(output, limits: Limits())
+}
+
+pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> ZipWriter<W> {
+    ZipWriter(output: output, limits: limits, index: archive.Index.new(limits))
+}
+
+impl<W: io.ByteWriter> ZipWriter<W> {
+    func takeRecords() -> [Record] {
+        let records = self.records
+        self.records = []
+        return records
+    }
+
+    func emit(_ bytes: [UInt8], _ name: String) -> Result<Void, ArchiveError> {
+        guard bytes.count < 0xffffffff - self.offset else {
+            return .err(ArchiveError(entry: name, issue: .limit("ZIP32 archive size")))
+        }
+        archive.write(self.output, bytes, entry: name)?
+        self.offset += bytes.count
+        return .ok(())
+    }
+
+    func body(_ data: [UInt8], _ start: Int, _ name: String) -> Result<Void, ArchiveError> {
+        if self.offset - start + data.count > self.limits.maxStoredBytes {
+            return .err(ArchiveError(entry: name, issue: .limit("stored entry bytes")))
+        }
+        if !data.isEmpty { self.emit(data, name)? }
+        return .ok(())
+    }
+
+    func encoded(_ result: [UInt8], _ start: Int, _ name: String) -> Result<Void, ArchiveError> {
+        guard result.first == .some(1) else {
+            return .err(ArchiveError(entry: name, issue: .malformed("deflate encoding failed")))
+        }
+        return self.body(result.dropFirst(1), start, name)
+    }
+
+    func stream<R: io.ByteReader>(_ record: Record, _ source: R) -> Result<Record, ArchiveError> {
+        let start = self.offset
+        let name = record.rawName
+        var remaining = record.entry.size
+        var crc: UInt32 = 0
+        var compressor: ZipCodec? = nil
+        if record.method == 8 { compressor = .some(ZipCodec(id: rt_zip_deflate_new())) }
+        while remaining > 0 {
+            let data = archive.readChunk(source, count: remaining, entry: name)?
+            remaining -= data.count
+            crc = hash.crc32Update(crc, with: data)
+            if let codec = compressor {
+                self.encoded(rt_zip_deflate_write(codec.id, data), start, name)?
+            } else {
+                self.body(data, start, name)?
+            }
+        }
+        if let codec = compressor {
+            let result = rt_zip_deflate_finish(codec.id)
+            codec.closed = true
+            self.encoded(result, start, name)?
+        }
+        return .ok(record.copy(crc: crc, stored: self.offset - start))
+    }
+
+    func append<R: io.ByteReader>(_ name: String, _ kind: Kind, _ size: Int, _ source: R, _ compression: Compression) -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: name, issue: .closed)) }
+        self.closed = true
+        let path = if kind == .directory && !name.hasSuffix("/") { name + "/" } else { name }
+        guard self.records.count < 65534 && size < 0xffffffff && path.utf8.count <= 65535 else {
+            return .err(ArchiveError(entry: name, issue: .limit("ZIP32 header fields")))
+        }
+        let entry = self.index.accept(path, kind: kind, size: size)?
+        let flags = if kind == .directory { 0x0800 } else { 0x0808 }
+        let method = if compression == .stored { 0 } else { 8 }
+        var record = Record(entry: entry, rawName: path, flags: flags, method: method, crc: 0, stored: 0, offset: self.offset)
+        self.emit(header(record, central: false), path)?
+        if kind == .file {
+            record = self.stream(record, source)?
+            self.emit(descriptor(record), path)?
+        }
+        self.records = self.takeRecords().appending(record)
+        self.closed = false
+        return .ok(())
+    }
+
+    pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
+        self.append(name, .directory, 0, bytes.ByteReader.fromBytes([]), .stored)
+    }
+
+    pub func addFile(_ name: String, data: [UInt8], compression: Compression = .stored) -> Result<Void, ArchiveError> {
+        self.addFile(name, size: data.count, from: bytes.ByteReader.fromBytes(data), compression: compression)
+    }
+
+    pub func addFile<R: io.ByteReader>(
+        _ name: String, size: Int, from source: R, compression: Compression = .stored
+    ) -> Result<Void, ArchiveError> {
+        self.append(name, .file, size, source, compression)
+    }
+
+    pub func finish() -> Result<Void, ArchiveError> {
+        let label = "zip directory"
+        if self.closed { return .err(ArchiveError(entry: label, issue: .closed)) }
+        self.closed = true
+        let start = self.offset
+        let records = self.takeRecords()
+        for item in records { self.emit(header(item, central: true), item.rawName)? }
+        let info = Directory(count: records.count, offset: start, length: self.offset - start)
+        return self.emit(endRecord(info), label)
+    }
+}
+
+@Test import fs
+
+func sample() -> Result<[UInt8], ArchiveError> {
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    out.addDirectory("docs")?
+    out.addFile("docs/raw", data: [1, 2, 3])?
+    out.addFile("docs/π", data: "0123456789".utf8.toArray(), compression: .deflate)?
+    out.addFile("empty", data: [], compression: .deflate)?
+    out.finish()?
+    return .ok(buffer.toBytes())
+}
+
+@Test
+func inspectAndReadStoredAndCompressedEntries() {
+    let data = sample().unwrapOr([])
+    match reader(bytes.ByteReader.fromBytes(data)) {
+        case let .err(error) => {
+            print(error.description())
+            #expect(false)
+        }
+        case let .ok(input) => {
+            let entries = input.entries()
+            #expect(entries.count == 4)
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs", kind: .directory, size: 0)))
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs/raw", kind: .file, size: 3)))
+            #expect(input.read(1).unwrapOr([]) == [1])
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs/π", kind: .file, size: 10)))
+            #expect(input.read(2).unwrapOr([]) == [48, 49])
+            #expect(input.read(65536).unwrapOr([]) == "23456789".utf8.toArray())
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "empty", kind: .file, size: 0)))
+            #expect(input.read(1).unwrapOr([1]) == [])
+            #expect(input.next().err() == nil)
+            #expect(input.next().unwrapOr(nil) == nil)
+        }
+    }
+}
+
+// Build a well-framed entry around independently supplied raw DEFLATE bytes.
+// This isolates payload checks from structural errors in the directory.
+func fixture(_ name: String, _ packed: [UInt8], _ size: Int, _ crc: UInt32) -> [UInt8] {
+    let entry = Entry(name: name, kind: .file, size: size)
+    let record = Record(entry: entry, rawName: name, flags: 0x0808, method: 8, crc: crc, stored: packed.count, offset: 0)
+    let output = bytes.ByteWriter.empty()
+    output.writeBytes(header(record, central: false))
+    output.writeBytes(packed)
+    output.writeBytes(descriptor(record))
+    let start = output.count()
+    output.writeBytes(header(record, central: true))
+    output.writeBytes(endRecord(Directory(count: 1, offset: start, length: output.count() - start)))
+    return output.toBytes()
+}
+
+func verify(_ data: [UInt8]) -> Result<Void, ArchiveError> {
+    let input = reader(bytes.ByteReader.fromBytes(data))?
+    while true {
+        guard let entry = input.next()? else { break }
+        let _ = entry
+    }
+    return .ok(())
+}
+
+@Test
+func rejectTruncatedTrailingOrMisdeclaredDeflate() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let crc = hash.crc32("abc".utf8.toArray())
+    let name = "file"
+    let valid = fixture(name, raw, 3, crc)
+    #expect(verify(valid).err() == nil)
+    #expect(verify(fixture(name, raw.prefix(4), 3, crc)).err() != nil)
+    #expect(verify(fixture(name, raw.appending(0), 3, crc)).err() != nil)
+    #expect(verify(fixture(name, raw, 4, crc)).err() == .some(ArchiveError(entry: name, issue: .truncated)))
+    #expect(verify(fixture(name, raw, 2, crc)).err() == .some(ArchiveError(entry: name, issue: .malformed("expanded size"))))
+    #expect(verify(fixture(name, raw, 3, 0)).err() == .some(ArchiveError(entry: name, issue: .checksum)))
+    #expect(verify(fixture("../file", raw, 3, crc)).err() == .some(ArchiveError(entry: "../file", issue: .invalidName)))
+    #expect(verify(valid.dropLast(1)).err() != nil)
+    #expect(verify(valid.prefix(21)).err() != nil)
+    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxStoredBytes: 4)).err() == .some(ArchiveError(entry: name, issue: .limit("stored entry bytes"))))
+    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxEntryBytes: 2)).err() == .some(ArchiveError(entry: name, issue: .limit("expanded entry bytes"))))
+}
+
+@Test
+func rejectSpecialFilesDisagreementsAndDescriptorCorruption() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let data = fixture("file", raw, 3, hash.crc32("abc".utf8.toArray()))
+    let central = 30 + 4 + 5 + 16
+    let links = endian.writeU32(0xa1ff0000, into: data, at: central + 38, order: .little) ?? []
+    #expect(verify(links).err() == .some(ArchiveError(entry: "file", issue: .unsupported("special file"))))
+    let name = data.prefix(30)
+        .appending(97)
+        .appending(contentsOf: data.dropFirst(31))
+    #expect(verify(name).err() == .some(ArchiveError(entry: "file", issue: .malformed("local name mismatch"))))
+    let bad = endian.writeU32(4, into: data, at: central - 4, order: .little) ?? []
+    #expect(verify(bad).err() == .some(ArchiveError(entry: "file", issue: .malformed("descriptor mismatch"))))
+    let offset = endian.writeU32(1, into: data, at: central + 42, order: .little) ?? []
+    #expect(verify(offset).err() != nil)
+    let encrypted = endian.writeU16(1, into: data, at: central + 8, order: .little) ?? []
+    #expect(verify(encrypted).err() != nil)
+    let zip64 = endian.writeU32(0xffffffff, into: data, at: central + 24, order: .little) ?? []
+    #expect(verify(zip64).err() != nil)
+}
+
+@Test
+func checksumFailureAfterAValidEntryRollsBackTheDirectory() {
+    let data = sample().unwrapOr([])
+    guard data.count > 74 else {
+        #expect(false)
+        return
+    }
+    let damaged = data.prefix(73)
+        .appending(9)
+        .appending(contentsOf: data.dropFirst(74))
+    match MemFs.empty().openRoot("/") {
+        case .err(_) => #expect(false)
+        case let .ok(root) => {
+            #expect(reader(bytes.ByteReader.fromBytes(damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
+            #expect(root.readDir("out").err() != nil)
+            #expect(reader(bytes.ByteReader.fromBytes(data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
+            #expect(root.readString("out/docs/π").unwrapOr("") == "0123456789")
+            #expect(root.readBytes("out/docs/raw").unwrapOr([]) == [1, 2, 3])
+        }
+    }
+}
+
+@Test
+func prohibitConflictsAndPoisonFailedWriters() {
+    let buffer = bytes.ByteWriter.empty()
+    let output = writer(buffer)
+    #expect(output.addDirectory("docs").err() == nil)
+    #expect(output.addFile("docs", data: []).err() == .some(ArchiveError(entry: "docs", issue: .duplicate)))
+    #expect(output.finish().err() != nil)
+    let short = writer(bytes.ByteWriter.empty())
+    #expect(short.addFile("short", size: 2, from: bytes.ByteReader.fromBytes([1]), compression: .deflate).err() == .some(ArchiveError(entry: "short", issue: .truncated)))
+    #expect(short.finish().err() != nil)
+    let empty = bytes.ByteWriter.empty()
+    #expect(writer(empty).finish().err() == nil)
+    #expect(verify(empty.toBytes()).err() == nil)
+}

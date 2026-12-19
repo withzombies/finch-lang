@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use finch_abi::CallStatus;
 
+use crate::sched::park::WaitPolicy;
+use crate::sync::actor::waits;
 use crate::sync::bridge::{
     CancelMaskGuard, Interruption, ScopeId, TaskId, WaitResult, WaiterHandle, scheduler_hooks,
 };
@@ -135,6 +137,9 @@ enum FirstErrorSlot {
     },
     Child {
         child_id: u64,
+        // Cancellation reaches a nested scope when its interrupted owner
+        // resumes. Keep the winning child's wake live through that drain.
+        cancellation: Option<waits::FallibleChild>,
         /// Populated only when the winning child finishes cleanup and publishes
         /// its terminal outcome (historical design archive: `book/plan.md` line 494).
         payload: Option<Payload>,
@@ -142,7 +147,6 @@ enum FirstErrorSlot {
 }
 
 struct ChildSlot {
-    child_id: u64,
     task_id: Option<TaskId>,
     propagates_err: bool,
     started: bool,
@@ -159,13 +163,76 @@ struct ScopeInner {
     admission_open: bool,
     cancelled: bool,
     live_count: usize,
-    next_child_id: u64,
     children: Vec<ChildSlot>,
     first_error: Option<FirstErrorSlot>,
     secondary_errors: Vec<SecondaryErrorInfo>,
     drain_waiters: Vec<WaiterHandle>,
     child_scopes: Vec<Weak<Scope>>,
     cancel_hooks: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Mark children under the scope lock, then notify them after releasing it.
+/// Sending a notification or closing a nested scope can itself run cleanup.
+struct ChildCancellation {
+    tasks: Vec<TaskId>,
+    nested: Vec<Arc<Scope>>,
+    join_waiters: Vec<WaiterHandle>,
+}
+
+impl ScopeInner {
+    // The vector is append-only, including after join and cancellation.
+    // Child IDs are one-based. Zero identifies the parent at the ABI.
+    fn child_index(id: u64) -> Option<usize> {
+        usize::try_from(id.checked_sub(1)?).ok()
+    }
+
+    fn child(&self, id: u64) -> Option<&ChildSlot> {
+        self.children.get(Self::child_index(id)?)
+    }
+
+    fn child_mut(&mut self, id: u64) -> Option<&mut ChildSlot> {
+        self.children.get_mut(Self::child_index(id)?)
+    }
+
+    fn cancel_children(&mut self, except: Option<u64>) -> ChildCancellation {
+        self.admission_open = false;
+        let mut tasks = Vec::new();
+        let mut join_waiters = Vec::new();
+        let except = except.and_then(Self::child_index);
+        for (index, slot) in self.children.iter_mut().enumerate() {
+            if Some(index) != except && !slot.finished {
+                slot.cancelled = true;
+                if let Some(tid) = slot.task_id {
+                    tasks.push(tid);
+                }
+            }
+            // A parent can be joining a different child from the one that failed.
+            join_waiters.append(&mut slot.join_waiters);
+        }
+        ChildCancellation {
+            tasks,
+            nested: self.child_scopes.iter().filter_map(Weak::upgrade).collect(),
+            join_waiters,
+        }
+    }
+}
+
+impl ChildCancellation {
+    fn notify(self, failed_scope: Option<&Scope>) {
+        let hooks = scheduler_hooks();
+        for nested in self.nested {
+            nested.cancel();
+        }
+        for task in self.tasks {
+            hooks.notify_task_interrupted(task, Interruption::Cancelled);
+        }
+        if let Some(scope) = failed_scope {
+            scope.notify_owner_targeted();
+        }
+        for waiter in self.join_waiters {
+            hooks.wake_waiter(&waiter);
+        }
+    }
 }
 
 /// Handle referencing a child registered in a [`Scope`].
@@ -245,7 +312,6 @@ impl Scope {
                 admission_open: !parent_cancelled,
                 cancelled: parent_cancelled,
                 live_count: 0,
-                next_child_id: 1,
                 children: Vec::new(),
                 first_error: None,
                 secondary_errors: Vec::new(),
@@ -326,32 +392,45 @@ impl Scope {
         }
     }
 
-    /// Checks whether the current task has an interruption belonging to an
-    /// ancestor (unconditional task cancellation or a targeted interruption for
-    /// any strict ancestor scope in `self.parent`).
+    /// A compiled helper can start a scope on the same task without a
+    /// parent handle. Its caller's pending signal must still propagate,
+    /// even if the helper completed without parking. Only the boundary
+    /// that owns a signal may turn it into a local result.
     pub fn has_outer_interruption(&self) -> Option<Interruption> {
-        let hooks = scheduler_hooks();
-        if hooks.has_ancestor_cancel() {
-            return Some(Interruption::Cancelled);
+        scheduler_hooks().outer_interruption(self.id).or_else(|| {
+            super::deadline::expired_owner()
+                .filter(|id| *id != self.id)
+                .map(Interruption::Targeted)
+        })
+    }
+
+    /// A cancellation point that runs its operation on the calling task.
+    /// Resolve a pending interruption before admitting any work or timer.
+    pub(super) fn begin_boundary(parent: Option<Arc<Self>>) -> Result<Arc<Self>, Interruption> {
+        let boundary = Self::begin(parent);
+        if let Some(interruption) = boundary.has_outer_interruption() {
+            boundary.end();
+            return Err(interruption);
         }
-        let mut cursor = self.parent.as_deref();
-        while let Some(ancestor) = cursor {
-            if hooks.has_targeted_interrupt(ancestor.id) {
-                return Some(Interruption::Targeted(ancestor.id));
-            }
-            cursor = ancestor.parent.as_deref();
-        }
-        None
+        Ok(boundary)
+    }
+
+    /// A timeout, cancellation handle or race has picked its winner. Stop
+    /// the remaining work and wait for all cleanup. An outer signal, even
+    /// one raised during that cleanup, takes precedence over the local winner.
+    pub(super) fn finish_boundary(&self) -> Option<Interruption> {
+        self.cancel();
+        let exit = self.drain();
+        self.end();
+        self.has_outer_interruption().or(match exit {
+            ScopeExitOutcome::Interrupted(cause) => Some(cause),
+            _ => None,
+        })
     }
 
     fn is_child_cancelled(&self, child_id: u64) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.cancelled
-            || inner
-                .children
-                .iter()
-                .find(|c| c.child_id == child_id)
-                .is_some_and(|c| c.cancelled)
+        inner.cancelled || inner.child(child_id).is_some_and(|c| c.cancelled)
     }
 
     /// Spawns a dynamic child task (`withScope` / `scope.spawn`).
@@ -406,18 +485,18 @@ impl Scope {
     where
         F: FnOnce(&ChildContext) -> ChildOutcome + Send + 'static,
     {
-        let child_id = {
+        let (child_id, source) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !inner.admission_open || inner.cancelled {
                 drop(inner);
                 drop(work);
                 return None;
             }
-            let child_id = inner.next_child_id;
-            inner.next_child_id += 1;
+            let child_id = inner.children.len() as u64 + 1;
             inner.live_count += 1;
+            let source = propagates_err
+                .then(|| waits::register_fallible(self.id, child_id, self.owner_task_id));
             inner.children.push(ChildSlot {
-                child_id,
                 task_id: None,
                 propagates_err,
                 started: false,
@@ -428,13 +507,16 @@ impl Scope {
                 outcome: ChildOutcome::Pending,
                 join_waiters: Vec::new(),
             });
-            child_id
+            (child_id, source)
         };
 
         let scope_for_child = Arc::clone(self);
         // Children inherit the parent's ambient `tasks.Pool` and stage depth.
         let inherited_ambient = crate::scope::pool::inherit_snapshot();
+        let interruptible = waits::can_be_interrupted();
         let task_id = scheduler_hooks().spawn_child_task(Box::new(move |tid| {
+            let _task = waits::child_started(scope_for_child.owner_task_id, tid, source.as_ref());
+            let _external_wake = interruptible.then(waits::interruptible);
             // Check if cancelled before entering user code (0 invocations!).
             let cancelled_before_entry = {
                 let mut inner = scope_for_child
@@ -442,7 +524,7 @@ impl Scope {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let scope_cancelled = inner.cancelled;
-                if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+                if let Some(slot) = inner.child_mut(child_id) {
                     if slot.task_id.is_none() {
                         slot.task_id = Some(tid);
                     }
@@ -458,7 +540,7 @@ impl Scope {
 
             if cancelled_before_entry {
                 drop(work);
-                scope_for_child.finish_child(child_id, ChildOutcome::Cancelled);
+                scope_for_child.finish_child(child_id, ChildOutcome::Cancelled, source);
                 return;
             }
 
@@ -470,14 +552,14 @@ impl Scope {
             let ambient_guard = inherited_ambient.map(crate::scope::pool::AmbientSnapshot::install);
             let outcome = work(&ctx);
             drop(ambient_guard);
-            scope_for_child.finish_child(child_id, outcome);
+            scope_for_child.finish_child(child_id, outcome, source);
         }));
 
         // Record task_id and catch any cancellation that raced with spawning.
         let need_cancel_notify = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let scope_cancelled = inner.cancelled;
-            if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+            if let Some(slot) = inner.child_mut(child_id) {
                 slot.task_id = Some(task_id);
                 (slot.cancelled || scope_cancelled) && !slot.finished
             } else {
@@ -518,14 +600,10 @@ impl Scope {
     /// the child continues to run cleanup and calls [`Self::finish_child`] when
     /// terminal.
     pub fn signal_child_err_only(&self, child_id: u64) {
-        let (won_first, sibling_tasks, nested_scopes, join_waiters) = {
+        let (won_first, cancellation) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.admission_open = false;
-
             let (eligible, already_signalled) = inner
-                .children
-                .iter_mut()
-                .find(|c| c.child_id == child_id)
+                .child_mut(child_id)
                 .map(|c| {
                     if !c.propagates_err {
                         return (false, false);
@@ -543,6 +621,7 @@ impl Scope {
             let won_first = if inner.first_error.is_none() {
                 inner.first_error = Some(FirstErrorSlot::Child {
                     child_id,
+                    cancellation: None,
                     payload: None,
                 });
                 true
@@ -553,41 +632,9 @@ impl Scope {
                 false
             };
 
-            let mut sibling_tasks = Vec::new();
-            let mut join_waiters = Vec::new();
-            for slot in &mut inner.children {
-                if slot.child_id != child_id && !slot.finished {
-                    slot.cancelled = true;
-                    if let Some(tid) = slot.task_id {
-                        sibling_tasks.push(tid);
-                    }
-                }
-                // Wake any parent join waiter (e.g. parent joining left child while right failed).
-                join_waiters.append(&mut slot.join_waiters);
-            }
-
-            let nested_scopes: Vec<Arc<Scope>> = inner
-                .child_scopes
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect();
-
-            (won_first, sibling_tasks, nested_scopes, join_waiters)
+            (won_first, inner.cancel_children(Some(child_id)))
         };
-
-        let hooks = scheduler_hooks();
-        for nested in nested_scopes {
-            nested.cancel();
-        }
-        for tid in sibling_tasks {
-            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
-        }
-        if won_first {
-            self.notify_owner_targeted();
-        }
-        for w in join_waiters {
-            hooks.wake_waiter(&w);
-        }
+        cancellation.notify(won_first.then_some(self));
     }
 
     /// Signals a propagated error from the parent task, competing fairly under
@@ -597,10 +644,8 @@ impl Scope {
     /// failure was already recorded first (in which case `payload` is dropped
     /// and a secondary diagnostic entry is recorded).
     pub fn signal_parent_err(&self, payload: Payload) -> bool {
-        let (won_first, child_tasks, nested_scopes) = {
+        let (won_first, cancellation) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.admission_open = false;
-
             let won_first = if inner.first_error.is_none() {
                 inner.first_error = Some(FirstErrorSlot::Parent {
                     payload: Some(payload),
@@ -611,54 +656,40 @@ impl Scope {
                 false
             };
 
-            let mut child_tasks = Vec::new();
-            for slot in &mut inner.children {
-                if !slot.finished {
-                    slot.cancelled = true;
-                    if let Some(tid) = slot.task_id {
-                        child_tasks.push(tid);
-                    }
-                }
-            }
-            let nested_scopes: Vec<Arc<Scope>> = inner
-                .child_scopes
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect();
-
-            (won_first, child_tasks, nested_scopes)
+            (won_first, inner.cancel_children(None))
         };
-
-        let hooks = scheduler_hooks();
-        for nested in nested_scopes {
-            nested.cancel();
-        }
-        for tid in child_tasks {
-            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
-        }
+        cancellation.notify(None);
         won_first
     }
 
-    fn finish_child(&self, child_id: u64, mut outcome: ChildOutcome) {
+    fn finish_child(
+        &self,
+        child_id: u64,
+        mut outcome: ChildOutcome,
+        source: Option<waits::FallibleChild>,
+    ) {
         let (join_waiters, drain_waiters) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
-            // If this child won `first_error`, transfer its error payload into `first_error`.
             if let Some(FirstErrorSlot::Child {
                 child_id: winner_id,
+                cancellation,
                 payload: slot_payload,
             }) = &mut inner.first_error
                 && *winner_id == child_id
-                && let ChildOutcome::PropagatedErr(err_payload) =
-                    std::mem::replace(&mut outcome, ChildOutcome::Cancelled)
             {
-                *slot_payload = Some(err_payload);
-                outcome = ChildOutcome::PropagatedErr(Payload::Empty);
+                *cancellation = source;
+                if let ChildOutcome::PropagatedErr(err_payload) =
+                    std::mem::replace(&mut outcome, ChildOutcome::Cancelled)
+                {
+                    *slot_payload = Some(err_payload);
+                    outcome = ChildOutcome::PropagatedErr(Payload::Empty);
+                }
             }
 
             let mut join_waiters = Vec::new();
             let mut newly_finished = false;
-            if let Some(slot) = inner.children.iter_mut().find(|c| c.child_id == child_id) {
+            if let Some(slot) = inner.child_mut(child_id) {
                 if !slot.finished {
                     slot.finished = true;
                     slot.outcome = outcome;
@@ -670,6 +701,8 @@ impl Scope {
                 inner.live_count = inner.live_count.saturating_sub(1);
             }
 
+            // Deadlock detection tracks possible cancellation sources in
+            // the wait graph. No sibling needs a spurious wake on success.
             let drain_waiters = if inner.live_count == 0 {
                 std::mem::take(&mut inner.drain_waiters)
             } else {
@@ -705,7 +738,7 @@ impl Scope {
                 return JoinOutcome::Interrupted(intr);
             }
 
-            let waiter = {
+            let (waiter, dependency) = {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 // If another sibling already recorded first_error on this scope
                 // and cancellation is not masked, wake parent immediately to
@@ -714,11 +747,8 @@ impl Scope {
                     return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
                 }
 
-                let Some(slot) = inner
-                    .children
-                    .iter_mut()
-                    .find(|c| c.child_id == handle.child_id)
-                else {
+                let cancelled = inner.cancelled;
+                let Some(slot) = inner.child_mut(handle.child_id) else {
                     return JoinOutcome::Cancelled;
                 };
 
@@ -734,20 +764,19 @@ impl Scope {
 
                 let w = hooks.create_waiter();
                 slot.join_waiters.push(w);
-                w
+                (w, slot.task_id.filter(|_| !cancelled))
             };
 
+            let dependency = dependency
+                .map(|child| waits::waiting_for_children(waiter, self.id, vec![child], false));
             let res = hooks.park_waiter(&waiter, /* respect_cancel = */ !masked);
             hooks.retire_waiter(&waiter);
+            drop(dependency);
 
             // Unlink retired waiter.
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(slot) = inner
-                    .children
-                    .iter_mut()
-                    .find(|c| c.child_id == handle.child_id)
-                {
+                if let Some(slot) = inner.child_mut(handle.child_id) {
                     slot.join_waiters.retain(|w| w != &waiter);
                 }
             }
@@ -772,118 +801,77 @@ impl Scope {
     /// Closes admission and requests cancellation on all unfinished children
     /// and nested child scopes without waiting for them to exit.
     pub fn cancel(&self) {
-        let (child_tasks, nested_scopes, join_waiters, cancel_hooks) = {
+        let (cancellation, hooks) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.admission_open = false;
             inner.cancelled = true;
-
-            let mut child_tasks = Vec::new();
-            let mut join_waiters = Vec::new();
-            for slot in &mut inner.children {
-                if !slot.finished {
-                    slot.cancelled = true;
-                    if let Some(tid) = slot.task_id {
-                        child_tasks.push(tid);
-                    }
-                }
-                join_waiters.append(&mut slot.join_waiters);
-            }
-
-            let nested_scopes: Vec<Arc<Scope>> = inner
-                .child_scopes
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect();
-            let cancel_hooks = std::mem::take(&mut inner.cancel_hooks);
-
-            (child_tasks, nested_scopes, join_waiters, cancel_hooks)
+            (
+                inner.cancel_children(None),
+                std::mem::take(&mut inner.cancel_hooks),
+            )
         };
-
-        let hooks = scheduler_hooks();
-        for hook in cancel_hooks {
+        for hook in hooks {
             hook();
         }
-        for nested in nested_scopes {
-            nested.cancel();
-        }
-        for tid in child_tasks {
-            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
-        }
-        for w in join_waiters {
-            hooks.wake_waiter(&w);
-        }
+        cancellation.notify(None);
     }
 
-    /// Closes admission, cancels unfinished children, masks cancellation while
-    /// waiting for `live_count == 0`, resolves the winning scope outcome, and
-    /// drops any unused child payloads (`guide/src/stdlib/tasks.md`, `guide/src/green-threads.md#structured-parallelism-with-par-let`).
+    /// Close admission and wait for every child to finish cleanup. A normal
+    /// exit lets children finish. An error or outer cancellation requests
+    /// cancellation first. Neither can bypass this wait.
     pub fn drain(&self) -> ScopeExitOutcome {
-        // Mask cancellation while draining so every child finishes cleanup
-        // before this scope returns.
         let _mask = CancelMaskGuard::enter();
-
-        // Close admission. When the scope was explicitly cancelled (`scope_cancelled`),
-        // cancel all unfinished children and nested child scopes outside the lock.
-        // On normal `withScope` exit (`!scope_cancelled`), wait for all started and
-        // queued `scope.spawn` children to finish naturally without spuriously
-        // cancelling them (`guide/src/green-threads.md#structured-parallelism-with-par-let`). Registered `cancel_hooks` (e.g.
-        // `Service::serve` owner shutdown) still fire on scope exit so owned
-        // services stop cleanly.
-        let (child_tasks, nested_scopes, cancel_hooks) = {
+        // Close services on every exit. An explicit cancel already signalled
+        // the children, including any pending task registration in spawn.
+        let cancel_hooks = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.admission_open = false;
-            let scope_cancelled = inner.cancelled;
-            let mut child_tasks = Vec::new();
-            if scope_cancelled {
-                for slot in &mut inner.children {
-                    if !slot.finished {
-                        slot.cancelled = true;
-                        if let Some(tid) = slot.task_id {
-                            child_tasks.push(tid);
-                        }
-                    }
-                }
-            }
-            let nested_scopes: Vec<Arc<Scope>> = if scope_cancelled {
-                inner
-                    .child_scopes
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let cancel_hooks = std::mem::take(&mut inner.cancel_hooks);
-            (child_tasks, nested_scopes, cancel_hooks)
+            std::mem::take(&mut inner.cancel_hooks)
         };
-
-        let hooks = scheduler_hooks();
         for hook in cancel_hooks {
             hook();
         }
-        for nested in nested_scopes {
-            nested.cancel();
-        }
-        for tid in child_tasks {
-            hooks.notify_task_interrupted(tid, Interruption::Cancelled);
-        }
+        let hooks = scheduler_hooks();
 
-        // Masked wait until `live_count == 0`.
+        // A nested function can own a separate scope without an explicit
+        // parent handle. Even while masked, its owner must forward an outer
+        // interruption to children that could be waiting on the owner itself.
+        // Never leave until cleanup finishes. Once cancellation has been
+        // sent, ignore its sticky signal so draining cannot spin.
+        let mut forwarded = None;
         loop {
-            let waiter = {
+            let (waiter, dependencies, policy) = {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if inner.live_count == 0 {
                     break;
                 }
                 let w = hooks.create_waiter();
                 inner.drain_waiters.push(w);
-                w
+                if inner.cancelled || inner.first_error.is_some() {
+                    (w, Vec::new(), WaitPolicy::IgnoreCancellation)
+                } else {
+                    let dependencies = inner
+                        .children
+                        .iter()
+                        .filter(|c| !c.finished)
+                        .filter_map(|c| c.task_id)
+                        .collect();
+                    (w, dependencies, WaitPolicy::ForwardToChildren)
+                }
             };
-            let _ = hooks.park_waiter(&waiter, /* respect_cancel = */ false);
+            let dependency = (!dependencies.is_empty())
+                .then(|| waits::waiting_for_children(waiter, self.id, dependencies, true));
+            let wake = hooks.park_with_policy(&waiter, policy);
             hooks.retire_waiter(&waiter);
+            drop(dependency);
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner.drain_waiters.retain(|w| w != &waiter);
+            }
+            if let WaitResult::Interrupted(intr) = wake
+                && intr != Interruption::Targeted(self.id)
+            {
+                forwarded = Some(intr);
+                self.cancel();
             }
         }
 
@@ -924,7 +912,7 @@ impl Scope {
 
         // Ancestor cancellation overrides both normal exit and local failures
         // (`guide/src/green-threads.md#failure-propagation-and-immediate-sibling-cancellation`).
-        if let Some(outer_intr) = self.has_outer_interruption() {
+        if let Some(outer_intr) = self.has_outer_interruption().or(forwarded) {
             drop(winning_error);
             return ScopeExitOutcome::Interrupted(outer_intr);
         }
@@ -975,11 +963,21 @@ where
 /// Opaque C ABI handle for a [`Scope`].
 pub struct RtScope {
     pub(crate) scope: Arc<Scope>,
+    // A child records its error separately so cancellation can start before
+    // its stack cleanup finishes. Parent and inline calls have no such slot.
+    pub(super) child_error: Option<(u64, Mutex<Option<Payload>>)>,
+    // Stable lazy join slots are owned by this C scope, including unread
+    // results from children executed on the caller's stack.
+    pub(super) par_slots: Mutex<Vec<Arc<super::owned_par::RtOwnedParTask>>>,
 }
 
 impl RtScope {
     pub(crate) fn from_arc(scope: Arc<Scope>) -> Self {
-        Self { scope }
+        Self {
+            scope,
+            child_error: None,
+            par_slots: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -1050,7 +1048,7 @@ pub unsafe extern "C" fn rt_scope_begin(parent: *mut RtScope) -> *mut RtScope {
         Some(Arc::clone(&parent_ref.scope))
     };
     let scope = Scope::begin(parent_arc);
-    Box::into_raw(Box::new(RtScope { scope }))
+    Box::into_raw(Box::new(RtScope::from_arc(scope)))
 }
 
 /// Spawns a child task inside `scope` (`finch_abi::symbols::RT_SCOPE_SPAWN`).
@@ -1107,9 +1105,7 @@ pub unsafe extern "C" fn rt_scope_spawn(
 
     let scope_for_raw = Arc::clone(&scope_arc);
     let handle = scope_arc.spawn_internal(propagates_err != 0, move |child_ctx| {
-        let raw_scope = Box::into_raw(Box::new(RtScope {
-            scope: Arc::clone(&scope_for_raw),
-        }));
+        let raw_scope = Box::into_raw(Box::new(RtScope::from_arc(Arc::clone(&scope_for_raw))));
         let mut out_payload: usize = 0;
         let ptr = send_ctx.ptr;
         // Take drop responsibility out before calling entry if entry consumes it;
@@ -1272,9 +1268,13 @@ pub unsafe extern "C" fn rt_scope_drain(scope: *mut RtScope, out_err: *mut usize
     match scope_ref.drain() {
         ScopeExitOutcome::Normal => CallStatus::Ok.as_u8(),
         ScopeExitOutcome::Error(payload) => {
-            // SAFETY: Caller guarantees `out_err` is valid for writes when non-null.
-            // KANI: proof_scope_c_abi_handle_and_null_guards
-            unsafe { write_opt_usize(out_err, payload.into_raw_word()) };
+            // No destination means a discarded failure. Keep the raw
+            // payload armed so its type-specific destructor runs here.
+            if !out_err.is_null() {
+                // SAFETY: The caller supplied a valid, exclusive word.
+                // KANI: proof_scope_c_abi_handle_and_null_guards
+                unsafe { write_opt_usize(out_err, payload.into_raw_word()) };
+            }
             CallStatus::Err.as_u8()
         }
         ScopeExitOutcome::Interrupted(_) => CallStatus::Cancel.as_u8(),
@@ -1333,69 +1333,53 @@ pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
     unsafe { std::alloc::dealloc(ptr, layout) };
 }
 
-/// Spawns a zero-arg `ThreeExit` void Finch closure (`scope.spawn { ... }`) on
-/// `scope` with proper ARC retention/release of `env_ptr`.
+/// Spawns a zero-arg `ThreeExit` void Finch closure (`scope.spawn { ... }`).
+/// This operation has no caller-visible join handle. The enclosing scope
+/// supervises the child and drains its outcome directly.
 ///
 /// # Safety
-/// - `scope` must be a valid live `RtScope` pointer.
+/// - `scope` must be null or a valid live `RtScope` pointer.
 /// - `fn_ptr` must be a compiled `ThreeExit` closure entrypoint `(outcome, env) -> u8`.
-/// - Caller must transfer one strong reference to `env_ptr` (or pass null for captureless).
-// KANI: proof_scope_spawn_ctx_single_drop_and_par_task
+/// - Caller transfers one strong reference to `env_ptr` (null for captureless).
+// SAFETY: The transfer contract matches Pack and the generated closure entry.
+// KANI: proof_par_result_ownership
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     scope: *mut RtScope,
     fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
     env_ptr: *mut u8,
-) -> *mut RtChild {
-    struct ClosureBox {
-        fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
-        env_ptr: *mut u8,
-        ran: bool,
-    }
+) {
+    #[repr(C, align(16))]
+    struct Outcome([u8; 32]);
 
-    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-    unsafe extern "C" fn entry(
-        ctx: *mut u8,
-        _scope: *mut RtScope,
-        _child_id: u64,
-        _out_payload: *mut usize,
-    ) -> u8 {
-        // SAFETY: `ctx` was created by `Box::into_raw(Box::new(ClosureBox { ... }))`.
-        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-        let cb = unsafe { &mut *ctx.cast::<ClosureBox>() };
-        cb.ran = true;
-        let mut outcome = [0u64; 4];
-        // SAFETY: `fn_ptr` expects a 16-byte-aligned outcome buffer and consumes `env_ptr`.
-        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-        unsafe { (cb.fn_ptr)(outcome.as_mut_ptr().cast::<u8>(), cb.env_ptr) }
+    // SAFETY: An unstarted closure owns one strong environment reference.
+    // KANI: proof_par_result_ownership
+    unsafe extern "C" fn release_env(ptr: *mut u8) {
+        // SAFETY: The caller transferred one ARC claim or a null handle.
+        // KANI: proof_par_result_ownership
+        unsafe { crate::arc::header::rt_rc_dec(ptr.cast()) };
     }
-
-    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-    unsafe extern "C" fn drop_box(ctx: *mut u8) {
-        if ctx.is_null() {
-            return;
+    // SAFETY: The caller transfers the sendable environment and guarantees
+    // the entry takes responsibility for it once invoked.
+    // KANI: proof_par_result_ownership
+    let env = unsafe { super::owned_par::Pack::new(env_ptr, release_env) };
+    // SAFETY: A non-null parent is live for the duration of admission.
+    // KANI: proof_par_result_ownership
+    let Some(scope) = (unsafe { scope.as_ref() }) else {
+        return;
+    };
+    scope.scope.spawn_internal(false, move |_| {
+        let mut outcome = Outcome([0; 32]);
+        // SAFETY: A void closure needs no payload. The aligned header
+        // lives through this unique invocation, which consumes the env.
+        // KANI: proof_par_result_ownership
+        let status = unsafe { fn_ptr(outcome.0.as_mut_ptr(), env.take()) };
+        if status == CallStatus::Ok.as_u8() {
+            ChildOutcome::Value(Payload::Empty)
+        } else {
+            ChildOutcome::Cancelled
         }
-        // SAFETY: `ctx` was allocated by `Box::into_raw` below and dropped once.
-        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-        let cb = unsafe { Box::from_raw(ctx.cast::<ClosureBox>()) };
-        if !cb.ran && !cb.env_ptr.is_null() {
-            // Closure was rejected before running; release caller's transferred env claim.
-            // SAFETY: `env_ptr` is a valid ARC header pointer transferred by caller.
-            // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-            unsafe { crate::arc::header::rt_rc_dec(cb.env_ptr.cast()) };
-        }
-    }
-
-    let boxed = Box::into_raw(Box::new(ClosureBox {
-        fn_ptr,
-        env_ptr,
-        ran: false,
-    }))
-    .cast::<u8>();
-
-    // SAFETY: `scope`, `entry`, `boxed`, and `drop_box` uphold `rt_scope_spawn`'s contract.
-    // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-    unsafe { rt_scope_spawn(scope, entry, boxed, Some(drop_box), 0) }
+    });
 }
 
 /// Opaque handle bundling a spawned `par let` child with a strong reference to its
@@ -1454,7 +1438,7 @@ pub unsafe extern "C" fn rt_par_join_raw(task: *mut RtParTask, out_value: *mut u
     // SAFETY: Caller transfers ownership of `RtParTask` from `rt_par_spawn_raw`.
     // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let boxed = unsafe { Box::from_raw(task) };
-    let mut raw_scope = RtScope { scope: boxed.scope };
+    let mut raw_scope = RtScope::from_arc(boxed.scope);
     // SAFETY: `raw_scope` and `boxed.child` are valid live handles for this join.
     // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     unsafe { rt_task_join(&mut raw_scope, boxed.child, out_value) }
@@ -1466,6 +1450,31 @@ mod tests {
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn child_ids_keep_their_slot_after_growth_and_out_of_order_joins() {
+        let result = with_scope(None, |scope| {
+            let mut pending = Vec::new();
+            for id in 1..=40_u64 {
+                let handle = scope.spawn_par_let(|child| child.child_id()).unwrap();
+                assert_eq!(handle.child_id, id);
+                if id % 5 == 0 {
+                    assert_eq!(scope.join_typed::<u64>(handle).ok(), Some(id));
+                } else {
+                    pending.push(handle);
+                }
+            }
+            let mut invalid = pending[0];
+            for id in [0, 41, u64::MAX] {
+                invalid.child_id = id;
+                assert!(matches!(scope.join(invalid), JoinOutcome::Cancelled));
+            }
+            for handle in pending.into_iter().rev() {
+                assert_eq!(scope.join_typed::<u64>(handle).ok(), Some(handle.child_id));
+            }
+        });
+        assert!(result.is_ok());
+    }
 
     #[test]
     fn scope_normal_drain_waits_for_started_children_without_cancelling_them() {

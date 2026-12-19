@@ -523,6 +523,92 @@ func main() {
 }
 
 #[test]
+fn actor_completions_keep_stored_state_private() {
+    let src = r#"pub actor Desk {
+    var remaining: Int
+}
+impl Desk {
+    func seats() -> Int { self.remaining }
+}
+func main() {
+    let actor = Desk(remaining: 1)
+    print(actor.seats())
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let hover = h.hover(&uri, find_pos(src, "Desk {")).unwrap();
+    assert!(hover.contents.value.contains("pub actor Desk"));
+    assert!(!hover.contents.value.contains("remaining"));
+    let symbols = h.document_symbols(&uri);
+    let desk = symbols.iter().find(|s| s.name == "Desk").unwrap();
+    assert_eq!(desk.detail.as_deref(), Some("actor"));
+    let client = h.completion(&uri, find_pos_after(src, "actor.")).items;
+    assert!(client.iter().any(|c| c.label.starts_with("seats(")));
+    assert!(client.iter().all(|c| c.label != "remaining"));
+    let owner = h.completion(&uri, find_pos_after(src, "self.")).items;
+    assert!(owner.iter().any(|c| c.label == "remaining"));
+}
+
+#[test]
+fn move_hover_and_navigation_keep_the_marker_separate_from_the_binding() {
+    let src = r#"class Batch { var size: Int }
+func finish(_ batch: Batch) -> Int { batch.size }
+func main() {
+    let job = Batch(size: 1)
+    print(finish(move job))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let marker = h.hover(&uri, find_pos(src, "move job")).unwrap();
+    assert!(marker.contents.value.contains("Transfers ownership"));
+    assert_eq!(marker.range.unwrap().end, find_pos_after(src, "move"));
+    let arg = find_pos_after(src, "move ");
+    let local = h.hover(&uri, arg).unwrap();
+    assert!(local.contents.value.contains("let job: Batch"));
+    let declaration = find_pos(src, "job =");
+    assert_eq!(h.definition(&uri, arg).unwrap().range.start, declaration);
+    let refs = h.references(&uri, declaration, false);
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].range.start, arg);
+}
+
+#[test]
+fn inferred_move_hint_names_the_argument_and_the_operation() {
+    let src = r#"class Batch { var size: Int }
+func finish(_ batch: Batch) -> Int { batch.size }
+func dispatch(job batch: Batch) -> Int {
+    par let size = finish(move batch)
+    return size
+}
+func main() {
+    let work = Batch(size: 1)
+    print(dispatch(job: move work))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let hover = h.hover(&uri, find_pos(src, "dispatch(job:")).unwrap();
+    assert!(
+        hover
+            .contents
+            .value
+            .contains("func dispatch(job batch: Batch)")
+    );
+    let help = h
+        .signature_help(&uri, find_pos_after(src, "dispatch(job: "))
+        .unwrap();
+    let param = &help.signatures[0].parameters.as_ref().unwrap()[0];
+    assert_eq!(param.label, "job batch: Batch");
+    for text in [
+        &hover.contents.value,
+        &param.documentation.as_ref().unwrap().value,
+    ] {
+        assert!(text.contains("job: move batch"), "{text}");
+        assert!(text.contains("finish(move batch)"), "{text}");
+        assert!(text.contains("main.finch:4"), "{text}");
+    }
+}
+
+#[test]
 fn hover_payload_enum_and_cases() {
     let src = r#"/// Result of a remote fetch.
 pub enum FetchOutcome {
@@ -574,6 +660,27 @@ func handle() -> FetchOutcome {
         "unexpected payload enum case hover: {}",
         h_payload_case.contents.value
     );
+}
+
+#[test]
+fn enum_payload_labels_agree_in_hover_and_signature_help() {
+    let src = r#"enum Delivery {
+    case delayed(minutes: Int, reason: String?)
+}
+func main() {
+    let status: Delivery = .delayed(minutes: 15, reason: nil)
+    let _ = status
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let hover = h.hover(&uri, find_pos(src, "delayed(minutes: 15")).unwrap();
+    let help = h
+        .signature_help(&uri, find_pos_after(src, ".delayed(minutes: 15, "))
+        .unwrap();
+    let expected = "case Delivery.delayed(minutes: Int, reason: String?)";
+    assert!(hover.contents.value.contains(expected), "{hover:?}");
+    assert!(help.signatures[0].label.contains(expected), "{help:?}");
+    assert_eq!(help.active_parameter, Some(1));
 }
 
 #[test]
@@ -1201,6 +1308,29 @@ func work() -> Int {
         hl_val.len() >= 4,
         "expected decl + write + 2 reads of c.value: {hl_val:#?}"
     );
+}
+
+#[test]
+fn optional_reads_find_the_original_field_and_getter() {
+    let src = r#"struct Parcel {
+    pub let label: String
+    pub var size: Int { self.label.count }
+}
+
+func read(_ box: Parcel?) -> Int {
+    let description = box?.label
+    return box?.size ?? 0
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let read = find_pos_after(src, "description = box?.");
+    let label = h.definition(&uri, read).expect("definition of label");
+    assert_eq!(label.range.start.line, find_pos(src, "label: String").line);
+    let refs = h.references(&uri, label.range.start, false);
+    assert!(refs.iter().any(|loc| loc.range.start == read), "{refs:?}");
+    let access = find_pos_after(src, "return box?.");
+    let getter = h.definition(&uri, access).expect("definition of size");
+    assert_eq!(getter.range.start.line, find_pos(src, "size: Int").line);
 }
 
 #[test]
@@ -2049,6 +2179,71 @@ func check(_ optInt: Int?, _ res: Result<Int, String>, _ optBox: Box?) {
 }
 
 #[test]
+fn inline_test_imports_control_completions_definitions_and_related_diagnostics() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().canonicalize().unwrap().join("src");
+    fs::create_dir_all(src.join("fixture")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"checks\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let imports = "@Test import checks.fixture\n@Test import json\n";
+    let tests =
+        "@Test func answer() { #expect(fixture.value(1) == 42)\n#expect(json.encode(1).isOk) }";
+    let fixture = "pub func value(_ n: Int) -> Int { n + 41 }";
+    let fixture_path = src.join("fixture/answer.finch");
+    let import_path = src.join("lib.finch");
+    let test_path = src.join("inline.finch");
+    for (path, text) in [
+        (&fixture_path, fixture),
+        (&import_path, imports),
+        (&test_path, tests),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    let uri = path_to_file_uri(&test_path);
+    let import_uri = path_to_file_uri(&import_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&import_uri, imports);
+    h.open_clean(&uri, tests);
+    let choices = h.completion(&import_uri, find_pos_after(imports, "@Test import checks."));
+    assert!(choices.items.iter().any(|c| c.label.ends_with("fixture")));
+    let members = h.completion(&uri, find_pos_after(tests, "fixture."));
+    assert!(members.items.iter().any(|c| c.label.starts_with("value(")));
+    let found = h.definition(&uri, find_pos(tests, "value(1)")).unwrap();
+    assert_eq!(found.uri, path_to_file_uri(&fixture_path));
+    assert!(
+        h.signature_help(&uri, find_pos_after(tests, "value("))
+            .is_some()
+    );
+
+    let ordinary =
+        "func helper() -> Int { fixture.value(1) }\nfunc write() { let _ = json.encode(1) }";
+    let diagnostics = h.change_full(&uri, 2, ordinary);
+    let related = diagnostics
+        .iter()
+        .flat_map(|d| &d.diagnostics)
+        .filter(|d| d.code.as_deref() == Some("E0214"))
+        .filter(|d| {
+            d.related_information
+                .as_ref()
+                .is_some_and(|links| links.iter().any(|info| info.location.uri == import_uri))
+        })
+        .count();
+    assert!(related >= 2, "{diagnostics:#?}");
+    for (qualifier, label) in [("fixture.", "value("), ("json.", "encode(")] {
+        let completion = h.completion(&uri, find_pos_after(ordinary, qualifier));
+        assert!(!completion.items.iter().any(|c| c.label.starts_with(label)));
+    }
+    assert!(h.definition(&uri, find_pos(ordinary, "value(1)")).is_none());
+    assert!(
+        h.signature_help(&uri, find_pos_after(ordinary, "value("))
+            .is_none()
+    );
+}
+
+#[test]
 fn completion_stdlib_module_dot_completion() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("std_dots.finch");
@@ -2206,7 +2401,8 @@ func bodyFunc(_ myParam: Int) {
     assert!(body_labels.iter().any(|l| l.starts_with("helper()")));
     assert!(body_labels.iter().any(|l| l.starts_with("print(")));
     assert!(body_labels.contains(&"guard".to_string()));
-    assert!(body_labels.contains(&"sending".to_string()));
+    assert!(body_labels.contains(&"move".to_string()));
+    assert!(!body_labels.contains(&"sending".to_string()));
 
     // At top level (EOF after closing brace of bodyFunc)
     let top_pos = Position::new(11, 0);
@@ -2217,6 +2413,7 @@ func bodyFunc(_ myParam: Int) {
         .map(|i| i.label)
         .collect();
     assert!(top_labels.contains(&"struct".to_string()));
+    assert!(top_labels.contains(&"actor".to_string()));
     assert!(top_labels.contains(&"func".to_string()));
     assert!(top_labels.contains(&"TOP_CONST".to_string()));
     assert!(
@@ -2819,40 +3016,220 @@ fn framed_server_run_smoke_feature_roundtrip() {
 }
 
 #[test]
-fn lsp_standalone_stdlib_file_with_rt_batt_intrinsics_zero_diagnostics() {
+fn standalone_toolchain_overlays_are_distinct_from_lookalike_projects() {
     let tmp = TempDir::new().unwrap();
-    let crypto_dir = tmp.path().join("stdlib/crypto");
-    fs::create_dir_all(&crypto_dir).unwrap();
-    let crypto_path = crypto_dir.join("crypto.finch");
-    let crypto_src = r#"/// Crypto test file calling private runtime intrinsics.
-pub func randomBytes(_ count: Int) -> [UInt8] {
-    return __rt_random_bytes(count)
+    let fake_dir = tmp.path().join("stdlib/crypto");
+    fs::create_dir_all(&fake_dir).unwrap();
+    let fake = fake_dir.join("crypto.finch");
+    let overlay = r#"pub func sample(_ count: Int) -> [UInt8] {
+    return rt_crypto_random_bytes(count)
 }
 "#;
-    fs::write(&crypto_path, crypto_src).unwrap();
-
-    let sqlite_dir = tmp.path().join("stdlib/sqlite");
-    fs::create_dir_all(&sqlite_dir).unwrap();
-    let sqlite_path = sqlite_dir.join("sqlite.finch");
-    let sqlite_src = r#"/// SQLite test file calling private runtime intrinsics.
-pub func openDb(_ path: String) -> [UInt8] {
-    return __rt_sqlite_open(path, 0)
-}
-"#;
-    fs::write(&sqlite_path, sqlite_src).unwrap();
-
+    fs::write(&fake, overlay).unwrap();
     let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
-    let crypto_uri = path_to_file_uri(&crypto_path);
-    let crypto_diags = h.open(&crypto_uri, crypto_src);
+    let diagnostics = h.open(&path_to_file_uri(&fake), overlay);
     assert!(
-        crypto_diags.iter().all(|p| p.diagnostics.is_empty()),
-        "expected 0 diagnostics opening standalone stdlib/crypto/crypto.finch, got: {crypto_diags:?}"
+        diagnostics
+            .iter()
+            .flat_map(|p| &p.diagnostics)
+            .any(|d| d.message.contains("rt_crypto_random_bytes")),
+        "lookalike project must not acquire builtin declarations: {diagnostics:?}"
     );
 
-    let sqlite_uri = path_to_file_uri(&sqlite_path);
-    let sqlite_diags = h.open(&sqlite_uri, sqlite_src);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../stdlib")
+        .canonicalize()
+        .unwrap();
+    let real = root.join("crypto/crypto.finch");
+    let mut h = LspHarness::new(Some(path_to_file_uri(&root)));
+    let diagnostics = h.open(&path_to_file_uri(&real), overlay);
     assert!(
-        sqlite_diags.iter().all(|p| p.diagnostics.is_empty()),
-        "expected 0 diagnostics opening standalone stdlib/sqlite/sqlite.finch, got: {sqlite_diags:?}"
+        diagnostics.iter().all(|p| p.diagnostics.is_empty()),
+        "real toolchain overlay should see its private declarations: {diagnostics:?}"
     );
+}
+
+#[test]
+fn edited_toolchain_members_replace_their_embedded_trait_impls() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../stdlib")
+        .canonicalize()
+        .unwrap();
+    let source = root.join("io/transport.finch");
+    let mut overlay = fs::read_to_string(&source).unwrap();
+    overlay.push_str(
+        "\nfunc readEdited(_ input: bytes.ByteReader) -> Result<[UInt8], IOError> { input.read(2) }\n",
+    );
+    let mut h = LspHarness::new(Some(path_to_file_uri(&root)));
+    let diagnostics = h.open(&path_to_file_uri(&source), &overlay);
+    assert!(
+        diagnostics.iter().all(|p| p.diagnostics.is_empty()),
+        "an edited ByteReader must resolve once: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn bignum_consumers_complete_public_methods_only() {
+    let source = "import bignum\nfunc main() {\n    let n = bignum.BigUInt.zero()\n    print(n.toString())\n}\n";
+    let (_dir, mut harness, uri) = make_single_file_session(source);
+    let module = harness
+        .completion(&uri, find_pos_after(source, "bignum."))
+        .items;
+    assert!(module.iter().any(|item| item.label == "BigUInt"));
+    assert!(!module.iter().any(|item| item.label.starts_with("rt_")));
+    let methods = harness
+        .completion(&uri, find_pos_after(source, "print(n."))
+        .items;
+    assert!(
+        methods
+            .iter()
+            .any(|item| item.label.starts_with("toRadixString"))
+    );
+    assert!(!methods.iter().any(|item| item.label.starts_with("rt_")));
+}
+
+#[test]
+fn completion_iteration_methods_follow_sequence_and_cursor_bounds() {
+    let src = r#"func consume<S: Sequence>(_ source: S) {
+    let items = [1, 2]
+    let it = items.iter()
+    let alias = it.iter()
+    let _ = alias.next()
+    let _ = source.iter()
+}
+func scopedSource<S: Iterable>(_ scoped: S) {
+    for _ in scoped {}
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("sequence.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+    for marker in ["items.", "source.", "it."] {
+        let items = h.completion(&uri, find_pos_after(src, marker)).items;
+        let labels = items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"iter()"), "{marker} {labels:?}");
+        assert!(!labels.contains(&"cursor()"), "{marker} {labels:?}");
+        if marker == "it." {
+            assert!(labels.contains(&"next()"));
+        }
+    }
+    let pos = find_pos_after(src, "items.iter(");
+    let help = h.signature_help(&uri, pos).unwrap();
+    assert!(help.signatures.iter().any(|s| s.label.contains("iter(")));
+    let changed = src.replace("for _ in scoped {}", "let _ = scoped.");
+    let _ = h.change_full(&uri, 2, &changed);
+    let items = h
+        .completion(&uri, find_pos_after(&changed, "scoped."))
+        .items;
+    assert!(!items.iter().any(|item| item.label == "iter()"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item.label.starts_with("withCursor(")),
+        "{items:#?}"
+    );
+}
+
+#[test]
+fn completion_f_string_presentations_use_the_field_type() {
+    let src = r#"func main() {
+    let n = 42
+    let rate = 0.5
+    let label = "rate"
+    print(f"{n:} {rate:} {label:} {n!r:} {rate:{n}.2f}")
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("columns.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+    for (marker, present, absent) in [
+        ("{n:", "x", "%"),
+        ("{rate:", ".2f", "d"),
+        ("{label:", "s", "f"),
+        ("{n!r:", ">", "x"),
+    ] {
+        let items = h.completion(&uri, find_pos_after(src, marker)).items;
+        let labels = items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&present), "{marker} {labels:?}");
+        assert!(!labels.contains(&absent), "{marker} {labels:?}");
+    }
+}
+
+#[test]
+fn completion_search_and_ranges_use_public_method_names_and_labels() {
+    let src = r#"import ranges
+func main() {
+    let numbers = [3, 1, 4]
+    let filtered = numbers.view()
+    let _ = filtered.take(2)
+    let _ = filtered.any { n in n > 2 }
+    let bytes = "bird".utf8
+    let _ = bytes.firstIndex(of: 98)
+    let text = "abc"
+    let _ = text.lastByteOffset(of: "b")
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("ranges_completion.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+    for (marker, required) in [
+        (
+            "numbers.",
+            &["view()", "lastIndex(where:in:)", "splitLast(separator:)"][..],
+        ),
+        (
+            "filtered.",
+            &["take(_:)", "any(_:)", "windows(size:)", "sorted()"][..],
+        ),
+        ("bytes.", &["firstIndex(of:)", "lastIndex(where:in:)"][..]),
+        (
+            "text.",
+            &["lastByteOffset(of:in:)", "first(where:)", "filter(_:)"][..],
+        ),
+    ] {
+        let items = h.completion(&uri, find_pos_after(src, marker)).items;
+        let labels = items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            required.iter().all(|label| labels.contains(label)),
+            "{marker} {labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s.starts_with("arrayView(") || s.starts_with("anyMatch("))
+        );
+    }
+    let help = h
+        .signature_help(&uri, find_pos_after(src, "filtered.take("))
+        .unwrap();
+    let sig = &help.signatures[0];
+    assert!(
+        sig.label.contains("take(") && !sig.label.contains("source:"),
+        "{sig:?}"
+    );
+    assert_eq!(sig.parameters.as_ref().unwrap().len(), 1);
+    let plain = src
+        .replace("import ranges\n", "")
+        .replace("numbers.view()", "numbers.lastIndex(of: 3)");
+    let _ = h.change_full(&uri, 2, &plain);
+    let items = h.completion(&uri, find_pos_after(&plain, "numbers.")).items;
+    assert!(!items.iter().any(|item| item.label == "view()"));
 }

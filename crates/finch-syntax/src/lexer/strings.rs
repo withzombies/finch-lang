@@ -4,6 +4,7 @@
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use super::cursor::Cursor;
+use super::fields;
 use super::token::{Token, TokenKind};
 
 /// Internal piece collected while scanning a string literal before emitting tokens.
@@ -16,6 +17,7 @@ enum RawPart {
         raw_lines: Vec<RawLine>,
     },
     Interp {
+        formatted: bool,
         open_span: Span,
         tokens: Vec<Token>,
         close_span: Span,
@@ -50,10 +52,10 @@ pub fn lex_string(
     has_leading_newline: bool,
     out: &mut Vec<Token>,
     bag: &mut DiagnosticBag,
-    lex_interp_fn: fn(&mut Cursor<'_>, &mut DiagnosticBag) -> (Vec<Token>, Span),
 ) {
     let start = cursor.pos();
 
+    let formatted = hash_count == 0 && cursor.eat('f');
     // Consume opening `#`s
     for _ in 0..hash_count {
         cursor.bump();
@@ -73,7 +75,7 @@ pub fn lex_string(
             has_leading_newline,
             out,
             bag,
-            lex_interp_fn,
+            formatted,
         );
     } else {
         cursor.eat('"');
@@ -87,7 +89,7 @@ pub fn lex_string(
             has_leading_newline,
             out,
             bag,
-            lex_interp_fn,
+            formatted,
         );
     }
 }
@@ -102,7 +104,7 @@ fn lex_singleline_string(
     has_leading_newline: bool,
     out: &mut Vec<Token>,
     bag: &mut DiagnosticBag,
-    lex_interp_fn: fn(&mut Cursor<'_>, &mut DiagnosticBag) -> (Vec<Token>, Span),
+    formatted: bool,
 ) {
     let mut parts: Vec<RawPart> = Vec::new();
     let mut buf = String::new();
@@ -154,13 +156,18 @@ fn lex_singleline_string(
             break;
         }
 
-        if ch == '\\' && has_escape_hashes(cursor, hash_count) {
+        if formatted && let Some(literal) = fields::literal_brace(cursor, bag) {
+            buf.push(literal);
+            continue;
+        }
+        let field = formatted && ch == '{';
+        if field || (ch == '\\' && has_escape_hashes(cursor, hash_count)) {
             let esc_start = cursor.pos();
-            cursor.bump(); // '\'
+            cursor.bump();
             for _ in 0..hash_count {
                 cursor.bump();
             }
-            if cursor.eat('(') {
+            if field || cursor.eat('(') {
                 has_interp = true;
                 let open_interp_span = cursor.span(esc_start, cursor.pos());
                 if !buf.is_empty() {
@@ -170,8 +177,10 @@ fn lex_singleline_string(
                         raw_lines: Vec::new(),
                     });
                 }
-                let (interp_tokens, close_interp_span) = lex_interp_fn(cursor, bag);
+                let (interp_tokens, close_interp_span) =
+                    fields::interpolation(cursor, bag, field, formatted, open_interp_span);
                 parts.push(RawPart::Interp {
+                    formatted: field,
                     open_span: open_interp_span,
                     tokens: interp_tokens,
                     close_span: close_interp_span,
@@ -232,7 +241,7 @@ fn lex_multiline_string(
     has_leading_newline: bool,
     out: &mut Vec<Token>,
     bag: &mut DiagnosticBag,
-    lex_interp_fn: fn(&mut Cursor<'_>, &mut DiagnosticBag) -> (Vec<Token>, Span),
+    formatted: bool,
 ) {
     // Opening `"""` must be followed by optional spaces/tabs and then a newline.
     cursor.eat_while(|c| c == ' ' || c == '\t');
@@ -313,9 +322,15 @@ fn lex_multiline_string(
             continue;
         }
 
-        if ch == '\\' && has_escape_hashes(cursor, hash_count) {
+        if formatted && let Some(literal) = fields::literal_brace(cursor, bag) {
+            cur_line.has_content = true;
+            cur_line.rest.push(literal);
+            continue;
+        }
+        let field = formatted && ch == '{';
+        if field || (ch == '\\' && has_escape_hashes(cursor, hash_count)) {
             let esc_start = cursor.pos();
-            cursor.bump(); // '\'
+            cursor.bump();
             for _ in 0..hash_count {
                 cursor.bump();
             }
@@ -323,7 +338,7 @@ fn lex_multiline_string(
             // Line continuation: `\` followed by optional horizontal whitespace and newline
             let saved = cursor.clone();
             cursor.eat_while(|c| c == ' ' || c == '\t');
-            if cursor.starts_with("\r\n") || cursor.peek() == Some('\n') {
+            if !field && (cursor.starts_with("\r\n") || cursor.peek() == Some('\n')) {
                 if cursor.starts_with("\r\n") {
                     cursor.eat_str("\r\n");
                 } else {
@@ -344,7 +359,7 @@ fn lex_multiline_string(
             }
             *cursor = saved;
 
-            if cursor.eat('(') {
+            if field || cursor.eat('(') {
                 has_interp = true;
                 let open_interp_span = cursor.span(esc_start, cursor.pos());
                 cur_line.has_content = true;
@@ -356,8 +371,10 @@ fn lex_multiline_string(
                     raw_lines: std::mem::take(&mut current_lines),
                 });
 
-                let (interp_tokens, close_interp_span) = lex_interp_fn(cursor, bag);
+                let (interp_tokens, close_interp_span) =
+                    fields::interpolation(cursor, bag, field, formatted, open_interp_span);
                 parts.push(RawPart::Interp {
+                    formatted: field,
                     open_span: open_interp_span,
                     tokens: interp_tokens,
                     close_span: close_interp_span,
@@ -539,13 +556,32 @@ fn emit_interpolated(
                 }
             }
             RawPart::Interp {
+                formatted,
                 open_span,
                 tokens,
                 close_span,
             } => {
-                out.push(Token::new(TokenKind::InterpStart, open_span, false, false));
+                out.push(Token::new(
+                    if formatted {
+                        TokenKind::FieldStart
+                    } else {
+                        TokenKind::InterpStart
+                    },
+                    open_span,
+                    false,
+                    false,
+                ));
                 out.extend(tokens);
-                out.push(Token::new(TokenKind::InterpEnd, close_span, false, false));
+                out.push(Token::new(
+                    if formatted {
+                        TokenKind::FieldEnd
+                    } else {
+                        TokenKind::InterpEnd
+                    },
+                    close_span,
+                    false,
+                    false,
+                ));
             }
         }
     }
@@ -576,7 +612,7 @@ fn has_escape_hashes(cursor: &Cursor<'_>, hash_count: usize) -> bool {
     true
 }
 
-fn parse_escape_body(
+pub(super) fn parse_escape_body(
     cursor: &mut Cursor<'_>,
     esc_start: usize,
     buf: &mut String,

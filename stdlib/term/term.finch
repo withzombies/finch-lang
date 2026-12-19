@@ -1,6 +1,7 @@
 /// Terminal ANSI colors, composable `Style` builders, ANSI-aware layout helpers,
 /// and lightweight TUI bar / progress primitives.
 
+import math
 import strings
 
 // ---- Colors ----
@@ -105,12 +106,12 @@ impl Style {
 
     /// Sets the foreground color.
     pub func fg(_ color: Color) -> Style {
-        self.copy(fgColor: color)
+        self.copy(fgColor: resolveColor(color, forOutput: .truecolor))
     }
 
     /// Sets the background color.
     pub func bg(_ color: Color) -> Style {
-        self.copy(bgColor: color)
+        self.copy(bgColor: resolveColor(color, forOutput: .truecolor))
     }
 
     /// Enables bold weight.
@@ -138,11 +139,33 @@ impl Style {
         self.copy(isInverse: true)
     }
 
-    /// Wraps `text` in ANSI SGR escape sequences when `enabled` is `true` and attributes are set.
+    func resolved(_ support: Capabilities) -> Style {
+        self.copy(
+            fgColor: resolveColor(self.fgColor, forOutput: support),
+            bgColor: resolveColor(self.bgColor, forOutput: support)
+        )
+    }
+
+    func needsReset(_ next: Style) -> Bool {
+        if self.isBold && !next.isBold { return true }
+        if self.isDim && !next.isDim { return true }
+        if self.isItalic && !next.isItalic { return true }
+        if self.isUnderline && !next.isUnderline { return true }
+        if self.isInverse && !next.isInverse { return true }
+        if self.fgColor != .defaultColor && next.fgColor == .defaultColor { return true }
+        if self.bgColor != .defaultColor && next.bgColor == .defaultColor { return true }
+        return false
+    }
+
+    /// Wraps `text` in ANSI SGR escape sequences when enabled and styled.
     pub func paint(_ text: String, enabled: Bool = true) -> String {
-        if !enabled {
-            return text
-        }
+        if !enabled || text.isEmpty { return text }
+        let prefix = self.sgr()
+        if prefix.isEmpty { return text }
+        return "\(prefix)\(text)\u{1B}[0m"
+    }
+
+    func sgr() -> String {
         var codes: [String] = []
         if self.isBold {
             codes = codes.appending("1")
@@ -167,11 +190,280 @@ impl Style {
         if !bg.isEmpty {
             codes = codes.appending(bg)
         }
-        if codes.isEmpty {
-            return text
-        }
-        return "\u{001B}[\(codes.join(";"))m\(text)\u{001B}[0m"
+        if codes.isEmpty { return "" }
+        return "\u{1B}[\(codes.join(";"))m"
     }
+}
+
+// ---- Single-line literal text and layout ----
+
+/// Explicit output policy. Forced output uses truecolor for reproducible snapshots.
+pub enum ColorMode: Equatable, Debug {
+    case auto
+    case never
+    case always
+}
+
+pub enum Destination: Equatable, Debug {
+    case stdout
+    case stderr
+}
+
+/// A value that can be supplied to the pure renderer, including in tests.
+pub enum Capabilities: Equatable, Debug {
+    case plain
+    case basic
+    case indexed
+    case truecolor
+}
+
+impl Capabilities {
+    pub static func detect(to destination: Destination) -> Capabilities {
+        let depth = rt_term_detect(destination == .stderr)
+        if depth == 3 { return .truecolor }
+        if depth == 2 { return .indexed }
+        if depth == 1 { return .basic }
+        return .plain
+    }
+}
+
+func component(_ value: Int) -> Int {
+    math.clamp(value, min: 0, max: 255)
+}
+
+func basicColor(_ index: Int) -> Color {
+    let colors: [Color] = [
+        .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white,
+        .brightBlack, .brightRed, .brightGreen, .brightYellow,
+        .brightBlue, .brightMagenta, .brightCyan, .brightWhite,
+    ]
+    return colors[index]
+}
+
+func rgbColor(_ red: Int, _ green: Int, _ blue: Int, _ support: Capabilities) -> Color {
+    let r = component(red)
+    let g = component(green)
+    let b = component(blue)
+    if support == .basic { return basicColor(rt_term_nearest(r, g, b, false)) }
+    if support == .indexed { return .ansi256(rt_term_nearest(r, g, b, true)) }
+    return .rgb(r, g, b)
+}
+
+func resolveColor(_ color: Color, forOutput support: Capabilities) -> Color {
+    match color {
+        case let .rgb(red, green, blue) => rgbColor(red, green, blue, support)
+        case let .ansi256(n) => if support == .basic {
+            basicColor(rt_term_basic(n))
+        } else {
+            Color.ansi256(component(n))
+        }
+        case _ => color
+    }
+}
+
+/// Literal text with one style. Control characters are printable escapes.
+pub struct Span: Equatable, Debug {
+    let content: String
+    let style: Style
+}
+
+impl Span {
+    pub static func text(_ value: String) -> Span {
+        Span.text(value, style: Style.new())
+    }
+
+    pub static func text(_ value: String, style: Style) -> Span {
+        let escaped = rt_term_escape(value)
+        let literal = if escaped.isEmpty { value } else { escaped }
+        return Span(content: literal, style: style)
+    }
+}
+
+/// Immutable, shareable snapshot of one logical terminal record. Each run
+/// starts at a cluster boundary in the concatenated, printable text.
+pub struct Line: Equatable, Debug {
+    let runs: [Span]
+    let content: String
+}
+
+impl Line {
+    pub static func from(_ spans: [Span]) -> Line {
+        if spans.isEmpty { return Line(runs: [], content: "") }
+        if spans.count == 1 && !spans[0].content.isEmpty {
+            return Line(runs: spans, content: spans[0].content)
+        }
+        let text = spans.map { span in span.content }.join("")
+        if text.isEmpty { return Line(runs: [], content: "") }
+        let boundaries = rt_term_boundaries(text)
+        var runs: [Span] = []
+        var sourceEnd = 0
+        var end = 0
+        var start = 0
+        var active = Style.new()
+        for span in spans {
+            sourceEnd += span.content.utf8.count
+            // The first code point owns the whole grapheme, even when a
+            // following span supplies one or more combining characters.
+            if sourceEnd <= end { continue }
+            if active != span.style {
+                if start < end {
+                    let part = text.slice(utf8: start..<end) ?? ""
+                    runs = runs.appending(Span(content: part, style: active))
+                }
+                active = span.style
+                start = end
+            }
+            end = sourceEnd
+            while end < boundaries.count && boundaries[end] == 0 { end += 1 }
+        }
+        let last = if start == 0 { text } else { text.slice(utf8: start..<end) ?? "" }
+        runs = runs.appending(Span(content: last, style: active))
+        return Line(runs: runs, content: text)
+    }
+
+    pub func appending(_ span: Span) -> Line {
+        Line.from(self.runs.appending(span))
+    }
+
+    pub func plain() -> String {
+        self.content
+    }
+
+    pub func columns(wideAmbiguous: Bool = false) -> Int {
+        rt_term_columns(self.content, wideAmbiguous)
+    }
+
+    pub func paddedRight(to width: Int, wideAmbiguous: Bool = false) -> Line {
+        let n = self.columns(wideAmbiguous: wideAmbiguous)
+        if width <= n { return self }
+        return self.appending(Span.text(" ".repeating(width - n)))
+    }
+
+    pub func paddedLeft(to width: Int, wideAmbiguous: Bool = false) -> Line {
+        let n = self.columns(wideAmbiguous: wideAmbiguous)
+        if width <= n { return self }
+        let pad = Span.text(" ".repeating(width - n))
+        return Line.from([pad].appending(contentsOf: self.runs))
+    }
+
+    pub func truncated(to width: Int, ellipsis: String = "…", wideAmbiguous: Bool = false) -> Line {
+        if width <= 0 { return Line.from([]) }
+        if self.columns(wideAmbiguous: wideAmbiguous) <= width { return self }
+        let mark = Span.text(ellipsis)
+        let needed = rt_term_columns(mark.content, wideAmbiguous)
+        let reserve = if needed <= width { needed } else { 0 }
+        var budget = rt_term_prefix(self.content, width - reserve, wideAmbiguous)
+        var parts: [Span] = []
+        for span in self.runs {
+            if budget <= 0 { break }
+            let size = span.content.utf8.count
+            if size > budget {
+                let prefix = span.content.slice(utf8: 0..<budget) ?? ""
+                parts = parts.appending(Span(content: prefix, style: span.style))
+                break
+            }
+            parts = parts.appending(span)
+            budget -= size
+        }
+        if needed <= width { parts = parts.appending(mark) }
+        return Line.from(parts)
+    }
+
+    /// Pure rendering with explicit color support.
+    pub func render(capabilities support: Capabilities) -> String {
+        if support == .plain || self.runs.isEmpty { return self.content }
+        let plain = Style.new()
+        var active = plain
+        var parts: [String] = []
+        for span in self.runs {
+            let next = span.style.resolved(support)
+            if next != active {
+                if active.needsReset(next) { parts = parts.appending("\u{1B}[0m") }
+                if next != plain { parts = parts.appending(next.sgr()) }
+                active = next
+            }
+            parts = parts.appending(span.content)
+        }
+        if active != plain { parts = parts.appending("\u{1B}[0m") }
+        return parts.join("")
+    }
+
+    pub func render(mode: ColorMode, to destination: Destination) -> String {
+        match mode {
+            case .never => self.content
+            case .always => self.render(capabilities: .truecolor)
+            case .auto => self.render(capabilities: Capabilities.detect(to: destination))
+        }
+    }
+
+    pub func render(mode: ColorMode) -> String {
+        self.render(mode: mode, to: .stdout)
+    }
+
+    /// Render before locking and write the complete record plus one newline.
+    /// A false result reports a failed write or flush.
+    pub func write(mode: ColorMode, to destination: Destination) -> Bool {
+        let text = self.render(mode: mode, to: destination)
+        return rt_term_write(text, destination == .stderr)
+    }
+}
+
+/// Task-local construction. `build()` leaves the builder available for
+/// further appends, and `clear()` cannot affect an earlier snapshot.
+pub class LineBuilder {
+    var spans: [Span]
+}
+
+impl LineBuilder {
+    pub static func new() -> LineBuilder { LineBuilder(spans: []) }
+
+    pub func append(_ text: String) {
+        self.append(span: Span.text(text))
+    }
+
+    pub func append(_ text: String, style: Style) {
+        self.append(span: Span.text(text, style: style))
+    }
+
+    // Clear the owner's reference before appending. A uniquely held buffer
+    // can grow in place. If a previous snapshot still uses the storage, the
+    // ordinary array copy-on-write check protects it.
+    func takeSpans() -> [Span] {
+        let old = self.spans
+        self.spans = []
+        return old
+    }
+
+    pub func append(span: Span) {
+        if !span.content.isEmpty { self.spans = self.takeSpans().appending(span) }
+    }
+
+    pub func append(line: Line) {
+        self.spans = self.takeSpans().appending(contentsOf: line.runs)
+    }
+
+    pub func build() -> Line { Line.from(self.spans) }
+
+    pub func clear() { self.spans = [] }
+}
+
+/// Build badges, bars and rules without committing to an output policy.
+pub func badgeSpan(_ label: String, color: Color, bold isBold: Bool = true) -> Span {
+    let base = Style.new().fg(color)
+    let style = if isBold { base.bold() } else { base }
+    return Span.text("[\(label)]", style: style)
+}
+
+pub func ruleSpan(_ width: Int, style: Style, glyph: String = "─") -> Span {
+    Span.text(rule(width, glyph: glyph), style: style)
+}
+
+pub func barSpan(startCol: Int, spanCols: Int, width: Int, style: Style, fill: String = "█", track: String = "·") -> Span {
+    Span.text(bar(startCol: startCol, spanCols: spanCols, width: width, fill: fill, track: track), style: style)
+}
+
+pub func progressBarSpan(completed: Int, total: Int, style: Style, width: Int = 30, useUnicode: Bool = true) -> Span {
+    Span.text(progressBar(completed: completed, total: total, width: width, useUnicode: useUnicode), style: style)
 }
 
 // ---- Shorthand helpers ----
@@ -241,7 +533,7 @@ func isCsiFinalByte(_ code: Int) -> Bool {
 
 /// Strips ANSI CSI escape sequences (`\u{001B}[...m`) from `text`.
 pub func stripAnsi(_ text: String) -> String {
-    let raw = text.utf8.toArray()
+    let raw = text.utf8
     let total = raw.count
     var parts: [String] = []
     var segStart = 0
@@ -306,17 +598,38 @@ pub func bar(startCol: Int, spanCols: Int, width: Int, fill: String = "█", tra
     if width <= 0 {
         return ""
     }
-    let clampedStart = if startCol < 0 { 0 } else if startCol > width { width } else { startCol }
-    let endRaw = startCol + spanCols
-    let clampedEnd = if endRaw < clampedStart { clampedStart } else if endRaw > width { width } else { endRaw }
+    let clampedStart = math.clamp(startCol, min: 0, max: width)
+    let end = startCol.saturatingAdd(spanCols)
+    let clampedEnd = math.clamp(end, min: clampedStart, max: width)
     let left = strings.repeatString(track, count: clampedStart)
     let mid = strings.repeatString(fill, count: clampedEnd - clampedStart)
     let right = strings.repeatString(track, count: width - clampedEnd)
     return left + mid + right
 }
 
+// Here 0 < completed < total. If the product overflows, count one
+// carry per filled column without ever forming the wide intermediate.
+func completedColumns(_ completed: Int, total: Int, width: Int) -> Int {
+    if let scaled = completed.checkedMultiply(width) {
+        return scaled / total
+    }
+    let gap = total - completed
+    var remainder = 0
+    var filled = 0
+    for _ in 0..<width {
+        if remainder >= gap {
+            remainder -= gap
+            filled += 1
+        } else {
+            remainder += completed
+        }
+    }
+    return filled
+}
+
 /// Renders a progress bar for `completed / total` across `width` columns.
 pub func progressBar(completed: Int, total: Int, width: Int = 30, useUnicode: Bool = true) -> String {
+    if width <= 0 { return "" }
     let fill = if useUnicode { "█" } else { "#" }
     let track = if useUnicode { "░" } else { "-" }
     if total <= 0 || completed <= 0 {
@@ -325,7 +638,7 @@ pub func progressBar(completed: Int, total: Int, width: Int = 30, useUnicode: Bo
     if completed >= total {
         return bar(startCol: 0, spanCols: width, width: width, fill: fill, track: track)
     }
-    let filled = (completed * width) / total
+    let filled = completedColumns(completed, total: total, width: width)
     return bar(startCol: 0, spanCols: filled, width: width, fill: fill, track: track)
 }
 
@@ -358,4 +671,118 @@ func termAnsiAwareLayoutAndBars() {
     #expect(progressBar(completed: 5, total: 10, width: 10) == "█████░░░░░")
     #expect(progressBar(completed: 1, total: 4, width: 8, useUnicode: false) == "##------")
     #expect(progressBar(completed: 0, total: 0, width: 4, useUnicode: false) == "----")
+}
+
+@Test
+func barsClampExtremeCoordinatesAndKeepFullWidthProgressExact() {
+    let high = 9223372036854775807
+    let low = -9223372036854775807 - 1
+    #expect(bar(startCol: 1, spanCols: high, width: 5) == "·████")
+    #expect(bar(startCol: low, spanCols: -1, width: 5) == "·····")
+    #expect(progressBar(completed: high - 1, total: high, width: 5) == "████░")
+    #expect(progressBar(completed: high / 2, total: high, width: 8) == "███░░░░░")
+    #expect(progressBar(completed: high / 2 + 1, total: high, width: 8) == "████░░░░")
+    #expect(progressBar(completed: high - 1, total: high, width: low) == "")
+}
+
+@Test
+func builderPreservesPreviousSnapshotsAndDropsEmptySpans() {
+    let builder = LineBuilder.new()
+    builder.append("first")
+    let snapshot = builder.build()
+    builder.append(line: snapshot)
+    #expect(builder.build().plain() == "firstfirst")
+    builder.clear()
+    #expect(snapshot.plain() == "first")
+    let strong = Style.new().fg(.green).bold()
+    builder.append("")
+    builder.append("o", style: strong)
+    builder.append("", style: Style.new().dim())
+    builder.append(span: Span.text("k", style: strong))
+    let first = builder.build()
+    #expect(first.runs.count == 1)
+    #expect(first.plain() == "ok")
+    #expect(first.render(mode: .always) == "\u{1B}[1;32mok\u{1B}[0m")
+    builder.append("!")
+    let second = builder.build()
+    #expect(second.render(mode: .always) == "\u{1B}[1;32mok\u{1B}[0m!")
+    builder.clear()
+    #expect(builder.build().plain().isEmpty)
+    builder.append(line: second)
+    builder.append(" [red]")
+    #expect(builder.build().plain() == "ok! [red]")
+    #expect(first.plain() == "ok")
+    #expect(second.plain() == "ok!")
+    #expect(first.appending(Span.text("!")) == second)
+    #expect(Line.from([Span.text("plain")]).render(mode: .always) == "plain")
+}
+
+@Test
+func rendererEscapesControlsBeforeMeasuringAndResetsDroppedAttributes() {
+    let strong = Style.new().bold().fg(.red)
+    let normal = Style.new().fg(.red)
+    let text = "x\r\n\t\u{1B}[31m\u{0}\u{7f}\u{9b}"
+    let safe = "x\\r\\n\\t\\x1B[31m\\x00\\x7F\\x9B"
+    let line = Line.from([Span.text(text, style: strong), Span.text("y", style: normal)])
+    #expect(line.plain() == safe + "y")
+    #expect(line.columns() == safe.count + 1)
+    #expect(line.render(mode: .never) == line.plain())
+    let painted = line.render(mode: .always)
+    #expect(painted == "\u{1B}[1;31m" + safe + "\u{1B}[0m\u{1B}[31my\u{1B}[0m")
+    #expect(stripAnsi(painted) == line.plain())
+    let row = Line.from([Span.text("r", style: normal), Span.text("g", style: Style.new().fg(.green))])
+    #expect(row.render(mode: .always) == "\u{1B}[31mr\u{1B}[32mg\u{1B}[0m")
+}
+
+@Test
+func rendererQuantizesAndClampsColorsWithExplicitCapabilities() {
+    let raw = Style.new()
+        .fg(.rgb(500, -1, 0))
+        .bg(.ansi256(400))
+        .underline()
+    let line = Line.from([Span.text("x", style: raw)])
+    #expect(line.render(capabilities: .truecolor) == "\u{1B}[4;38;2;255;0;0;48;5;255mx\u{1B}[0m")
+    #expect(line.render(capabilities: .indexed) == "\u{1B}[4;38;5;196;48;5;255mx\u{1B}[0m")
+    #expect(line.render(capabilities: .basic) == "\u{1B}[4;91;107mx\u{1B}[0m")
+    #expect(line.render(capabilities: .plain) == "x")
+    #expect(Style.new().fg(.ansi256(-1)).paint("a") == "\u{1B}[38;5;0ma\u{1B}[0m")
+    #expect(raw.paint("") == "")
+}
+
+@Test
+func wholeGraphemesUseFirstStyleAndCellWidthsAcrossSpans() {
+    let red = Style.new().fg(.red)
+    let blue = Style.new().fg(.blue)
+    let combined = Line.from([Span.text("e", style: red), Span.text("\u{301}", style: blue)])
+    #expect(combined.columns() == 1)
+    #expect(combined.render(mode: .always) == "\u{1B}[31me\u{301}\u{1B}[0m")
+    let joined = Line.from([Span.text("👩", style: blue), Span.text("🏽‍", style: red), Span.text("💻!")])
+    #expect(joined.columns() == 3)
+    #expect(joined.render(mode: .always) == "\u{1B}[34m👩🏽‍💻\u{1B}[0m!")
+    #expect(joined.truncated(to: 2, ellipsis: "").plain() == "👩🏽‍💻")
+    let line = Line.from([Span.text("鳥a", style: red)])
+    #expect(line.columns() == 3)
+    #expect(line.paddedRight(to: 5).render(mode: .always) == "\u{1B}[31m鳥a\u{1B}[0m  ")
+    #expect(line.paddedLeft(to: 4).plain() == " 鳥a")
+    #expect(line.truncated(to: -1).plain() == "")
+    #expect(line.truncated(to: 0).plain() == "")
+    #expect(line.truncated(to: 1).plain() == "…")
+    #expect(line.truncated(to: 2).plain() == "…")
+    #expect(line.truncated(to: 1, ellipsis: "鳥").plain() == "")
+    #expect(line.truncated(to: 2, ellipsis: "....").plain() == "鳥")
+    #expect(Line.from([Span.text("·")]).columns(wideAmbiguous: true) == 2)
+    #expect(visibleWidth("鳥") == 1)
+}
+
+@Test
+func styledWidgetsJoinBeforeChoosingColor() {
+    let style = Style.new().dim()
+    let line = Line.from([
+        badgeSpan("ok", color: .green),
+        ruleSpan(2, style: style, glyph: "-"),
+        barSpan(startCol: 1, spanCols: 1, width: 3, style: style, fill: "#", track: "."),
+        progressBarSpan(completed: 1, total: 2, style: style, width: 4, useUnicode: false),
+    ])
+    #expect(line.plain() == "[ok]--.#.##--")
+    #expect(stripAnsi(line.render(mode: .always)) == line.plain())
 }

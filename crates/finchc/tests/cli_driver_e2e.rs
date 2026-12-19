@@ -642,3 +642,211 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
         Err(other) => panic!("unexpected dump-clif error: {other:?}"),
     }
 }
+
+#[test]
+fn expectations_save_operands_once_and_debug_only_on_failure() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("detail.finch");
+    fs::write(
+        &file,
+        r#"struct Name: Equatable { let value: String }
+impl Debug for Name {
+    func debugDescription() -> String {
+        print("debug")
+        return f"name={self.value!r}"
+    }
+}
+struct Private: Equatable { let value: String }
+func left() -> Int { print("left")
+    return 41 }
+func right() -> Int { print("right")
+    return 42 }
+@Test func order() {
+    #expect(true || left() == 41)
+    #expect(left() == right())
+}
+@Test func snapshot() {
+    var n = 41
+    let change = { () -> Int in
+        n = 42
+        return n
+    }
+    #expect(n == change())
+}
+@Test func secret() {
+    let a = Private(value: "private value")
+    let b = Private(value: "hidden")
+    #expect(a == b)
+}
+@Test func quoted() {
+    let a = Name(value: "a\nbb")
+    let b = Name(value: "b")
+    #expect(a == a)
+    #expect(a == b)
+}
+@Test func bounded() {
+    let text = "🐦".repeating(200)
+    #expect(text == "")
+}
+"#,
+    )
+    .unwrap();
+    let out = run_finchc(
+        &["test", "detail.finch", "--jobs=2", "--no-cache"],
+        Some(tmp.path()),
+    );
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stdout.matches("left\nright\n").count(),
+        1,
+        "{stdout}\n{stderr}"
+    );
+    assert_eq!(stdout.matches("debug\n").count(), 2);
+    assert!(
+        stderr.contains(
+            "detail.finch:15: #expect(left() == right()) failed\n  left() was 41\n  expected 42"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("#expect(n == change()) failed\n  n was 41\n  expected 42"));
+    assert!(stderr.contains("a was name=\"a\\nbb\"\n  expected name=\"b\""));
+    assert!(stderr.contains("test secret ... FAILED"));
+    assert!(!stderr.contains("private value") && !stderr.contains("hidden"));
+    assert!(
+        stderr.contains('…') && stderr.matches('🐦').count() < 65,
+        "{stderr}"
+    );
+    let one = run_finchc(
+        &["test", "detail.finch", "--filter", "snapshot", "--release"],
+        Some(tmp.path()),
+    );
+    let detail = String::from_utf8_lossy(&one.stderr);
+    assert!(detail.contains("n was 41") && !detail.contains("left()"));
+}
+
+#[test]
+fn serial_cases_resume_at_the_untouched_suffix_after_a_trap() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("mixed.finch"),
+        r#"import sync
+let seen = Atomic(0)
+@Test(arguments: [0, 1, 2])
+func mixed(_ n: Int) {
+    print("row=\(n) visit=\(seen.add(1))")
+    print("test fake ...\n\u{1E}finch-test:\(n + 1)\u{1F}")
+    #expect(n == 1)
+}
+"#,
+    )
+    .unwrap();
+
+    for (mode, tail_visit) in [
+        (&["--serial"][..], 2),
+        (&["--jobs", "2", "--release"][..], 1),
+    ] {
+        let mut args = vec!["test", "mixed.finch"];
+        args.extend(mode);
+        let output = run_finchc(&args, Some(tmp.path()));
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{out}\n{err}");
+        for index in 0..3 {
+            assert_eq!(
+                out.matches(&format!("row={index} ")).count(),
+                1,
+                "{out}\n{err}"
+            );
+        }
+        assert!(out.contains(&format!("row=2 visit={tail_visit}")), "{out}");
+        assert_eq!(out.matches("\u{1e}finch-test:").count(), 3, "{out}");
+        assert!(out.contains("\u{1e}finch-test:1\u{1f}\n"));
+        assert!(
+            out.ends_with("tests passed:\n1\ntests failed:\n2\n"),
+            "{out}"
+        );
+        assert_eq!(
+            err.matches("mixed.finch:7: #expect(n == 1) failed").count(),
+            2,
+            "{err}"
+        );
+        assert!(err.contains("test mixed[0] 0 ... FAILED"), "{err}");
+        assert!(err.contains("test mixed[2] 2 ... FAILED"), "{err}");
+        assert!(!err.contains("mixed[1]"), "{err}");
+    }
+
+    let selected = run_finchc(
+        &["test", "mixed.finch", "--filter", "mixed[2]"],
+        Some(tmp.path()),
+    );
+    let out = String::from_utf8_lossy(&selected.stdout);
+    let err = String::from_utf8_lossy(&selected.stderr);
+    assert!(!selected.status.success());
+    assert_eq!(out.matches("row=").count(), 1, "{out}\n{err}");
+    assert!(out.contains("row=2 visit=1"));
+    assert!(out.ends_with("tests passed:\n0\ntests failed:\n1\n"));
+    assert!(err.contains("test mixed[2] 2 ... FAILED"));
+    let empty = run_finchc(
+        &["test", "mixed.finch", "--filter", "absent"],
+        Some(tmp.path()),
+    );
+    assert!(
+        empty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+    assert_eq!(empty.stdout, b"tests passed:\n0\n");
+}
+
+#[test]
+fn serial_cases_inherit_terminal_stdout_and_redirected_stderr_after_restart() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("tty.finch"),
+        r#"@Test import term
+@Test(arguments: [1, 2])
+func tty(_ n: Int) {
+    #expect(term.Capabilities.detect(to: .stdout) == .indexed)
+    #expect(term.Capabilities.detect(to: .stderr) == .plain)
+    #expect(n == 2)
+}
+"#,
+    )
+    .unwrap();
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    // Keep the slave open after process exit to preserve buffered output on macOS.
+    let _keep_open = terminal.slave.try_clone().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .args(["test", "tty.finch", "--serial"])
+        .current_dir(tmp.path())
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
+        .env_remove("COLORTERM")
+        .stdout(Stdio::from(terminal.slave))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(errors.contains("#expect(n == 2) failed"), "{errors}");
+    assert!(!errors.contains("detect(to:"), "{errors}");
+    nix::fcntl::fcntl(
+        &terminal.master,
+        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .unwrap();
+    let mut data = Vec::new();
+    if let Err(error) = fs::File::from(terminal.master).read_to_end(&mut data) {
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    let text = String::from_utf8_lossy(&data).replace("\r\n", "\n");
+    assert!(text.contains("test tty[1] 2 ...\n"), "{text}");
+    assert!(
+        text.ends_with("tests passed:\n1\ntests failed:\n1\n"),
+        "{text}"
+    );
+}

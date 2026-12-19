@@ -121,6 +121,95 @@ pub func checkedPow(_ base: Int, exp: Int) -> Result<Int, MathError> {
     return .ok(result)
 }
 
+/// Divide toward negative infinity. A nonzero remainder has the divisor's sign.
+pub func divModFloor(_ lhs: Int, by rhs: Int) -> Result<(Int, Int), MathError> {
+    if rhs == 0 { return .err(.divisionByZero) }
+    guard let q = lhs.checkedDivide(rhs) else { return .err(.overflow) }
+    let r = lhs % rhs
+    if r != 0 && ((r < 0) != (rhs < 0)) {
+        return .ok((q - 1, r + rhs))
+    }
+    return .ok((q, r))
+}
+
+pub func divFloor(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
+    let pair = divModFloor(lhs, by: rhs)?
+    return .ok(pair.0)
+}
+
+pub func modFloor(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
+    // The minimum integer has a representable remainder even when the
+    // quotient would overflow. Keep the machine remainder out of this path.
+    if rhs == -1 { return .ok(0) }
+    let pair = divModFloor(lhs, by: rhs)?
+    return .ok(pair.1)
+}
+
+/// A positive modulus. All results lie in the half-open interval from zero
+/// to the modulus. Arithmetic is intended for ordinary clocks and counters.
+pub struct Modulus {
+    let value: Int
+}
+
+impl Modulus {
+    pub static func of(_ value: Int) -> Modulus? {
+        if value <= 0 { return nil }
+        return .some(Modulus(value: value))
+    }
+
+    pub func reduce(_ x: Int) -> Int {
+        let r = x % self.value
+        if r < 0 { return r + self.value }
+        return r
+    }
+
+    // Both inputs are reduced. Subtract the distance to wrap before adding.
+    func addResidues(_ a: Int, _ b: Int) -> Int {
+        let gap = self.value - b
+        if a >= gap { return a - gap }
+        return a + b
+    }
+
+    pub func add(_ a: Int, _ b: Int) -> Int {
+        self.addResidues(self.reduce(a), self.reduce(b))
+    }
+
+    pub func subtract(_ a: Int, _ b: Int) -> Int {
+        let x = self.reduce(a)
+        let y = self.reduce(b)
+        if x >= y { return x - y }
+        return self.value - (y - x)
+    }
+
+    func multiplyResidues(_ a: Int, _ b: Int) -> Int {
+        var x = a
+        var y = b
+        var result = 0
+        while y > 0 {
+            if y % 2 == 1 { result = self.addResidues(result, x) }
+            y = y / 2
+            if y > 0 { x = self.addResidues(x, x) }
+        }
+        return result
+    }
+
+    pub func multiply(_ a: Int, _ b: Int) -> Int {
+        self.multiplyResidues(self.reduce(a), self.reduce(b))
+    }
+
+    pub func pow(_ base: Int, exponent: UInt) -> Int {
+        var n = exponent
+        var x = self.reduce(base)
+        var result = self.reduce(1)
+        while n > 0 {
+            if n % 2 == 1 { result = self.multiplyResidues(result, x) }
+            n = n / 2
+            if n > 0 { x = self.multiplyResidues(x, x) }
+        }
+        return result
+    }
+}
+
 /// Performs Euclidean integer division where the remainder is always non-negative.
 pub func divEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
     if rhs == 0 {
@@ -150,9 +239,11 @@ pub func remEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError> {
     if rhs == 0 {
         return .err(.divisionByZero)
     }
+    if rhs == -1 { return .ok(0) }
     let r = lhs % rhs
     if r < 0 {
-        return .ok(r + abs(rhs))
+        if rhs < 0 { return .ok(r - rhs) }
+        return .ok(r + rhs)
     }
     return .ok(r)
 }
@@ -265,67 +356,67 @@ pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool {
 
 /// Returns the square root of `x` (`NaN` for negative inputs).
 pub func sqrt(_ x: Float64) -> Float64 {
-    __rt_math_unary(0, x)
+    rt_math_sqrt(x)
 }
 
 /// Returns the sine of `x` (in radians).
 pub func sin(_ x: Float64) -> Float64 {
-    __rt_math_unary(1, x)
+    rt_math_sin(x)
 }
 
 /// Returns the cosine of `x` (in radians).
 pub func cos(_ x: Float64) -> Float64 {
-    __rt_math_unary(2, x)
+    rt_math_cos(x)
 }
 
 /// Returns the tangent of `x` (in radians).
 pub func tan(_ x: Float64) -> Float64 {
-    __rt_math_unary(3, x)
+    rt_math_tan(x)
 }
 
 /// Returns `e^x`.
 pub func exp(_ x: Float64) -> Float64 {
-    __rt_math_unary(4, x)
+    rt_math_exp(x)
 }
 
 /// Returns the natural logarithm (`ln(x)`).
 pub func ln(_ x: Float64) -> Float64 {
-    __rt_math_unary(5, x)
+    rt_math_ln(x)
 }
 
 /// Returns the base-2 logarithm (`log2(x)`).
 pub func log2(_ x: Float64) -> Float64 {
-    __rt_math_unary(6, x)
+    rt_math_log2(x)
 }
 
 /// Returns the base-10 logarithm (`log10(x)`).
 pub func log10(_ x: Float64) -> Float64 {
-    __rt_math_unary(7, x)
+    rt_math_log10(x)
 }
 
 /// Returns the largest integral `Float64` less than or equal to `x`.
 pub func floor(_ x: Float64) -> Float64 {
-    __rt_math_unary(8, x)
+    rt_math_floor(x)
 }
 
 /// Returns the smallest integral `Float64` greater than or equal to `x`.
 pub func ceil(_ x: Float64) -> Float64 {
-    __rt_math_unary(9, x)
+    rt_math_ceil(x)
 }
 
 /// Returns the nearest integral `Float64` to `x`, rounding half-way cases away from `0.0`.
 pub func round(_ x: Float64) -> Float64 {
-    __rt_math_unary(10, x)
+    rt_math_round(x)
 }
 
 /// Raises `base` to the floating-point power `exp`.
 pub func pow(_ base: Float64, _ exp: Float64) -> Float64 {
-    __rt_math_binary(0, base, exp)
+    rt_math_pow(base, exp)
 }
 
 /// Computes the four-quadrant arctangent of `y` and `x` in radians (`-pi...pi`).
 pub func atan2(_ y: Float64, _ x: Float64) -> Float64 {
-    __rt_math_binary(1, y, x)
+    rt_math_atan2(y, x)
 }
 
 // ---- Tests ----
@@ -555,4 +646,73 @@ func mathNativeLibmTranscendentalsAndRounding() {
     #expect(round(2.5) == 3.0)
     #expect(round(-2.5) == -3.0)
     #expect(round(2.4) == 2.0)
+}
+
+@Test
+func mathFloorDivisionAndRemainderAtLimits() {
+    let low = -9223372036854775808
+    let high = 9223372036854775807
+    #expect(divModFloor(-1, by: 86400) == .ok((-1, 86399)))
+    #expect(divModFloor(7, by: -3) == .ok((-3, -2)))
+    #expect(divModFloor(-7, by: -3) == .ok((2, -1)))
+    #expect(divModFloor(-6, by: -3) == .ok((2, 0)))
+    #expect(divModFloor(low, by: -1) == .err(.overflow))
+    #expect(divFloor(low, by: -1) == .err(.overflow))
+    #expect(modFloor(low, by: -1) == .ok(0))
+    #expect(modFloor(low, by: 0) == .err(.divisionByZero))
+    #expect(remEuclid(low, by: -1) == .ok(0))
+    #expect(remEuclid(-1, by: low) == .ok(high))
+    #expect(divModFloor(high, by: low) == .ok((-1, -1)))
+}
+
+@Test
+func mathModulusNormalizesBeforeMultiplication() {
+    let low = -9223372036854775808
+    let high = 9223372036854775807
+    #expect(Modulus.of(-1).isNone && Modulus.of(0).isNone)
+    guard let one = Modulus.of(1) else { #expect(false)
+        return }
+    guard let seven = Modulus.of(7) else { #expect(false)
+        return }
+    guard let large = Modulus.of(high) else { #expect(false)
+        return }
+    #expect(one.pow(0, exponent: 0) == 0)
+    #expect(seven.pow(0, exponent: 0) == 1)
+    #expect(seven.multiply(high, high) == 0)
+    #expect(large.add(high - 1, high - 1) == high - 2)
+    #expect(large.subtract(low, 1) == high - 2)
+    #expect(large.multiply(low, low) == 1)
+    #expect(large.pow(-1, exponent: 18446744073709551615) == high - 1)
+}
+
+@Test
+func mathEverySignedAndUnsignedBytePair() {
+    for i in 0..<256 {
+        let a = i - 128
+        let x = Int8(a)
+        let u = UInt8(i)
+        #expect(Int(x.saturatingNegate()) == clamp(-a, min: -128, max: 127))
+        #expect(Int(x.saturatingAbs()) == min(abs(a), 127))
+        for j in 0..<256 {
+            let b = j - 128
+            let y = Int8(b)
+            let v = UInt8(j)
+            #expect(Int(x.saturatingAdd(y)) == clamp(a + b, min: -128, max: 127))
+            #expect(Int(x.saturatingSubtract(y)) == clamp(a - b, min: -128, max: 127))
+            #expect(Int(x.saturatingMultiply(y)) == clamp(a * b, min: -128, max: 127))
+            if b != 0 { #expect(Int(x.saturatingDivide(y)) == clamp(a / b, min: -128, max: 127)) }
+            #expect(Int(u.saturatingAdd(v)) == min(i + j, 255))
+            #expect(Int(u.saturatingSubtract(v)) == max(i - j, 0))
+            #expect(Int(u.saturatingMultiply(v)) == min(i * j, 255))
+            if j != 0 { #expect(Int(u.saturatingDivide(v)) == i / j) }
+        }
+        var signedPower = 1
+        var unsignedPower = 1
+        for n in 0..<256 {
+            #expect(Int(x.saturatingPow(exponent: UInt(n))) == signedPower)
+            #expect(Int(u.saturatingPow(exponent: UInt(n))) == unsignedPower)
+            signedPower = clamp(signedPower * a, min: -128, max: 127)
+            unsignedPower = min(unsignedPower * i, 255)
+        }
+    }
 }

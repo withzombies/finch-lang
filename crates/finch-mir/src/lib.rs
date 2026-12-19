@@ -33,7 +33,7 @@ pub use ir::{
     Statement, StatementKind, StructDef, StructId, Terminator, TerminatorKind, TraitId, TrapReason,
     UnaryOp, WitnessTableDef, WitnessTableId,
 };
-pub use lower_hir::{LowerOptions, lower_typed_package};
+pub use lower_hir::{LowerOptions, VerifiedModule, lower_typed_package};
 pub use passes::{
     ArcElaborateStats, CursorSroaStats, HandoffStats, PipelineStats, run_arc_elaboration,
     run_cursor_sroa, run_function_pipeline, run_handoff_lowering, run_module_pipeline,

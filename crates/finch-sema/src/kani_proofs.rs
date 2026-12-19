@@ -163,7 +163,6 @@ fn dummy_sig(base_name: &str, params: Vec<ParamSig>) -> FuncSig {
         ret_ty: Ty::Void,
         ret_sending: false,
         has_body: false,
-        ast_body: None,
         is_external_ffi: false,
         ffi_c_symbol: None,
         ffi_is_blocking: false,
@@ -523,31 +522,26 @@ pub fn proof_match_call_labels_trailing_closure_label_alignment() {
 }
 
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(7))]
 pub fn proof_match_call_labels_variadic_tail_accepts_zero_one_many() {
-    let sig = dummy_sig(
-        "log",
-        vec![
-            make_param(Some("tag"), false, false),
-            make_param(Some("items"), false, true),
-        ],
+    use crate::resolve::{LabelSlot, match_label_slots};
+    let count = usize::from(any_u8() % 4);
+    let args = [Some("tag"), Some("items"), None, None];
+    let mut positions = [usize::MAX; 4];
+    let accepted = match_label_slots(
+        2,
+        |i| LabelSlot {
+            label: if i == 0 { Some("tag") } else { Some("items") },
+            optional: false,
+            variadic: i == 1,
+        },
+        &args[..1 + count],
+        &mut positions[..1 + count],
     );
-    let count = (any_u8() % 4) as usize;
-    let mut args = vec![Some("tag".to_string())];
-    for i in 0..count {
-        if i == 0 {
-            args.push(Some("items".to_string()));
-        } else {
-            args.push(None);
-        }
-    }
-    let mapped = match_call_labels(&sig, &args);
-    kani_assert(mapped.is_some());
-    if let Some(m) = mapped {
-        kani_assert(m.len() == 1 + count);
-        kani_assert(m[0] == 0);
-        for &idx in &m[1..] {
-            kani_assert(idx == 1);
-        }
+    kani_assert(accepted);
+    kani_assert(positions[0] == 0);
+    for (i, &slot) in positions[1..].iter().enumerate() {
+        kani_assert(slot == if i < count { 1 } else { usize::MAX });
     }
 }
 
@@ -673,6 +667,8 @@ pub fn proof_type_facts_weak_edges_excluded_from_strong_cycles() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_type_facts_drop_acyclicity_invariant() {
     let facts = TypeFacts {
+        is_actor: false,
+        can_transfer: any_bool(),
         is_send: any_bool(),
         send_conditional_params: Vec::new(),
         can_cycle: any_bool(),
@@ -690,14 +686,250 @@ pub fn proof_type_facts_drop_acyclicity_invariant() {
     }
 }
 
+/// Every nonzero byte width accepts an integral number of complete
+/// residue cycles. Uniformity of the source is an explicit assumption.
 #[cfg_attr(kani, kani::proof)]
-pub fn proof_type_facts_send_class_never_send() {
-    let f0_send = any_bool();
-    let f1_send = any_bool();
-    let is_class = true;
-    // Classes have shared identity and are never Send across tasks (`guide/src/isolation-and-sending.md`).
-    let derived_send = !is_class && f0_send && f1_send;
-    kani_assert(!derived_send);
+pub fn proof_uniform_offset() {
+    let width = any_u8();
+    if width == 0 {
+        return;
+    }
+    let threshold = 0_u8.wrapping_sub(width) % width;
+    let accepted = 256_u16 - u16::from(threshold);
+    kani_assert(accepted >= u16::from(width));
+    kani_assert(accepted.is_multiple_of(u16::from(width)));
+    let word = any_u8();
+    if word >= threshold {
+        kani_assert(word % width < width);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(word < threshold);
+        kani::cover!(width == u8::MAX && word >= threshold);
+    }
+}
+
+/// Prove both endpoint conventions, including a closed interval whose
+/// cardinality is 2^64. The offset represents an accepted word modulo width.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_random_signed_bounds() {
+    let (low, high, closed) = (any_i64(), any_i64(), any_bool());
+    if low > high || (low == high && !closed) {
+        return;
+    }
+    let sign = 1_u64 << 63;
+    let first = (low as u64) ^ sign;
+    let last = (high as u64) ^ sign;
+    let width = (last - first).wrapping_add(u64::from(closed));
+    kani_assert((width == 0) == (closed && low == i64::MIN && high == i64::MAX));
+    let offset = any_i64() as u64;
+    if width == 0 || offset < width {
+        let value = ((first + offset) ^ sign) as i64;
+        kani_assert(low <= value && (if closed { value <= high } else { value < high }));
+        kani_assert(i128::from(value) - i128::from(low) == i128::from(offset));
+        #[cfg(kani)]
+        {
+            kani::cover!(low == i64::MIN && high == 1 && value == 0 && !closed);
+            kani::cover!(width == 0 && value == i64::MAX);
+        }
+    }
+}
+
+/// Model the guards and byte placement in stdlib/endian. Compare against
+/// native byte arrays and widened index arithmetic on arbitrary offsets.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub fn proof_endian_offset_and_bytes() {
+    let (count, offset) = (any_i64(), any_i64());
+    let width = 1_i64 << (any_u8() % 4);
+    let fits = offset >= 0 && offset <= count && width <= count - offset;
+    let end = i128::from(offset) + i128::from(width);
+    kani_assert(fits == (offset >= 0 && end <= i128::from(count)));
+    if fits {
+        kani_assert(offset + width <= count);
+    }
+    let (word, little) = (any_i64() as u64, any_bool());
+    let w = width as usize;
+    let mut bytes = [0_u8; 8];
+    let mut decoded = 0_u64;
+    for (i, slot) in bytes.iter_mut().enumerate().take(w) {
+        let position = if little { i } else { w - 1 - i };
+        if fits {
+            kani_assert(offset + (i as i64) < count);
+        }
+        kani_assert(position * 8 < 64);
+        *slot = (word >> (position * 8)) as u8;
+        let expected = if little {
+            word.to_le_bytes()[i]
+        } else {
+            word.to_be_bytes()[8 - w + i]
+        };
+        kani_assert(*slot == expected);
+    }
+    for i in 0..w {
+        let index = if little { w - 1 - i } else { i };
+        decoded = (decoded << 8) | u64::from(bytes[index]);
+    }
+    kani_assert(decoded == word & (u64::MAX >> (64 - 8 * w)));
+    #[cfg(kani)]
+    {
+        kani::cover!(offset == i64::MAX && count == i64::MAX && !fits);
+        kani::cover!(width == 8 && offset == 1 && fits && !little);
+    }
+}
+
+/// Model the Finch floor adjustment over every signed byte pair. The
+/// widened identity checks the original dividend without intermediate traps.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_floor_pair() {
+    let (a, b) = (any_u8() as i8, any_u8() as i8);
+    let Some(mut q) = a.checked_div(b) else {
+        kani_assert(b == 0 || (a == i8::MIN && b == -1));
+        return;
+    };
+    let mut r = a % b;
+    if r != 0 && (r < 0) != (b < 0) {
+        q -= 1;
+        r += b;
+    }
+    kani_assert(i16::from(a) == i16::from(q) * i16::from(b) + i16::from(r));
+    kani_assert(r == 0 || (r < 0) == (b < 0));
+    kani_assert(i16::from(r).abs() < i16::from(b).abs());
+}
+
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_euclidean_remainder_extremes() {
+    let a = any_i64();
+    let b = if any_bool() { -1 } else { i64::MIN };
+    let rem = if b == -1 { 0 } else { a % b };
+    let adjusted = if rem < 0 { rem - b } else { rem };
+    let expected = if b == -1 || a == i64::MIN {
+        0
+    } else if a < 0 {
+        i128::from(a) + (1_i128 << 63)
+    } else {
+        i128::from(a)
+    };
+    kani_assert(i128::from(adjusted) == expected);
+}
+
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_add_residues() {
+    let (m, a, b) = (any_i64(), any_i64(), any_i64());
+    if !(0..m).contains(&a) || !(0..m).contains(&b) {
+        return;
+    }
+    let gap = m - b;
+    let result = if a >= gap { a - gap } else { a + b };
+    let sum = i128::from(a) + i128::from(b);
+    kani_assert((0..m).contains(&result));
+    kani_assert(sum == i128::from(result) || sum == i128::from(result) + i128::from(m));
+}
+
+/// Verify the production constant evaluator against mathematical values
+/// widened before each operation, including the signed-minimum exceptions.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_signed_saturation() {
+    let (a, b) = (i16::from(any_u8() as i8), i16::from(any_u8() as i8));
+    let check = |op, expected: i16| {
+        let result = crate::saturation::fold(op, IntKind::Int8, i128::from(a), i128::from(b));
+        kani_assert(result == Ok(i128::from(expected.clamp(-128, 127))));
+    };
+    check(WellKnown::IntSatAddMethod, a + b);
+    check(WellKnown::IntSatSubMethod, a - b);
+    check(WellKnown::IntSatMulMethod, a * b);
+    check(WellKnown::IntSatAbsMethod, a.abs());
+    check(WellKnown::IntSatNegMethod, -a);
+    if b != 0 {
+        check(WellKnown::IntSatDivMethod, a / b);
+    }
+}
+
+/// Model the fixed-point union of move requirements across two callees.
+/// Every caller-side alias of any transferred input loses availability.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub fn proof_forwarded_moves() {
+    let left = any_u8();
+    let right = any_u8();
+    let declared = any_u8();
+    let aliases = [
+        any_u8(),
+        any_u8(),
+        any_u8(),
+        any_u8(),
+        any_u8(),
+        any_u8(),
+        any_u8(),
+        any_u8(),
+    ];
+    let inferred = left | right;
+    let mut available = u8::MAX;
+    for (index, affected) in aliases.iter().enumerate() {
+        if declared & (1 << index) != 0 {
+            available &= !affected;
+        }
+    }
+    let index = usize::from(any_u8() % 8);
+    let callee = if any_bool() { left } else { right };
+    if callee & (1 << index) != 0 {
+        if declared == inferred {
+            kani_assert(available & aliases[index] == 0);
+        }
+        if declared & (1 << index) == 0 {
+            kani_assert(declared != inferred);
+        }
+    }
+}
+
+/// Exercise the production storage predicate and generic substitution.
+/// Bounded to eight fields. Either storage primitive forces rejection of
+/// the payload, whereas a reference to an owning class stays copyable.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub fn proof_copy_requirements() {
+    let owner = Ty::Class {
+        def: DefId::new(WellKnown::FIRST_USER_DEF),
+        args: vec![],
+    };
+    let storage = Ty::well_known_opaque(
+        if any_bool() {
+            WellKnown::Mutex
+        } else {
+            WellKnown::Atomic
+        },
+        vec![],
+    );
+    kani_assert(storage.is_noncopyable());
+    kani_assert(!owner.is_noncopyable());
+    let bits = any_u8();
+    let mut fields = [&owner; 8];
+    for (index, field) in fields.iter_mut().enumerate() {
+        if bits & (1 << index) != 0 {
+            *field = &storage;
+        }
+    }
+    kani_assert(crate::noncopyable::first_noncopyable(fields).is_some() == (bits != 0));
+}
+
+/// Exercise the compiler's storage decision with two independently
+/// chosen fields. An actor stops the walk even with private state.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub fn proof_type_facts_send_reference_requires_isolation_or_immutable_storage() {
+    let actor = any_bool();
+    let cursor = any_bool();
+    let fields = [("a", any_bool(), any_bool()), ("b", any_bool(), any_bool())];
+    let (a_send, b_send) = (any_bool(), any_bool());
+    let policy = crate::isolation::reference_sharing(actor, fields, || cursor);
+    let mut inspected = false;
+    let result = policy.allows(|| {
+        inspected = true;
+        a_send && b_send
+    });
+    let fixed = !fields[0].1 && !fields[0].2 && !fields[1].1 && !fields[1].2;
+    kani_assert(inspected == (!actor && !cursor && fixed));
+    kani_assert(result == (actor || (fixed && !cursor && a_send && b_send)));
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -1552,7 +1784,16 @@ mod tests {
             proof_type_facts_cycle_reachability_monotonic_fixed_point();
             proof_type_facts_weak_edges_excluded_from_strong_cycles();
             proof_type_facts_drop_acyclicity_invariant();
-            proof_type_facts_send_class_never_send();
+            proof_uniform_offset();
+            proof_random_signed_bounds();
+            proof_endian_offset_and_bytes();
+            proof_floor_pair();
+            proof_euclidean_remainder_extremes();
+            proof_add_residues();
+            proof_signed_saturation();
+            proof_forwarded_moves();
+            proof_copy_requirements();
+            proof_type_facts_send_reference_requires_isolation_or_immutable_storage();
             proof_type_facts_send_struct_conjunction_of_fields();
             proof_type_facts_send_enum_conjunction_of_cases();
             proof_type_facts_conditional_send_substitution_sound();

@@ -9,7 +9,68 @@ use super::kani;
 use finch_abi::{EMPTY_OBJ_HANDLE, ObjHeader};
 
 use crate::batteries_sys::datetime_rt::{normalize_tz_env_value, pre_epoch_to_utc};
-use crate::batteries_sys::fs_rt::{validate_fs_op_flags, validate_temp_affix};
+use crate::batteries_sys::fs_rt::{distinct_files, permissions, validate_temp_affix};
+
+/// Compressed and expanded counters never move backwards, consume past a
+/// slice or stall indefinitely. A completed ZIP stream consumes every byte.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_zip_inflate_progress() {
+    use crate::batteries_sys::zip_step::advance;
+    let available = kani::any::<usize>();
+    let capacity = kani::any::<usize>();
+    let before = (kani::any::<u64>(), kani::any::<u64>());
+    let after = (kani::any::<u64>(), kani::any::<u64>());
+    let done = kani::any::<bool>();
+    if let Some((used, written)) = advance(available, capacity, before, after, done) {
+        assert!(used <= available && written <= capacity);
+        assert_eq!(before.0.checked_add(used as u64), Some(after.0));
+        assert_eq!(before.1.checked_add(written as u64), Some(after.1));
+        if done {
+            assert_eq!(used, available);
+        } else {
+            assert!(used != 0 || written != 0);
+        }
+    }
+}
+
+/// Check every byte string of up to five bytes against the component
+/// grammar, including a complete parent traversal like `a/../b`.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_fs_root_components() {
+    use crate::batteries_sys::fs_rt::valid_components;
+    let raw = kani::any::<[u8; 5]>();
+    let end = usize::from(kani::any::<u8>() % 6);
+    let bytes = &raw[..end];
+    let mut legal = end != 0;
+    for i in 0..end {
+        legal &= bytes[i] != 0;
+        if i == 0 || bytes[i - 1] == b'/' {
+            legal &= bytes[i] != b'/';
+            if bytes[i] == b'.' {
+                legal &= i + 1 < end && bytes[i + 1] != b'/';
+                if i + 1 < end && bytes[i + 1] == b'.' {
+                    legal &= i + 2 < end && bytes[i + 2] != b'/';
+                }
+            }
+        }
+    }
+    legal &= end != 0 && bytes[end - 1] != b'/';
+    assert_eq!(valid_components(bytes), legal);
+}
+
+/// Any two names for the same live inode must fail the truncate gate.
+/// Native tests obtain the identities via same paths, symlinks and hard links.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_fs_copy_identity() {
+    let source = (kani::any::<u64>(), kani::any::<u64>());
+    let dest = (kani::any::<u64>(), kani::any::<u64>());
+    assert!(!distinct_files(source, source));
+    assert_eq!(
+        distinct_files(source, dest),
+        source.0 != dest.0 || source.1 != dest.1
+    );
+}
 use crate::batteries_sys::http_rt::{
     BodyAccumulator, CURL_HTTP_VERSION_1_1, CURL_HTTP_VERSION_2_0, CURL_HTTP_VERSION_3,
     CURL_HTTP_VERSION_NONE, HeaderAccumulator, MAX_RESP_BODY_BYTES, body_write_cb,
@@ -18,8 +79,8 @@ use crate::batteries_sys::http_rt::{
 };
 use crate::batteries_sys::process_rt::{
     PROC_ERR_CLOSED, PROC_ERR_INVALID_INPUT, PROC_ERR_NOT_FOUND, PROC_ERR_PERMISSION_DENIED,
-    clamp_pipe_read_max, encode_process_spawn_wire, encode_process_wait_wire,
-    map_io_error_kind_code, parse_process_spec_wire,
+    clamp_pipe_read_max, encode_host_info_wire, encode_process_spawn_wire,
+    encode_process_wait_wire, map_io_error_kind_code, parse_process_spec_wire,
 };
 use crate::batteries_sys::sqlite_rt::{
     SQLITE_OPEN_CREATE, SQLITE_OPEN_FULLMUTEX, SQLITE_OPEN_MEMORY, SQLITE_OPEN_READONLY,
@@ -112,25 +173,20 @@ pub(super) fn proof_batt_sys_u8_array_and_string_handles() {
     assert_eq!(r.remaining(), 0);
 }
 
-/// Proves filesystem op/flag validation, metadata 27-byte layout, error code mapping,
+/// Proves filesystem permission mode validation, metadata 27-byte layout, error code mapping,
 /// path/affix validation, directory list framing, and 128-bit hex formatting.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(36))]
 pub(super) fn proof_batt_sys_fs_op_validation_and_metadata() {
-    let op: i64 = kani::any();
-    let flags: i64 = kani::any();
-    let valid = validate_fs_op_flags(op, flags).is_ok();
-    if !(1..=14).contains(&op) {
-        assert!(!valid);
-    }
-    if op == 2 {
-        assert_eq!(valid, (0..=3).contains(&flags));
-    }
-    if op == 3 || op == 4 || op == 14 {
-        assert_eq!(valid, flags == 0 || flags == 1);
-    }
-    if op == 5 {
-        assert_eq!(valid, (0..=2).contains(&flags));
+    let mode: i64 = kani::any();
+    match permissions(mode) {
+        Ok(bits) => {
+            assert!(mode >= 0);
+            assert_eq!(bits, (mode as u32) & 0o7777);
+        }
+        Err(_) => {
+            assert!(mode < 0);
+        }
     }
 
     assert_eq!(
@@ -245,6 +301,64 @@ pub(super) fn proof_batt_sys_datetime_and_tz_validation() {
     assert_eq!(extract_zoneinfo_tz("/x/zoneinfo/UTC"), Some("UTC"));
     assert_eq!(extract_zoneinfo_tz("/x/zoneinfo/../etc"), None);
     assert_eq!(normalize_tz_env_value(":UTC"), Some("UTC"));
+}
+
+/// A decoder cannot overwrite unread input or resume after EOF. Positive
+/// requests always produce a bounded output window.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_streaming_codec_window() {
+    use crate::batteries_sys::codec_input::{Feed, WINDOW, read_size};
+    use std::io::BufRead;
+    let input: [u8; 3] = kani::any();
+    let consumed: usize = kani::any();
+    let limit: i64 = kani::any();
+    let mut source = Feed::default();
+    assert!(source.offer(&input));
+    assert!(!source.offer(&[]));
+    source.consume(consumed);
+    if consumed < input.len() {
+        assert!(!source.offer(&input));
+        let result = source.fill_buf();
+        assert!(result.is_ok());
+        let bytes = result.unwrap_or_default();
+        assert_eq!(bytes.len(), input.len() - consumed);
+        assert_eq!(bytes[0], input[consumed]);
+        let left = bytes.len();
+        source.consume(left);
+    }
+    assert!(source.offer(&[]));
+    assert!(!source.offer(&input));
+    assert!(source.fill_buf().is_ok_and(|bytes| bytes.is_empty()));
+    let size = read_size(limit);
+    assert_eq!(size.is_some(), limit > 0);
+    if let Some(bytes) = size {
+        assert!(bytes > 0 && bytes <= WINDOW && bytes as i64 <= limit);
+    }
+}
+
+/// Model the request budget transitions shared by SQLite and HTTP.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_sqlite_wait_budget() {
+    use crate::batteries_sys::sqlite_rt::sqlite_busy_cap;
+    use crate::scope::deadline::limit_millis;
+    let local: i32 = kani::any();
+    let remaining: i64 = kani::any();
+    let cap = sqlite_busy_cap(local, remaining);
+    let timeout = limit_millis(i64::from(local), Some(remaining));
+    assert_eq!(cap.is_none(), remaining <= 0);
+    assert_eq!(timeout.is_none(), remaining <= 0);
+    if let (Some(cap), Some(timeout)) = (cap, timeout) {
+        assert!(timeout > 0 && cap >= 0);
+        assert!(timeout <= remaining);
+        if local > 0 {
+            assert!(cap > 0 && cap <= local);
+            assert_eq!(i64::from(cap), timeout);
+        } else {
+            assert_eq!(cap, 0);
+        }
+    }
+    assert_eq!(limit_millis(i64::from(local), None), Some(i64::from(local)));
 }
 
 /// Proves SQLite open flags mapping (`SQLITE_OPEN_FULLMUTEX`), return code clamping,
@@ -470,7 +584,7 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
 }
 
 /// Proves process wire validation, bounds clamping, error code mapping, and
-/// fixed-size response encoders are total and panic-free.
+/// fixed-size response encoders, and the byte lengths and PID in host information.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(12))]
 pub(super) fn proof_batt_sys_process_wire_and_validation() {
@@ -503,16 +617,38 @@ pub(super) fn proof_batt_sys_process_wire_and_validation() {
     assert_eq!(wait_w.len(), 7);
     assert_eq!(wait_w[0], WIRE_OK);
 
+    // The path length counts UTF-8 bytes. Include a non-ASCII character so
+    // a change to character counts cannot silently break the Finch reader.
+    let pid: u32 = kani::any();
+    let wire = encode_host_info_wire("os", pid, "/π");
+    assert!(wire.is_ok());
+    if let Ok(bytes) = wire {
+        assert_eq!(bytes.len(), 18);
+        assert_eq!(bytes[0], WIRE_OK);
+        assert_eq!(&bytes[1..7], &[0, 0, 0, 2, b'o', b's']);
+        assert_eq!(&bytes[7..11], &pid.to_be_bytes());
+        assert_eq!(&bytes[11..15], &[0, 0, 0, 3]);
+        assert_eq!(&bytes[15..], "/π".as_bytes());
+    }
+
     assert!(parse_process_spec_wire(&[]).is_err());
 }
 
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_smoke_proofs() {
+    proof_zip_inflate_progress();
+    proof_spawn_directory_action();
+    proof_process_capture_budget();
+    proof_fs_copy_identity();
+    proof_fs_root_components();
     proof_batt_sys_u8_array_and_string_handles();
     proof_batt_sys_fs_op_validation_and_metadata();
     proof_batt_sys_watch_wire_and_diff();
+    proof_watch_loss_requires_rescan();
     proof_batt_sys_datetime_and_tz_validation();
+    proof_streaming_codec_window();
+    proof_sqlite_wait_budget();
     proof_batt_sys_sqlite_tlv_and_flags();
     proof_batt_sys_http_wire_and_headers();
     proof_batt_sys_process_wire_and_validation();
@@ -539,5 +675,76 @@ pub fn run_smoke_proofs() {
             Ok("hello".to_owned())
         );
         rt_rc_dec(str_h.cast::<ObjHeader>());
+    }
+}
+
+/// The new total is charged once for all pipes, with no wrapping.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_process_capture_budget() {
+    use crate::batteries_sys::process_rt::charge;
+    let used = kani::any::<usize>();
+    let add = kani::any::<usize>();
+    let limit = kani::any::<usize>();
+    let sum = used as u128 + add as u128;
+    assert_eq!(
+        charge(used, add, limit),
+        (sum <= limit as u128).then_some(sum as usize)
+    );
+}
+
+/// Exercise the production C action adapter. Only the OS operation is
+/// substituted. The stand-in writes exactly one byte of caller storage.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_spawn_directory_action() {
+    use crate::batteries_sys::process_rt::directory_action;
+    type Action = libc::posix_spawn_file_actions_t;
+    unsafe extern "C" fn apply(dst: *mut Action, path: *const libc::c_char) -> libc::c_int {
+        // SAFETY: the harness supplies a writable byte and a live C string.
+        let first = unsafe { path.cast::<u8>().read() };
+        // SAFETY: the caller grants an exclusive byte to the mock adapter.
+        unsafe {
+            dst.cast::<u8>().write(first);
+        }
+        if first == b'x' { libc::EACCES } else { 0 }
+    }
+    let mut byte = 0u8;
+    let ptr = std::ptr::from_mut(&mut byte).cast::<Action>();
+    let bytes = [kani::any::<u8>().max(1), 0];
+    let root = std::ffi::CStr::from_bytes_with_nul(&bytes).unwrap_or_default();
+    let empty = std::ffi::CStr::from_bytes_with_nul(&bytes[1..]).unwrap_or_default();
+    let expected = if bytes[0] == b'x' {
+        Err(libc::EACCES)
+    } else {
+        Ok(())
+    };
+    // SAFETY: apply reads the first path byte and writes one output byte
+    // when both inputs pass the production guards. No OS handles are used.
+    unsafe {
+        assert_eq!(
+            directory_action(std::ptr::null_mut(), root, apply),
+            Err(libc::EINVAL)
+        );
+        assert_eq!(directory_action(ptr, empty, apply), Err(libc::EINVAL));
+        assert_eq!(directory_action(ptr, root, apply), expected);
+    }
+    assert_eq!(byte, bytes[0]);
+}
+
+/// An incoming duplicate is free. An overrun, including one reported by
+/// the kernel before the first record, invalidates the entire batch.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_watch_loss_requires_rescan() {
+    use crate::batteries_sys::watch_rt::requires_rescan;
+    let used = kani::any::<usize>();
+    let capacity = kani::any::<usize>();
+    let duplicate = kani::any::<bool>();
+    let overflow = kani::any::<bool>();
+    let rescan = requires_rescan(used, capacity, duplicate, overflow);
+    if overflow {
+        assert!(rescan);
+    } else if duplicate {
+        assert!(!rescan);
+    } else {
+        assert_eq!(rescan, used as u128 + 1 > capacity as u128);
     }
 }

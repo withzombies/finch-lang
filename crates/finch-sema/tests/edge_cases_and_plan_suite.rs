@@ -289,7 +289,7 @@ fn consuming_capture_exclusive_branches_accepted_and_preexisting_mutable_closure
     assert_ok(
         r#"
 class Scratch { var bytes: [Int] }
-func process(_ s: sending Scratch) {}
+func process(_ s: Scratch) {}
 func choose(_ flag: Bool, _ work: () -> Void) {
     if flag {
         work()
@@ -299,7 +299,7 @@ func choose(_ flag: Bool, _ work: () -> Void) {
 }
 func main() {
     let buf = Scratch(bytes: [1])
-    choose(true) { process(buf) }
+    choose(true) { process(move buf) }
 }
 "#,
     );
@@ -396,6 +396,7 @@ func bad() {
             is_blocking: true,
             is_audited_exit_safe: false,
             callback_summaries: vec![],
+            ownership_summary: None,
             exit_summary: None,
         }],
         unselected_hints: vec![],
@@ -907,11 +908,11 @@ fn region_isolation_overlapping_args_rejected_and_rebinding_var_allowed() {
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func takeTwo(_ a: sending Buffer, _ b: sending Buffer) {}
+func takeTwo(_ a: Buffer, _ b: Buffer) {}
 func bad() {
     let b = Buffer(n: 1)
     let alias = b
-    takeTwo(b, alias)
+    takeTwo(move b, move alias)
 }
 "#,
         "overlapping arguments cannot transfer the same region twice",
@@ -921,10 +922,10 @@ func bad() {
     assert_ok(
         r#"
 class Buffer { var n: Int }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 func ok() {
     var b = Buffer(n: 1)
-    consume(b)
+    consume(move b)
     b = Buffer(n: 2)
     print(b.n)
 }
@@ -969,7 +970,7 @@ func bad(_ h: Holder) {
 }
 
 #[test]
-fn external_module_function_with_sending_param_enforces_transfer() {
+fn external_module_function_with_audited_exit_summary() {
     let ext = ExternalModuleSummary {
         package_name: "queue".to_string(),
         module_name: "queue".to_string(),
@@ -993,6 +994,7 @@ fn external_module_function_with_sending_param_enforces_transfer() {
             is_blocking: false,
             is_audited_exit_safe: true,
             callback_summaries: vec![],
+            ownership_summary: None,
             exit_summary: None,
         }],
         unselected_hints: vec![],
@@ -1022,17 +1024,17 @@ fn external_module_function_with_sending_param_enforces_transfer() {
 }
 
 #[test]
-fn isolation_if_and_block_tail_roots_propagate_aliases_without_premature_ret_sending() {
+fn isolation_if_and_block_tail_roots_propagate_aliases_without_premature_transfer() {
     // `if` tail expression alias must invalidate `a` when `picked` is transferred.
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 func bad(_ flag: Bool) {
     let a = Buffer(n: 1)
     let b = Buffer(n: 2)
     let picked = if flag { a } else { b }
-    consume(picked)
+    consume(move picked)
     print(a.n)
 }
 "#,
@@ -1043,12 +1045,12 @@ func bad(_ flag: Bool) {
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 func bad(_ flag: Bool) {
     let a = Buffer(n: 1)
     let b = Buffer(n: 2)
     let picked = if flag { a } else { b }
-    consume(picked)
+    consume(move picked)
     print(b.n)
 }
 "#,
@@ -1059,25 +1061,25 @@ func bad(_ flag: Bool) {
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 func bad(_ flag: Bool) {
     let a = Buffer(n: 1)
     let picked = match flag {
         case true => { a }
         case false => { Buffer(n: 2) }
     }
-    consume(picked)
+    consume(move picked)
     print(a.n)
 }
 "#,
         "cannot use `a` after its region was transferred",
     );
 
-    // Inner `if` tail inside a `-> sending Buffer` function must NOT prematurely transfer `a`/`b`!
+    // Inner `if` tail inside a `-> Buffer` function must NOT prematurely transfer `a`/`b`!
     assert_ok(
         r#"
 class Buffer { var n: Int }
-func pick(_ flag: Bool) -> sending Buffer {
+func pick(_ flag: Bool) -> Buffer {
     let a = Buffer(n: 1)
     let b = Buffer(n: 2)
     let picked = if flag { a } else { b }
@@ -1089,60 +1091,60 @@ func pick(_ flag: Bool) -> sending Buffer {
 }
 
 #[test]
-fn isolation_same_call_sending_vs_non_sending_arg_and_receiver_overlap_rejected() {
-    // `sending` first arg aliasing non-`sending` second arg.
+fn isolation_same_call_moved_vs_borrowed_arg_and_receiver_overlap_rejected() {
+    // moved first arg aliasing borrowed second arg.
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func take(first: sending Buffer, second: Buffer) {}
+func take(first: Buffer, second: Buffer) {}
 func bad() {
     let a = Buffer(n: 1)
     let b = a
-    take(first: a, second: b)
+    take(first: move a, second: b)
 }
 "#,
-        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+        "overlapping arguments cannot access an alias of a region being transferred",
     );
 
-    // Non-`sending` first arg aliasing `sending` second arg.
+    // Borrowed first arg aliasing moved second arg.
     assert_reject(
         r#"
 class Buffer { var n: Int }
-func takeRev(first: Buffer, second: sending Buffer) {}
+func takeRev(first: Buffer, second: Buffer) {}
 func bad() {
     let a = Buffer(n: 1)
     let b = a
-    takeRev(first: a, second: b)
+    takeRev(first: a, second: move b)
 }
 "#,
-        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+        "overlapping arguments cannot access an alias of a region being transferred",
     );
 
-    // Receiver aliasing `sending` argument in a method call.
+    // Receiver aliasing moved argument in a method call.
     assert_reject(
         r#"
 class Buffer { var n: Int }
 impl Buffer {
-    func absorb(other: sending Buffer) {}
+    func absorb(other: Buffer) {}
 }
 func bad() {
     let a = Buffer(n: 1)
     let b = a
-    a.absorb(other: b)
+    a.absorb(other: move b)
 }
 "#,
-        "overlapping arguments cannot access an alias of a region being transferred via `sending`",
+        "overlapping arguments cannot access an alias of a region being transferred",
     );
 
     // Disjoint regions remain allowed.
     assert_ok(
         r#"
 class Buffer { var n: Int }
-func take(first: sending Buffer, second: Buffer) {}
+func take(first: Buffer, second: Buffer) {}
 func ok() {
     let a = Buffer(n: 1)
     let c = Buffer(n: 2)
-    take(first: a, second: c)
+    take(first: move a, second: c)
     print(c.n)
 }
 "#,
@@ -1377,4 +1379,179 @@ fn sema_recovers_without_panicking_on_malformed_ast_and_broken_programs() {
             "expected diagnostics on malformed program:\n{src}"
         );
     }
+}
+
+#[test]
+fn array_argument_suggests_a_visible_labeled_overload() {
+    let out = check_source(
+        "names.finch",
+        r#"
+import path
+func main() { let _ = path.join(["a", "b"]) }
+"#,
+    );
+    let text: String = out
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| finch_diagnostics::render_plain(&out.source_map, d))
+        .collect();
+    assert!(text.contains("path.join(parts: ...)"), "{text}");
+    assert_reject(
+        r#"
+import path
+func main() {
+    let _ = path.Parts(root: "", dir: "", name: "x", stem: "", ext: "", hasTrailingSlash: false)
+}"#,
+        "private",
+    );
+}
+
+#[test]
+fn assignment_follows_value_fields_up_to_the_first_reference() {
+    assert_ok(
+        r#"
+class Cell { var values: [Int] }
+func selected(_ cell: Cell) -> Cell { cell }
+func edit() {
+    let cells = [Cell(values: [1])]
+    cells[0].values[0] += 1
+    selected(cells[0]).values[0] += 1
+    var a = "a"
+    var b = "b"
+    (a, _, b) = (b, 1, a)
+    a += b
+}
+"#,
+    );
+    for field in [
+        "struct Row { let values: [Int] }",
+        "class Row { let values: [Int] }",
+    ] {
+        assert_reject(
+            &format!(
+                "{field}\nfunc f() {{ var rows = [Row(values: [1])]; rows[0].values[0] += 1 }}"
+            ),
+            "immutable",
+        );
+    }
+    assert_reject(
+        "struct Row { var values: [Int] }\nfunc f() { let rows = [Row(values: [1])]; rows[0].values[0] = 1 }",
+        "immutable",
+    );
+    assert_reject(
+        "func f() { var hits = [0: 1]; hits[0] += 1 }",
+        "a dictionary subscript reads an optional value",
+    );
+}
+
+#[test]
+fn compound_and_plain_arithmetic_accept_the_same_types() {
+    for op in ["+", "-", "*", "/"] {
+        assert_ok(&format!(
+            "func f() {{ var x = 2.0; x {op}= 3.0; x = x {op} 4.0 }}"
+        ));
+    }
+    assert_reject("func f() { var x = 1.0; x %= 2.0 }", "compound assignment");
+    for op in ["%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>"] {
+        assert_reject(&format!("func f() {{ let x = 1.0 {op} 2.0 }}"), "integer");
+    }
+    assert_reject(
+        "func f() { var x = \"a\"; x -= \"b\" }",
+        "compound assignment",
+    );
+    assert_reject(
+        "func f() { var a = 1; (a, _, a) = (1, 2, true) }",
+        "type mismatch",
+    );
+}
+
+#[test]
+fn comparisons_require_evidence_except_for_absence() {
+    assert_ok(
+        r#"
+import sync
+class Ticket { let rank: Int }
+func absent<T>(_ item: T?) -> Bool { item == nil || nil == item || item != nil }
+func check(_ item: Ticket?, _ scalar: UnicodeScalar, _ result: StartupError<String>) {
+    _ = absent(item)
+    _ = item == nil
+    _ = scalar.equals(scalar) && [scalar] == [scalar]
+    _ = result == .service(.closed)
+    _ = result != .initialization("offline")
+}
+"#,
+    );
+    for source in [
+        "class Ticket { let rank: Int } func bad(_ x: Ticket) -> Bool { x == x }",
+        "struct Ticket { let rank: Int } func bad(_ x: Ticket) -> Bool { [x].contains(x) }",
+        "enum Mode { case off } func bad(_ x: Mode) -> Bool { x != .off }",
+        "class Ticket {} func bad(_ x: Field<Ticket>) -> Bool { x == x }",
+        "func bad<T>(_ x: T?, _ y: T?) -> Bool { x == y }",
+    ] {
+        assert_reject(source, "Equatable");
+    }
+    for source in [
+        "func bad<T>(_ x: T) -> Bool { x < x }",
+        "func bad(_ x: Bool) -> Bool { x < false }",
+        "func bad(_ x: Bool) -> [Bool] { [x].sorted() }",
+    ] {
+        assert_reject(source, "Comparable");
+    }
+}
+
+#[test]
+fn reject_unhashable_keys_where_the_collection_is_introduced() {
+    for source in [
+        "func bad() { _ = [2.5: 1] }",
+        "func bad() { _ = Set.from([0.0 / 0.0]) }",
+        "class Token { let n: Int } func bad() { let _: [Token: Int] = [:] }",
+        "struct Key: Equatable { let n: Int } func bad(_ k: Key) { _ = [k: 2] }",
+        "func bad<T>(_ t: T) { _ = [t: 1] }",
+        "func bad<T>(_ set: Set<T>) { }",
+        "typealias Table = [Float64: Bool]",
+        "enum Wrong<T> { case payload([Int: Set<T>]) }",
+        "struct Wrong<T> { let index: [T: Int] }",
+        "func bad(_ factory: () -> Set<Float64>) {}",
+    ] {
+        let out = check_source("key.finch", source);
+        let errors = out.diagnostics.diagnostics();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code.is_some_and(|c| c.as_str() == "E0372") && !d.labels.is_empty()),
+            "missing key diagnostic for {source}: {errors:?}"
+        );
+    }
+    assert_ok(
+        r#"
+struct Good<T: Hashable> { let index: [T: Int] }
+func wrap<T: Hashable>(_ t: T) -> Good<T> { Good(index: [t: 1]) }
+func distinct<T: Hashable>(_ t: T) -> Set<T> { Set.from([t]) }
+func lookup(_ values: [Key: Float64], _ key: Key) -> Float64? { values[key] }
+struct Key: Equatable, Hashable { let id: Int }
+"#,
+    );
+}
+
+#[test]
+fn temporary_and_nested_collection_types_also_need_valid_keys() {
+    for code in [
+        "func zero<T>() -> T? { nil } func main() { _ = zero<[Bad: Int]>().isNone }",
+        "func main() { _ = { (d: [Bad: Int]) -> Int in d.count } }",
+        "func consume<T>(_ f: (T) -> Int) {} func main() { consume { (d: [Bad: Int]) -> Int in d.count } }",
+        "func main() { _ = { (d: [Int: Set<Float64>]) -> Int in d.count } }",
+        "struct One<K: Hashable> { let rows: [K: Int] } func main() { let value: One<Bad>? = nil }",
+        "class One<K: Hashable> { let rows: [K: Int] } func main() { let value: One<Bad>? = nil }",
+        "enum One<K: Hashable> { case rows([K: Int]) } func main() { let value: One<Bad>? = nil }",
+    ] {
+        assert_reject(&format!("class Bad {{ let id: Int }}\n{code}"), "Hashable");
+    }
+    assert_ok(
+        r#"
+struct One<K: Hashable> { let rows: [K: Int] }
+func empty<Key: Hashable>() -> One<Key>? { nil }
+func check() { _ = empty<String>().isNone }
+"#,
+    );
 }

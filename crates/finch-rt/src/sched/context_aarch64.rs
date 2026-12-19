@@ -15,8 +15,10 @@
 use core::ffi::c_void;
 use core::mem::offset_of;
 
+#[cfg(any(target_arch = "aarch64", miri, kani, feature = "kani-check"))]
 use finch_abi::STACK_ALIGNMENT_BYTES;
 
+#[cfg(any(target_arch = "aarch64", miri, kani))]
 use crate::sched::stack::GuardedStack;
 
 /// Saved AArch64 CPU execution state for a green thread or worker scheduler loop.
@@ -110,6 +112,7 @@ pub type NativeThunkFn = unsafe extern "C" fn(*mut c_void) -> i32;
 /// Initializes a `CpuContext` from raw aligned stack pointer and entry addresses.
 ///
 /// Returns `Err(sp)` if `sp` is not 16-byte aligned (`STACK_ALIGNMENT_BYTES`).
+#[cfg(any(target_arch = "aarch64", miri, kani, feature = "kani-check"))]
 pub(crate) fn init_cpu_context_from_sp(
     sp: usize,
     entry: usize,
@@ -129,6 +132,7 @@ pub(crate) fn init_cpu_context_from_sp(
     })
 }
 
+#[cfg(any(target_arch = "aarch64", miri, kani))]
 impl CpuContext {
     /// Initializes a fresh context ready to launch `entry(arg)` on `stack`.
     ///
@@ -372,6 +376,7 @@ pub unsafe fn finch_call_on_stack(
 /// - Caller must not hold any scheduler mutexes or active exclusive borrows across the switch.
 // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
 #[inline]
+#[cfg(any(target_arch = "aarch64", miri, kani))]
 pub unsafe fn context_switch(from: *mut CpuContext, to: *const CpuContext) {
     // SAFETY: Caller upholds all `finch_context_switch` preconditions.
     // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
@@ -385,6 +390,7 @@ pub unsafe fn context_switch(from: *mut CpuContext, to: *const CpuContext) {
 /// - `thunk` must uphold the `extern "C"` ABI and never unwind.
 // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
 #[inline]
+#[cfg(any(target_arch = "aarch64", miri, kani))]
 pub unsafe fn call_on_native_stack(
     native_stack: &GuardedStack,
     thunk: NativeThunkFn,
@@ -564,11 +570,11 @@ mod tests {
                 "fmov d13, x24",
                 "fmov d14, x25",
                 "fmov d15, x26",
-                "mov x0, {from}",
-                "mov x1, {to}",
+                // Bind both pointers before the clobbers. With generic inputs,
+                // moving `from` into x0 can overwrite a `to` held in x0.
                 "bl {ctx_switch}",
-                from = in(reg) from,
-                to = in(reg) to,
+                in("x0") from,
+                in("x1") to,
                 ctx_switch = sym finch_context_switch,
                 options(noreturn),
             );

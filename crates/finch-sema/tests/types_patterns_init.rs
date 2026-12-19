@@ -4,13 +4,28 @@
 
 use finch_sema::check_source;
 
-fn assert_ok(src: &str) {
+fn assert_ok(src: &str) -> finch_sema::SemaOutput {
     let out = check_source("test.finch", src);
     assert!(
         out.is_ok(),
         "expected program to pass sema, got diagnostics:\n{:#?}",
         out.diagnostics.diagnostics()
     );
+    out
+}
+
+fn assert_fully_inferred(sema: &finch_sema::SemaOutput) {
+    for function in &sema.package.modules[&sema.package.root_module].functions {
+        for local in &function.locals {
+            assert!(!local.ty.contains_infer(), "{local:?}");
+        }
+        if let Some(body) = &function.body {
+            finch_sema::visit::visit_block(body, &mut |expr: &finch_sema::HirExpr| {
+                assert!(!expr.ty.contains_infer(), "{expr:?}");
+                true
+            });
+        }
+    }
 }
 
 fn assert_reject(src: &str, expected_substr: &str) {
@@ -123,6 +138,206 @@ func run(_ scope: Scope, _ owner: Service<ProfileCache>) {
 }
 
 #[test]
+fn propagation_refines_a_generic_result_from_the_argument() {
+    assert_ok(
+        r#"
+import tasks
+
+func price() -> Result<Int, String> { .ok(42) }
+func relay<T>(_ body: () -> T) -> T { body() }
+func identity<T>(_ value: T) -> T { value }
+
+func main() -> Result<Void, String> {
+    let pooled = tasks.withPool(limit: 2) { price() }?
+    let contextual = relay { .ok(41) }?
+    let direct = identity(price())?
+    let literal = identity(.ok(42))?
+    par let child = relay { price() }?
+    precondition(pooled == 42)
+    precondition(contextual < pooled)
+    precondition(direct == child && direct == literal)
+    return .ok(())
+}
+"#,
+    );
+}
+
+#[test]
+fn inferred_result_uses_all_return_paths_and_joins() {
+    let sema = assert_ok(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func choose<T>(_ a: T, _ b: T) -> T { b }
+func first<T>(_ a: () -> T, _ b: () -> T) -> T { a() }
+func sum(_ fail: Bool) -> Result<Int, String> {
+    let a = relay {
+        if fail { return .err("early") }
+        return .ok(10)
+    }?
+    let b = relay {
+        if fail { .err("conditional") } else { .ok(11) }
+    }?
+    let c = relay {
+        match fail {
+            case true => .err("match")
+            case false => .ok(12)
+        }
+    }?
+    let d = relay {
+        if fail { return .err("mixed") } else { .ok(13) }
+    }?
+    let e = relay {
+        if !fail { return .ok(14) } else { .err("mixed") }
+    }?
+    let f = choose(.err("earlier"), .ok(15))?
+    let g = first({ .err("earlier") }, { .ok(16) })?
+    return .ok(a + b + c + d + e + f + g)
+}
+"#,
+    );
+    // The early .err must carry the same success layout as the later .ok
+    // even though no comparison on the final value could reveal that.
+    assert_fully_inferred(&sema);
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func bad(_ flag: Bool) -> Result<Void, String> {
+    let a = relay {
+        if flag { return .ok("forty-two") }
+        return .ok(42)
+    }?
+    return .ok(())
+}
+"#,
+        "expected `String`",
+    );
+}
+
+#[test]
+fn memberwise_inference_keeps_the_known_parts_of_field_types() {
+    for declaration in ["struct", "class"] {
+        let source = r#"
+TYPE Packet<T> {
+    let rows: [T]
+    let index: [String: T]
+    let previous: T?
+    let read: Result<T, String>
+    let describe: (T) -> String
+    let key: T
+}
+TYPE Fields<T> { let pair: (UInt8, T); let rows: [UInt8: T] }
+TYPE Values<T> { let item: T?; let read: Result<T, String> }
+TYPE Table<K: Hashable> { let index: [K: Int] }
+TYPE Items<T> { let entries: [T?] }
+TYPE Labels<T> { let entries: [String: T?] }
+TYPE Nested<T> { let result: Result<[T], String>; let pair: (UInt8, T?); let key: T }
+func wrap<K: Hashable>(_ key: K) -> Int {
+    let table = Table(index: [key: 1])
+    return table.index[key] ?? 0
+}
+func main() {
+    let packet = Packet(
+        rows: [], index: [:], previous: nil, read: .err("empty"),
+        describe: { x in "next = \(x + 1)" }, key: 42
+    )
+    let fields = Fields(pair: (0, "a"), rows: [0: "b"])
+    let values = Values(item: .some(1), read: .ok(2))
+    let items = Items(entries: [nil, .some(2)])
+    let labels = Labels(entries: ["a": nil, "b": .some(7)])
+    let nested = Nested(result: .ok([]), pair: (0, nil), key: 42)
+    precondition(fields.rows[fields.pair.0] == .some("b"))
+    precondition(packet.key == 42 && values.item == .some(1))
+    precondition(items.entries[1] == .some(2))
+    precondition(labels.entries["b"] == .some(.some(7)))
+    precondition(nested.result == .ok([]) && nested.pair.1 == nil)
+}
+"#
+        .replace("TYPE", declaration);
+        assert_fully_inferred(&assert_ok(&source));
+    }
+}
+
+#[test]
+fn memberwise_inference_requires_evidence_and_checks_all_fields() {
+    for source in [
+        "struct Box<T> { let rows: [T] } func f() { _ = Box(rows: []) }",
+        "class Box<T> { let item: T? } func f() { _ = Box(item: nil) }",
+        "struct Box<T> { let read: Result<T, Int> } func f() { _ = Box(read: .err(1)) }",
+    ] {
+        assert_reject(source, "cannot infer type argument `T` for `Box`");
+    }
+    assert_reject(
+        r#"
+struct Box<T> { let item: T?; let key: T }
+func f() { _ = Box(item: .some("text"), key: 10) }
+"#,
+        "expected `String`, found `Int`",
+    );
+}
+
+#[test]
+fn a_partial_return_reports_the_conflicting_payload() {
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func fail() -> Result<Int, Int> { .err(4) }
+func f(_ early: Bool) -> Result<Int, String> {
+    let x = relay { if early { return fail() }; return .ok(3) }?
+    return .ok(x)
+}
+"#,
+        "expected error type `String`, found `Int`",
+    );
+}
+
+#[test]
+fn propagation_does_not_hide_an_incompatible_error_or_an_unknown_success() {
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func price() -> Result<Int, Int> { .ok(42) }
+func bad() -> Result<Void, String> {
+    let value = relay { price() }?
+    return .ok(())
+}
+"#,
+        "propagated error",
+    );
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func price() -> Result<Int, Int> { .ok(42) }
+func bad() -> Result<Void, String> {
+    let value = relay { () -> Result<Int, String> in price() }?
+    return .ok(())
+}
+"#,
+        "type mismatch in return value",
+    );
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func bad() -> Result<Void, String> {
+    let value = relay { .err("missing") }?
+    return .ok(())
+}
+"#,
+        "cannot infer generic type parameter `T`",
+    );
+    assert_reject(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func bad<T>(_ value: T) -> Result<Void, String> {
+    let inferred = relay { .ok(value) }?
+    precondition(inferred == value)
+    return .ok(())
+}
+"#,
+        "`T` to conform to `Equatable`",
+    );
+}
+
+#[test]
 fn never_empty_enum_rules() {
     assert_ok(
         r#"
@@ -154,6 +369,18 @@ func main() {
 
 #[test]
 fn optional_chaining_flattening_and_strict_result_separation() {
+    assert_reject(
+        "func bad(_ n: Int?) { let unused = n?.0 }",
+        "cannot use tuple index `.0` on non-tuple type `Int`",
+    );
+    assert_reject(
+        "func bad(_ pair: (String, Int)?) { let unused = pair?.2 }",
+        "tuple index `.2` out of range",
+    );
+    assert_reject(
+        "actor Cashier { let price: Int }\nfunc bad(_ till: Cashier?) -> Int? { till?.price }",
+        "isolated to its actor",
+    );
     assert_ok(
         r#"
 struct User {
@@ -452,6 +679,128 @@ func bad(_ x: Int) -> Int {
 }
 "#,
         "non-exhaustive `match`",
+    );
+}
+
+#[test]
+fn match_arm_types_only_join_paths_that_fall_through() {
+    assert_ok(
+        r#"
+func unwrap(_ x: Int?) -> Int {
+    match x {
+        case let .some(value) => { return value }
+        case .none => { return 0 }
+    }
+}
+func adjust(_ x: Int?) -> Int {
+    let n = match x {
+        case .none => { return 0 }
+        case let .some(value) => value
+    }
+    return n + 1
+}
+func nested(_ x: Int?, _ flag: Bool) -> Int {
+    match x {
+        case let .some(value) => value
+        case .none => {
+            if flag { return 1 } else { return 2 }
+        }
+    }
+}
+func loopExit(_ flag: Bool) -> Int {
+    match flag {
+        case true => 1
+        case false => {
+            while true {
+                while true { break }
+                for _ in [1] { break }
+                return 2
+            }
+        }
+    }
+}
+"#,
+    );
+
+    // A normal exit still contributes Void, even if one path returns a value.
+    for body in [
+        "print(0)",
+        "if flag { return 0 }",
+        "guard flag else { return 0 }",
+        "while true { break }",
+        // This `break` targets the enclosing loop even inside an initializer.
+        "while true { let n = match flag { case true => 1 case false => { break } } }",
+        // Only the body introduces a new loop target, not its inputs.
+        "while true { while (match flag { case true => false case false => { break } }) {} }",
+        "while true { for _ in (match flag { case true => [1] case false => { break } }) {} }",
+    ] {
+        let src = format!(
+            "func bad(_ flag: Bool) -> Int {{
+                match flag {{
+                    case true => 1
+                    case false => {{ {body} }}
+                }}
+            }}"
+        );
+        let out = check_source("fallthrough.finch", &src);
+        assert!(
+            out.diagnostics.diagnostics().iter().any(|d| {
+                d.code.is_some_and(|code| code.as_str() == "E0371")
+                    && d.message.contains("match arm")
+                    && d.message.contains("found `Void`")
+                    && d.primary_span().is_some()
+            }),
+            "{body}: {:#?}",
+            out.diagnostics.diagnostics()
+        );
+    }
+
+    assert_reject(
+        r#"
+func bad(_ flag: Bool) -> Int {
+    match flag {
+        case true => 1
+        case false => { return false }
+    }
+}
+"#,
+        "type mismatch in return value",
+    );
+
+    assert_reject(
+        r#"
+func bad(_ flag: Bool) -> Never {
+    match flag {
+        case true => print(0)
+        case false => { while true {} }
+    }
+}
+"#,
+        "expected `Never`, found `Void`",
+    );
+}
+
+#[test]
+fn guard_bindings_are_visible_to_later_conditions_and_the_success_path_only() {
+    assert_ok(
+        r#"
+func sum(_ first: Int?, _ second: Int?) -> Int {
+    guard let first, first > 0, case let .some(second) = second, second > first else {
+        return (first ?? 0) + (second ?? 0)
+    }
+    return first + second
+}
+"#,
+    );
+
+    assert_reject(
+        r#"
+func read(_ input: Int?) -> Int {
+    guard case let .some(value) = input else { return value }
+    return value
+}
+"#,
+        "cannot find value `value` in this scope",
     );
 }
 

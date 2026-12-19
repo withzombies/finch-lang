@@ -20,6 +20,7 @@ pub mod lazy;
 pub mod merge_buf;
 pub mod par_stage;
 pub(crate) mod pipe;
+pub mod pull_source;
 pub(crate) mod thunk;
 pub mod worklist;
 

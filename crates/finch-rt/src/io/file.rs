@@ -48,6 +48,14 @@ fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+fn check_file_deadline(limit: Option<std::time::Instant>) -> Result<(), IoError> {
+    if crate::scope::deadline::expired_at(limit) {
+        Err(IoError::TimedOut)
+    } else {
+        Ok(())
+    }
+}
+
 fn map_blocking_err(err: BlockingError) -> IoError {
     match err {
         BlockingError::Cancelled => IoError::Cancelled,
@@ -214,6 +222,8 @@ impl File {
     /// Opens a file at `path` with POSIX `flags` (e.g. `O_RDONLY`, `O_RDWR | O_CREAT | O_TRUNC`)
     /// and `mode` (e.g. `0o644`), offloading the blocking open to the runtime's `BlockingPool`.
     pub fn open(path: impl AsRef<Path>, flags: i32, mode: u32) -> Result<Self, IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
         let path_bytes = path.as_ref().as_os_str().as_encoded_bytes();
         let cpath = CString::new(path_bytes).map_err(|_| IoError::InvalidInput)?;
         let open_flags = flags | libc::O_CLOEXEC;
@@ -227,7 +237,8 @@ impl File {
             });
         }
 
-        let fd = call_blocking_owned(move || {
+        let inner = call_blocking_owned(move || {
+            check_file_deadline(deadline)?;
             // SAFETY: `cpath` is a valid NUL-terminated path string. On macOS, `mode_t` is
             // promoted to `c_uint` when passed through variadic `libc::open`.
             // KANI: proof_file_c_abi_slice_and_path_guards
@@ -235,14 +246,14 @@ impl File {
             if raw < 0 {
                 Err(IoError::from_errno(last_errno()))
             } else {
-                Ok(raw)
+                // If cancellation wins while open is running, discarding
+                // the unclaimed result still closes the descriptor.
+                Ok(FileInner::new(raw))
             }
         })
         .map_err(map_blocking_err)??;
 
-        Ok(Self {
-            inner: FileInner::new(fd),
-        })
+        Ok(Self { inner })
     }
 
     /// Wraps an already-open OS file descriptor (taking ownership for single close).
@@ -258,6 +269,8 @@ impl File {
 
     /// Reads up to `buf.len()` bytes from the file's shared stream offset.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
         if self.inner.is_closed() {
             return Err(IoError::Closed);
         }
@@ -310,6 +323,7 @@ impl File {
             };
             let mut tmp = vec![0u8; max_len];
             loop {
+                check_file_deadline(deadline)?;
                 // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
                 // KANI: proof_file_c_abi_slice_and_path_guards
                 let n = unsafe { libc::read(raw_fd, tmp.as_mut_ptr().cast::<c_void>(), max_len) };
@@ -359,6 +373,8 @@ impl File {
     ///
     /// Returns `Err(IoError::Unsupported)` for pipes, FIFOs, and non-seekable descriptors.
     pub fn pread(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
         if self.inner.is_closed() {
             return Err(IoError::Closed);
         }
@@ -411,6 +427,7 @@ impl File {
             }
             let mut tmp = vec![0u8; max_len];
             loop {
+                check_file_deadline(deadline)?;
                 // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
                 // KANI: proof_file_positional_and_offset_bounds
                 let n =
@@ -435,6 +452,8 @@ impl File {
 
     /// Writes `buf` at the file's shared stream offset.
     pub fn write(&self, buf: &[u8]) -> Result<usize, IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
         if self.inner.is_closed() {
             return Err(IoError::Closed);
         }
@@ -486,6 +505,7 @@ impl File {
                 return Err(IoError::Closed);
             };
             loop {
+                check_file_deadline(deadline)?;
                 // SAFETY: `raw_fd` is guarded live and `owned` is a valid readable slice.
                 // KANI: proof_file_c_abi_slice_and_path_guards
                 let n =
@@ -517,6 +537,8 @@ impl File {
 
     /// Flushes all modified data and metadata for this file to durable storage (`fsync`).
     pub fn sync(&self) -> Result<(), IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
         if self.inner.is_closed() {
             return Err(IoError::Closed);
         }
@@ -553,6 +575,7 @@ impl File {
                 return Err(IoError::Closed);
             };
             loop {
+                check_file_deadline(deadline)?;
                 // SAFETY: `raw_fd` is guarded live by `fd.read()`.
                 // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
                 let rc = unsafe { libc::fsync(raw_fd) };

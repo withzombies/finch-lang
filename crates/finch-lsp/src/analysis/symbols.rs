@@ -13,7 +13,7 @@ pub fn document_symbols(snap: &AnalysisSnapshot, uri: &str) -> Vec<DocumentSymbo
     let Some(file_id) = snap.file_id_for_uri(uri) else {
         return Vec::new();
     };
-    let Some(src_file) = snap.sema.source_map.get(file_id) else {
+    let Some(src_file) = snap.source_map.get(file_id) else {
         return Vec::new();
     };
     let Some(ast_file) = snap.ast_files.get(&file_id) else {
@@ -41,7 +41,7 @@ pub fn workspace_symbols(
 
     for snap in snapshots {
         for (&file_id, ast_file) in &snap.ast_files {
-            let Some(src_file) = snap.sema.source_map.get(file_id) else {
+            let Some(src_file) = snap.source_map.get(file_id) else {
                 continue;
             };
             let Some(uri) = snap.uri_for_file(file_id) else {
@@ -147,7 +147,7 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             }
             Some(DocumentSymbol {
                 name: c.name.name.clone(),
-                detail: Some("class".to_string()),
+                detail: Some(if c.is_actor { "actor" } else { "class" }.to_string()),
                 kind: SymbolKind::Class as u8,
                 range,
                 selection_range: sel,
@@ -168,7 +168,18 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                 let detail = if case.payload.is_empty() {
                     None
                 } else {
-                    let tys: Vec<String> = case.payload.iter().map(render_type_expr).collect();
+                    let tys: Vec<String> = case
+                        .payload
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let ty = render_type_expr(t);
+                            match case.labels.get(i).and_then(Option::as_ref) {
+                                Some(label) => format!("{}: {ty}", label.name),
+                                None => ty,
+                            }
+                        })
+                        .collect();
                     Some(format!("({})", tys.join(", ")))
                 };
                 children.push(DocumentSymbol {
@@ -481,7 +492,6 @@ fn render_type_expr(ty: &ast::TypeExpr) -> String {
             let ps: Vec<String> = params.iter().map(render_type_expr).collect();
             format!("({}) -> {}", ps.join(", "), render_type_expr(ret))
         }
-        TypeKind::Sending(inner) => format!("sending {}", render_type_expr(inner)),
         TypeKind::Existential(bounds) => {
             let parts: Vec<String> = bounds.iter().map(|b| render_path(&b.path)).collect();
             format!("any {}", parts.join(" & "))

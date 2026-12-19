@@ -59,17 +59,32 @@ enum Directive {
     EndIf,
 }
 
+/// Whether parsing needs a separate active token stream when the caller
+/// also needs the original tokens (e.g. to verify formatting).
+pub fn has_directives(tokens: &[Token]) -> bool {
+    tokens
+        .windows(2)
+        .any(|pair| match_directive(pair, 0).is_some())
+}
+
 /// Evaluates `#if` / `#elseif` / `#else` / `#endif` directives on a lexed token stream,
 /// stripping inactive branches while preserving `Eof` and diagnostic spans.
-pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBag) -> Vec<Token> {
-    let mut out = Vec::with_capacity(tokens.len());
+pub fn preprocess(
+    mut tokens: Vec<Token>,
+    env: TargetEnv<'_>,
+    bag: &mut DiagnosticBag,
+) -> Vec<Token> {
+    // Compact into the same vector. Positions before `kept` contain active
+    // tokens. Everything from `i` onward is still the original input.
+    let mut kept = 0;
     let mut stack: Vec<CondFrame> = Vec::new();
     let mut i = 0;
     let mut force_leading_newline = false;
 
     while i < tokens.len() {
         if matches!(tokens[i].kind, TokenKind::Eof) {
-            out.push(tokens[i].clone());
+            tokens.swap(kept, i);
+            kept += 1;
             break;
         }
 
@@ -193,13 +208,15 @@ pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBa
 
         let is_active = stack.last().is_none_or(|f| f.currently_active);
         if is_active {
-            let mut tok = tokens[i].clone();
             if force_leading_newline {
-                tok.has_leading_newline = true;
-                tok.has_leading_whitespace = true;
+                tokens[i].has_leading_newline = true;
+                tokens[i].has_leading_whitespace = true;
                 force_leading_newline = false;
             }
-            out.push(tok);
+            if kept != i {
+                tokens.swap(kept, i);
+            }
+            kept += 1;
         }
         i += 1;
     }
@@ -212,7 +229,8 @@ pub fn preprocess(tokens: Vec<Token>, env: TargetEnv<'_>, bag: &mut DiagnosticBa
         );
     }
 
-    out
+    tokens.truncate(kept);
+    tokens
 }
 
 fn match_directive(tokens: &[Token], idx: usize) -> Option<Directive> {

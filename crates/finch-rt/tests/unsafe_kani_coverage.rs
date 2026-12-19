@@ -41,28 +41,97 @@ fn collect_kani_proof_names(kani_dir: &Path) -> BTreeSet<String> {
 
     for path in files {
         let src = fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = src.lines().collect();
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.split("fn ").nth(1) {
-                let fn_name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
-                if fn_name.starts_with("proof_") {
-                    let window_start = idx.saturating_sub(6);
-                    let has_proof_attr = lines[window_start..idx].iter().any(|l| {
-                        let t = l.trim();
-                        t.contains("kani::proof")
-                    });
-                    if has_proof_attr {
-                        names.insert(fn_name);
-                    }
-                }
-            }
-        }
+        let file = syn::parse_file(&src)
+            .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+        collect_annotated_proofs(&file.items, &mut names);
     }
     names
+}
+
+/// Inspect the declaration's own attributes. A fixed lookback window
+/// misses multiline stubs and can accidentally accept a preceding proof.
+fn collect_annotated_proofs(items: &[syn::Item], names: &mut BTreeSet<String>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(f) => {
+                let name = f.sig.ident.to_string();
+                if name.starts_with("proof_") && f.attrs.iter().any(is_proof_attribute) {
+                    names.insert(name);
+                }
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, items)) = &m.content {
+                    collect_annotated_proofs(items, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_proof_attribute(attr: &syn::Attribute) -> bool {
+    use syn::{Meta, Token, punctuated::Punctuated};
+    let is_proof = |path: &syn::Path| {
+        path.segments.len() == 2
+            && path.segments[0].ident == "kani"
+            && path.segments[1].ident == "proof"
+    };
+    if let Meta::Path(path) = &attr.meta {
+        return is_proof(path);
+    }
+    if !attr.path().is_ident("cfg_attr") {
+        return false;
+    }
+    let Ok(args) = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    let mut args = args.iter();
+    matches!(args.next(), Some(Meta::Path(path)) if path.is_ident("kani"))
+        && args.any(|arg| matches!(arg, Meta::Path(path) if is_proof(path)))
+}
+
+#[test]
+fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
+    let file = syn::parse_file(
+        r#"
+        #[cfg_attr(kani, kani::proof)]
+        #[cfg_attr(kani, kani::unwind(4))]
+        #[cfg_attr(
+            kani,
+            kani::stub(crate::one, first)
+        )]
+        #[cfg_attr(
+            kani,
+            kani::stub(crate::two, second)
+        )]
+        pub(super) fn proof_wrapped() {}
+        fn proof_unannotated() {}
+        // #[kani::proof]
+        fn proof_commented() {}
+        #[cfg_attr(not(kani), kani::proof)]
+        fn proof_wrong_condition() {}
+        #[cfg_attr(kani, kani::proof_like)]
+        fn proof_wrong_name() {}
+        #[kani::proof]
+        fn proof_previous() {}
+        fn proof_neighbor() {}
+        mod inner {
+            #[kani::proof]
+            fn proof_nested() {}
+        }
+    "#,
+    )
+    .unwrap();
+    let mut names = BTreeSet::new();
+    collect_annotated_proofs(&file.items, &mut names);
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "proof_nested".to_owned(),
+            "proof_previous".to_owned(),
+            "proof_wrapped".to_owned(),
+        ])
+    );
 }
 
 /// Strips line comments (`//...`) and double-quoted string literals from a single

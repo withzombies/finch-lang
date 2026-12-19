@@ -6,18 +6,27 @@
 //! dynamically sized collections holding `Drop` elements, reading pending `par let`
 //! bindings, and `self` resurrection inside `Drop.drop()`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
+use crate::assoc::WhereEnv;
+use crate::closures::align_arg_param_indices;
 use crate::collect::SemaContext;
+use crate::graph::Dependencies;
 use crate::hir::{
-    CallTarget, ExitEffectSummary, ExitViolationKind, ExitViolationReason, HirAssignTarget,
-    HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction, HirModule, HirPatternKind,
-    HirStmtKind,
+    BinaryOp, CallTarget, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
+    HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirPatternKind,
+    HirStmt, HirStmtKind,
 };
 use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
+use crate::isolation::has_unbounded_drop;
+use crate::traits::find_conformance;
 use crate::ty::Ty;
+use crate::visit;
+
+mod locals;
 
 /// Runs fixed-point exit-effect inference across all functions/methods and verifies
 /// every `scoped` `onExit:` action (direct, forwarded, and indirect) and every `Drop.drop` hook!
@@ -26,38 +35,19 @@ pub fn verify_exit_actions_and_drops(
     hir_modules: &BTreeMap<ModuleId, HirModule>,
     bag: &mut DiagnosticBag,
 ) {
-    // Pass 1: Collect direct call graph and compute local (intra-procedural) exit effects for all user functions.
+    // Compute each local effect once and record its direct callees.
     let mut call_graph: HashMap<DefId, HashSet<DefId>> = HashMap::new();
-    let mut all_user_fns: Vec<DefId> = Vec::new();
 
-    for hmod in hir_modules.values() {
-        for f in &hmod.functions {
-            all_user_fns.push(f.def_id);
-            let (local_sum, callees) = compute_local_exit_effects(ctx, f);
-            ctx.exit_summaries.insert(f.def_id, local_sum);
-            call_graph.insert(f.def_id, callees);
-        }
-        for imp in &hmod.impls {
-            for m in &imp.methods {
-                all_user_fns.push(m.def_id);
-                let (local_sum, callees) = compute_local_exit_effects(ctx, m);
-                ctx.exit_summaries.insert(m.def_id, local_sum);
-                call_graph.insert(m.def_id, callees);
-            }
-        }
-        for tr in &hmod.traits {
-            for m in &tr.methods {
-                all_user_fns.push(m.def_id);
-                let (local_sum, callees) = compute_local_exit_effects(ctx, m);
-                ctx.exit_summaries.insert(m.def_id, local_sum);
-                call_graph.insert(m.def_id, callees);
-            }
-        }
+    for f in hir_modules.values().flat_map(HirModule::callables) {
+        let (local_sum, callees) = compute_local_exit_effects(ctx, f);
+        ctx.exit_summaries.insert(f.def_id, local_sum);
+        call_graph.insert(f.def_id, callees);
     }
 
-    // Pass 2: Mark recursive functions (direct or mutual recursion SCCs) as unbounded_work!
-    let recursive = find_recursive_fns(&all_user_fns, &call_graph);
-    for rdef in recursive {
+    let graph = Dependencies::build(call_graph.keys().copied(), |id| {
+        call_graph.get(&id).into_iter().flatten().copied()
+    });
+    for &rdef in graph.cycles.iter().flatten() {
         let rname = ctx.def_name(rdef);
         if let Some(sum) = ctx.exit_summaries.get_mut(&rdef) {
             sum.unbounded_work = true;
@@ -69,1157 +59,847 @@ pub fn verify_exit_actions_and_drops(
         }
     }
 
-    // Pass 3: Fixed-point propagation of exit effects across the call graph!
-    for _iter in 0..64 {
-        let mut changed = false;
-        let snapshot = ctx.exit_summaries.clone();
-        for (&caller, callees) in &call_graph {
-            let caller_name = ctx.def_name(caller);
-            let Some(caller_sum) = ctx.exit_summaries.get_mut(&caller) else {
-                continue;
-            };
-            for &callee in callees {
-                if let Some(callee_sum) = snapshot.get(&callee) {
-                    changed |= caller_sum.merge_from(callee_sum, &caller_name);
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    propagate_exit_effects(ctx, &graph);
 
-    // Pass 4: Verify all `scoped` `onExit` blocks (direct, forwarded, and indirect function values)
-    // and all `Drop.drop()` implementations!
-    let summaries = ctx.exit_summaries.clone();
-    for hmod in hir_modules.values() {
-        for f in &hmod.functions {
-            verify_fn_exit_sites(ctx, &summaries, f, bag);
-        }
-        for imp in &hmod.impls {
-            let is_drop_impl = imp.trait_def == Some(WellKnown::Drop.def_id());
-            for m in &imp.methods {
-                verify_fn_exit_sites(ctx, &summaries, m, bag);
-                if is_drop_impl && m.name == "drop" {
-                    verify_drop_hook(ctx, &summaries, m, bag);
-                }
-            }
-        }
-        for tr in &hmod.traits {
-            for m in &tr.methods {
-                verify_fn_exit_sites(ctx, &summaries, m, bag);
-            }
-        }
-    }
+    verify_exit_sites(ctx, hir_modules, bag);
 }
 
 fn compute_local_exit_effects(
     ctx: &SemaContext,
     func: &HirFunction,
 ) -> (ExitEffectSummary, HashSet<DefId>) {
-    let mut sum = ExitEffectSummary::default();
-    let mut callees = HashSet::new();
-    if let Some(body) = &func.body {
-        let par_locals: HashSet<LocalId> = func
-            .locals
-            .iter()
-            .filter(|l| l.is_par_let)
-            .map(|l| l.id)
-            .collect();
-        analyze_block_effects(
-            ctx,
-            &func.name,
-            body,
-            &par_locals,
-            &mut sum,
-            &mut callees,
-            false,
-        );
+    let mut effects = Effects::new(ctx, func, &func.name, None);
+    if !func.is_static
+        && func.kind != FuncKind::Init
+        && func.owner_ty.as_ref().is_some_and(|ty| ctx.is_actor(ty))
+    {
+        effects.actor_wait();
     }
-    (sum, callees)
+    if let Some(body) = &func.body {
+        visit::visit_block(body, &mut effects);
+    }
+    (effects.sum, effects.callees)
 }
 
-fn analyze_block_effects(
-    ctx: &SemaContext,
-    owner_name: &str,
-    blk: &HirBlock,
-    par_locals: &HashSet<LocalId>,
-    sum: &mut ExitEffectSummary,
-    callees: &mut HashSet<DefId>,
-    in_exit_action: bool,
-) {
-    for stmt in &blk.stmts {
-        match &stmt.kind {
-            HirStmtKind::Let { init: Some(e), .. }
-            | HirStmtKind::Var { init: Some(e), .. }
-            | HirStmtKind::Return(Some(e))
-            | HirStmtKind::Expr(e) => {
-                analyze_expr_effects(ctx, owner_name, e, par_locals, sum, callees, in_exit_action);
+/// The same walk computes a function's summary and checks an inline exit
+/// action. Only the latter can join a pending child of the enclosing function.
+struct Effects<'a> {
+    ctx: &'a SemaContext,
+    owner: &'a HirFunction,
+    label: &'a str,
+    par_locals: Option<&'a HashSet<LocalId>>,
+    env: OnceCell<WhereEnv>,
+    bounded_locals: OnceCell<HashSet<LocalId>>,
+    sum: ExitEffectSummary,
+    callees: HashSet<DefId>,
+    deriving: Vec<(WellKnown, Ty)>,
+    derived: HashMap<WellKnown, HashSet<Ty>>,
+}
+
+impl<'a> Effects<'a> {
+    fn new(
+        ctx: &'a SemaContext,
+        owner: &'a HirFunction,
+        label: &'a str,
+        par_locals: Option<&'a HashSet<LocalId>>,
+    ) -> Self {
+        Self {
+            ctx,
+            owner,
+            label,
+            par_locals,
+            env: OnceCell::new(),
+            bounded_locals: OnceCell::new(),
+            sum: ExitEffectSummary::default(),
+            callees: HashSet::new(),
+            deriving: Vec::new(),
+            derived: HashMap::new(),
+        }
+    }
+
+    fn violation(&mut self, kind: ExitViolationKind, detail: impl Into<String>) {
+        use ExitViolationKind::*;
+        match kind {
+            Parks | PendingParLetJoin => self.sum.can_park = true,
+            BlocksWorker => self.sum.can_block = true,
+            SpawnsChild => self.sum.can_spawn = true,
+            PropagatesError => self.sum.can_propagate_error = true,
+            UnboundedLoop | Recursion => self.sum.unbounded_work = true,
+            UnboundedCollectionDrop => self.sum.unbounded_drop = true,
+            OpenTraitCall | UnknownCallback | UnverifiedFfi | DropSelfResurrection => {
+                self.sum.unknown_call = true;
             }
-            HirStmtKind::ParLet { init, .. } => {
-                sum.can_spawn = true;
-                sum.reasons.push(ExitViolationReason {
-                    kind: ExitViolationKind::SpawnsChild,
-                    detail: "`par let` starts a child task".to_string(),
-                    call_chain: vec![owner_name.to_string()],
-                });
-                analyze_expr_effects(
-                    ctx,
-                    owner_name,
-                    init,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
+        }
+        self.sum.reasons.push(ExitViolationReason {
+            kind,
+            detail: detail.into(),
+            call_chain: vec![self.label.to_owned()],
+        });
+    }
+
+    fn actor_wait(&mut self) {
+        self.violation(
+            ExitViolationKind::Parks,
+            "an actor call may wait for another turn",
+        );
+    }
+
+    fn callback(&mut self, cb: &HirExpr) {
+        match &cb.kind {
+            HirExprKind::Closure { body, .. } => visit::visit_block(body, self),
+            HirExprKind::FuncRef { def_id, .. } => {
+                self.callees.insert(*def_id);
             }
-            HirStmtKind::Assign { target, value, .. } => {
-                // Check implicit drop of dynamically sized collection holding `Drop` elements
-                // (`subscriptions = []` in `onExit`, `guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`)!
-                if let HirAssignTarget::Local(loc) = target {
-                    if ty_is_unbounded_drop_collection(ctx, &value.ty) {
-                        sum.unbounded_drop = true;
-                        sum.reasons.push(ExitViolationReason {
-                            kind: ExitViolationKind::UnboundedCollectionDrop,
-                            detail: format!(
-                                "overwriting `{}` can release an unbounded number of `Drop` elements",
-                                ctx.display_ty(&value.ty)
-                            ),
-                            call_chain: vec![owner_name.to_string()],
-                        });
-                    }
-                    let _ = loc;
-                } else if let HirAssignTarget::Field { receiver, .. } = target {
-                    if ty_is_unbounded_drop_collection(ctx, &value.ty) {
-                        sum.unbounded_drop = true;
-                        sum.reasons.push(ExitViolationReason {
-                            kind: ExitViolationKind::UnboundedCollectionDrop,
-                            detail: format!(
-                                "replacing field of type `{}` can release an unbounded number of `Drop` elements",
-                                ctx.display_ty(&value.ty)
-                            ),
-                            call_chain: vec![owner_name.to_string()],
-                        });
-                    }
-                    analyze_expr_effects(
-                        ctx,
-                        owner_name,
-                        receiver,
-                        par_locals,
-                        sum,
-                        callees,
-                        in_exit_action,
-                    );
-                }
-                analyze_expr_effects(
-                    ctx,
-                    owner_name,
-                    value,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
-            }
-            HirStmtKind::Guard {
-                conditions,
-                else_body,
+            _ => self.violation(
+                ExitViolationKind::UnknownCallback,
+                "exit action callback target is unknown at compile time",
+            ),
+        }
+    }
+
+    fn open_trait_call(&mut self, trait_def: DefId, method_def: DefId) {
+        self.violation(
+            ExitViolationKind::OpenTraitCall,
+            format!(
+                "call to open trait method `{}.{}` cannot be verified for exit safety",
+                self.ctx.def_name(trait_def),
+                self.ctx.def_name(method_def)
+            ),
+        );
+    }
+
+    fn call(&mut self, target: &CallTarget, receiver: Option<&Ty>, args: &[HirExpr]) {
+        match target {
+            CallTarget::Direct { def_id, .. }
+            | CallTarget::TraitConformance {
+                method_def: def_id, ..
             } => {
-                for c in conditions {
-                    analyze_cond_effects(
-                        ctx,
-                        owner_name,
-                        c,
-                        par_locals,
-                        sum,
-                        callees,
-                        in_exit_action,
-                    );
+                if let Some(wk) = WellKnown::from_def_id(*def_id) {
+                    self.builtin_call(wk, receiver, args);
+                    if wk.is_audited_exit_safe() {
+                        return;
+                    }
                 }
-                analyze_block_effects(
-                    ctx,
-                    owner_name,
-                    else_body,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
-            }
-            HirStmtKind::While { conditions, body } => {
-                sum.unbounded_work = true;
-                sum.reasons.push(ExitViolationReason {
-                    kind: ExitViolationKind::UnboundedLoop,
-                    detail: "`while` loop has no proven iteration bound".to_string(),
-                    call_chain: vec![owner_name.to_string()],
-                });
-                for c in conditions {
-                    analyze_cond_effects(
-                        ctx,
-                        owner_name,
-                        c,
-                        par_locals,
-                        sum,
-                        callees,
-                        in_exit_action,
-                    );
+                // A synthesized method has a declaration but no body for
+                // the call graph to inspect. Walk its generated field calls.
+                if let Some(ty) = receiver
+                    && let Some(sig) = self.ctx.funcs.get(def_id)
+                    && sig.kind == FuncKind::SynthesizedTraitMethod
+                {
+                    match sig.trait_def.and_then(WellKnown::from_def_id) {
+                        Some(WellKnown::Equatable) => {
+                            return self.witness(ty, WellKnown::EquatableEqualsMethod);
+                        }
+                        Some(WellKnown::Hashable) => {
+                            return self.witness(ty, WellKnown::HashableHashMethod);
+                        }
+                        _ => {}
+                    }
                 }
-                analyze_block_effects(
-                    ctx,
-                    owner_name,
-                    body,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
+                self.callees.insert(*def_id);
             }
-            HirStmtKind::For { iterable, body, .. } => {
-                sum.unbounded_work = true;
-                sum.reasons.push(ExitViolationReason {
-                    kind: ExitViolationKind::UnboundedLoop,
-                    detail: "`for` loop has no proven constant iteration bound".to_string(),
-                    call_chain: vec![owner_name.to_string()],
-                });
-                analyze_expr_effects(
-                    ctx,
-                    owner_name,
-                    iterable,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
-                analyze_block_effects(
-                    ctx,
-                    owner_name,
-                    body,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
+            CallTarget::GenericTrait {
+                trait_def,
+                method_def,
+                ..
+            } => {
+                // Primitive and container methods share this HIR call shape
+                // with open requirements on T. Only the latter are unknown.
+                if let Some(ty) = receiver
+                    && let Some(
+                        method @ (WellKnown::EquatableEqualsMethod
+                        | WellKnown::ComparableCompareMethod
+                        | WellKnown::HashableHashMethod),
+                    ) = WellKnown::from_def_id(*method_def)
+                {
+                    self.witness(ty, method);
+                } else {
+                    self.open_trait_call(*trait_def, *method_def);
+                }
             }
+            CallTarget::ExistentialWitness {
+                trait_def,
+                method_def,
+            } => {
+                self.open_trait_call(*trait_def, *method_def);
+            }
+            CallTarget::Indirect => self.violation(
+                ExitViolationKind::UnknownCallback,
+                "indirect call to unknown callback cannot be verified for exit safety",
+            ),
+            CallTarget::ExternalFfi {
+                c_symbol,
+                is_blocking: true,
+                ..
+            } => self.violation(
+                ExitViolationKind::BlocksWorker,
+                format!("blocking foreign call `{c_symbol}` is forbidden in exit actions"),
+            ),
+            CallTarget::ExternalFfi { c_symbol, .. } => self.violation(
+                ExitViolationKind::UnverifiedFfi,
+                format!("foreign call `{c_symbol}` lacks an audited exit-safe contract"),
+            ),
+            CallTarget::NumericConversion(_)
+            | CallTarget::StructInit { .. }
+            | CallTarget::ClassInit { .. }
+            | CallTarget::StructCopy { .. }
+            | CallTarget::EnumVariant { .. }
+            | CallTarget::Error => {}
+        }
+    }
+
+    fn builtin_call(&mut self, method: WellKnown, receiver: Option<&Ty>, args: &[HirExpr]) {
+        use WellKnown::*;
+        if !method.can_spawn()
+            && args.iter().any(|arg| matches!(arg.ty, Ty::Fn { .. }))
+            && receiver.is_some_and(|ty| {
+                matches!(
+                    ty,
+                    Ty::Array(_) | Ty::Dict(..) | Ty::Optional(_) | Ty::Result { .. } | Ty::String
+                ) || ty.nominal_def() == Some(Utf8View.def_id())
+            })
+        {
+            self.collection_callbacks(method.def_id(), args);
+        }
+        match (method, receiver, args) {
+            (HasherCombineMethod, _, [value]) => self.witness(&value.ty, HashableHashMethod),
+            (SetFromMethod, _, [array]) => {
+                if let Ty::Array(key) = &array.ty {
+                    let count = match &array.kind {
+                        HirExprKind::ArrayLit(items) => Some(items.len()),
+                        _ => None,
+                    };
+                    self.insert_keys(key, count);
+                }
+            }
+            // mapValues and filter insert retained keys into a fresh table.
+            (
+                DictContainsKeyMethod
+                | DictGetDefaultMethod
+                | DictRemovingMethod
+                | DictInsertingForKeyMethod
+                | DictMergingMethod
+                | DictMapValuesMethod
+                | DictFilterMethod,
+                Some(Ty::Dict(key, _)),
+                _,
+            ) => {
+                self.lookup(key);
+            }
+            (
+                SetContainsMethod
+                | SetInsertingMethod
+                | SetRemovingMethod
+                | SetUnionMethod
+                | SetIntersectionMethod
+                | SetSubtractingMethod
+                | SetSymmetricDifferenceMethod
+                | SetIsSubsetOfMethod
+                | SetIsSupersetOfMethod
+                | SetIsDisjointWithMethod,
+                Some(Ty::Set(key)),
+                _,
+            ) => {
+                self.lookup(key);
+            }
+            (ArraySortedMethod, Some(Ty::Array(item)), _) => {
+                self.witness(item, ComparableCompareMethod)
+            }
+            (
+                ArrayContainsMethod
+                | ArrayFirstIndexOfMethod
+                | ArrayFirstIndexOfInMethod
+                | ArrayLastIndexOfMethod
+                | ArrayLastIndexOfInMethod
+                | ArrayHasPrefixMethod
+                | ArrayHasSuffixMethod
+                | ArraySplitOnceMethod
+                | ArraySplitLastMethod,
+                Some(Ty::Array(item)),
+                _,
+            ) => self.witness(item, EquatableEqualsMethod),
             _ => {}
         }
     }
-    if let Some(tail) = &blk.tail_expr {
-        analyze_expr_effects(
-            ctx,
-            owner_name,
-            tail,
-            par_locals,
-            sum,
-            callees,
-            in_exit_action,
-        );
-    }
-}
 
-fn analyze_cond_effects(
-    ctx: &SemaContext,
-    owner_name: &str,
-    cond: &HirCondition,
-    par_locals: &HashSet<LocalId>,
-    sum: &mut ExitEffectSummary,
-    callees: &mut HashSet<DefId>,
-    in_exit_action: bool,
-) {
-    match cond {
-        HirCondition::Expr(e)
-        | HirCondition::Let { value: e, .. }
-        | HirCondition::Case { value: e, .. } => {
-            analyze_expr_effects(ctx, owner_name, e, par_locals, sum, callees, in_exit_action);
+    /// A lookup hashes the key and may compare it with a matching candidate.
+    fn lookup(&mut self, key: &Ty) {
+        self.witness(key, WellKnown::HashableHashMethod);
+        self.witness(key, WellKnown::EquatableEqualsMethod);
+    }
+
+    /// In a new table the first key has nothing to collide with.
+    fn insert_keys(&mut self, key: &Ty, count: Option<usize>) {
+        match count {
+            Some(0) => {}
+            Some(1) => self.witness(key, WellKnown::HashableHashMethod),
+            _ => self.lookup(key),
         }
     }
-}
 
-fn analyze_expr_effects(
-    ctx: &SemaContext,
-    owner_name: &str,
-    expr: &HirExpr,
-    par_locals: &HashSet<LocalId>,
-    sum: &mut ExitEffectSummary,
-    callees: &mut HashSet<DefId>,
-    in_exit_action: bool,
-) {
-    match &expr.kind {
-        HirExprKind::Local(loc) if in_exit_action && par_locals.contains(loc) => {
-            sum.can_park = true;
-            sum.reasons.push(ExitViolationReason {
-                kind: ExitViolationKind::PendingParLetJoin,
-                detail:
-                    "reading a pending `par let` binding can park waiting for the child to join"
-                        .to_string(),
-                call_chain: vec![owner_name.to_string()],
-            });
-        }
-        HirExprKind::Propagate(inner) => {
-            sum.can_propagate_error = true;
-            sum.reasons.push(ExitViolationReason {
-                kind: ExitViolationKind::PropagatesError,
-                detail: "exit action cannot propagate errors with `?`".to_string(),
-                call_chain: vec![owner_name.to_string()],
-            });
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                inner,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            target,
-            args,
-        } => {
-            if let Some(r) = receiver {
-                analyze_expr_effects(ctx, owner_name, r, par_locals, sum, callees, in_exit_action);
-            }
-            for a in args {
-                analyze_expr_effects(ctx, owner_name, a, par_locals, sum, callees, in_exit_action);
-            }
-            match target {
-                CallTarget::Direct { def_id, .. }
-                | CallTarget::TraitConformance {
-                    method_def: def_id, ..
-                } => {
-                    if let Some(wk) = WellKnown::from_def_id(*def_id)
-                        && wk.is_audited_exit_safe()
-                    {
-                        return;
-                    }
-                    callees.insert(*def_id);
-                }
-                CallTarget::GenericTrait {
-                    trait_def,
-                    method_def,
-                    ..
-                }
-                | CallTarget::ExistentialWitness {
-                    trait_def,
-                    method_def,
-                    ..
-                } => {
-                    // Open trait calls (`T: Finishable`, `any Finishable`) are rejected in exit actions
-                    // (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`)!
-                    sum.unknown_call = true;
-                    sum.reasons.push(ExitViolationReason {
-                        kind: ExitViolationKind::OpenTraitCall,
-                        detail: format!(
-                            "call to open trait method `{}.{}` cannot be verified for exit safety",
-                            ctx.def_name(*trait_def),
-                            ctx.def_name(*method_def)
-                        ),
-                        call_chain: vec![owner_name.to_string()],
-                    });
-                }
-                CallTarget::Indirect => {
-                    if let Some(c) = callee {
-                        analyze_expr_effects(
-                            ctx,
-                            owner_name,
-                            c,
-                            par_locals,
-                            sum,
-                            callees,
-                            in_exit_action,
-                        );
-                    }
-                    sum.unknown_call = true;
-                    sum.reasons.push(ExitViolationReason {
-                        kind: ExitViolationKind::UnknownCallback,
-                        detail:
-                            "indirect call to unknown callback cannot be verified for exit safety"
-                                .to_string(),
-                        call_chain: vec![owner_name.to_string()],
-                    });
-                }
-                CallTarget::ExternalFfi {
-                    c_symbol,
-                    is_blocking,
-                    ..
-                } => {
-                    if *is_blocking {
-                        sum.can_block = true;
-                        sum.reasons.push(ExitViolationReason {
-                            kind: ExitViolationKind::BlocksWorker,
-                            detail: format!(
-                                "blocking foreign call `{c_symbol}` is forbidden in exit actions"
-                            ),
-                            call_chain: vec![owner_name.to_string()],
-                        });
-                    } else {
-                        sum.unknown_call = true;
-                        sum.reasons.push(ExitViolationReason {
-                            kind: ExitViolationKind::UnverifiedFfi,
-                            detail: format!(
-                                "foreign call `{c_symbol}` lacks an audited exit-safe contract"
-                            ),
-                            call_chain: vec![owner_name.to_string()],
-                        });
-                    }
-                }
-                CallTarget::StructInit { .. }
-                | CallTarget::ClassInit { .. }
-                | CallTarget::StructCopy { .. }
-                | CallTarget::EnumVariant { .. }
-                | CallTarget::Error => {}
-            }
-        }
-        HirExprKind::FieldAccess { receiver, .. }
-        | HirExprKind::ComputedPropAccess { receiver, .. }
-        | HirExprKind::TupleIndex { receiver, .. }
-        | HirExprKind::OptionalChainField { receiver, .. }
-        | HirExprKind::Unary {
-            operand: receiver, ..
-        }
-        | HirExprKind::ForceUnwrap(receiver)
-        | HirExprKind::Expect { expr: receiver, .. }
-        | HirExprKind::BoxExistential {
-            inner: receiver, ..
-        } => {
-            analyze_expr_effects(
-                ctx,
-                owner_name,
+    fn write_target(&mut self, target: &HirAssignTarget, ty: &Ty) {
+        match target {
+            HirAssignTarget::Index {
                 receiver,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-        }
-        HirExprKind::Binary { lhs, rhs, .. } => {
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                lhs,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                rhs,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-        }
-        HirExprKind::Index {
-            receiver, index, ..
-        } => {
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                receiver,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                index,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-        }
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            for e in elems {
-                analyze_expr_effects(ctx, owner_name, e, par_locals, sum, callees, in_exit_action);
-            }
-        }
-        HirExprKind::DictLit(pairs) => {
-            for (k, v) in pairs {
-                analyze_expr_effects(ctx, owner_name, k, par_locals, sum, callees, in_exit_action);
-                analyze_expr_effects(ctx, owner_name, v, par_locals, sum, callees, in_exit_action);
-            }
-        }
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                analyze_cond_effects(ctx, owner_name, c, par_locals, sum, callees, in_exit_action);
-            }
-            analyze_block_effects(
-                ctx,
-                owner_name,
-                then_branch,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-            if let Some(eb) = else_branch {
-                analyze_expr_effects(
-                    ctx,
-                    owner_name,
-                    eb,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
-            }
-        }
-        HirExprKind::Match { subject, arms } => {
-            analyze_expr_effects(
-                ctx,
-                owner_name,
-                subject,
-                par_locals,
-                sum,
-                callees,
-                in_exit_action,
-            );
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    analyze_expr_effects(
-                        ctx,
-                        owner_name,
-                        g,
-                        par_locals,
-                        sum,
-                        callees,
-                        in_exit_action,
-                    );
+                is_dict: true,
+                ..
+            } => {
+                if let Ty::Dict(key, _) = &receiver.ty {
+                    self.lookup(key);
                 }
-                analyze_expr_effects(
-                    ctx,
-                    owner_name,
-                    &arm.body,
-                    par_locals,
-                    sum,
-                    callees,
-                    in_exit_action,
-                );
             }
+            HirAssignTarget::Tuple(parts) => {
+                if let Ty::Tuple(fields) = ty {
+                    for (part, field) in parts.iter().zip(fields) {
+                        self.write_target(part, &field.ty);
+                    }
+                }
+                return;
+            }
+            HirAssignTarget::Wildcard | HirAssignTarget::Field { is_weak: true, .. } => return,
+            _ => {}
         }
-        HirExprKind::Block(b) => {
-            analyze_block_effects(ctx, owner_name, b, par_locals, sum, callees, in_exit_action);
+        if self.is_unbounded_drop_collection(target, ty) {
+            self.violation(
+                ExitViolationKind::UnboundedCollectionDrop,
+                format!(
+                    "overwriting `{}` can release an unbounded number of `Drop` elements",
+                    self.ctx.display_ty(ty)
+                ),
+            );
         }
-        _ => {}
     }
-}
 
-/// Returns `true` if `ty` is a dynamically sized collection (`[T]`, `[K: V]`, `Set<T>`)
-/// whose element type contains a type with `Drop` (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`).
-fn ty_is_unbounded_drop_collection(ctx: &SemaContext, ty: &Ty) -> bool {
-    match ty {
-        Ty::Array(elem) | Ty::Set(elem) => ty_has_drop(ctx, elem),
-        Ty::Dict(k, v) => ty_has_drop(ctx, k) || ty_has_drop(ctx, v),
-        _ => false,
-    }
-}
-
-fn ty_has_drop(ctx: &SemaContext, ty: &Ty) -> bool {
-    let mut visited = HashSet::new();
-    ty_has_drop_guarded(ctx, ty, &mut visited)
-}
-
-/// Cycle-guarded worker for [`ty_has_drop`].
-///
-/// Recursive nominal types (`enum Value { case list([Value]) }`, or structs that
-/// reach themselves through a collection) are visited at most once: a nominal
-/// definition already on the walk contributes `false`, because any `Drop` type
-/// reachable through it is found on the first visit.
-fn ty_has_drop_guarded(ctx: &SemaContext, ty: &Ty, visited: &mut HashSet<DefId>) -> bool {
-    match ty {
-        Ty::Class { def, .. } | Ty::Opaque { def, .. } => {
-            ctx.type_facts.get(def).is_some_and(|f| f.has_drop)
-        }
-        Ty::Struct { def, .. } => {
-            if !visited.insert(*def) {
-                return false;
-            }
-            ctx.structs.get(def).is_some_and(|s| {
-                s.fields
-                    .iter()
-                    .any(|f| ty_has_drop_guarded(ctx, &f.ty, visited))
-            })
-        }
-        Ty::Enum { def, .. } => {
-            if !visited.insert(*def) {
-                return false;
-            }
-            ctx.enums.get(def).is_some_and(|e| {
-                e.cases.iter().any(|c| {
-                    c.payload
-                        .iter()
-                        .any(|p| ty_has_drop_guarded(ctx, p, visited))
-                })
-            })
-        }
-        Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-            ty_has_drop_guarded(ctx, inner, visited)
-        }
-        Ty::Dict(k, v) => {
-            ty_has_drop_guarded(ctx, k, visited) || ty_has_drop_guarded(ctx, v, visited)
-        }
-        Ty::Result { ok, err } => {
-            ty_has_drop_guarded(ctx, ok, visited) || ty_has_drop_guarded(ctx, err, visited)
-        }
-        Ty::Tuple(fields) => fields
-            .iter()
-            .any(|f| ty_has_drop_guarded(ctx, &f.ty, visited)),
-        _ => false,
-    }
-}
-
-fn find_recursive_fns(nodes: &[DefId], graph: &HashMap<DefId, HashSet<DefId>>) -> HashSet<DefId> {
-    let mut rec = HashSet::new();
-    for &start in nodes {
-        let mut visited = HashSet::new();
-        let mut stack: Vec<DefId> = graph
-            .get(&start)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        while let Some(curr) = stack.pop() {
-            if curr == start {
-                rec.insert(start);
-                break;
-            }
-            if visited.insert(curr)
-                && let Some(nexts) = graph.get(&curr)
+    /// The declared parameter type identifies which arguments to call.
+    /// Appending a closure or using one as a reducer seed only stores it.
+    fn collection_callbacks(&mut self, def: DefId, args: &[HirExpr]) {
+        let Some(sig) = self.ctx.funcs.get(&def) else {
+            return;
+        };
+        let mapping = align_arg_param_indices(self.ctx, Some(def), args, sig.params.len());
+        for (i, arg) in args.iter().enumerate() {
+            let slot = mapping
+                .as_ref()
+                .and_then(|m| m.get(i))
+                .copied()
+                .unwrap_or(i);
+            if sig
+                .params
+                .get(slot)
+                .is_some_and(|p| matches!(p.ty, Ty::Fn { .. }))
             {
-                stack.extend(nexts.iter().copied());
+                self.callback(arg);
             }
         }
     }
-    rec
+
+    /// Binary operators and collection operations acquire their implicit
+    /// callees during MIR lowering. Follow the same concrete witnesses here.
+    fn witness(&mut self, ty: &Ty, method: WellKnown) {
+        match ty {
+            Ty::Void | Ty::Never | Ty::String | Ty::Error => {}
+            _ if ty.has_scalar_equality() => {}
+            // Table equality looks up each key in the other table. Hashing
+            // a set just hashes its elements. Values are never used as keys.
+            Ty::Set(key) if method == WellKnown::EquatableEqualsMethod => self.lookup(key),
+            Ty::Dict(key, value) if method == WellKnown::EquatableEqualsMethod => {
+                self.lookup(key);
+                self.witness(value, method);
+            }
+            Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => self.witness(inner, method),
+            Ty::Result { ok: k, err: v } => {
+                self.witness(k, method);
+                self.witness(v, method);
+            }
+            Ty::Tuple(fields) => {
+                for field in fields {
+                    self.witness(&field.ty, method);
+                }
+            }
+            Ty::Enum { args, .. } if ty.is_prelude_enum() => {
+                for arg in args {
+                    self.witness(arg, method);
+                }
+            }
+            _ => self.resolve_witness(ty, method),
+        }
+    }
+
+    fn is_unbounded_drop_collection(&self, target: &HirAssignTarget, ty: &Ty) -> bool {
+        if matches!(
+            ty,
+            Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String | Ty::Error
+        ) {
+            return false;
+        }
+        let env = self
+            .env
+            .get_or_init(|| WhereEnv::for_function(self.ctx, self.owner));
+        if let HirAssignTarget::Local(id) = target
+            && locals::hides_owners(ty)
+            && self
+                .bounded_locals
+                .get_or_init(|| locals::bounded_locals(self.ctx, env, self.owner))
+                .contains(id)
+        {
+            return false;
+        }
+        has_unbounded_drop(self.ctx, env, ty)
+    }
+
+    fn resolve_witness(&mut self, ty: &Ty, method: WellKnown) {
+        let ctx = self.ctx;
+        if self
+            .derived
+            .get(&method)
+            .is_some_and(|types| types.contains(ty))
+        {
+            return;
+        }
+        let Some(requirement) = ctx.funcs.get(&method.def_id()) else {
+            self.violation(
+                ExitViolationKind::OpenTraitCall,
+                "unknown trait requirement",
+            );
+            return;
+        };
+        let Some(trait_def) = requirement.trait_def else {
+            self.violation(
+                ExitViolationKind::OpenTraitCall,
+                "unknown trait for implicit call",
+            );
+            return;
+        };
+        let env = self
+            .env
+            .get_or_init(|| WhereEnv::for_function(ctx, self.owner));
+        if matches!(ty, Ty::AssocProj { .. }) {
+            let concrete = env.normalize(ctx, ty);
+            // Normalization can leave a cyclic projection inside a container.
+            // Reopening it must not restart the same walk indefinitely.
+            if concrete == *ty
+                || self
+                    .deriving
+                    .iter()
+                    .any(|(m, active)| *m == method && active == ty)
+            {
+                self.open_trait_call(trait_def, method.def_id());
+            } else {
+                self.deriving.push((method, ty.clone()));
+                self.witness(&concrete, method);
+                self.deriving.pop();
+            }
+            return;
+        }
+        let Some((conf, subst)) = find_conformance(ctx, ty, trait_def, env) else {
+            self.open_trait_call(trait_def, method.def_id());
+            return;
+        };
+        if !conf.is_synthesized {
+            if let Some(&target) = conf.method_impls.get(&requirement.callable_key) {
+                self.callees.insert(target);
+            } else {
+                self.open_trait_call(trait_def, method.def_id());
+            }
+            return;
+        }
+
+        // A recursive payload can trigger an unbounded walk, even if each
+        // layer changes the type arguments. Box<Box<Int>> -> Box<Int> is
+        // finite because the second specialization is a strict subterm.
+        if self
+            .deriving
+            .iter()
+            .rev()
+            .find(|(m, outer)| *m == method && outer.nominal_def() == ty.nominal_def())
+            .is_some_and(|(_, outer)| !contains_type_argument(outer, ty))
+        {
+            self.violation(
+                ExitViolationKind::Recursion,
+                format!(
+                    "`{}` for `{}` is recursive without a proven bound",
+                    requirement.name,
+                    ctx.display_ty(ty)
+                ),
+            );
+            return;
+        }
+        self.deriving.push((method, ty.clone()));
+        if let Some(s) = ty.nominal_def().and_then(|def| ctx.structs.get(&def)) {
+            for field in &s.fields {
+                self.witness(&field.ty.substitute(&subst, Some(ty)), method);
+            }
+        } else if let Some(e) = ty.nominal_def().and_then(|def| ctx.enums.get(&def)) {
+            for payload in e.cases.iter().flat_map(|case| &case.payload) {
+                self.witness(&payload.substitute(&subst, Some(ty)), method);
+            }
+        } else {
+            self.open_trait_call(trait_def, method.def_id());
+        }
+        self.deriving.pop();
+        self.derived.entry(method).or_default().insert(ty.clone());
+    }
+}
+
+fn contains_type_argument(ty: &Ty, target: &Ty) -> bool {
+    let contains = |inner: &Ty| inner == target || contains_type_argument(inner, target);
+    match ty {
+        Ty::Struct { args, .. }
+        | Ty::Class { args, .. }
+        | Ty::Enum { args, .. }
+        | Ty::Opaque { args, .. } => args.iter().any(contains),
+        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => contains(inner),
+        Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => contains(k) || contains(v),
+        Ty::Tuple(fields) => fields.iter().any(|f| contains(&f.ty)),
+        _ => false,
+    }
+}
+
+impl visit::Visitor for Effects<'_> {
+    fn statement(&mut self, statement: &HirStmt) {
+        match &statement.kind {
+            HirStmtKind::ParLet { .. } => self.violation(
+                ExitViolationKind::SpawnsChild,
+                "`par let` starts a child task",
+            ),
+            HirStmtKind::While { .. } => self.violation(
+                ExitViolationKind::UnboundedLoop,
+                "`while` loop has no proven iteration bound",
+            ),
+            HirStmtKind::For { .. } => self.violation(
+                ExitViolationKind::UnboundedLoop,
+                "`for` loop has no proven constant iteration bound",
+            ),
+            HirStmtKind::Assign { target, value, .. } => self.write_target(target, &value.ty),
+            _ => {}
+        }
+    }
+
+    fn expression(&mut self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            // Creating a closure doesn't run its body. Invoked callbacks
+            // are analyzed at their call site.
+            HirExprKind::Closure { .. } => return false,
+            HirExprKind::Local(loc) | HirExprKind::Move { local: loc, .. }
+                if self.par_locals.is_some_and(|pending| pending.contains(loc)) =>
+            {
+                self.violation(
+                    ExitViolationKind::PendingParLetJoin,
+                    "reading a pending `par let` binding can park waiting for the child to join",
+                );
+            }
+            HirExprKind::Propagate(_) => self.violation(
+                ExitViolationKind::PropagatesError,
+                "exit action cannot propagate errors with `?`",
+            ),
+            HirExprKind::ComputedPropAccess {
+                receiver, prop_def, ..
+            } => {
+                self.callees.insert(*prop_def);
+                if self.ctx.is_actor(&receiver.ty) {
+                    self.actor_wait();
+                }
+            }
+            HirExprKind::Call {
+                receiver,
+                target,
+                args,
+                ..
+            } => {
+                self.call(target, receiver.as_ref().map(|r| &r.ty), args);
+            }
+            HirExprKind::DictLit(entries) => {
+                if let Ty::Dict(key, _) = &expr.ty {
+                    self.insert_keys(key, Some(entries.len()));
+                }
+            }
+            HirExprKind::Index {
+                receiver,
+                is_dict: true,
+                ..
+            } => {
+                if let Ty::Dict(key, _) = &receiver.ty {
+                    self.lookup(key);
+                }
+            }
+            HirExprKind::Binary { op, lhs, .. } => match op {
+                BinaryOp::Eq | BinaryOp::Ne => {
+                    self.witness(&lhs.ty, WellKnown::EquatableEqualsMethod)
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                    self.witness(&lhs.ty, WellKnown::ComparableCompareMethod);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        true
+    }
+}
+
+/// Notify only callers whose callee gained a fact. Recursion is already
+/// marked, so a self-edge cannot add anything to its own summary.
+fn propagate_exit_effects(ctx: &mut SemaContext, graph: &Dependencies) {
+    let mut queue: VecDeque<_> = ctx
+        .exit_summaries
+        .iter()
+        .filter(|(id, sum)| !sum.is_exit_safe() && !graph.users(**id).is_empty())
+        .map(|(&id, _)| id)
+        .collect();
+    queue.make_contiguous().sort_unstable();
+    let mut queued: HashSet<_> = queue.iter().copied().collect();
+
+    while let Some(callee) = queue.pop_front() {
+        queued.remove(&callee);
+        for &caller in graph.users(callee) {
+            if caller == callee {
+                continue;
+            }
+            let [Some(dest), Some(source)] =
+                ctx.exit_summaries.get_disjoint_mut([&caller, &callee])
+            else {
+                continue;
+            };
+            let name = ctx
+                .defs
+                .get(&caller)
+                .map_or("<function>", |d| d.name.as_str());
+            if dest.merge_from(source, name) && queued.insert(caller) {
+                queue.push_back(caller);
+            }
+        }
+    }
 }
 
 // ============================================================================
 // Verification of `scoped` `onExit` sites (direct, forwarded, and indirect!)
 // ============================================================================
 
-/// Tracks which locals hold a function reference to prelude `scoped` (or a wrapper forwarding to it).
-fn verify_fn_exit_sites(
+/// A higher-order helper receives a reference to the prelude's `scoped`.
+/// Track the formal parameter by identity, even across another helper.
+struct ForwardedScope {
+    function: DefId,
+    parameter: usize,
+    exit_slot: usize,
+    origin: Span,
+}
+
+fn verify_exit_sites(
     ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    func: &HirFunction,
+    modules: &BTreeMap<ModuleId, HirModule>,
     bag: &mut DiagnosticBag,
 ) {
-    let Some(body) = &func.body else {
+    let mut pending = VecDeque::new();
+    for function in modules.values().flat_map(HirModule::callables) {
+        ExitSites::check(ctx, function, None, &mut pending, bag);
+        if function.trait_def == Some(WellKnown::Drop.def_id()) && function.name == "drop" {
+            verify_drop_hook(ctx, function, bag);
+        }
+    }
+    if pending.is_empty() {
         return;
-    };
-    let par_locals: HashSet<LocalId> = func
-        .locals
-        .iter()
-        .filter(|l| l.is_par_let)
-        .map(|l| l.id)
+    }
+    let functions: HashMap<_, _> = modules
+        .values()
+        .flat_map(HirModule::callables)
+        .map(|f| (f.def_id, f))
         .collect();
-    // Map local -> exit_arg_index if the local aliases `scoped(_:onExit:)` or `scoped(acquire:_:onExit:)`.
-    let mut scoped_aliases: HashMap<LocalId, usize> = HashMap::new();
-
-    verify_block_exit_sites(
-        ctx,
-        summaries,
-        func,
-        body,
-        &par_locals,
-        &mut scoped_aliases,
-        bag,
-    );
-}
-
-fn verify_block_exit_sites(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    func: &HirFunction,
-    blk: &HirBlock,
-    par_locals: &HashSet<LocalId>,
-    scoped_aliases: &mut HashMap<LocalId, usize>,
-    bag: &mut DiagnosticBag,
-) {
-    for stmt in &blk.stmts {
-        match &stmt.kind {
-            HirStmtKind::Let {
-                pattern,
-                init: Some(e),
-            }
-            | HirStmtKind::Var {
-                pattern,
-                init: Some(e),
-            } => {
-                if let HirPatternKind::Binding(loc) = pattern.kind
-                    && let Some(exit_pos) = expr_is_scoped_fn_val(e, scoped_aliases)
-                {
-                    scoped_aliases.insert(loc, exit_pos);
-                }
-                verify_expr_exit_sites(ctx, summaries, func, e, par_locals, scoped_aliases, bag);
-            }
-            HirStmtKind::Assign { target, value, .. } => {
-                // Reject storing `scoped(_:onExit:)` into fields / storage that would lose the cleanup obligation!
-                if expr_is_scoped_fn_val(value, scoped_aliases).is_some()
-                    && !matches!(target, HirAssignTarget::Local(_))
-                {
-                    bag.emit(
-                        Diagnostic::error(
-                            "cannot store prelude `scoped` into untracked storage where its `onExit:` obligation would be lost",
-                        )
-                        .with_code("E0430")
-                        .with_primary_label(value.span, "loses `onExit:` verification obligation"),
-                    );
-                }
-                verify_expr_exit_sites(
-                    ctx,
-                    summaries,
-                    func,
-                    value,
-                    par_locals,
-                    scoped_aliases,
-                    bag,
-                );
-            }
-            HirStmtKind::ParLet { init: e, .. }
-            | HirStmtKind::Return(Some(e))
-            | HirStmtKind::Expr(e) => {
-                verify_expr_exit_sites(ctx, summaries, func, e, par_locals, scoped_aliases, bag);
-            }
-            HirStmtKind::Guard { else_body, .. } => {
-                verify_block_exit_sites(
-                    ctx,
-                    summaries,
-                    func,
-                    else_body,
-                    par_locals,
-                    scoped_aliases,
-                    bag,
-                );
-            }
-            HirStmtKind::While { body, .. } | HirStmtKind::For { body, .. } => {
-                verify_block_exit_sites(
-                    ctx,
-                    summaries,
-                    func,
-                    body,
-                    par_locals,
-                    scoped_aliases,
-                    bag,
-                );
-            }
-            _ => {}
+    let mut checked = HashSet::new();
+    while let Some(ForwardedScope {
+        function,
+        parameter,
+        exit_slot,
+        origin,
+    }) = pending.pop_front()
+    {
+        if !checked.insert((function, parameter, exit_slot)) {
+            continue;
         }
-    }
-    if let Some(tail) = &blk.tail_expr {
-        verify_expr_exit_sites(ctx, summaries, func, tail, par_locals, scoped_aliases, bag);
+        if let Some(&helper) = functions.get(&function)
+            && helper.body.is_some()
+            && let Some(formal) = helper.params.get(parameter)
+        {
+            ExitSites::check(
+                ctx,
+                helper,
+                Some((formal.local_id, exit_slot)),
+                &mut pending,
+                bag,
+            );
+        } else {
+            bag.emit(
+                Diagnostic::error(format!(
+                    "cannot pass prelude `scoped` to `{}` because its body cannot be verified for exit safety",
+                    ctx.def_name(function)
+                ))
+                .with_code("E0430")
+                .with_primary_label(origin, "loses `onExit:` obligation"),
+            );
+        }
     }
 }
 
-fn expr_is_scoped_fn_val(expr: &HirExpr, aliases: &HashMap<LocalId, usize>) -> Option<usize> {
-    match &expr.kind {
-        HirExprKind::FuncRef { def_id, .. } => {
-            if *def_id == WellKnown::Scoped.def_id() {
-                Some(1)
-            } else if *def_id == WellKnown::ScopedAcquire.def_id() {
-                Some(2)
-            } else {
-                None
-            }
-        }
-        HirExprKind::Local(loc) => aliases.get(loc).copied(),
+fn exit_slot(def: DefId) -> Option<usize> {
+    match WellKnown::from_def_id(def) {
+        Some(WellKnown::Scoped) => Some(1),
+        Some(WellKnown::ScopedAcquire) => Some(2),
         _ => None,
     }
 }
 
-fn verify_expr_exit_sites(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    func: &HirFunction,
-    expr: &HirExpr,
-    par_locals: &HashSet<LocalId>,
-    scoped_aliases: &mut HashMap<LocalId, usize>,
-    bag: &mut DiagnosticBag,
-) {
-    match &expr.kind {
-        HirExprKind::Call {
-            callee,
-            receiver,
-            target,
-            args,
-        } => {
-            if let Some(r) = receiver {
-                verify_expr_exit_sites(ctx, summaries, func, r, par_locals, scoped_aliases, bag);
-            }
+/// The first walk checks direct uses and aliases of the two prelude functions.
+/// A second walk is needed only for a helper receiving one as a parameter.
+/// It follows that parameter without rechecking unrelated cleanup sites.
+struct ExitSites<'a> {
+    function: &'a HirFunction,
+    ctx: &'a SemaContext,
+    par_locals: HashSet<LocalId>,
+    aliases: HashMap<LocalId, usize>,
+    direct: bool,
+    pending: &'a mut VecDeque<ForwardedScope>,
+    bag: &'a mut DiagnosticBag,
+}
 
-            // Case 1: Direct call to prelude `scoped` or any forwarding helper with `forwards_scoped_exit_arg`!
-            if let CallTarget::Direct { def_id, .. } = target {
-                if *def_id == WellKnown::Scoped.def_id() && args.len() == 2 {
-                    check_exit_callback_expr(ctx, summaries, &args[1], par_locals, "onExit", bag);
-                } else if *def_id == WellKnown::ScopedAcquire.def_id() && args.len() == 3 {
-                    check_exit_callback_expr(ctx, summaries, &args[2], par_locals, "onExit", bag);
-                } else if let Some(psums) = ctx.callback_summaries.get(def_id) {
-                    for (ai, ps) in psums.iter().enumerate() {
-                        if ps.forwards_scoped_exit_arg && ai < args.len() {
-                            check_exit_callback_expr(
-                                ctx, summaries, &args[ai], par_locals, "onExit", bag,
-                            );
-                        }
+impl ExitSites<'_> {
+    fn check(
+        ctx: &SemaContext,
+        function: &HirFunction,
+        forwarded: Option<(LocalId, usize)>,
+        pending: &mut VecDeque<ForwardedScope>,
+        bag: &mut DiagnosticBag,
+    ) {
+        let Some(body) = &function.body else { return };
+        let mut sites = ExitSites {
+            function,
+            ctx,
+            pending,
+            bag,
+            par_locals: function
+                .locals
+                .iter()
+                .filter(|l| l.is_par_let)
+                .map(|l| l.id)
+                .collect(),
+            aliases: forwarded.into_iter().collect(),
+            direct: forwarded.is_none(),
+        };
+        visit::visit_block(body, &mut sites);
+    }
+
+    fn alias(&self, value: &HirExpr) -> Option<usize> {
+        match &value.kind {
+            HirExprKind::FuncRef { def_id, .. } if self.direct => exit_slot(*def_id),
+            HirExprKind::Local(loc) | HirExprKind::Move { local: loc, .. } => {
+                self.aliases.get(loc).copied()
+            }
+            _ => None,
+        }
+    }
+
+    fn check_callback(&mut self, cb: &HirExpr) {
+        let mut effects = Effects::new(self.ctx, self.function, "onExit", Some(&self.par_locals));
+        effects.callback(cb);
+        let mut callees: Vec<_> = effects.callees.into_iter().collect();
+        callees.sort_unstable();
+        for callee in callees {
+            if let Some(summary) = self.ctx.exit_summaries.get(&callee) {
+                effects.sum.merge_from(summary, "onExit");
+            }
+        }
+        if !effects.sum.is_exit_safe() {
+            emit_exit_violation_diag("onExit", cb.span, &effects.sum, self.bag);
+        }
+    }
+
+    fn check_call(&mut self, target: &CallTarget, callee: Option<&HirExpr>, args: &[HirExpr]) {
+        if let Some(slot) = callee.and_then(|c| self.alias(c))
+            && let Some(callback) = args.get(slot)
+        {
+            self.check_callback(callback);
+        }
+        let CallTarget::Direct { def_id, .. } = target else {
+            return;
+        };
+        if self.direct {
+            if let Some(slot) = exit_slot(*def_id) {
+                if let Some(callback) = args.get(slot) {
+                    self.check_callback(callback);
+                }
+            } else if let Some(summaries) = self.ctx.callback_summaries.get(def_id) {
+                for (param, arg) in summaries.iter().zip(args) {
+                    if param.forwards_scoped_exit_arg {
+                        self.check_callback(arg);
                     }
                 }
+            }
+        }
+        for (parameter, arg) in args.iter().enumerate() {
+            if let Some(exit_slot) = self.alias(arg) {
+                self.pending.push_back(ForwardedScope {
+                    function: *def_id,
+                    parameter,
+                    exit_slot,
+                    origin: arg.span,
+                });
+            }
+        }
+    }
+}
 
-                // Case 2: Passing `scoped(_:onExit:)` (or an alias like `plain`) as a function value
-                // to a higher-order helper like `exercise(plain)` (`guide/src/stdlib/prelude.md#scoped`)!
-                for (ai, a) in args.iter().enumerate() {
-                    if let Some(exit_pos) = expr_is_scoped_fn_val(a, scoped_aliases) {
-                        verify_higher_order_scoped_callee(
-                            ctx, summaries, *def_id, ai, exit_pos, a.span, bag,
+impl visit::Visitor for ExitSites<'_> {
+    fn statement(&mut self, statement: &HirStmt) {
+        match &statement.kind {
+            HirStmtKind::Let {
+                pattern,
+                init: Some(init),
+            }
+            | HirStmtKind::Var {
+                pattern,
+                init: Some(init),
+            } => {
+                if let HirPatternKind::Binding(local) = pattern.kind
+                    && let Some(slot) = self.alias(init)
+                {
+                    self.aliases.insert(local, slot);
+                }
+            }
+            HirStmtKind::Assign { target, value, .. } => {
+                if let Some(slot) = self.alias(value) {
+                    if let HirAssignTarget::Local(local) = target {
+                        self.aliases.insert(*local, slot);
+                    } else {
+                        self.bag.emit(
+                            Diagnostic::error("cannot store prelude `scoped` into untracked storage where its `onExit:` obligation would be lost")
+                                .with_code("E0430")
+                                .with_primary_label(value.span, "loses `onExit:` verification obligation"),
                         );
                     }
                 }
             }
+            _ => {}
+        }
+    }
 
-            // Case 3: Direct invocation through a local alias `plain({ ... }, { ... })`!
-            if let Some(c) = callee
-                && let Some(exit_pos) = expr_is_scoped_fn_val(c, scoped_aliases)
-                && exit_pos < args.len()
-            {
-                check_exit_callback_expr(
-                    ctx,
-                    summaries,
-                    &args[exit_pos],
-                    par_locals,
-                    "onExit",
-                    bag,
-                );
-            }
-
-            for a in args {
-                verify_expr_exit_sites(ctx, summaries, func, a, par_locals, scoped_aliases, bag);
-            }
-        }
-        HirExprKind::Closure { body, .. } => {
-            verify_block_exit_sites(ctx, summaries, func, body, par_locals, scoped_aliases, bag);
-        }
-        HirExprKind::Block(b) => {
-            verify_block_exit_sites(ctx, summaries, func, b, par_locals, scoped_aliases, bag);
-        }
-        HirExprKind::If {
-            then_branch,
-            else_branch,
+    fn expression(&mut self, expr: &HirExpr) -> bool {
+        if let HirExprKind::Call {
+            callee,
+            target,
+            args,
             ..
-        } => {
-            verify_block_exit_sites(
-                ctx,
-                summaries,
-                func,
-                then_branch,
-                par_locals,
-                scoped_aliases,
-                bag,
-            );
-            if let Some(eb) = else_branch {
-                verify_expr_exit_sites(ctx, summaries, func, eb, par_locals, scoped_aliases, bag);
-            }
+        } = &expr.kind
+        {
+            self.check_call(target, callee.as_deref(), args);
         }
-        HirExprKind::Match { subject, arms } => {
-            verify_expr_exit_sites(
-                ctx,
-                summaries,
-                func,
-                subject,
-                par_locals,
-                scoped_aliases,
-                bag,
-            );
-            for arm in arms {
-                verify_expr_exit_sites(
-                    ctx,
-                    summaries,
-                    func,
-                    &arm.body,
-                    par_locals,
-                    scoped_aliases,
-                    bag,
-                );
-            }
-        }
-        HirExprKind::FieldAccess { receiver, .. }
-        | HirExprKind::Unary {
-            operand: receiver, ..
-        }
-        | HirExprKind::Propagate(receiver)
-        | HirExprKind::ForceUnwrap(receiver) => {
-            verify_expr_exit_sites(
-                ctx,
-                summaries,
-                func,
-                receiver,
-                par_locals,
-                scoped_aliases,
-                bag,
-            );
-        }
-        HirExprKind::Binary { lhs, rhs, .. } => {
-            verify_expr_exit_sites(ctx, summaries, func, lhs, par_locals, scoped_aliases, bag);
-            verify_expr_exit_sites(ctx, summaries, func, rhs, par_locals, scoped_aliases, bag);
-        }
-        _ => {}
-    }
-}
-
-/// Checks a helper like `func exercise(_ run: (() -> Void, () -> Void) -> Void)` when called with
-/// `scoped(_:onExit:)` at parameter `param_idx`: verifies every call to `run(...)` inside `exercise`
-/// passes a verified exit-safe callback at `exit_pos` (`guide/src/stdlib/prelude.md#scoped`)!
-fn verify_higher_order_scoped_callee(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    callee_def: DefId,
-    param_idx: usize,
-    exit_pos: usize,
-    call_arg_span: Span,
-    bag: &mut DiagnosticBag,
-) {
-    let Some(sig) = ctx.funcs.get(&callee_def) else {
-        return;
-    };
-    let Some(ast_body) = &sig.ast_body else {
-        bag.emit(
-            Diagnostic::error(format!(
-                "cannot pass prelude `scoped` to `{}` because its body cannot be verified for exit safety",
-                sig.name
-            ))
-            .with_code("E0430")
-            .with_primary_label(call_arg_span, "loses `onExit:` obligation"),
-        );
-        return;
-    };
-    let Some(p) = sig.params.get(param_idx) else {
-        return;
-    };
-    let param_name = p.int_name.as_str();
-
-    // Walk `ast_body` for calls `param_name(args...)` and verify `args[exit_pos]`!
-    check_ast_calls_to_scoped_param(
-        ctx,
-        summaries,
-        ast_body,
-        param_name,
-        exit_pos,
-        sig.module_id,
-        call_arg_span,
-        bag,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_ast_calls_to_scoped_param(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    blk: &finch_syntax::ast::Block,
-    param_name: &str,
-    exit_pos: usize,
-    mid: ModuleId,
-    call_site_span: Span,
-    bag: &mut DiagnosticBag,
-) {
-    use finch_syntax::ast::{ExprKind, StmtKind};
-
-    fn walk_expr(
-        ctx: &SemaContext,
-        summaries: &HashMap<DefId, ExitEffectSummary>,
-        e: &finch_syntax::ast::Expr,
-        param_name: &str,
-        exit_pos: usize,
-        mid: ModuleId,
-        call_site_span: Span,
-        bag: &mut DiagnosticBag,
-    ) {
-        match &e.kind {
-            ExprKind::Call { callee, args, .. } => {
-                if let ExprKind::Ident(id) = &callee.kind
-                    && id.name == param_name
-                    && let Some(exit_arg) = args.get(exit_pos)
-                {
-                    // Check every call inside `exit_arg` for exit-safety!
-                    check_ast_exit_expr(ctx, summaries, &exit_arg.value, mid, call_site_span, bag);
-                }
-                for a in args {
-                    walk_expr(
-                        ctx,
-                        summaries,
-                        &a.value,
-                        param_name,
-                        exit_pos,
-                        mid,
-                        call_site_span,
-                        bag,
-                    );
-                }
-            }
-            ExprKind::Closure { body, .. } | ExprKind::Block(body) => {
-                check_ast_calls_to_scoped_param(
-                    ctx,
-                    summaries,
-                    body,
-                    param_name,
-                    exit_pos,
-                    mid,
-                    call_site_span,
-                    bag,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    for stmt in &blk.stmts {
-        match &stmt.kind {
-            StmtKind::Expr { expr, .. }
-            | StmtKind::Return(Some(expr))
-            | StmtKind::Let {
-                init: Some(expr), ..
-            }
-            | StmtKind::Var {
-                init: Some(expr), ..
-            } => {
-                walk_expr(
-                    ctx,
-                    summaries,
-                    expr,
-                    param_name,
-                    exit_pos,
-                    mid,
-                    call_site_span,
-                    bag,
-                );
-            }
-            _ => {}
-        }
-    }
-}
-
-fn check_ast_exit_expr(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    expr: &finch_syntax::ast::Expr,
-    mid: ModuleId,
-    _call_site_span: Span,
-    bag: &mut DiagnosticBag,
-) {
-    use finch_syntax::ast::{ExprKind, StmtKind};
-    match &expr.kind {
-        ExprKind::Closure { body, .. } | ExprKind::Block(body) => {
-            for s in &body.stmts {
-                match &s.kind {
-                    StmtKind::Expr { expr, .. } | StmtKind::Return(Some(expr)) => {
-                        check_ast_exit_expr(ctx, summaries, expr, mid, _call_site_span, bag);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        ExprKind::Call { callee, args, .. } => {
-            if let ExprKind::Ident(id) = &callee.kind {
-                // Look up called function in `mid`, prelude, or imported stdlib modules and check its `ExitEffectSummary`!
-                let fdef = ctx
-                    .modules
-                    .get(&mid)
-                    .and_then(|m| m.funcs_by_base.get(&id.name))
-                    .and_then(|v| v.first().copied())
-                    .or_else(|| {
-                        ctx.modules
-                            .get(&ModuleId::PRELUDE)
-                            .and_then(|m| m.funcs_by_base.get(&id.name))
-                            .and_then(|v| v.first().copied())
-                    })
-                    .or_else(|| {
-                        let imports = ctx.modules.get(&mid).map(|m| m.imports.as_slice())?;
-                        for &imp_mid in imports {
-                            if imp_mid == mid {
-                                continue;
-                            }
-                            if let Some(imp_scope) = ctx.modules.get(&imp_mid)
-                                && imp_scope.package_id == crate::ids::PackageId::STD
-                                && let Some(defs) = imp_scope.funcs_by_base.get(&id.name)
-                                && let Some(&d) = defs
-                                    .iter()
-                                    .find(|&&d| ctx.funcs.get(&d).is_some_and(|f| f.vis.is_pub()))
-                            {
-                                return Some(d);
-                            }
-                        }
-                        None
-                    });
-                if let Some(d) = fdef
-                    && let Some(sum) = summaries.get(&d)
-                    && !sum.is_exit_safe()
-                {
-                    emit_exit_violation_diag("onExit", expr.span, sum, bag);
-                }
-            }
-            for a in args {
-                check_ast_exit_expr(ctx, summaries, &a.value, mid, _call_site_span, bag);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn check_exit_callback_expr(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    cb: &HirExpr,
-    par_locals: &HashSet<LocalId>,
-    label: &str,
-    bag: &mut DiagnosticBag,
-) {
-    let mut sum = ExitEffectSummary::default();
-    let mut callees = HashSet::new();
-
-    match &cb.kind {
-        HirExprKind::Closure { body, .. } => {
-            analyze_block_effects(ctx, label, body, par_locals, &mut sum, &mut callees, true);
-        }
-        HirExprKind::FuncRef { def_id, .. } => {
-            callees.insert(*def_id);
-        }
-        _ => {
-            sum.unknown_call = true;
-            sum.reasons.push(ExitViolationReason {
-                kind: ExitViolationKind::UnknownCallback,
-                detail: "exit action callback target is unknown at compile time".to_string(),
-                call_chain: vec![label.to_string()],
-            });
-        }
-    }
-
-    for callee in callees {
-        if let Some(csum) = summaries.get(&callee) {
-            sum.merge_from(csum, label);
-        }
-    }
-
-    if !sum.is_exit_safe() {
-        emit_exit_violation_diag(label, cb.span, &sum, bag);
+        true
     }
 }
 
 /// Verifies `impl Drop for Class` `drop()` hook:
-/// 1. Full `onExit` exit-safety checks (`summaries[m.def_id].is_exit_safe()`).
+/// 1. Full `onExit` exit-safety checks (`ctx.exit_summaries[m.def_id].is_exit_safe()`).
 /// 2. Prevents `self` resurrection (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
 ///    allows `self.field` reads/calls, rejects passing/storing/returning/capturing bare `self`!
-fn verify_drop_hook(
-    ctx: &SemaContext,
-    summaries: &HashMap<DefId, ExitEffectSummary>,
-    m: &HirFunction,
-    bag: &mut DiagnosticBag,
-) {
-    if let Some(sum) = summaries.get(&m.def_id)
+fn verify_drop_hook(ctx: &SemaContext, m: &HirFunction, bag: &mut DiagnosticBag) {
+    if let Some(sum) = ctx.exit_summaries.get(&m.def_id)
         && !sum.is_exit_safe()
     {
         emit_exit_violation_diag("Drop.drop", m.span, sum, bag);
@@ -1232,7 +912,6 @@ fn verify_drop_hook(
         return;
     };
     check_no_self_resurrection_block(body, self_loc, bag);
-    let _ = ctx;
 }
 
 fn check_no_self_resurrection_block(blk: &HirBlock, self_loc: LocalId, bag: &mut DiagnosticBag) {

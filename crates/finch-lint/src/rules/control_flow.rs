@@ -14,12 +14,8 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
-use finch_sema::{
-    FuncKind, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmt, HirStmtKind, Ty, TypedPackage,
-};
-use finch_syntax::ast::{
-    self, Block, Expr, ExprKind, IfCondition, NodeId, Stmt, StmtKind, StringPart,
-};
+use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, Ty, TypedPackage};
+use finch_syntax::ast::{self, Block, Expr, ExprKind, IfCondition, NodeId, Stmt, StmtKind};
 
 use crate::LintCode;
 use crate::rules::{LintContext, unwrap_grouped};
@@ -256,7 +252,7 @@ impl GuardVisitor<'_, '_, '_> {
             }
             ExprKind::InterpolatedString(parts) => {
                 for p in parts {
-                    if let StringPart::Expr(e) = p {
+                    for e in p.expressions() {
                         self.visit_expr(e, None);
                     }
                 }
@@ -321,53 +317,7 @@ pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0012) {
         return;
     }
-    for module in package.modules.values() {
-        for func in &module.functions {
-            check_hir_function(func, ctx);
-        }
-        for imp in &module.impls {
-            if imp.is_synthesized {
-                continue;
-            }
-            for method in &imp.methods {
-                check_hir_function(method, ctx);
-            }
-        }
-        for tr in &module.traits {
-            for method in &tr.methods {
-                check_hir_function(method, ctx);
-            }
-        }
-        for s in &module.structs {
-            for prop in &s.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    check_hir_block(&prop.body, ctx);
-                }
-            }
-        }
-        for c in &module.classes {
-            for prop in &c.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    check_hir_block(&prop.body, ctx);
-                }
-            }
-        }
-    }
-}
-
-fn check_hir_function(func: &HirFunction, ctx: &mut LintContext<'_>) {
-    if matches!(
-        func.kind,
-        FuncKind::SynthesizedInit | FuncKind::SynthesizedCopy | FuncKind::SynthesizedTraitMethod
-    ) {
-        return;
-    }
-    if !ctx.should_lint_file(func.span.file) {
-        return;
-    }
-    if let Some(body) = &func.body {
-        check_hir_block(body, ctx);
-    }
+    ctx.for_each_body(package, |_, body, ctx| check_hir_block(body, ctx));
 }
 
 fn check_hir_block(block: &HirBlock, ctx: &mut LintContext<'_>) {
@@ -473,15 +423,9 @@ fn check_hir_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
                 check_hir_expr(a, ctx);
             }
         }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            check_hir_expr(receiver, ctx);
-            for a in args {
-                check_hir_expr(a, ctx);
-            }
-        }
         HirExprKind::InterpolatedString(parts) => {
             for p in parts {
-                if let finch_sema::hir::HirStringPart::Expr(e) = p {
+                for e in p.expressions() {
                     check_hir_expr(e, ctx);
                 }
             }
@@ -510,12 +454,6 @@ fn check_hir_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
         | HirExprKind::TupleIndex {
             receiver: operand, ..
         }
-        | HirExprKind::OptionalChainField {
-            receiver: operand, ..
-        }
-        | HirExprKind::OptionalChainTupleIndex {
-            receiver: operand, ..
-        }
         | HirExprKind::Propagate(operand)
         | HirExprKind::ForceUnwrap(operand)
         | HirExprKind::BoxExistential { inner: operand, .. }
@@ -535,6 +473,7 @@ fn check_hir_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
         | HirExprKind::NilLit
         | HirExprKind::StringLit(_)
         | HirExprKind::Local(_)
+        | HirExprKind::Move { .. }
         | HirExprKind::ModuleLet(_)
         | HirExprKind::FuncRef { receiver: None, .. }
         | HirExprKind::EnumUnit { .. }
@@ -544,13 +483,15 @@ fn check_hir_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
 
 fn maybe_flag_single_line_if(expr: &HirExpr, stmt_span: Span, ctx: &mut LintContext<'_>) {
     let HirExprKind::If {
-        else_branch: Some(_),
+        else_branch: Some(otherwise),
         ..
     } = &expr.kind
     else {
         return;
     };
-    if is_single_line(ctx, expr.span) {
+    // Optional chains have a compiler-generated nil branch. There is
+    // no source-level if/else statement for the user to format.
+    if otherwise.span != Span::DUMMY && is_single_line(ctx, expr.span) {
         ctx.emit_warning_with_candidates(
             LintCode::L0012,
             expr.span,

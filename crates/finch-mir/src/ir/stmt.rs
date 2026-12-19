@@ -180,6 +180,9 @@ pub enum Rvalue {
     Discriminant(Place),
     /// Check CoW uniqueness (`strong_count == 1` and no foreign borrow) of an ARC buffer/object.
     IsUnique(Place),
+    /// Compare two borrowed array handles, without retaining or comparing
+    /// elements. False if an intervening operation replaced the buffer.
+    SameBuffer(Place, Place),
     /// Box a concrete value into a 2-word `any Trait` existential with a static witness table.
     BoxExistential {
         /// Concrete value operand.
@@ -192,8 +195,40 @@ pub enum Rvalue {
 }
 
 impl Rvalue {
+    /// All reads, including borrowed places that do not take an ARC claim.
+    pub fn for_each_place<'a>(&'a self, mut f: impl FnMut(&'a Place)) {
+        match self {
+            Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
+            Self::SameBuffer(a, b) => {
+                f(a);
+                f(b);
+            }
+            _ => self.for_each_operand(|op| {
+                if let Some(p) = op.place() {
+                    f(p);
+                }
+            }),
+        }
+    }
+
+    /// Rewrite every source place without changing its ownership convention.
+    pub fn for_each_place_mut(&mut self, mut f: impl FnMut(&mut Place)) {
+        match self {
+            Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
+            Self::SameBuffer(a, b) => {
+                f(a);
+                f(b);
+            }
+            _ => self.for_each_operand_mut(|op| {
+                if let Some(p) = op.place_mut() {
+                    f(p);
+                }
+            }),
+        }
+    }
+
     /// Visits every [`Operand`] inside this rvalue immutably.
-    pub fn for_each_operand(&self, mut f: impl FnMut(&Operand)) {
+    pub fn for_each_operand<'a>(&'a self, mut f: impl FnMut(&'a Operand)) {
         match self {
             Self::Use(op) | Self::UnaryOp { operand: op, .. } => f(op),
             Self::BinaryOp { lhs, rhs, .. } => {
@@ -212,7 +247,10 @@ impl Rvalue {
                 }
             }
             Self::BoxExistential { operand, .. } => f(operand),
-            Self::Discriminant(_) | Self::IsUnique(_) | Self::WeakLoad(_) => {}
+            Self::Discriminant(_)
+            | Self::IsUnique(_)
+            | Self::SameBuffer(..)
+            | Self::WeakLoad(_) => {}
         }
     }
 
@@ -236,7 +274,10 @@ impl Rvalue {
                 }
             }
             Self::BoxExistential { operand, .. } => f(operand),
-            Self::Discriminant(_) | Self::IsUnique(_) | Self::WeakLoad(_) => {}
+            Self::Discriminant(_)
+            | Self::IsUnique(_)
+            | Self::SameBuffer(..)
+            | Self::WeakLoad(_) => {}
         }
     }
 }

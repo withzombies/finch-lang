@@ -11,7 +11,7 @@ use crate::lexer::token::{Keyword, TokenKind};
 use super::Parser;
 
 impl<'src> Parser<'src> {
-    /// Parses a full [`TypeExpr`], including `sending T`, `any Trait & Send`,
+    /// Parses a full [`TypeExpr`], including `any Trait & Send`,
     /// `(A, B) -> C`, tuples, `[T]`, `[K: V]`, `T?`, and associated projections `T.Iter.Item`.
     pub fn parse_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         self.skip_stray_doc_comments();
@@ -31,15 +31,25 @@ impl<'src> Parser<'src> {
             return self.parse_type(bag);
         }
 
-        // `sending T`
-        if self.eat_kw(Keyword::Sending).is_some() {
-            let inner = self.parse_type(bag);
-            let span = start.merge_or_self(inner.span);
-            return TypeExpr {
-                id: self.next_id(),
-                kind: TypeKind::Sending(Box::new(inner)),
-                span,
-            };
+        // Recover through the actual type, keeping ordinary identifiers named
+        // `sending` legal after retiring the old signature annotation.
+        if matches!(self.cur_kind(), TokenKind::Ident(name) if name == "sending")
+            && matches!(
+                self.peek_nth(1).kind,
+                TokenKind::Ident(_)
+                    | TokenKind::LParen
+                    | TokenKind::LBracket
+                    | TokenKind::Kw(Keyword::Any | Keyword::SelfUpper)
+            )
+        {
+            let marker = self.bump().span;
+            bag.emit(
+                Diagnostic::error("`sending` is no longer a type annotation")
+                    .with_code("E0108")
+                    .with_primary_label(marker, "remove `sending` from this type")
+                    .with_help("transfer ownership at the call site with `move name`"),
+            );
+            return self.parse_type(bag);
         }
 
         // `any Trait & Send`

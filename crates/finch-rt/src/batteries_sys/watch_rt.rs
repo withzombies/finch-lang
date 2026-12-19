@@ -1,5 +1,4 @@
-//! Native OS filesystem watcher runtime (`rt_batt_watch_poll`) using macOS
-//! `kqueue` + `EVFILT_VNODE` + `O_EVTONLY` with directory snapshot diffing.
+//! One-shot and scoped subscriptions for macOS kqueue and Linux inotify.
 
 #![deny(
     clippy::unwrap_used,
@@ -10,6 +9,7 @@
     clippy::unreachable
 )]
 
+use crate::batteries::input::{Input, buffer_export};
 use std::collections::BTreeSet;
 
 use finch_abi::ObjHeader;
@@ -17,7 +17,7 @@ use finch_abi::ObjHeader;
 use crate::batteries_sys::wire_sys::{
     FS_ERR_INVALID_INPUT, FS_ERR_OTHER, WATCH_KIND_ATTRIB, WATCH_KIND_CREATED, WATCH_KIND_MODIFIED,
     WATCH_KIND_REMOVED, WATCH_KIND_RENAMED, WatchEventRecord, alloc_err_wire,
-    alloc_u8_array_handle, encode_watch_events_wire, parse_watch_paths_wire, read_bytes_handle,
+    alloc_u8_array_handle, encode_watch_events_wire, parse_watch_paths_wire,
 };
 
 /// macOS `NOTE_*` vnode filter flag constants (stable Darwin ABI).
@@ -38,7 +38,7 @@ pub(crate) const VNODE_WATCH_FFLAGS: u32 = VNODE_NOTE_WRITE
     | VNODE_NOTE_LINK;
 
 /// Pure converter clamping `timeout_ms` to non-negative `(tv_sec, tv_nsec)`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(any(miri, kani, not(target_os = "macos")), allow(dead_code))]
 pub(crate) const fn clamp_timeout_ms_to_timespec(timeout_ms: i64) -> (i64, i64) {
     if timeout_ms <= 0 {
         return (0, 0);
@@ -49,7 +49,7 @@ pub(crate) const fn clamp_timeout_ms_to_timespec(timeout_ms: i64) -> (i64, i64) 
 }
 
 /// Pure classifier mapping `EVFILT_VNODE` `fflags` to a Finch watch event kind.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(any(miri, kani, not(target_os = "macos")), allow(dead_code))]
 pub(crate) const fn classify_vnode_fflags(fflags: u32) -> u8 {
     if (fflags & VNODE_NOTE_DELETE) != 0 {
         WATCH_KIND_REMOVED
@@ -75,7 +75,7 @@ pub(crate) fn join_dir_child(dir_path: &str, child_name: &str) -> String {
 
 /// Pure directory snapshot differ emitting deterministic created & removed
 /// child events when a watched directory reports `EVFILT_VNODE` mutations.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(any(miri, kani, not(target_os = "macos")), allow(dead_code))]
 pub(crate) fn diff_dir_snapshots(
     dir_path: &str,
     before: &BTreeSet<String>,
@@ -100,567 +100,382 @@ pub(crate) fn diff_dir_snapshots(
     out
 }
 
-#[cfg(all(target_os = "macos", not(any(miri, kani))))]
-mod os_impl {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::ffi::CString;
-    use std::fs;
-    use std::io;
-    use std::time::{Duration, Instant};
+/// Keep storage bounded. Once any change was lost, partial results can no
+/// longer describe the directory. A single rescan marker replaces the batch.
+pub(crate) const fn requires_rescan(
+    distinct: usize,
+    capacity: usize,
+    duplicate: bool,
+    lost: bool,
+) -> bool {
+    lost || (!duplicate && distinct >= capacity)
+}
 
-    use super::*;
+#[cfg_attr(any(miri, kani), allow(dead_code))]
+struct Batch {
+    capacity: usize,
+    paths: BTreeSet<(u8, String)>,
+    records: Vec<WatchEventRecord>,
+    lost: bool,
+}
 
-    /// macOS `O_EVTONLY` (`0x8000`) opens a vnode solely for event notifications
-    /// without preventing unmounts or requiring read/write permissions.
-    const O_EVTONLY_MACOS: libc::c_int = 0x8000;
-
-    /// RAII file descriptor guard guaranteeing every opened fd is closed once.
-    struct OwnedFd(libc::c_int);
-
-    impl OwnedFd {
-        fn open_evtonly(path: &str) -> Result<Self, io::Error> {
-            let cpath = CString::new(path)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
-            // SAFETY: `cpath` is a valid NUL-terminated C string; `open` with `O_EVTONLY | O_CLOEXEC`
-            // takes no mode argument and returns `-1` on failure.
-            // KANI: proof_batt_sys_watch_wire_and_diff
-            let fd = unsafe { libc::open(cpath.as_ptr(), O_EVTONLY_MACOS | libc::O_CLOEXEC) };
-            if fd < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(Self(fd))
-            }
-        }
-
-        fn new_kqueue() -> Result<Self, io::Error> {
-            // SAFETY: `kqueue()` takes no arguments and returns a new fd or `-1` on failure.
-            // KANI: proof_batt_sys_watch_wire_and_diff
-            let fd = unsafe { libc::kqueue() };
-            if fd < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(Self(fd))
-            }
-        }
-
-        const fn raw(&self) -> libc::c_int {
-            self.0
+#[cfg_attr(any(miri, kani), allow(dead_code))]
+impl Batch {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            paths: BTreeSet::new(),
+            records: Vec::new(),
+            lost: false,
         }
     }
 
-    impl Drop for OwnedFd {
-        fn drop(&mut self) {
-            if self.0 >= 0 {
-                // SAFETY: `self.0` is a valid uniquely owned file descriptor.
-                // KANI: proof_batt_sys_watch_wire_and_diff
-                unsafe {
-                    let _ = libc::close(self.0);
-                }
-                self.0 = -1;
-            }
+    fn push(&mut self, kind: u8, path: String, flags: u32) {
+        if self.lost {
+            return;
         }
-    }
-
-    struct WatchedEntry {
-        fd: OwnedFd,
-        path: String,
-        dir_snapshot: Option<BTreeSet<String>>,
-    }
-
-    fn snapshot_dir_entries(dir_path: &str) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        if let Ok(rd) = fs::read_dir(dir_path) {
-            for item in rd.flatten() {
-                if let Some(name) = item.file_name().to_str() {
-                    names.insert(name.to_owned());
-                }
-            }
-        }
-        names
-    }
-
-    pub(super) fn poll_watch_paths(
-        paths: &[String],
-        timeout_ms: i64,
-    ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
-        if paths.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let kq =
-            OwnedFd::new_kqueue().map_err(|e| (FS_ERR_OTHER, format!("kqueue failed: {e}")))?;
-
-        let mut watched_by_fd: BTreeMap<libc::c_int, WatchedEntry> = BTreeMap::new();
-        let mut opened_paths: BTreeSet<String> = BTreeSet::new();
-
-        for path in paths {
-            if !opened_paths.insert(path.clone()) {
-                continue;
-            }
-            let meta = fs::metadata(path).map_err(|e| {
-                (
-                    crate::batteries_sys::wire_sys::fs_error_code(e.kind(), e.raw_os_error()),
-                    format!("watch path `{path}`: {e}"),
-                )
-            })?;
-            let is_dir = meta.is_dir();
-            let dir_snapshot = if is_dir {
-                Some(snapshot_dir_entries(path))
-            } else {
-                None
-            };
-            let fd = OwnedFd::open_evtonly(path).map_err(|e| {
-                (
-                    crate::batteries_sys::wire_sys::fs_error_code(e.kind(), e.raw_os_error()),
-                    format!("open O_EVTONLY `{path}`: {e}"),
-                )
-            })?;
-            let raw_fd = fd.raw();
-
-            if let Some(ref snapshot) = dir_snapshot {
-                // Also watch direct children so file modifications inside the watched dir fire.
-                for child_name in snapshot {
-                    let child_path = join_dir_child(path, child_name);
-                    if !opened_paths.insert(child_path.clone()) {
-                        continue;
-                    }
-                    if let Ok(child_fd) = OwnedFd::open_evtonly(&child_path) {
-                        let c_raw = child_fd.raw();
-                        watched_by_fd.insert(
-                            c_raw,
-                            WatchedEntry {
-                                fd: child_fd,
-                                path: child_path,
-                                dir_snapshot: None,
-                            },
-                        );
-                    }
-                }
-            }
-
-            watched_by_fd.insert(
-                raw_fd,
-                WatchedEntry {
-                    fd,
-                    path: path.clone(),
-                    dir_snapshot,
-                },
-            );
-        }
-
-        let mut changes: Vec<libc::kevent> = Vec::with_capacity(watched_by_fd.len());
-        for (&raw_fd, entry) in &watched_by_fd {
-            debug_assert_eq!(entry.fd.raw(), raw_fd);
-            changes.push(libc::kevent {
-                ident: raw_fd as usize,
-                filter: libc::EVFILT_VNODE,
-                flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-                fflags: VNODE_WATCH_FFLAGS,
-                data: 0,
-                udata: core::ptr::null_mut(),
+        let duplicate = !self.paths.insert((kind, path.clone()));
+        if requires_rescan(
+            self.records.len(),
+            self.capacity,
+            duplicate,
+            kind == WATCH_KIND_RESCAN,
+        ) {
+            self.lost = true;
+            self.records.clear();
+            self.records.push(WatchEventRecord {
+                kind: WATCH_KIND_RESCAN,
+                path: String::new(),
+                raw_fflags: flags,
+            });
+        } else if !duplicate {
+            self.records.push(WatchEventRecord {
+                kind,
+                raw_fflags: flags,
+                path,
             });
         }
+    }
 
-        let max_events = changes.len().clamp(16, 1024);
-        // SAFETY: `libc::kevent` is a C POD struct valid when zero-initialized.
-        // KANI: proof_batt_sys_watch_wire_and_diff
-        let zero_ev: libc::kevent = unsafe { core::mem::zeroed() };
-        let mut out_events: Vec<libc::kevent> = vec![zero_ev; max_events];
-
-        let total_ms = timeout_ms.max(0) as u64;
-        let deadline = Instant::now()
-            .checked_add(Duration::from_millis(total_ms))
-            .unwrap_or_else(Instant::now);
-
-        let mut first_call = true;
-        let nev: libc::c_int = loop {
-            let rem_ms = if first_call {
-                timeout_ms.max(0)
-            } else {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                i64::try_from(rem.as_millis()).unwrap_or(i64::MAX)
-            };
-            let (tv_sec, tv_nsec) = clamp_timeout_ms_to_timespec(rem_ms);
-            let ts = libc::timespec {
-                tv_sec: tv_sec as libc::time_t,
-                tv_nsec: tv_nsec as libc::c_long,
-            };
-
-            let (ch_ptr, ch_len) = if first_call {
-                let n = libc::c_int::try_from(changes.len()).unwrap_or(libc::c_int::MAX);
-                (changes.as_ptr(), n)
-            } else {
-                (core::ptr::null(), 0)
-            };
-            first_call = false;
-
-            let ev_cap = libc::c_int::try_from(out_events.len()).unwrap_or(1024);
-            // SAFETY: `kq` is a valid kqueue fd; `ch_ptr`/`ch_len`, `out_events`, and `&ts`
-            // are valid pointers for the duration of `kevent`.
-            // KANI: proof_batt_sys_watch_wire_and_diff
-            let rc = unsafe {
-                libc::kevent(
-                    kq.raw(),
-                    ch_ptr,
-                    ch_len,
-                    out_events.as_mut_ptr(),
-                    ev_cap,
-                    &ts,
-                )
-            };
-            if rc < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err((FS_ERR_OTHER, format!("kevent failed: {err}")));
-            }
-            break rc;
-        };
-
-        let mut results: Vec<WatchEventRecord> = Vec::new();
-        let mut seen: BTreeSet<(u8, String)> = BTreeSet::new();
-
-        let count = usize::try_from(nev).unwrap_or(0);
-        for ev in out_events.iter().take(count) {
-            if (ev.flags & libc::EV_ERROR) != 0 {
-                continue;
-            }
-            let raw_fd = ev.ident as libc::c_int;
-            let fflags = ev.fflags;
-            let Some(entry) = watched_by_fd.get(&raw_fd) else {
-                continue;
-            };
-            if let Some(ref before) = entry.dir_snapshot {
-                let after = snapshot_dir_entries(&entry.path);
-                let diff = diff_dir_snapshots(&entry.path, before, &after, fflags);
-                if !diff.is_empty() {
-                    for rec in diff {
-                        if seen.insert((rec.kind, rec.path.clone())) {
-                            results.push(rec);
-                        }
-                    }
-                    continue;
-                }
-            }
-            let kind = classify_vnode_fflags(fflags);
-            if seen.insert((kind, entry.path.clone())) {
-                results.push(WatchEventRecord {
-                    kind,
-                    raw_fflags: fflags,
-                    path: entry.path.clone(),
-                });
-            }
-        }
-
-        // All `OwnedFd`s in `watched_by_fd` and `kq` are closed cleanly on drop.
-        Ok(results)
+    fn rescan(&mut self, flags: u32) {
+        self.push(WATCH_KIND_RESCAN, String::new(), flags);
     }
 }
+
+#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+mod macos;
+#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+use macos::Backend;
 
 #[cfg(all(target_os = "linux", not(any(miri, kani))))]
-mod os_impl {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::ffi::CString;
-    use std::io;
-    use std::time::{Duration, Instant};
+mod linux;
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+use linux::Backend;
 
-    use super::*;
-    use crate::batteries_sys::wire_sys::fs_error_code;
-    use crate::sched::uring_fs;
+#[cfg(any(miri, kani, not(any(target_os = "macos", target_os = "linux"))))]
+struct Backend;
+#[cfg(any(miri, kani, not(any(target_os = "macos", target_os = "linux"))))]
+impl Backend {
+    fn open(_: &[String]) -> io::Result<Self> {
+        Err(io::Error::other("native file notifications unavailable"))
+    }
+    fn wait(&mut self, _: u16, _: &mut Batch) -> io::Result<()> {
+        Err(io::Error::other("native file notifications unavailable"))
+    }
+}
 
-    const INOTIFY_WATCH_MASK: u32 = libc::IN_CREATE
-        | libc::IN_DELETE
-        | libc::IN_DELETE_SELF
-        | libc::IN_MODIFY
-        | libc::IN_ATTRIB
-        | libc::IN_MOVED_FROM
-        | libc::IN_MOVED_TO
-        | libc::IN_MOVE_SELF;
+use crate::batteries_sys::wire_sys::{WATCH_KIND_RESCAN, fs_error_code};
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-    const fn classify_inotify_mask(mask: u32) -> u8 {
-        if (mask & (libc::IN_DELETE | libc::IN_DELETE_SELF)) != 0 {
-            WATCH_KIND_REMOVED
-        } else if (mask & (libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_MOVE_SELF)) != 0 {
-            WATCH_KIND_RENAMED
-        } else if (mask & libc::IN_CREATE) != 0 {
-            WATCH_KIND_CREATED
-        } else if (mask & libc::IN_MODIFY) != 0 {
-            WATCH_KIND_MODIFIED
-        } else if (mask & libc::IN_ATTRIB) != 0 {
-            WATCH_KIND_ATTRIB
-        } else {
-            WATCH_KIND_MODIFIED
+const DEFAULT_CAPACITY: usize = 1024;
+const MAX_CAPACITY: i64 = 65536;
+const WAIT_SLICE: u16 = 10;
+
+struct Subscription {
+    backend: Mutex<Backend>,
+    capacity: usize,
+    closed: AtomicBool,
+}
+
+impl Subscription {
+    fn open(paths: &[String], capacity: i64) -> io::Result<Self> {
+        if paths.is_empty() || !(1..=MAX_CAPACITY).contains(&capacity) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected at least one path and a capacity between 1 and 65536",
+            ));
         }
+        Self::check_cancel()?;
+        let backend = Mutex::new(Backend::open(paths)?);
+        Ok(Self {
+            backend,
+            capacity: capacity as usize,
+            closed: AtomicBool::new(false),
+        })
     }
 
-    /// RAII file descriptor guard guaranteeing the `inotify` fd is closed once.
-    struct OwnedFd(libc::c_int);
-
-    impl OwnedFd {
-        fn new_inotify() -> Result<Self, io::Error> {
-            // SAFETY: `inotify_init1` takes valid flag bits and returns a new fd or `-1`.
-            // KANI: proof_batt_sys_watch_wire_and_diff
-            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-            if fd < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(Self(fd))
-            }
+    fn check_cancel() -> io::Result<()> {
+        if crate::scope::deadline::expired() {
+            return Err(io::ErrorKind::TimedOut.into());
         }
-
-        const fn raw(&self) -> libc::c_int {
-            self.0
+        if crate::sched::current_task().is_some_and(|t| t.park.is_cancel_active()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "watch cancelled",
+            ));
         }
+        Ok(())
     }
 
-    impl Drop for OwnedFd {
-        fn drop(&mut self) {
-            if self.0 >= 0 {
-                if uring_fs::is_available() {
-                    let _ = uring_fs::close_fd(self.0);
-                } else {
-                    // SAFETY: `self.0` is a valid uniquely owned file descriptor.
-                    // KANI: proof_batt_sys_watch_wire_and_diff
-                    unsafe {
-                        let _ = libc::close(self.0);
-                    }
-                }
-                self.0 = -1;
+    fn poll(&self, timeout_ms: i64) -> io::Result<Vec<WatchEventRecord>> {
+        let mut backend = self
+            .backend
+            .try_lock()
+            .map_err(|_| io::Error::other("watch already being read"))?;
+        let limit = Duration::from_millis(timeout_ms.max(0) as u64);
+        let started = Instant::now();
+        let mut batch = Batch::new(self.capacity);
+        loop {
+            Self::check_cancel()?;
+            if self.closed.load(Ordering::Acquire) {
+                return Err(io::Error::other("closed watch"));
             }
-        }
-    }
-
-    fn parse_inotify_events(
-        bytes: &[u8],
-        watched_by_wd: &BTreeMap<libc::c_int, String>,
-    ) -> Vec<WatchEventRecord> {
-        const HDR_LEN: usize = core::mem::size_of::<libc::inotify_event>();
-        let mut results = Vec::new();
-        let mut seen: BTreeSet<(u8, String)> = BTreeSet::new();
-        let mut offset = 0usize;
-
-        while let Some(end_hdr) = offset.checked_add(HDR_LEN) {
-            let Some(hdr) = bytes.get(offset..end_hdr) else {
-                break;
-            };
-            let (Some(wd_b), Some(mask_b), Some(len_b)) = (
-                hdr.get(0..4).and_then(|s| <[u8; 4]>::try_from(s).ok()),
-                hdr.get(4..8).and_then(|s| <[u8; 4]>::try_from(s).ok()),
-                hdr.get(12..16).and_then(|s| <[u8; 4]>::try_from(s).ok()),
-            ) else {
-                break;
-            };
-            let wd = i32::from_ne_bytes(wd_b);
-            let mask = u32::from_ne_bytes(mask_b);
-            let name_len = u32::from_ne_bytes(len_b) as usize;
-
-            let Some(next_offset) = end_hdr.checked_add(name_len) else {
-                break;
-            };
-            let Some(name_raw) = bytes.get(end_hdr..next_offset) else {
-                break;
-            };
-            offset = next_offset;
-
-            if (mask & INOTIFY_WATCH_MASK) == 0 {
-                continue;
+            let remaining = limit.saturating_sub(started.elapsed());
+            let mut wait = remaining
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(WAIT_SLICE as u128) as u16;
+            if let Some(remaining) = crate::scope::deadline::remaining_millis() {
+                wait = wait.min(remaining.clamp(0, i64::from(WAIT_SLICE)) as u16);
             }
-            let Some(base_path) = watched_by_wd.get(&wd) else {
-                continue;
-            };
-            let trimmed_name = match name_raw.iter().position(|&b| b == 0) {
-                Some(nul) => name_raw.get(..nul).unwrap_or(&[]),
-                None => name_raw,
-            };
-            let full_path = if trimmed_name.is_empty() {
-                base_path.clone()
-            } else {
-                let child = String::from_utf8_lossy(trimmed_name);
-                join_dir_child(base_path, &child)
-            };
-            let kind = classify_inotify_mask(mask);
-            if seen.insert((kind, full_path.clone())) {
-                results.push(WatchEventRecord {
-                    kind,
-                    raw_fflags: mask,
-                    path: full_path,
-                });
-            }
-        }
-        results
-    }
-
-    pub(super) fn poll_watch_paths(
-        paths: &[String],
-        timeout_ms: i64,
-    ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
-        if paths.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let inotify = OwnedFd::new_inotify()
-            .map_err(|e| (FS_ERR_OTHER, format!("inotify_init1 failed: {e}")))?;
-
-        let mut watched_by_wd: BTreeMap<libc::c_int, String> = BTreeMap::new();
-        let mut added_paths: BTreeSet<String> = BTreeSet::new();
-
-        for path in paths {
-            if !added_paths.insert(path.clone()) {
-                continue;
-            }
-            let cpath = CString::new(path.as_str()).map_err(|_| {
-                (
-                    FS_ERR_INVALID_INPUT,
-                    format!("watch path `{path}` contains NUL"),
-                )
-            })?;
-            // SAFETY: `inotify` is a valid inotify fd and `cpath` is a NUL-terminated path.
-            // KANI: proof_batt_sys_watch_wire_and_diff
-            let wd = unsafe {
-                libc::inotify_add_watch(inotify.raw(), cpath.as_ptr(), INOTIFY_WATCH_MASK)
-            };
-            if wd < 0 {
-                let err = io::Error::last_os_error();
-                return Err((
-                    fs_error_code(err.kind(), err.raw_os_error()),
-                    format!("inotify_add_watch `{path}`: {err}"),
-                ));
-            }
-            watched_by_wd.insert(wd, path.clone());
-        }
-
-        let total_ms = u64::try_from(timeout_ms.max(0)).unwrap_or(0);
-        let deadline = Instant::now()
-            .checked_add(Duration::from_millis(total_ms))
-            .unwrap_or_else(Instant::now);
-
-        let mut buf = vec![0u8; 4096];
-        let mut first = true;
-        let bytes_read = loop {
-            let rem_ms = if first {
-                total_ms
-            } else {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                u64::try_from(rem.as_millis()).unwrap_or(u64::MAX)
-            };
-            if !first && rem_ms == 0 {
-                return Ok(Vec::new());
-            }
-            first = false;
-
-            match uring_fs::read_with_timeout(inotify.raw(), &mut buf, rem_ms) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(Vec::new()),
+            match backend.wait(wait, &mut batch) {
+                Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    // `IN_NONBLOCK` causes `IORING_OP_READ` to return `EAGAIN` immediately
-                    // when no events are queued; wait up to remaining deadline via `poll`.
-                    let wait_ms = if rem_ms == 0 {
-                        return Ok(Vec::new());
-                    } else {
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        let ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
-                        if ms == 0 {
-                            return Ok(Vec::new());
-                        }
-                        libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
-                    };
-                    let mut pfd = libc::pollfd {
-                        fd: inotify.raw(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: `pfd` is a valid 1-element `pollfd` array for a live inotify fd.
-                    // KANI: proof_batt_sys_watch_wire_and_diff
-                    let prc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-                    if prc == 0 {
-                        return Ok(Vec::new());
-                    }
-                    if prc < 0 {
-                        let perr = io::Error::last_os_error();
-                        if perr.kind() == io::ErrorKind::Interrupted {
-                            continue;
-                        }
-                        return Err((FS_ERR_OTHER, format!("inotify poll failed: {perr}")));
-                    }
-                }
-                Err(e) => return Err((FS_ERR_OTHER, format!("inotify read failed: {e}"))),
+                Err(e) => return Err(e),
             }
-        };
-
-        let slice = buf.get(..bytes_read).unwrap_or(&[]);
-        Ok(parse_inotify_events(slice, &watched_by_wd))
-    }
-}
-
-#[cfg(all(
-    not(any(target_os = "macos", target_os = "linux")),
-    not(any(miri, kani))
-))]
-mod os_impl {
-    use std::thread;
-    use std::time::Duration;
-
-    use super::*;
-
-    pub(super) fn poll_watch_paths(
-        _paths: &[String],
-        timeout_ms: i64,
-    ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
-        if timeout_ms > 0 {
-            let sleep_ms = u64::try_from(timeout_ms).unwrap_or(0).min(100);
-            thread::sleep(Duration::from_millis(sleep_ms));
+            if !batch.records.is_empty() || started.elapsed() >= limit {
+                return Ok(batch.records);
+            }
         }
-        Ok(Vec::new())
     }
 }
 
-#[cfg(any(miri, kani))]
-mod os_impl {
-    use super::*;
+static LIVE: Mutex<BTreeMap<i64, Arc<Subscription>>> = Mutex::new(BTreeMap::new());
 
-    pub(super) fn poll_watch_paths(
-        paths: &[String],
-        timeout_ms: i64,
-    ) -> Result<Vec<WatchEventRecord>, (u8, String)> {
-        let _ = clamp_timeout_ms_to_timespec(timeout_ms);
-        if paths.is_empty() {
-            return Ok(Vec::new());
-        }
-        Err((
-            FS_ERR_OTHER,
-            "watch kqueue syscall unavailable under Miri/Kani".to_owned(),
-        ))
-    }
+fn register(paths: &[String], capacity: i64) -> io::Result<i64> {
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let watch = Arc::new(Subscription::open(paths, capacity)?);
+    let id = NEXT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| io::Error::other("watch handle limit"))?;
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, watch);
+    Ok(id)
 }
 
-/// Polls filesystem watch notifications on `paths_wire` for up to `timeout_ms` ms.
-///
-/// # Safety
-/// `paths_wire` must be null or a valid live Finch `[UInt8]` `ObjHeader` handle.
-#[unsafe(no_mangle)]
-// KANI: proof_batt_sys_watch_wire_and_diff
-pub unsafe extern "C" fn rt_batt_watch_poll(
-    paths_wire: *const ObjHeader,
-    timeout_ms: i64,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `paths_wire` is null or a valid live `[UInt8]` handle.
-    // KANI: proof_batt_sys_watch_wire_and_diff
-    let wire_bytes = unsafe { read_bytes_handle(paths_wire) };
-    let paths = match parse_watch_paths_wire(&wire_bytes) {
-        Ok(p) => p,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
-    };
-    let result = {
-        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        os_impl::poll_watch_paths(&paths, timeout_ms)
-    };
+fn get(id: i64) -> io::Result<Arc<Subscription>> {
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| io::Error::other("closed watch"))
+}
+
+fn encode_result(result: io::Result<Vec<WatchEventRecord>>) -> *mut ObjHeader {
     match result {
         Ok(events) => match encode_watch_events_wire(&events) {
             Ok(encoded) => alloc_u8_array_handle(&encoded),
             Err(msg) => alloc_err_wire(FS_ERR_OTHER, msg),
         },
-        Err((code, msg)) => alloc_err_wire(code, &msg),
+        Err(error) => fs_error(error),
+    }
+}
+
+fn fs_error(error: io::Error) -> *mut ObjHeader {
+    alloc_err_wire(
+        fs_error_code(error.kind(), error.raw_os_error()),
+        &error.to_string(),
+    )
+}
+
+buffer_export! {
+    /// One-shot notification, including the historical empty-path no-op.
+    fn rt_watch_poll(paths_wire: input, timeout_ms: i64) -> *mut ObjHeader => watch_poll;
+}
+fn watch_poll(paths_wire: Input<'_>, timeout_ms: i64) -> *mut ObjHeader {
+    let paths = match parse_watch_paths_wire(paths_wire.bytes()) {
+        Ok(paths) if paths.is_empty() => return encode_result(Ok(Vec::new())),
+        Ok(paths) => paths,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    let result = {
+        let _guard = crate::sched::worker::WorkerForeignGuard::enter();
+        Subscription::open(&paths, DEFAULT_CAPACITY as i64).and_then(|watch| watch.poll(timeout_ms))
+    };
+    encode_result(result)
+}
+
+buffer_export! {
+    fn rt_watch_open(paths_wire: input, capacity: i64) -> *mut ObjHeader => watch_open;
+}
+fn watch_open(paths_wire: Input<'_>, capacity: i64) -> *mut ObjHeader {
+    let paths = match parse_watch_paths_wire(paths_wire.bytes()) {
+        Ok(paths) => paths,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    let result = {
+        let _guard = crate::sched::worker::WorkerForeignGuard::enter();
+        register(&paths, capacity)
+    };
+    match result {
+        Ok(id) => {
+            let mut wire = [1u8; 9];
+            wire[1..].copy_from_slice(&id.to_be_bytes());
+            alloc_u8_array_handle(&wire)
+        }
+        Err(error) => fs_error(error),
+    }
+}
+
+buffer_export! {
+    fn rt_watch_read(id: i64, timeout_ms: i64) -> *mut ObjHeader => watch_read;
+}
+fn watch_read(id: i64, timeout_ms: i64) -> *mut ObjHeader {
+    let result = {
+        let _guard = crate::sched::worker::WorkerForeignGuard::enter();
+        get(id).and_then(|watch| watch.poll(timeout_ms))
+    };
+    encode_result(result)
+}
+
+buffer_export! {
+    fn rt_watch_close(id: i64) -> i64 => watch_close;
+}
+fn watch_close(id: i64) -> i64 {
+    let subscription = LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    if let Some(watch) = subscription {
+        watch.closed.store(true, Ordering::Release);
+        // Closing a directory can release thousands of descriptors.
+        super::dispose::defer(move || drop(watch));
+    }
+    0
+}
+
+#[cfg(all(test, not(any(kani, miri))))]
+mod tests {
+    use super::*;
+    use std::{fs, thread};
+    use tempfile::tempdir;
+
+    fn seen(events: &[WatchEventRecord], kind: u8, suffix: &str) -> bool {
+        events
+            .iter()
+            .any(|event| event.kind == kind && event.path.ends_with(suffix))
+    }
+
+    #[test]
+    fn changes_between_reads_and_new_file_watches() {
+        let temp = tempdir().unwrap();
+        let name = temp.path().join("one");
+        let watch = Subscription::open(&[temp.path().to_str().unwrap().into()], 512).unwrap();
+        assert!(watch.poll(0).unwrap().is_empty());
+        fs::write(&name, "first").unwrap();
+        let first = watch.poll(1500).unwrap();
+        assert!(seen(&first, WATCH_KIND_CREATED, "/one"), "{first:?}");
+        fs::write(&name, "second").unwrap();
+        let second = watch.poll(1500).unwrap();
+        assert!(seen(&second, WATCH_KIND_MODIFIED, "/one"), "{second:?}");
+        let single = Subscription::open(&[name.to_str().unwrap().into()], 64).unwrap();
+        fs::rename(&name, temp.path().join("two")).unwrap();
+        assert!(seen(
+            &single.poll(1500).unwrap(),
+            WATCH_KIND_RENAMED,
+            "/one"
+        ));
+        // The file descriptor and the directory snapshot can both report
+        // the same removal. Deduplicating it must preserve the event.
+        let remove = Subscription::open(&[temp.path().to_str().unwrap().into()], 64).unwrap();
+        fs::remove_file(temp.path().join("two")).unwrap();
+        let deleted = remove.poll(1500).unwrap();
+        assert!(seen(&deleted, WATCH_KIND_REMOVED, "/two"), "{deleted:?}");
+    }
+
+    #[test]
+    fn loss_is_one_rescan_not_a_partial_batch() {
+        let mut batch = Batch::new(1);
+        batch.push(WATCH_KIND_MODIFIED, "a".into(), 1);
+        batch.push(WATCH_KIND_MODIFIED, "a".into(), 2);
+        assert_eq!(batch.records.len(), 1);
+        assert!(!batch.lost);
+        batch.push(WATCH_KIND_CREATED, "b".into(), 3);
+        batch.push(WATCH_KIND_CREATED, "c".into(), 4);
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].kind, WATCH_KIND_RESCAN);
+        let temp = tempdir().unwrap();
+        let watch = Subscription::open(&[temp.path().to_str().unwrap().into()], 1).unwrap();
+        fs::write(temp.path().join("one"), "a").unwrap();
+        fs::write(temp.path().join("two"), "b").unwrap();
+        let events = watch.poll(1500).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, WATCH_KIND_RESCAN);
+    }
+
+    #[test]
+    fn a_waiting_reader_observes_close_and_a_stale_id_never_reopens() {
+        let temp = tempdir().unwrap();
+        let paths = [temp.path().to_string_lossy().into_owned()];
+        let id = register(&paths, 8).unwrap();
+        let watch = get(id).unwrap();
+        let weak = Arc::downgrade(&watch);
+        let waiter = thread::spawn(move || watch.poll(20000));
+        thread::sleep(Duration::from_millis(35));
+        let started = Instant::now();
+        watch_close(id);
+        watch_close(id);
+        assert!(waiter.join().unwrap().is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(get(id).is_err() && weak.upgrade().is_none());
+        let next = register(&paths, 8).unwrap();
+        assert_ne!(id, next);
+        watch_close(next);
+    }
+
+    #[test]
+    fn cancellation_interrupts_long_native_subscription_wait() {
+        use crate::sched::sysmon::RuntimeConfig;
+        use crate::sched::task::TaskTerminal;
+        use crate::sched::worker::{Runtime, WorkerForeignGuard};
+        let temp = tempdir().unwrap();
+        let paths = [temp.path().to_string_lossy().into_owned()];
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 1,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let child = runtime
+            .spawn(move || {
+                let _guard = WorkerForeignGuard::enter();
+                let id = register(&paths, 8).unwrap();
+                tx.send(id).unwrap();
+                let err = get(id).unwrap().poll(20000).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+                watch_close(id);
+            })
+            .unwrap();
+        let id = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        let started = Instant::now();
+        runtime.cancel(&child, 0);
+        assert_eq!(child.join_blocking(), TaskTerminal::Completed);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(get(id).is_err());
+        runtime.shutdown();
     }
 }

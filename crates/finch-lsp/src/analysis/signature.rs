@@ -6,9 +6,10 @@ use finch_sema::collect::{FuncSig, SemaContext};
 use finch_sema::{ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
-    builtin_method_key, find_enclosing_function, find_innermost_expr, format_func_sig,
-    format_param_sig, format_struct_copy_sig, format_struct_init_sig, is_ident_continue,
-    is_visible_from, resolve_module_qualifier, resolve_visible_type, well_known_doc,
+    builtin_method_key, checked_function, find_enclosing_function, find_innermost_expr,
+    format_func_sig, format_param_sig, format_struct_copy_sig, format_struct_init_sig,
+    in_test_body, is_ident_continue, is_visible_from, move_requirement, resolve_module_qualifier,
+    resolve_visible_type, well_known_doc,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -43,6 +44,8 @@ pub fn signature_help_at(
         .and_then(|fid| snap.module_for_file(fid))
         .unwrap_or(snap.ctx.root_module);
 
+    let in_test =
+        file_id.is_some_and(|id| in_test_body(&snap, id, BytePos::new(cursor_byte as u32)));
     let (callee_name, dot_before_callee) =
         extract_callee_before_lparen(&text, call_site.lparen_offset)?;
 
@@ -64,7 +67,9 @@ pub fn signature_help_at(
             let recv_ident = trailing_ident_before(&text, dot_offset);
             // 1. Module-qualified call (`io.fn(`, `sync.withLocks(`, `math.add(`).
             if let Some(ident) = recv_ident.as_deref() {
-                if let Some(target_mod) = resolve_module_qualifier(&snap.ctx, mod_id, ident) {
+                if let Some(target_mod) =
+                    resolve_module_qualifier(&snap.ctx, mod_id, ident, in_test)
+                {
                     collect_module_func_sigs(
                         &snap,
                         target_mod,
@@ -74,7 +79,7 @@ pub fn signature_help_at(
                     );
                 }
                 if signatures.is_empty()
-                    && let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, ident)
+                    && let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, ident, in_test)
                 {
                     collect_static_or_enum_sigs(
                         &snap,
@@ -106,6 +111,30 @@ pub fn signature_help_at(
                         &callee_name,
                         &mut signatures,
                     );
+                    if signatures.is_empty() {
+                        for sig in super::range_methods(
+                            &snap,
+                            mod_id,
+                            &recv_ty,
+                            file_id,
+                            BytePos::new(dot_offset as u32),
+                            in_test,
+                        ) {
+                            if sig.name == callee_name {
+                                signatures.push(func_sig_to_signature_info(&snap, &sig));
+                            }
+                        }
+                        for sig in super::iteration_methods(
+                            &snap,
+                            &recv_ty,
+                            file_id,
+                            BytePos::new(dot_offset as u32),
+                        ) {
+                            if sig.name == callee_name {
+                                signatures.push(func_sig_to_signature_info(&snap, sig));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -119,7 +148,7 @@ pub fn signature_help_at(
             &callee_name,
             &mut signatures,
         );
-        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &callee_name) {
+        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &callee_name, in_test) {
             collect_type_init_sigs(&snap, mod_id, type_def, &mut signatures);
         }
     }
@@ -393,12 +422,18 @@ fn lookup_local_or_mod_ty(
 
 fn func_sig_to_signature_info(snap: &AnalysisSnapshot, sig: &FuncSig) -> SignatureInformation {
     let label = format_func_sig(&snap.ctx, sig);
+    let checked = checked_function(snap, sig.def_id);
+    let implicit = checked.map_or(0, |f| f.params.len().saturating_sub(sig.params.len()));
     let parameters: Vec<ParameterInformation> = sig
         .params
         .iter()
-        .map(|p| ParameterInformation {
+        .enumerate()
+        .map(|(idx, p)| ParameterInformation {
             label: format_param_sig(&snap.ctx, p),
-            documentation: None,
+            documentation: checked
+                .and_then(|f| f.params.get(idx + implicit))
+                .and_then(|param| move_requirement(snap, param))
+                .map(MarkupContent::markdown),
         })
         .collect();
     let doc = snap
@@ -637,11 +672,10 @@ fn enum_case_signature(
     enum_name: &str,
     case: &finch_sema::collect::EnumCaseInfo,
 ) -> SignatureInformation {
-    let params: Vec<ParameterInformation> = case
-        .payload
-        .iter()
-        .map(|ty| ParameterInformation {
-            label: ctx.display_ty(ty),
+    let params: Vec<ParameterInformation> = super::case_parameters(ctx, case)
+        .into_iter()
+        .map(|label| ParameterInformation {
+            label,
             documentation: None,
         })
         .collect();

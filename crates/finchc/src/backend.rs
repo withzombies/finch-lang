@@ -1,0 +1,109 @@
+//! Shared boundary between checking a Finch package and emitting an object.
+//! The CLI, package builder and doctests select a product and build profile.
+//! All use the same lowering flags, entry-point convention and verified MIR.
+
+use finch_abi::SupportedTarget;
+use finch_codegen::{
+    CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
+};
+use finch_diagnostics::{DiagnosticBag, SourceMap};
+use finch_mir::{LowerOptions, VerifiedModule, lower_typed_package};
+use finch_sema::SemaOutput;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Product {
+    Library,
+    Binary,
+    Tests,
+}
+
+#[derive(Debug)]
+pub struct LoweringError {
+    pub source_map: SourceMap,
+    pub diagnostics: DiagnosticBag,
+}
+
+/// Own only what remains live after checking. The HIR, lookup tables and
+/// semantic summaries can be freed before Cranelift starts allocating.
+pub struct LoweredProgram {
+    pub(crate) mir: VerifiedModule,
+    pub(crate) options: CodegenOptions,
+    source_map: SourceMap,
+}
+
+impl Product {
+    /// Test builds synthesize a harness in place of `main`. Only library
+    /// objects omit the native entry point.
+    pub fn lower(
+        self,
+        sema: SemaOutput,
+        target: SupportedTarget,
+        release: bool,
+    ) -> Result<LoweredProgram, LoweringError> {
+        let lower = LowerOptions {
+            debug_assertions: !release,
+            optimize: release,
+            test_mode: self == Self::Tests,
+        };
+        let mir = match lower_typed_package(&sema.package, &lower) {
+            Ok(module) => module,
+            Err(diagnostics) => {
+                return Err(LoweringError {
+                    source_map: sema.source_map,
+                    diagnostics,
+                });
+            }
+        };
+        let entry = match self {
+            Self::Library => EntryMode::Library,
+            Self::Binary | Self::Tests => EntryMode::RuntimeMain,
+        };
+        let options = CodegenOptions::for_target(target)
+            .with_opt_level(if release {
+                OptLevel::Speed
+            } else {
+                OptLevel::None
+            })
+            .with_entry_mode(entry);
+        Ok(LoweredProgram {
+            mir,
+            options,
+            source_map: sema.source_map,
+        })
+    }
+}
+
+impl LoweredProgram {
+    /// Keep source locations in user binaries. Text dumps and doctests
+    /// use virtual or machine-specific paths and omit them.
+    pub fn emit(self) -> Result<CompiledObject, CodegenError> {
+        compile_verified(&self.mir, &self.options.with_source_map(self.source_map))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use finch_codegen::compile_module;
+
+    #[test]
+    fn verified_and_raw_emission_agree_until_a_caller_changes_mir()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sema = finch_sema::check_source("test.finch", "func main() { print(42) }");
+        assert!(sema.is_ok());
+        let mir = lower_typed_package(&sema.package, &LowerOptions::default())
+            .map_err(|bag| format!("{:?}", bag.diagnostics()))?;
+        let options = CodegenOptions::host()?;
+        let verified = compile_verified(&mir, &options)?;
+        let raw = compile_module(mir.as_module(), &options)?;
+        assert_eq!(verified.object_bytes, raw.object_bytes);
+
+        let mut edited = mir.into_module();
+        edited.functions[0].blocks[0].terminator = None;
+        assert!(matches!(
+            compile_module(&edited, &options),
+            Err(CodegenError::MirVerification(_))
+        ));
+        Ok(())
+    }
+}

@@ -10,8 +10,10 @@
 ///   RFC 1928 SOCKS5, HTTP `CONNECT`, and mid-connection upgrade (STARTTLS) support.
 /// - A `Send` green-thread connection pool (`SqlPool`) bounded by a `Semaphore`.
 
+import encoding
+import endian
 import io
-import json
+import ip
 import strings
 import sync
 import tasks
@@ -77,6 +79,7 @@ pub func sqlErrorFromIO(_ error: IOError) -> SqlError {
     match error {
         case .closed => .connection("connection closed by peer")
         case .unsupported => .connection("unsupported transport operation")
+        case .limitExceeded => .connection("byte limit exceeded")
         case .notFound => .connection("endpoint not found")
         case let .other(msg) => .connection(msg)
     }
@@ -215,22 +218,9 @@ impl SqlRow {
 
     /// Zero-based index of column `name` (exact match first, then ASCII case-insensitive).
     pub func indexOf(_ name: String) -> Int? {
-        var idx = 0
-        for col in self.columns {
-            if col == name {
-                return .some(idx)
-            }
-            idx += 1
-        }
+        if let exact = self.columns.firstIndex(of: name) { return .some(exact) }
         let lowered = name.lowercased()
-        idx = 0
-        for col in self.columns {
-            if col.lowercased() == lowered {
-                return .some(idx)
-            }
-            idx += 1
-        }
-        return nil
+        return self.columns.firstIndex(where: { col in col.lowercased() == lowered })
     }
 
     /// Returns the raw value of column `name`.
@@ -833,22 +823,12 @@ func rowValueAt(_ row: SqlRow, _ idx: Int) -> SqlValue? {
 }
 
 func findRowColumnValue(_ row: SqlRow, fieldName: String) -> SqlValue? {
-    var idx = 0
-    for col in row.columns {
-        if col == fieldName {
-            return rowValueAt(row, idx)
-        }
-        idx += 1
+    if let index = row.columns.firstIndex(of: fieldName) {
+        return rowValueAt(row, index)
     }
     let snake = camelCaseToSnakeCase(fieldName)
     if snake != fieldName {
-        idx = 0
-        for col in row.columns {
-            if col == snake {
-                return rowValueAt(row, idx)
-            }
-            idx += 1
-        }
+        if let index = row.columns.firstIndex(of: snake) { return rowValueAt(row, index) }
     }
     if let ciIdx = row.indexOf(fieldName) {
         return rowValueAt(row, ciIdx)
@@ -1230,90 +1210,14 @@ impl SqlExecutor for MockSqlDb {
 
 // ---- Text helpers shared by drivers ----
 
-func asciiTable() -> String {
-    "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-}
-
-func hexLowerTable() -> String {
-    "0123456789abcdef"
-}
-
-func asciiChar(_ code: Int) -> String {
-    asciiTable().slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func hexDigit(_ v: Int) -> String {
-    hexLowerTable().slice(utf8: v..<(v + 1)) ?? "0"
-}
-
-func hex4(_ code: Int) -> String {
-    hexDigit((code >> 12) & 15) + hexDigit((code >> 8) & 15) + hexDigit((code >> 4) & 15) + hexDigit(code & 15)
-}
-
 /// Lowercase hexadecimal encoding of `bytes`.
 pub func hexLower(_ bytes: [UInt8]) -> String {
-    var parts: [String] = []
-    for b in bytes {
-        let v = Int(b)
-        parts = parts.appending(hexDigit((v >> 4) & 15))
-        parts = parts.appending(hexDigit(v & 15))
-    }
-    return parts.join("")
+    encoding.encodeHex(bytes)
 }
 
 /// Decodes lowercase or uppercase hexadecimal text into bytes.
 pub func hexDecode(_ text: String) -> [UInt8]? {
-    let raw = text.utf8.toArray()
-    if raw.count % 2 != 0 {
-        return nil
-    }
-    var out: [UInt8] = []
-    var i = 0
-    while i < raw.count {
-        guard let hi = hexNibble(Int(raw[i])) else {
-            return nil
-        }
-        guard let lo = hexNibble(Int(raw[i + 1])) else {
-            return nil
-        }
-        out = out.appending(UInt8(hi * 16 + lo))
-        i += 2
-    }
-    return .some(out)
-}
-
-func hexNibble(_ c: Int) -> Int? {
-    if c >= 48 && c <= 57 {
-        return .some(c - 48)
-    }
-    if c >= 97 && c <= 102 {
-        return .some(c - 87)
-    }
-    if c >= 65 && c <= 70 {
-        return .some(c - 55)
-    }
-    return nil
-}
-
-func scalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    var lit = ""
-    if cp <= 65535 {
-        lit = "\"\\u" + hex4(cp) + "\""
-    } else {
-        let adjusted = cp - 65536
-        lit = "\"\\u" + hex4(55296 + (adjusted >> 10)) + "\\u" + hex4(56320 + (adjusted & 1023)) + "\""
-    }
-    let decoded: Result<String, JsonError> = json.decode(lit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
+    encoding.decodeHex(text).ok()
 }
 
 /// Strictly decodes RFC 3629 UTF-8 bytes into a `String`, or `nil` when malformed.
@@ -1328,69 +1232,21 @@ pub func decodeUtf8Lossy(_ bytes: [UInt8]) -> String {
 
 /// Formats `value` with up to 15 significant digits (`"1.5"`, `"3.0"`, `"1.25e-7"`, `"NaN"`).
 pub func formatFloat64(_ value: Float64) -> String {
-    if value != value {
-        return "NaN"
-    }
-    if value == 0.0 {
-        if (1.0 / value) < 0.0 {
-            return "-0.0"
+    if value.isNaN { return "NaN" }
+    let text = f"{value:.15g}"
+    if !value.isFinite { return text }
+    if let scientific = strings.splitOnce(text, separator: "e") {
+        let exponent = strings.parseInt(scientific.1).unwrapOr(0)
+        // SQL's compact decimal spelling retains the fixed 10^-5 interval.
+        if exponent == -5 {
+            var fixed = f"{value:.19f}"
+            while fixed.hasSuffix("0") { fixed = fixed.dropLast(1) }
+            return fixed
         }
-        return "0.0"
+        let mantissa = if scientific.0.contains(".") { scientific.0 } else { scientific.0 + ".0" }
+        return f"{mantissa}e{exponent}"
     }
-    let neg = value < 0.0
-    var m = if neg { -value } else { value }
-    let sign = if neg { "-" } else { "" }
-    if m == m * 2.0 {
-        return sign + "inf"
-    }
-    if m < 1000000000000000.0 && Float64(Int(m)) == m {
-        return sign + "\(Int(m)).0"
-    }
-    var exp10 = 0
-    while m >= 10.0 {
-        m = m / 10.0
-        exp10 += 1
-    }
-    while m < 1.0 {
-        m = m * 10.0
-        exp10 -= 1
-    }
-    var digits = Int(m * 100000000000000.0 + 0.5)
-    if digits >= 1000000000000000 {
-        digits = digits / 10
-        exp10 += 1
-    }
-    var ds = "\(digits)"
-    while ds.utf8.count > 1 && ds.hasSuffix("0") {
-        ds = ds.slice(utf8: 0..<(ds.utf8.count - 1)) ?? ds
-    }
-    let len = ds.utf8.count
-    if exp10 >= 0 && exp10 < 15 {
-        if len <= exp10 + 1 {
-            var intPart = ds
-            var pad = exp10 + 1 - len
-            while pad > 0 {
-                intPart = intPart + "0"
-                pad -= 1
-            }
-            return sign + intPart + ".0"
-        }
-        let intPart = ds.slice(utf8: 0..<(exp10 + 1)) ?? ds
-        let frac = ds.slice(utf8: (exp10 + 1)..<len) ?? "0"
-        return sign + intPart + "." + frac
-    }
-    if exp10 < 0 && exp10 >= -5 {
-        var zeros = ""
-        var z = -exp10 - 1
-        while z > 0 {
-            zeros = zeros + "0"
-            z -= 1
-        }
-        return sign + "0." + zeros + ds
-    }
-    let lead = ds.slice(utf8: 0..<1) ?? ds
-    let rest = if len > 1 { ds.slice(utf8: 1..<len) ?? "0" } else { "0" }
-    return sign + lead + "." + rest + "e\(exp10)"
+    return if text.contains(".") { text } else { text + ".0" }
 }
 
 /// Parses decimal floating-point text (`"1.5"`, `"-2e3"`, `"NaN"`, `"Infinity"`).
@@ -1486,43 +1342,7 @@ pub func parseFloat64(_ text: String) -> Float64? {
 
 /// Splits `"host:port"` (or `"[v6]:port"`) into its host and numeric port.
 pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
-    let raw = endpoint.utf8.toArray()
-    var idx = raw.count - 1
-    while idx >= 0 && Int(raw[idx]) != 58 {
-        idx -= 1
-    }
-    if idx <= 0 {
-        return .err(.other("endpoint '\(endpoint)' must be host:port"))
-    }
-    var host = endpoint.slice(utf8: 0..<idx) ?? ""
-    let portText = endpoint.slice(utf8: (idx + 1)..<raw.count) ?? ""
-    if host.hasPrefix("[") && host.hasSuffix("]") {
-        host = host.slice(utf8: 1..<(host.utf8.count - 1)) ?? host
-    }
-    let port = strings.parseInt(portText).unwrapOr(-1)
-    if port < 0 || port > 65535 {
-        return .err(.other("invalid port in endpoint '\(endpoint)'"))
-    }
-    return .ok((host, port))
-}
-
-func parseIpv4(_ host: String) -> [UInt8]? {
-    let parts = host.split(separator: ".")
-    if parts.count != 4 {
-        return nil
-    }
-    var out: [UInt8] = []
-    for p in parts {
-        if p.isEmpty || p.utf8.count > 3 {
-            return nil
-        }
-        let v = strings.parseInt(p).unwrapOr(-1)
-        if v < 0 || v > 255 {
-            return nil
-        }
-        out = out.appending(UInt8(v))
-    }
-    return .some(out)
+    io.splitHostPort(endpoint)
 }
 
 // ---- Pluggable wire transports ----
@@ -1565,7 +1385,7 @@ impl WireTransport for TcpWireTransport {
 }
 
 /// One direction of an in-memory duplex connection.
-pub struct MemoryPipe {
+pub class MemoryPipe {
     let buffer: Mutex<[UInt8]>
     let closedFlag: Atomic<Int>
 }
@@ -1596,34 +1416,11 @@ pub struct MemoryWireTransport {
 
 impl WireTransport for MemoryWireTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let cap = if maxBytes <= 0 { 1 } else { maxBytes }
-        while true {
-            let got: [UInt8] = self.inbox.buffer.withLock { items in
-                if items.count <= cap {
-                    let empty: [UInt8] = []
-                    return (empty, items)
-                }
-                return (items.slice(cap..<items.count), items.slice(0..<cap))
-            }
-            if !got.isEmpty {
-                return .ok(got)
-            }
-            if self.inbox.isClosed() {
-                let eof: [UInt8] = []
-                return .ok(eof)
-            }
-            tasks.yieldNow()
-        }
-        let eof: [UInt8] = []
-        return .ok(eof)
+        memoryPipeRead(self.inbox, maxBytes)
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if self.outbox.isClosed() {
-            return .err(.closed)
-        }
-        _ = self.outbox.buffer.update { items in items.appending(contentsOf: bytes) }
-        return .ok(())
+        memoryPipeWrite(self.outbox, bytes)
     }
 
     func close() {
@@ -1670,24 +1467,29 @@ enum WireBackend {
     case custom(any WireTransport & Send)
 }
 
+// Views with a different XOR key still consume the same read buffer.
+class WireReadBuffer {
+    let bytes: Mutex<[UInt8]>
+}
+
 /// Buffered, `Send` duplex byte stream used by every wire-protocol driver.
 pub struct WireStream {
     let backend: WireBackend
     let xorKey: UInt8
-    let pending: Mutex<[UInt8]>
+    let pending: WireReadBuffer
 }
 
 impl WireStream {
     /// Wraps any custom `Send` transport with an empty read buffer.
     pub static func wrap(_ transport: any WireTransport & Send) -> WireStream {
         let empty: [UInt8] = []
-        return WireStream(backend: .custom(transport), xorKey: 0, pending: Mutex(empty))
+        return WireStream(backend: .custom(transport), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
     }
 
     /// Wraps a connected TCP socket.
     pub static func tcp(_ socket: Socket) -> WireStream {
         let empty: [UInt8] = []
-        return WireStream(backend: .tcp(socket), xorKey: 0, pending: Mutex(empty))
+        return WireStream(backend: .tcp(socket), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
     }
 
     /// Creates two connected in-memory endpoints (`(client, server)`).
@@ -1696,8 +1498,8 @@ impl WireStream {
         let b = MemoryPipe.create()
         let e1: [UInt8] = []
         let e2: [UInt8] = []
-        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: Mutex(e1))
-        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: Mutex(e2))
+        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e1)))
+        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e2)))
         return (left, right)
     }
 
@@ -1712,10 +1514,16 @@ impl WireStream {
             case let .memory(inbox, _) => memoryPipeRead(inbox, maxBytes)?
             case let .custom(t) => t.readSome(maxBytes)?
         }
-        if self.xorKey != 0 {
-            return .ok(xorBytes(raw, self.xorKey))
-        }
         return .ok(raw)
+    }
+
+    // A transport read can cross an upgrade boundary. Keep raw bytes in the
+    // shared buffer and apply the consuming view's transform only on delivery.
+    func decodeBytes(_ raw: [UInt8]) -> [UInt8] {
+        if self.xorKey != 0 {
+            return xorBytes(raw, self.xorKey)
+        }
+        return raw
     }
 
     func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
@@ -1732,13 +1540,13 @@ impl WireStream {
 
     /// Number of bytes already buffered locally.
     pub func bufferedCount() -> Int {
-        self.pending.read().count
+        self.pending.bytes.read().count
     }
 
     /// Returns up to `maxBytes` bytes, preferring buffered data; `[]` at end of stream.
     pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
         let cap = if maxBytes <= 0 { 1 } else { maxBytes }
-        let buffered: [UInt8] = self.pending.withLock { items in
+        let buffered: [UInt8] = self.pending.bytes.withLock { items in
             if items.count <= cap {
                 let empty: [UInt8] = []
                 return (empty, items)
@@ -1746,9 +1554,10 @@ impl WireStream {
             return (items.slice(cap..<items.count), items.slice(0..<cap))
         }
         if !buffered.isEmpty {
-            return .ok(buffered)
+            return .ok(self.decodeBytes(buffered))
         }
-        return self.rawReadSome(cap)
+        let raw = self.rawReadSome(cap)?
+        return .ok(self.decodeBytes(raw))
     }
 
     /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
@@ -1757,17 +1566,17 @@ impl WireStream {
             let empty: [UInt8] = []
             return .ok(empty)
         }
-        while self.pending.read().count < count {
+        while self.pending.bytes.read().count < count {
             let more = self.rawReadSome(16384)?
             if more.isEmpty {
                 return .err(.closed)
             }
-            _ = self.pending.update { items in items.appending(contentsOf: more) }
+            _ = self.pending.bytes.update { items in items.appending(contentsOf: more) }
         }
-        let out: [UInt8] = self.pending.withLock { items in
+        let out: [UInt8] = self.pending.bytes.withLock { items in
             (items.slice(count..<items.count), items.slice(0..<count))
         }
-        return .ok(out)
+        return .ok(self.decodeBytes(out))
     }
 
     /// Reads one byte.
@@ -1832,6 +1641,9 @@ impl WireStream {
 func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOError> {
     let cap = if maxBytes <= 0 { 1 } else { maxBytes }
     while true {
+        // Observe close before draining. Sampling it after an empty read can
+        // lose the last write if the peer appends and closes in between.
+        let closed = inbox.isClosed()
         let got: [UInt8] = inbox.buffer.withLock { items in
             if items.count <= cap {
                 let empty: [UInt8] = []
@@ -1839,12 +1651,8 @@ func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOE
             }
             return (items.slice(cap..<items.count), items.slice(0..<cap))
         }
-        if !got.isEmpty {
+        if !got.isEmpty || closed {
             return .ok(got)
-        }
-        if inbox.isClosed() {
-            let eof: [UInt8] = []
-            return .ok(eof)
         }
         tasks.yieldNow()
     }
@@ -1853,10 +1661,17 @@ func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOE
 }
 
 func memoryPipeWrite(_ outbox: MemoryPipe, _ bytes: [UInt8]) -> Result<Void, IOError> {
-    if outbox.isClosed() {
+    // Check under the same lock that publishes the bytes. A reader that
+    // observes close must wait for any already admitted write to finish.
+    let accepted = outbox.buffer.withLock { items in
+        if outbox.isClosed() {
+            return (items, false)
+        }
+        return (items.appending(contentsOf: bytes), true)
+    }
+    if !accepted {
         return .err(.closed)
     }
-    _ = outbox.buffer.update { items in items.appending(contentsOf: bytes) }
     return .ok(())
 }
 
@@ -1950,72 +1765,93 @@ pub struct MemoryPendingConnection {
     pub let stream: WireStream
 }
 
+// Each listening interval owns its queue. Closing and rebinding the same
+// name cannot redirect an in-flight connect or another listener's accept.
+class MemoryAcceptQueue {
+    let endpoint: String
+    let pending: Mutex<[MemoryPendingConnection]>
+    let closed: Atomic<Int>
+}
+
 /// Process-local in-memory network for socket-free protocol tests.
-pub struct MemoryNetwork {
-    let pendingConns: Mutex<[MemoryPendingConnection]>
-    let endpoints: Mutex<[String]>
+pub class MemoryNetwork {
+    let endpoints: Mutex<[MemoryAcceptQueue]>
 }
 
 /// Accepts in-memory connections addressed to one endpoint name.
-pub struct MemoryListener {
+pub class MemoryListener {
     pub let endpoint: String
     let network: MemoryNetwork
-    let closedFlag: Atomic<Int>
+    let queue: MemoryAcceptQueue
 }
 
 impl MemoryNetwork {
     /// Creates an empty network.
     pub static func create() -> MemoryNetwork {
-        let p: [MemoryPendingConnection] = []
-        let e: [String] = []
-        return MemoryNetwork(pendingConns: Mutex(p), endpoints: Mutex(e))
+        let empty: [MemoryAcceptQueue] = []
+        return MemoryNetwork(endpoints: Mutex(empty))
     }
 
     /// Starts listening on `endpoint` (any string, e.g. `"db:5432"`).
     pub func listen(_ endpoint: String) -> MemoryListener {
-        _ = self.endpoints.update { items in items.appending(endpoint) }
-        return MemoryListener(endpoint: endpoint, network: self, closedFlag: Atomic(0))
+        let queue = self.endpoints.withLock { items in
+            for item in items {
+                if item.endpoint == endpoint && item.closed.read() == 0 {
+                    return (items, item)
+                }
+            }
+            let pending: [MemoryPendingConnection] = []
+            let created = MemoryAcceptQueue(endpoint: endpoint, pending: Mutex(pending), closed: Atomic(0))
+            return (items.appending(created), created)
+        }
+        return MemoryListener(endpoint: endpoint, network: self, queue: queue)
+    }
+
+    func activeQueue(_ endpoint: String) -> MemoryAcceptQueue? {
+        for queue in self.endpoints.read() {
+            if queue.endpoint == endpoint && queue.closed.read() == 0 {
+                return .some(queue)
+            }
+        }
+        return nil
     }
 
     /// Connects to a listening `endpoint`, returning the client end.
     pub func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        var listening = false
-        for e in self.endpoints.read() {
-            if e == endpoint {
-                listening = true
-            }
-        }
-        if !listening {
+        guard let queue = self.activeQueue(endpoint) else {
             return .err(.other("connection refused: \(endpoint)"))
         }
         let pair = WireStream.memoryPair()
         let item = MemoryPendingConnection(endpoint: endpoint, stream: pair.1)
-        _ = self.pendingConns.update { items in items.appending(item) }
+        let accepted = queue.pending.withLock { items in
+            if queue.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(item), true)
+        }
+        if !accepted {
+            return .err(.other("connection refused: \(endpoint)"))
+        }
         return .ok(pair.0)
     }
 }
 
 impl MemoryListener {
-    /// Waits for the next connection; fails with `.closed` after `close()`.
+    /// Drains connections admitted before `close()`, then returns `.closed`.
     pub func accept() -> Result<WireStream, IOError> {
-        let endpoint = self.endpoint
         while true {
-            let found: WireStream? = self.network.pendingConns.withLock { items in
-                var rest: [MemoryPendingConnection] = []
-                var hit: WireStream? = nil
-                for item in items {
-                    if hit.isNone && item.endpoint == endpoint {
-                        hit = .some(item.stream)
-                    } else {
-                        rest = rest.appending(item)
-                    }
+            let closed = self.queue.closed.read() > 0
+            let found: MemoryPendingConnection? = self.queue.pending.withLock { items in
+                if items.isEmpty {
+                    let none: MemoryPendingConnection? = nil
+                    return (items, none)
                 }
-                return (rest, hit)
+                return (items.removingFirst(), items.first)
             }
-            if let s = found {
-                return .ok(s)
+            if let connection = found {
+                return .ok(connection.stream)
             }
-            if self.closedFlag.read() > 0 {
+            if closed {
                 return .err(.closed)
             }
             tasks.yieldNow()
@@ -2025,16 +1861,15 @@ impl MemoryListener {
 
     /// Stops listening and wakes pending `accept()` calls.
     pub func close() {
-        _ = self.closedFlag.add(1)
-        let endpoint = self.endpoint
+        _ = self.queue.closed.add(1)
         _ = self.network.endpoints.update { items in
-            var rest: [String] = []
-            for e in items {
-                if e != endpoint {
-                    rest = rest.appending(e)
+            var open: [MemoryAcceptQueue] = []
+            for item in items {
+                if item.closed.read() == 0 {
+                    open = open.appending(item)
                 }
             }
-            return rest
+            return open
         }
     }
 }
@@ -2138,8 +1973,7 @@ func socks5ReplyText(_ code: Int) -> String {
 impl WireConnector for Socks5WireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         let target = splitHostPort(endpoint)?
-        let host = target.0
-        let port = target.1
+        let req = io.socks5ConnectRequest(host: target.0, port: target.1)?
         let stream = self.inner.dial(self.proxyAddr)?
         let useAuth = !self.username.isEmpty
         if useAuth {
@@ -2174,22 +2008,6 @@ impl WireConnector for Socks5WireConnector {
             stream.close()
             return .err(.other("SOCKS5 proxy accepted no offered auth method"))
         }
-        var req: [UInt8] = [5, 1, 0]
-        if let v4 = parseIpv4(host) {
-            req = req.appending(1)
-            req = req.appending(contentsOf: v4)
-        } else {
-            let name = host.utf8.toArray()
-            if name.isEmpty || name.count > 255 {
-                stream.close()
-                return .err(.other("SOCKS5 domain name must be 1...255 bytes"))
-            }
-            req = req.appending(3)
-            req = req.appending(UInt8(name.count))
-            req = req.appending(contentsOf: name)
-        }
-        req = req.appending(UInt8((port >> 8) & 255))
-        req = req.appending(UInt8(port & 255))
         stream.writeAll(req)?
         let head = stream.readExact(4)?
         if Int(head[0]) != 5 {
@@ -2407,21 +2225,37 @@ pub func serveSocks5Client(_ client: WireStream, upstream: WireDialer, username:
     }
     var host = ""
     let atyp = Int(head[3])
-    if atyp == 1 {
-        let a = client.readExact(4)?
-        host = "\(Int(a[0])).\(Int(a[1])).\(Int(a[2])).\(Int(a[3]))"
+    if atyp == 1 || atyp == 4 {
+        let octets = client.readExact(if atyp == 1 { 4 } else { 16 })?
+        guard case let .ok(address) = ip.IpAddress.fromBytes(octets) else {
+            client.close()
+            return .err(.other("invalid SOCKS5 address"))
+        }
+        host = address.description()
     } else if atyp == 3 {
         let len = client.readByte()?
         let name = client.readExact(Int(len))?
         host = decodeUtf8Lossy(name)
+        if host.contains("%") || host.contains(":") {
+            client.close()
+            return .err(.other("SOCKS5 invalid domain"))
+        }
     } else {
         client.writeAll([5, 8, 0, 1, 0, 0, 0, 0, 0, 0])?
         client.close()
         return .err(.other("unsupported SOCKS5 address type"))
     }
     let pb = client.readExact(2)?
-    let port = Int(pb[0]) * 256 + Int(pb[1])
-    match upstream.dial("\(host):\(port)") {
+    guard let value = endian.readU16(pb, at: 0, order: .big) else {
+        client.close()
+        return .err(.other("truncated SOCKS5 port"))
+    }
+    let port = Int(value)
+    guard case let .ok(endpoint) = io.HostPort.of(host, port: port) else {
+        client.close()
+        return .err(.other("invalid SOCKS5 endpoint"))
+    }
+    match upstream.dial(endpoint.format()) {
         case let .ok(target) => {
             client.writeAll([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?
             relayWire(client, target)
@@ -2508,7 +2342,7 @@ pub func runHttpConnectProxy(_ listener: WireListener, upstream: WireDialer, cou
 
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
 /// idle connections live in a `Mutex`, and broken connections are evicted.
-pub struct SqlPool<C: Send> {
+pub class SqlPool<C: Send> {
     pub let maxConnections: Int
     let gate: Semaphore
     let idle: Mutex<[C]>
@@ -2564,13 +2398,12 @@ pub func poolWithConnection<C: Send, T>(
         guard let conn = picked else {
             return .err(.closed)
         }
-        let inUse = pool.inUse
-        let now = inUse.add(1)
+        let now = pool.inUse.add(1)
         _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
         let result = scoped {
             body(conn)
         } onExit: {
-            _ = inUse.add(-1)
+            _ = pool.inUse.add(-1)
         }
         var broken = false
         match result {
@@ -2638,7 +2471,7 @@ struct TestAccountRepo<DB: SqlExecutor> {
     let db: DB
 }
 
-impl < DB: SqlExecutor > TestAccountRepo<DB> {
+impl<DB: SqlExecutor> TestAccountRepo<DB> {
     func find(_ id: Int) -> Result<TestAccount?, SqlError> {
         queryOptional(self.db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(id)], decodeRow: decodeTestAccount)
     }
@@ -2861,6 +2694,12 @@ func sqlUtf8DecodeAndFloatFormatting() {
     #expect(formatFloat64(0.001) == "0.001")
     #expect(formatFloat64(123.456) == "123.456")
     #expect(formatFloat64(1e20) == "1.0e20")
+    #expect(formatFloat64(-0.0) == "-0.0")
+    #expect(formatFloat64(0.0000125) == "0.0000125")
+    #expect(formatFloat64(0.00000125) == "1.25e-6")
+    #expect(formatFloat64(1.25e17) == "1.25e17")
+    #expect(formatFloat64(1.0 / 0.0) == "inf")
+    #expect(formatFloat64(0.0 / 0.0) == "NaN")
     #expect(parseFloat64("2.75") == .some(2.75))
     #expect(parseFloat64("-1e3") == .some(-1000.0))
     #expect(parseFloat64(".5") == .some(0.5))
@@ -2871,6 +2710,9 @@ func sqlUtf8DecodeAndFloatFormatting() {
     #expect(splitHostPort("db.local:5432") == .ok(("db.local", 5432)))
     #expect(splitHostPort("[::1]:6379") == .ok(("::1", 6379)))
     #expect(splitHostPort("nope").isErr)
+    for bad in ["[not:ip]:443", "::1:443", "300.1.1.1:6379", "host:0"] {
+        #expect(splitHostPort(bad).isErr)
+    }
 }
 
 @Test
@@ -2888,6 +2730,28 @@ func sqlWireStreamMemoryPairBuffersAndEof() {
     client.close()
     #expect(server.readExact(1) == .err(.closed))
     #expect(client.writeAll([9]) == .err(.closed))
+}
+
+@Test
+func sqlMemoryPipeDeliversLastWriteBeforeEof() {
+    let drained = Atomic(0)
+    for _ in 0..<64 {
+        let pair = WireStream.memoryPair()
+        let reader = pair.0
+        let writer = pair.1
+        withScope { scope in
+            scope.spawn {
+                if reader.readExact(2) == .ok([1, 2]) &&
+                    reader.readExact(2) == .ok([3, 4]) &&
+                    reader.readExact(1) == .err(.closed) {
+                        _ = drained.add(1)
+                    }
+            }
+            #expect(writer.writeAll([1, 2, 3, 4]).isOk)
+            writer.close()
+        }
+    }
+    #expect(drained.read() == 64)
 }
 
 @Test
@@ -2915,6 +2779,28 @@ func sqlWireStreamConcurrentReaderParksUntilData() {
         let _ = client.writeAll([3, 4, 5, 6])
     }
     #expect(total.read() == 21)
+}
+
+@Test
+func sqlWireStreamReadAheadSpansProtocolChanges() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    // One read contains the greeting, a transformed packet and a plain trailer.
+    let packet = xorBytes("abcde\r\n".utf8.toArray(), 0x5A)
+    let frame = "hi".utf8.toArray()
+        .appending(contentsOf: packet)
+        .appending(33)
+    #expect(client.writeAll(frame).isOk)
+    client.close()
+    #expect(server.readExact(2) == .ok("hi".utf8.toArray()))
+    #expect(server.bufferedCount() == 8)
+    let upgraded = server.withXorKey(0x5A)
+    #expect(upgraded.readBytes(maxBytes: 2) == .ok("ab".utf8.toArray()))
+    #expect(upgraded.readExact(1) == .ok("c".utf8.toArray()))
+    #expect(upgraded.readLine() == .ok("de"))
+    #expect(server.readByte() == .ok(33))
+    #expect(server.bufferedCount() == 0)
 }
 
 @Test
@@ -2957,8 +2843,49 @@ func sqlMemoryNetworkDialAcceptAndRefuse() {
         case .err(_) => #expect(false)
     }
     listener.close()
-    #expect(listener.accept() == .err(.closed))
+    match listener.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
     #expect(dialer.dial("db:5432").isErr)
+}
+
+@Test
+func sqlMemoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
+    let net = MemoryNetwork.create()
+    let previous = net.listen("db")
+    guard case let .ok(first) = net.connect("db") else {
+        #expect(false)
+        return
+    }
+    #expect(first.writeAll([1]).isOk)
+    previous.close()
+    let next = net.listen("db")
+    previous.close()
+    guard case let .ok(second) = net.connect("db") else {
+        #expect(false)
+        return
+    }
+    #expect(second.writeAll([2]).isOk)
+    next.close()
+    guard case let .ok(current) = next.accept() else {
+        #expect(false)
+        return
+    }
+    #expect(current.readByte() == .ok(2))
+    match next.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
+    guard case let .ok(old) = previous.accept() else {
+        #expect(false)
+        return
+    }
+    #expect(old.readByte() == .ok(1))
+    match previous.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
 }
 
 func handleEchoConn(_ conn: WireStream) {
@@ -3000,6 +2927,7 @@ func roundTrip(_ dialer: WireDialer, _ endpoint: String, _ message: String) -> R
 func sqlSocks5DialerTunnelsThroughProxy() {
     let net = MemoryNetwork.create()
     let upstream: WireListener = .memory(net.listen("10.0.0.7:5432"))
+    let v6: WireListener = .memory(net.listen("[2001:db8::a]:63790"))
     let proxy: WireListener = .memory(net.listen("proxy:1080"))
     let direct = WireDialer.memory(net)
     let viaProxy = WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct)
@@ -3010,18 +2938,24 @@ func sqlSocks5DialerTunnelsThroughProxy() {
             echoServer(upstream, count: 1)
         }
         scope.spawn {
-            runSocks5Proxy(proxy, upstream: direct, count: 2)
+            echoServer(v6, count: 1)
+        }
+        scope.spawn {
+            runSocks5Proxy(proxy, upstream: direct, count: 3)
         }
         let r = roundTrip(viaProxy, "10.0.0.7:5432", "hello")
         if r == .ok("echo:hello") {
             _ = replies.update { v in v + 1 }
+        }
+        if roundTrip(viaProxy, "[2001:db8::a]:63790", "v6") == .ok("echo:v6") {
+            _ = replies.update { v in v + 100 }
         }
         let refused = roundTrip(named, "missing.host:9", "x")
         if refused.isErr {
             _ = replies.update { v in v + 10 }
         }
     }
-    #expect(replies.read() == 11)
+    #expect(replies.read() == 111)
 }
 
 @Test

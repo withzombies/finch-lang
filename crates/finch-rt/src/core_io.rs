@@ -147,6 +147,58 @@ pub unsafe extern "C" fn rt_print_bool(val: bool) {
     write_line(if val { "true" } else { "false" });
 }
 
+/// Called once by a test harness, before any tests start. Worker subprocesses
+/// select one case and the default runner keeps a single shared process.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_test_case_index(count: i64) -> i64 {
+    let selection = std::env::var(finch_abi::symbols::TEST_CASE_INDEX_ENV)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    test_case_selector(selection, count)
+}
+
+/// Record the case about to start, or one past the end after the last
+/// successful return. Keep the file open across worker migrations. A direct,
+/// unbuffered write remains visible to the parent even if the test aborts.
+/// A failed write tells the generated harness to stop before running the case.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_test_case_progress(index: i64) -> u8 {
+    use std::fs::File;
+    use std::sync::OnceLock;
+
+    static LOG: OnceLock<io::Result<File>> = OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let path = std::env::var_os(finch_abi::symbols::TEST_CASE_PROGRESS_ENV)
+            .ok_or(io::ErrorKind::NotFound)?;
+        File::options().append(true).open(path)
+    });
+    let result = log
+        .as_ref()
+        .map_err(io::Error::kind)
+        .and_then(|mut file| file.write_all(&index.to_le_bytes()).map_err(|e| e.kind()));
+    if let Err(reason) = result {
+        let _ = writeln!(io::stderr(), "could not record test progress: {reason}");
+        return 0;
+    }
+    1
+}
+
+pub(crate) fn test_case_selector(index: i64, count: i64) -> i64 {
+    if (1..=count).contains(&index) {
+        index
+    } else {
+        0
+    }
+}
+
+#[test]
+fn test_case_selector_defaults_to_all_for_invalid_indices() {
+    for (candidate, expected) in [(-1, 0), (0, 0), (1, 1), (2, 2), (3, 0)] {
+        assert_eq!(test_case_selector(candidate, 2), expected);
+    }
+}
+
 /// Terminates the process after reporting a failed `assert(...)`.
 ///
 /// Never unwinds across Finch frames (`panic = "abort"` at FFI boundaries).

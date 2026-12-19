@@ -429,6 +429,9 @@ pub(super) fn proof_arc_weak_control_block_state_machine() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_arc_worklist_destruction_order() {
+    // Only the bounded program has no unrelated concurrent allocations.
+    #[cfg(kani)]
+    let before = crate::arc::header::TelemetrySnapshot::capture();
     let has_drop: bool = kani::any();
     let desc: *const TypeDesc = if has_drop {
         &KANI_ACYCLIC_DROP_DESC
@@ -445,17 +448,29 @@ pub(super) fn proof_arc_worklist_destruction_order() {
         (*obj2).count.store(0, Ordering::Release);
 
         let mut wl = DestroyWorklist::new();
+        assert!(!wl.active && wl.queue.is_empty());
+        assert_eq!(wl.queue.capacity(), 0);
         assert!(wl.push_and_enter(obj1));
         assert!(!wl.push_and_enter(obj2)); // Re-entrant push does NOT re-enter drain loop!
 
         extern "C" fn noop_visit_cb(_child: *mut ObjHeader, _ctx: *mut u8) {}
 
+        assert_eq!(wl.queue.len(), 2);
         let mut drained = 0usize;
         while let Some(cur) = wl.pop_next() {
+            assert_eq!(cur, if drained == 0 { obj2 } else { obj1 });
             destroy_object_hooks_and_free_with_visitor(cur, noop_visit_cb);
             drained += 1;
         }
         assert_eq!(drained, 2);
+        assert!(wl.queue.is_empty());
+    }
+    #[cfg(kani)]
+    {
+        assert_eq!(before.delta_live(), 0);
+        assert_eq!(before.delta_allocs(), 2);
+        assert_eq!(before.delta_deallocs(), 2);
+        assert_eq!(before.delta_drops(), 2 * usize::from(has_drop));
     }
 }
 
@@ -535,6 +550,7 @@ pub(super) fn proof_arc_cycle_collector_transitions_and_traversability() {
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_actor_graph_lifetime();
     proof_arc_header_tag_and_mode_invariants();
     proof_arc_bimodal_inc_dec_and_alloc_conservation();
     proof_arc_buffer_cow_exclusivity_and_demotion();
@@ -543,4 +559,54 @@ pub(super) fn run_smoke_proofs() {
     proof_arc_weak_control_block_state_machine();
     proof_arc_worklist_destruction_order();
     proof_arc_cycle_collector_transitions_and_traversability();
+}
+
+/// An idle actor with no outside claims receives exactly one teardown pin.
+/// Active actors are opaque, including to a concurrent cycle collector.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_actor_graph_lifetime() {
+    use crate::arc::actors::{exclusively_internal, reserve_teardown, visit_edges};
+    use crate::arc::header::rt_alloc_obj;
+    static DESC: TypeDesc = TypeDesc {
+        flags: TypeFlags::SHAREABLE.union(TypeFlags::IS_ACTOR),
+        visit_strong: Some(finch_abi::descriptor::noop_visit_strong),
+        ..KANI_PLAIN_DESC
+    };
+
+    let incoming = usize::from(kani::any::<u8>() % 3);
+    let pinned: bool = kani::any();
+    let external: bool = kani::any();
+    let idle: bool = kani::any();
+    let count = incoming + usize::from(pinned) + usize::from(external);
+    if count == 0 {
+        assert!(!exclusively_internal(0, incoming, pinned));
+        return;
+    }
+    // SAFETY: The static descriptor describes a fixed object, owned solely
+    // by this harness. No real owner accesses the synthetic internal edges.
+    unsafe {
+        let root = rt_alloc_obj(&DESC);
+        assert_eq!((*root).raw_count_word(Ordering::Acquire), -1);
+        let edges = visit_edges(root, &|_| idle);
+        assert_eq!(edges.is_some(), idle);
+        if let Some(visited) = edges {
+            assert!(visited.is_empty());
+        }
+        let word = -(count as isize);
+        (*root).count.store(word, Ordering::Relaxed);
+        let internal = exclusively_internal(word, incoming, pinned);
+        assert_eq!(internal, !external);
+        if idle && internal {
+            reserve_teardown(root, incoming);
+            for _ in 0..incoming {
+                assert_eq!(rc_dec_step_kernel(root, true), RcDecStep::KeepAlive);
+            }
+            assert_eq!((*root).raw_count_word(Ordering::Acquire), -1);
+            assert_eq!(rc_dec_step_kernel(root, false), RcDecStep::DestroyNow);
+        } else {
+            assert_eq!((*root).raw_count_word(Ordering::Acquire), word);
+        }
+        dealloc_fixed_object(root, &DESC);
+    }
 }

@@ -166,15 +166,55 @@ impl ModuleId {
     pub const STD_FMT: Self = Self(39);
     /// Reserved module ID for standard library `term`.
     pub const STD_TERM: Self = Self(40);
+    pub const STD_RANGES: Self = Self(50);
+    pub const STD_ENDIAN: Self = Self(51);
+    pub const STD_RANDOM: Self = Self(52);
+    pub const STD_UUID: Self = Self(53);
+    /// Bit operations on machine integers.
+    pub const STD_BITS: Self = Self(42);
+    /// Immutable numeric IP addresses, prefixes and socket endpoints.
+    pub const STD_IP: Self = Self(43);
+    /// System name service and explicit DNS queries.
+    pub const STD_DNS: Self = Self(44);
+    /// Lexical operations on POSIX paths.
+    pub const STD_PATH: Self = Self(45);
+    /// Single-command argument splitting, quoting and joining.
+    pub const STD_SHLEX: Self = Self(46);
+    pub const STD_ARCHIVE: Self = Self(56);
+    pub const STD_TAR: Self = Self(57);
+    pub const STD_ZIP: Self = Self(58);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }
 
-/// Well-known standard library and prelude declarations recognized strictly by
-/// canonical [`DefId`] identity (`guide/src/stdlib/prelude.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, `guide/src/traits-and-generics.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[repr(u32)]
-pub enum WellKnown {
+// The numeric IDs are part of the compiler's module metadata. Keep the
+// sparse mapping explicit and derive both directions from the same list.
+macro_rules! well_known {
+    ($($name:ident = $id:literal,)+) => {
+        /// Prelude and standard library declarations recognized by canonical
+        /// [`DefId`] identity, even when another declaration has the same name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[repr(u32)]
+        pub enum WellKnown {
+            $($name = $id,)+
+        }
+
+        impl WellKnown {
+            /// Reserved slots and user declarations have no built-in meaning.
+            pub const fn from_def_id(id: DefId) -> Option<Self> {
+                match id.raw() {
+                    $($id => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$name,)+];
+        }
+    };
+}
+
+well_known! {
     // ---- Prelude functions ----
     Print = 1,
     Assert = 2,
@@ -301,6 +341,7 @@ pub enum WellKnown {
     SocketWriteAllMethod = 158,
     SocketCloseMethod = 159,
     FileOpenMethod = 160,
+    FileOpenReadOnlyMethod = 446,
     FileReadLineMethod = 161,
     FileReadAllMethod = 162,
     FileWriteAllMethod = 163,
@@ -395,7 +436,6 @@ pub enum WellKnown {
     ArrayFirstWhereMethod = 260,
     ArrayAllSatisfyMethod = 261,
     ArrayJoinMethod = 262,
-    ArrayCursorZeroArgMethod = 263,
     ArrayCursorInMethod = 264,
     ArrayBufferMethod = 265,
     ArrayLatestMethod = 266,
@@ -438,6 +478,8 @@ pub enum WellKnown {
     StreamToArrayMethod = 314,
     StreamsMergeCollection = 317,
     SocketConnectMethod = 320,
+    SocketConnectHostMethod = 440,
+    SocketPeerEndpointMethod = 441,
     ListenerBindMethod = 321,
     ListenerAcceptMethod = 322,
     ListenerLocalPortMethod = 323,
@@ -482,299 +524,80 @@ pub enum WellKnown {
     StreamTryMapMethod = 363,
     StreamTryParMapMethod = 364,
     StreamTryParMapOrderedMethod = 365,
+
+    // Scope-free traversal and bounded manual iteration.
+    Sequence = 366,
+    SequenceIterMethod = 367,
+    IterableWithCursorMethod = 368,
+    RangeContainsMethod = 369,
+    ClosedRangeContainsMethod = 370,
+    RangeExactCountMethod = 371,
+    ClosedRangeExactCountMethod = 372,
+    StreamFromPull = 373,
+    Utf16View = 380,
+    Utf32View = 381,
+    Utf16ViewToArrayMethod = 382,
+    Utf32ViewToArrayMethod = 383,
+    UnicodeScalarFromIntMethod = 384,
+    UnicodeScalarValueMethod = 385,
+    StringFromScalarsMethod = 386,
+    ArrayFirstIndexOfMethod = 387,
+    ArrayFirstIndexOfInMethod = 388,
+    ArrayFirstIndexWhereMethod = 389,
+    ArrayFirstIndexWhereInMethod = 390,
+    ArrayLastIndexOfMethod = 391,
+    ArrayLastIndexOfInMethod = 392,
+    ArrayLastIndexWhereMethod = 393,
+    ArrayLastIndexWhereInMethod = 394,
+    Utf8ViewFirstIndexOfMethod = 395,
+    Utf8ViewFirstIndexOfInMethod = 396,
+    Utf8ViewFirstIndexWhereMethod = 397,
+    Utf8ViewFirstIndexWhereInMethod = 398,
+    Utf8ViewLastIndexOfMethod = 399,
+    Utf8ViewLastIndexOfInMethod = 400,
+    Utf8ViewLastIndexWhereMethod = 401,
+    Utf8ViewLastIndexWhereInMethod = 402,
+    ArrayLastWhereMethod = 403,
+    ArrayPrefixMethod = 404,
+    ArraySuffixMethod = 405,
+    ArrayDropFirstMethod = 406,
+    ArrayDropLastMethod = 407,
+    ArrayHasPrefixMethod = 408,
+    ArrayHasSuffixMethod = 409,
+    ArraySplitOnceMethod = 410,
+    ArraySplitLastMethod = 411,
+    StringFirstWhereMethod = 412,
+    StringLastWhereMethod = 413,
+    StringFilterMethod = 414,
+    StringMapMethod = 415,
+    StringSortedMethod = 416,
+    StringSortedByMethod = 417,
+    StringByteOffsetOfInMethod = 418,
+    StringLastByteOffsetOfMethod = 419,
+    StringLastByteOffsetOfInMethod = 420,
+    IntSatNegMethod = 480,
+    IntSatAbsMethod = 481,
+    IntSatDivMethod = 482,
+    IntSatPowMethod = 483,
+    TaskScopedBind = 484,
+    TaskScopedRead = 485,
+    SignalRegister = 486,
 }
 
 impl WellKnown {
+    pub const fn is_string_view(id: DefId) -> bool {
+        matches!(
+            Self::from_def_id(id),
+            Some(Self::Utf8View | Self::Utf16View | Self::Utf32View | Self::ScalarView)
+        )
+    }
+
     /// First `DefId` value allocated to user declarations (above all well-known IDs).
     pub const FIRST_USER_DEF: u32 = 512;
 
     /// Returns the canonical [`DefId`] for this well-known declaration.
     pub const fn def_id(self) -> DefId {
         DefId(self as u32)
-    }
-
-    /// Converts a [`DefId`] back into its [`WellKnown`] variant, if any.
-    pub const fn from_def_id(id: DefId) -> Option<Self> {
-        match id.0 {
-            1 => Some(Self::Print),
-            2 => Some(Self::Assert),
-            3 => Some(Self::Precondition),
-            4 => Some(Self::Scoped),
-            5 => Some(Self::ScopedAcquire),
-            6 => Some(Self::WithScope),
-            10 => Some(Self::Send),
-            11 => Some(Self::Drop),
-            12 => Some(Self::Cursor),
-            13 => Some(Self::Iterable),
-            14 => Some(Self::Encode),
-            15 => Some(Self::Encoder),
-            16 => Some(Self::Decode),
-            17 => Some(Self::Decoder),
-            18 => Some(Self::RecordDecoder),
-            19 => Some(Self::Debug),
-            20 => Some(Self::Display),
-            21 => Some(Self::Equatable),
-            22 => Some(Self::Hashable),
-            23 => Some(Self::Comparable),
-            30 => Some(Self::Optional),
-            31 => Some(Self::Result),
-            32 => Some(Self::Never),
-            33 => Some(Self::Field),
-            34 => Some(Self::Range),
-            35 => Some(Self::ClosedRange),
-            36 => Some(Self::Utf8View),
-            37 => Some(Self::ScalarView),
-            38 => Some(Self::UnicodeScalar),
-            39 => Some(Self::NormalizationForm),
-            40 => Some(Self::EncodeError),
-            41 => Some(Self::DecodeError),
-            42 => Some(Self::Ordering),
-            43 => Some(Self::Hasher),
-            50 => Some(Self::Atomic),
-            51 => Some(Self::Mutex),
-            52 => Some(Self::Semaphore),
-            53 => Some(Self::Service),
-            54 => Some(Self::ServiceError),
-            55 => Some(Self::StartupError),
-            56 => Some(Self::Scope),
-            57 => Some(Self::Channel),
-            58 => Some(Self::SendError),
-            59 => Some(Self::Cancellation),
-            60 => Some(Self::TimeoutError),
-            61 => Some(Self::CancellationError),
-            62 => Some(Self::Socket),
-            63 => Some(Self::File),
-            64 => Some(Self::Reader),
-            65 => Some(Self::IOError),
-            66 => Some(Self::JsonError),
-            67 => Some(Self::PermitAttempt),
-            80 => Some(Self::TasksWithTimeout),
-            81 => Some(Self::TasksWithCancellation),
-            82 => Some(Self::TasksParRace),
-            83 => Some(Self::TasksSleep),
-            84 => Some(Self::TasksYieldNow),
-            85 => Some(Self::SyncWithLocks2),
-            86 => Some(Self::SyncWithLocks3),
-            87 => Some(Self::SyncWithLocks4),
-            88 => Some(Self::SyncWithLocks5),
-            89 => Some(Self::SyncWithLocks6),
-            90 => Some(Self::SyncWithLocks7),
-            91 => Some(Self::SyncWithLocks8),
-            92 => Some(Self::SyncWithLocks9),
-            93 => Some(Self::SyncWithLocks10),
-            94 => Some(Self::StreamsMerge),
-            95 => Some(Self::StreamsChain),
-            96 => Some(Self::StreamsZip),
-            97 => Some(Self::JsonEncode),
-            98 => Some(Self::JsonDecode),
-            99 => Some(Self::JsonDecodeInt),
-            100 => Some(Self::JsonQuote),
-            120 => Some(Self::DropMethod),
-            121 => Some(Self::CursorNextMethod),
-            122 => Some(Self::IterableCursorMethod),
-            123 => Some(Self::ScopeSpawnMethod),
-            124 => Some(Self::ScopeServeMethod),
-            125 => Some(Self::ServiceCallMethod),
-            126 => Some(Self::ArrayParMapMethod),
-            127 => Some(Self::ArrayParEachMethod),
-            128 => Some(Self::ArrayForEachMethod),
-            129 => Some(Self::ArrayMapMethod),
-            130 => Some(Self::ArrayFilterMethod),
-            131 => Some(Self::ArrayAppendingMethod),
-            132 => Some(Self::ArrayContainsMethod),
-            133 => Some(Self::ArrayContainsWhereMethod),
-            134 => Some(Self::ResultMapMethod),
-            135 => Some(Self::ResultMapErrorMethod),
-            136 => Some(Self::ResultAndThenMethod),
-            137 => Some(Self::ResultUnwrapOrMethod),
-            138 => Some(Self::OptionalMapMethod),
-            139 => Some(Self::OptionalAndThenMethod),
-            140 => Some(Self::OptionalUnwrapOrMethod),
-            141 => Some(Self::MutexReadMethod),
-            142 => Some(Self::MutexUpdateMethod),
-            143 => Some(Self::MutexWithLockMethod),
-            144 => Some(Self::MutexUnlockMethod),
-            145 => Some(Self::SemaphoreAcquireMethod),
-            146 => Some(Self::SemaphoreTryAcquireMethod),
-            147 => Some(Self::SemaphoreReleaseMethod),
-            148 => Some(Self::SemaphoreWithPermitMethod),
-            149 => Some(Self::SemaphoreTryWithPermitMethod),
-            150 => Some(Self::AtomicReadMethod),
-            151 => Some(Self::AtomicAddMethod),
-            152 => Some(Self::AtomicFetchAddMethod),
-            153 => Some(Self::ChannelSendMethod),
-            154 => Some(Self::ChannelRecvMethod),
-            155 => Some(Self::SocketReadMethod),
-            156 => Some(Self::SocketReadByteMethod),
-            157 => Some(Self::SocketReadLineMethod),
-            158 => Some(Self::SocketWriteAllMethod),
-            159 => Some(Self::SocketCloseMethod),
-            160 => Some(Self::FileOpenMethod),
-            161 => Some(Self::FileReadLineMethod),
-            162 => Some(Self::FileReadAllMethod),
-            163 => Some(Self::FileWriteAllMethod),
-            164 => Some(Self::FileReaderMethod),
-            165 => Some(Self::FileCloseMethod),
-            166 => Some(Self::ReaderReadLineMethod),
-            167 => Some(Self::StringNormalizedMethod),
-            168 => Some(Self::StringPrefixMethod),
-            169 => Some(Self::StringSliceUtf8Method),
-            170 => Some(Self::DictRemovingMethod),
-            171 => Some(Self::IntCheckedAddMethod),
-            172 => Some(Self::IntCheckedSubMethod),
-            173 => Some(Self::IntCheckedMulMethod),
-            174 => Some(Self::IntSatAddMethod),
-            175 => Some(Self::IntSatSubMethod),
-            176 => Some(Self::IntSatMulMethod),
-            177 => Some(Self::EncodeMethod),
-            178 => Some(Self::DecodeMethod),
-            179 => Some(Self::DebugDescriptionMethod),
-            180 => Some(Self::DisplayDescriptionMethod),
-            181 => Some(Self::EquatableEqualsMethod),
-            182 => Some(Self::HashableHashMethod),
-            183 => Some(Self::ComparableCompareMethod),
-            184 => Some(Self::StreamBufferMethod),
-            185 => Some(Self::StreamLatestMethod),
-            186 => Some(Self::CancellationCancelMethod),
-            187 => Some(Self::CancellationIsCancelledMethod),
-            188 => Some(Self::EncoderBeginRecordMethod),
-            189 => Some(Self::EncoderFieldMethod),
-            190 => Some(Self::EncoderEndRecordMethod),
-            191 => Some(Self::EncoderBeginEnumMethod),
-            192 => Some(Self::EncoderEndEnumMethod),
-            200 => Some(Self::MapAlias),
-            201 => Some(Self::DefaultTrait),
-            202 => Some(Self::DefaultValueMethod),
-            203 => Some(Self::Listener),
-            204 => Some(Self::Stream),
-            205 => Some(Self::SetCtor),
-            206 => Some(Self::SetFromMethod),
-            210 => Some(Self::EncoderIntegerMethod),
-            211 => Some(Self::EncoderStringMethod),
-            212 => Some(Self::EncoderBooleanMethod),
-            213 => Some(Self::EncoderNullMethod),
-            214 => Some(Self::DecoderRecordMethod),
-            215 => Some(Self::DecoderIntegerMethod),
-            216 => Some(Self::DecoderStringMethod),
-            217 => Some(Self::DecoderBooleanMethod),
-            218 => Some(Self::DecoderOptionalMethod),
-            219 => Some(Self::RecordDecoderFieldMethod),
-            220 => Some(Self::RecordDecoderRequiredMethod),
-            221 => Some(Self::HasherCombineMethod),
-            222 => Some(Self::HasherFinishMethod),
-            225 => Some(Self::StringSuffixMethod),
-            226 => Some(Self::StringDropFirstMethod),
-            227 => Some(Self::StringDropLastMethod),
-            228 => Some(Self::StringHasPrefixMethod),
-            229 => Some(Self::StringHasSuffixMethod),
-            230 => Some(Self::StringContainsMethod),
-            231 => Some(Self::StringByteOffsetOfMethod),
-            232 => Some(Self::StringTrimmedMethod),
-            233 => Some(Self::StringLowercasedMethod),
-            234 => Some(Self::StringUppercasedMethod),
-            235 => Some(Self::StringReplacingMethod),
-            236 => Some(Self::StringSplitSeparatorMethod),
-            237 => Some(Self::StringLinesMethod),
-            238 => Some(Self::StringRepeatingMethod),
-            239 => Some(Self::Utf8ViewToArrayMethod),
-            240 => Some(Self::ScalarViewToArrayMethod),
-            245 => Some(Self::ArrayGetMethod),
-            246 => Some(Self::ArraySliceMethod),
-            247 => Some(Self::ArrayAppendingContentsOfMethod),
-            248 => Some(Self::ArrayInsertingAtMethod),
-            249 => Some(Self::ArrayRemovingAtMethod),
-            250 => Some(Self::ArrayRemovingFirstMethod),
-            251 => Some(Self::ArrayRemovingLastMethod),
-            252 => Some(Self::ArrayReplacingAtWithMethod),
-            253 => Some(Self::ArrayReversedMethod),
-            254 => Some(Self::ArraySortedMethod),
-            255 => Some(Self::ArraySortedByMethod),
-            256 => Some(Self::ArrayCompactMapMethod),
-            257 => Some(Self::ArrayFlatMapMethod),
-            258 => Some(Self::ArrayReduceMethod),
-            259 => Some(Self::ArrayEnumeratedMethod),
-            260 => Some(Self::ArrayFirstWhereMethod),
-            261 => Some(Self::ArrayAllSatisfyMethod),
-            262 => Some(Self::ArrayJoinMethod),
-            263 => Some(Self::ArrayCursorZeroArgMethod),
-            264 => Some(Self::ArrayCursorInMethod),
-            265 => Some(Self::ArrayBufferMethod),
-            266 => Some(Self::ArrayLatestMethod),
-            270 => Some(Self::DictContainsKeyMethod),
-            271 => Some(Self::DictGetDefaultMethod),
-            272 => Some(Self::DictInsertingForKeyMethod),
-            273 => Some(Self::DictMergingMethod),
-            274 => Some(Self::DictMapValuesMethod),
-            275 => Some(Self::DictFilterMethod),
-            276 => Some(Self::DictKeysMethod),
-            277 => Some(Self::DictValuesMethod),
-            285 => Some(Self::SetContainsMethod),
-            286 => Some(Self::SetInsertingMethod),
-            287 => Some(Self::SetRemovingMethod),
-            288 => Some(Self::SetUnionMethod),
-            289 => Some(Self::SetIntersectionMethod),
-            290 => Some(Self::SetSubtractingMethod),
-            291 => Some(Self::SetSymmetricDifferenceMethod),
-            292 => Some(Self::SetIsSubsetOfMethod),
-            293 => Some(Self::SetIsSupersetOfMethod),
-            294 => Some(Self::SetIsDisjointWithMethod),
-            295 => Some(Self::SetToArrayMethod),
-            305 => Some(Self::IntCheckedDivMethod),
-            306 => Some(Self::IntAbsMethod),
-            307 => Some(Self::IntMinMethod),
-            308 => Some(Self::IntMaxMethod),
-            309 => Some(Self::IntClampedToMethod),
-            310 => Some(Self::StreamMapMethod),
-            311 => Some(Self::StreamFilterMethod),
-            312 => Some(Self::StreamParMapMethod),
-            313 => Some(Self::StreamParEachMethod),
-            314 => Some(Self::StreamToArrayMethod),
-            317 => Some(Self::StreamsMergeCollection),
-            320 => Some(Self::SocketConnectMethod),
-            321 => Some(Self::ListenerBindMethod),
-            322 => Some(Self::ListenerAcceptMethod),
-            323 => Some(Self::ListenerLocalPortMethod),
-            324 => Some(Self::ListenerConnectionsMethod),
-            325 => Some(Self::ListenerCloseMethod),
-            326 => Some(Self::ReaderReadBytesMethod),
-            327 => Some(Self::Float64ToBitsMethod),
-            328 => Some(Self::Float64FromBitsMethod),
-            329 => Some(Self::Float64IsNaNMethod),
-            330 => Some(Self::Float64IsInfiniteMethod),
-            331 => Some(Self::Float64IsFiniteMethod),
-            332 => Some(Self::Float64IsSignNegativeMethod),
-            333 => Some(Self::SocketWriteBytesMethod),
-            334 => Some(Self::FileWriteBytesMethod),
-            335 => Some(Self::StringFromUtf8Method),
-            336 => Some(Self::StringFromUtf8LossyMethod),
-            340 => Some(Self::ResultOkMethod),
-            341 => Some(Self::ResultErrMethod),
-            342 => Some(Self::ArrayStreamMethod),
-            343 => Some(Self::SetStreamMethod),
-            344 => Some(Self::RangeStreamMethod),
-            345 => Some(Self::ClosedRangeStreamMethod),
-            346 => Some(Self::StreamStreamMethod),
-            347 => Some(Self::Pool),
-            348 => Some(Self::PoolCtor),
-            349 => Some(Self::PoolLimitMethod),
-            350 => Some(Self::TasksWithPoolLimit),
-            351 => Some(Self::TasksWithPoolHandle),
-            352 => Some(Self::Feeder),
-            353 => Some(Self::FeederPushMethod),
-            354 => Some(Self::FeederPushAllMethod),
-            355 => Some(Self::FeederCloseMethod),
-            356 => Some(Self::StreamsWorklist),
-            357 => Some(Self::StreamsWorklistDedup),
-            358 => Some(Self::StreamParMapOrderedMethod),
-            359 => Some(Self::ArrayParMapOrderedMethod),
-            360 => Some(Self::ArrayParReduceMethod),
-            361 => Some(Self::StreamParReduceMethod),
-            362 => Some(Self::StreamBatchedMethod),
-            363 => Some(Self::StreamTryMapMethod),
-            364 => Some(Self::StreamTryParMapMethod),
-            365 => Some(Self::StreamTryParMapOrderedMethod),
-            _ => None,
-        }
     }
 
     /// Returns `true` if this well-known trait supports compiler synthesis on
@@ -807,6 +630,10 @@ impl WellKnown {
                 | Self::IntSatAddMethod
                 | Self::IntSatSubMethod
                 | Self::IntSatMulMethod
+                | Self::IntSatNegMethod
+                | Self::IntSatAbsMethod
+                | Self::IntSatPowMethod
+                | Self::IntSatDivMethod
                 | Self::IntCheckedDivMethod
                 | Self::IntAbsMethod
                 | Self::IntMinMethod
@@ -824,6 +651,11 @@ impl WellKnown {
                 | Self::Float64IsSignNegativeMethod
                 | Self::ArrayStreamMethod
                 | Self::SetStreamMethod
+                | Self::RangeContainsMethod
+                | Self::ClosedRangeContainsMethod
+                | Self::RangeExactCountMethod
+                | Self::ClosedRangeExactCountMethod
+                | Self::StreamFromPull
                 | Self::RangeStreamMethod
                 | Self::ClosedRangeStreamMethod
                 | Self::StreamStreamMethod
@@ -842,6 +674,7 @@ impl WellKnown {
                 | Self::TasksYieldNow
                 | Self::TasksWithTimeout
                 | Self::TasksParRace
+                | Self::IterableWithCursorMethod
                 | Self::MutexReadMethod
                 | Self::MutexUpdateMethod
                 | Self::MutexWithLockMethod
@@ -866,6 +699,7 @@ impl WellKnown {
                 | Self::SocketWriteAllMethod
                 | Self::SocketWriteBytesMethod
                 | Self::FileOpenMethod
+                | Self::FileOpenReadOnlyMethod
                 | Self::FileReadLineMethod
                 | Self::FileReadAllMethod
                 | Self::FileWriteAllMethod
@@ -873,6 +707,8 @@ impl WellKnown {
                 | Self::ReaderReadLineMethod
                 | Self::ReaderReadBytesMethod
                 | Self::SocketConnectMethod
+                | Self::SocketConnectHostMethod
+                | Self::SocketPeerEndpointMethod
                 | Self::ListenerBindMethod
                 | Self::ListenerAcceptMethod
                 | Self::StreamBatchedMethod
@@ -884,6 +720,7 @@ impl WellKnown {
         matches!(
             self,
             Self::WithScope
+                | Self::IterableWithCursorMethod
                 | Self::ScopeSpawnMethod
                 | Self::ScopeServeMethod
                 | Self::ArrayParMapMethod
@@ -997,6 +834,19 @@ impl DefIdGen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn well_known_ids_round_trip_and_leave_reserved_slots_unused() {
+        for &item in WellKnown::ALL {
+            let id = item.def_id();
+            assert!(id.raw() < WellKnown::FIRST_USER_DEF, "{item:?}");
+            assert_eq!(WellKnown::from_def_id(id), Some(item));
+        }
+        // 101 and 102 previously identified the retired Tiny codec.
+        for raw in [0, 101, 102, WellKnown::FIRST_USER_DEF, u32::MAX] {
+            assert_eq!(WellKnown::from_def_id(DefId(raw)), None, "{raw}");
+        }
+    }
 
     #[test]
     fn def_id_gen_saturates_without_panicking() {

@@ -1,5 +1,5 @@
-/// Declarative `clap`-style command-line argument parser backed by a stateful
-/// `ArgCursor` (zero manual index loops).
+/// The loop and option handlers share one forward cursor over the arguments.
+/// A value consumed by an option is never parsed again as a separate token.
 
 import process
 import strings
@@ -148,35 +148,7 @@ impl Arg {
     }
 }
 
-// ---- Cursor & internal parse state ----
-
-/// Stateful forward cursor over an argument list.
-class ArgCursor {
-    let items: [String]
-    var index: Int
-}
-
-impl ArgCursor {
-    static func from(_ items: [String]) -> ArgCursor {
-        ArgCursor(items: items, index: 0)
-    }
-
-    func peek() -> String? {
-        if self.index >= self.items.count {
-            return nil
-        }
-        return .some(self.items[self.index])
-    }
-
-    func next() -> String? {
-        if self.index >= self.items.count {
-            return nil
-        }
-        let item = self.items[self.index]
-        self.index += 1
-        return .some(item)
-    }
-}
+// ---- Internal parse state ----
 
 class ParseState {
     var helpRequested: Bool
@@ -345,42 +317,24 @@ impl Command {
     }
 
     func findFlagLong(_ name: String) -> FlagSpec? {
-        for f in self.flags {
-            if f.long == name {
-                return .some(f)
-            }
-        }
-        return nil
+        self.flags.first(where: { f in f.long == name })
     }
 
     func findFlagShort(_ name: String) -> FlagSpec? {
-        for f in self.flags {
-            if !f.short.isEmpty && f.short == name {
-                return .some(f)
-            }
-        }
-        return nil
+        self.flags.first(where: { f in !f.short.isEmpty && f.short == name })
     }
 
     func findOptLong(_ name: String) -> OptSpec? {
-        for o in self.options {
-            if o.long == name {
-                return .some(o)
-            }
-        }
-        return nil
+        self.options.first(where: { o in o.long == name })
     }
 
     func findOptShort(_ name: String) -> OptSpec? {
-        for o in self.options {
-            if !o.short.isEmpty && o.short == name {
-                return .some(o)
-            }
-        }
-        return nil
+        self.options.first(where: { o in !o.short.isEmpty && o.short == name })
     }
 
-    func handleLongToken(_ token: String, cursor: ArgCursor, state: ParseState) -> Result<Void, CliError> {
+    func handleLongToken<C: Cursor>(
+        _ token: String, cursor: C, state: ParseState
+    ) -> Result<Void, CliError> where C.Item == String {
         let body = strings.trimPrefix(token, prefix: "--")
         if body == "help" {
             state.helpRequested = true
@@ -407,7 +361,9 @@ impl Command {
         return applyOptionValue(opt, raw: val, displayFlag: token, state: state)
     }
 
-    func handleShortToken(_ token: String, cursor: ArgCursor, state: ParseState) -> Result<Void, CliError> {
+    func handleShortToken<C: Cursor>(
+        _ token: String, cursor: C, state: ParseState
+    ) -> Result<Void, CliError> where C.Item == String {
         let body = strings.trimPrefix(token, prefix: "-")
         if body == "h" {
             state.helpRequested = true
@@ -450,7 +406,7 @@ impl Command {
             }
         }
         var posMap: [String: String] = [:]
-        let posCursor = ArgCursor.from(state.positionals)
+        let posCursor = state.positionals.iter()
         for spec in self.args {
             if let supplied = posCursor.next() {
                 posMap[spec.name] = supplied
@@ -474,7 +430,7 @@ impl Command {
 
     /// Parses an explicit list of CLI arguments (without `argv[0]`).
     pub func parseArgs(_ args: [String]) -> Result<Matches, CliError> {
-        let cursor = ArgCursor.from(args)
+        let cursor = args.iter()
         let state = ParseState(
             helpRequested: false,
             flags: [:],
@@ -484,7 +440,7 @@ impl Command {
             rest: []
         )
         var afterDashDash = false
-        while let token = cursor.next() {
+        for token in cursor {
             if afterDashDash {
                 self.pushPositional(token, state: state)?
             } else if token == "--" {
@@ -640,4 +596,20 @@ func cliHelpAndErrorCases() {
     #expect(help.contains("OPTIONS:"))
     #expect(help.contains("--help"))
     #expect(help.contains("<input>"))
+}
+
+@Test
+func optionHandlersAdvanceTheLoopCursorExactlyOnce() {
+    let parser = Command.new("convert")
+        .option(Opt.string("output", short: "o", default: "out"))
+        .allowRest()
+    for option in ["-o", "--output"] {
+        match parser.parseArgs(["input.txt", option, "data.json", "other.txt"]) {
+            case let .ok(args) => {
+                #expect(args.string("output") == "data.json")
+                #expect(args.rest == ["input.txt", "other.txt"])
+            }
+            case .err(_) => #expect(false)
+        }
+    }
 }

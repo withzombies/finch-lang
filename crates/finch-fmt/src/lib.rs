@@ -10,7 +10,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use finch_diagnostics::{DiagnosticBag, SourceMap, render_bag_plain};
-use finch_syntax::lexer::token::{Keyword, Token, TokenKind};
+use finch_syntax::cond_compile::{has_directives, preprocess};
+use finch_syntax::lexer::token::{Token, TokenKind};
 use finch_syntax::{Parser, TargetEnv};
 
 /// Configuration options controlling Finch source formatting.
@@ -109,24 +110,22 @@ pub fn format_source(
         });
     }
 
-    if has_cond_directives(&raw_tokens) {
-        let active_tokens = finch_syntax::cond_compile::preprocess(
-            raw_tokens.clone(),
-            TargetEnv::host(),
-            &mut diagnostics,
-        );
+    // Keep all branches for token equivalence. Most inputs have no
+    // directives and can be parsed directly from the raw stream.
+    let active;
+    let parse_tokens = if has_directives(&raw_tokens) {
+        active = preprocess(raw_tokens.clone(), TargetEnv::host(), &mut diagnostics);
         if diagnostics.has_errors() {
             return Err(FormatError::Syntax {
                 source_map,
                 diagnostics,
             });
         }
-        let mut parser = Parser::new(file_id, source, active_tokens);
-        let _ = parser.parse_source_file(&mut diagnostics);
+        active.as_slice()
     } else {
-        let mut parser = Parser::new(file_id, source, raw_tokens.clone());
-        let _ = parser.parse_source_file(&mut diagnostics);
-    }
+        raw_tokens.as_slice()
+    };
+    Parser::new(file_id, source, parse_tokens).parse_source_file(&mut diagnostics);
 
     if diagnostics.has_errors() {
         return Err(FormatError::Syntax {
@@ -180,29 +179,6 @@ pub fn format_file(
     }
 
     Ok(outcome)
-}
-
-fn has_cond_directives(tokens: &[Token]) -> bool {
-    for (idx, tok) in tokens.iter().enumerate() {
-        if tok.kind != TokenKind::Hash {
-            continue;
-        }
-        let Some(next) = tokens.get(idx.saturating_add(1)) else {
-            continue;
-        };
-        if next.has_leading_whitespace || next.has_leading_newline {
-            continue;
-        }
-        let is_dir = matches!(&next.kind, TokenKind::Kw(Keyword::If | Keyword::Else))
-            || matches!(
-                &next.kind,
-                TokenKind::Ident(s) if s == "elseif" || s == "endif"
-            );
-        if is_dir {
-            return true;
-        }
-    }
-    false
 }
 
 fn is_semantic_token(kind: &TokenKind) -> bool {

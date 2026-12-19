@@ -1,5 +1,5 @@
-//! Native UTC clock and IANA / TZif timezone runtime (`rt_batt_datetime_now_utc`,
-//! `rt_batt_datetime_tz_info`).
+//! Native UTC clock and IANA / TZif timezone runtime (`rt_datetime_now_utc`,
+//! `rt_datetime_system_tz` and `rt_datetime_read_tzif`).
 
 #![deny(
     clippy::unwrap_used,
@@ -10,15 +10,13 @@
     clippy::unreachable
 )]
 
+use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
 use crate::batteries_sys::wire_sys::{
     FS_ERR_INVALID_INPUT, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle,
-    encode_utc_timestamp, extract_zoneinfo_tz, read_string_handle, validate_tz_name,
+    encode_utc_timestamp, extract_zoneinfo_tz, validate_tz_name,
 };
-
-pub(crate) const TZ_OP_DETECT_SYSTEM: i64 = 0;
-pub(crate) const TZ_OP_READ_TZIF: i64 = 1;
 
 /// Pure helper normalizing a POSIX `TZ` environment value (e.g. `":America/New_York"`,
 /// `"/usr/share/zoneinfo/Europe/London"`, or `"UTC"`) into a validated IANA name.
@@ -102,7 +100,7 @@ mod os_impl {
     use crate::batteries_sys::wire_sys::FS_ERR_OTHER;
 
     pub(super) fn now_utc_parts() -> (i64, u32) {
-        // `rt_batt_datetime_now_utc` returns a fixed 12-byte timestamp with no
+        // `rt_datetime_now_utc` returns a fixed 12-byte timestamp with no
         // error wire; return the zero Unix epoch when the host clock is unavailable.
         (0, 0)
     }
@@ -126,46 +124,38 @@ mod os_impl {
 /// Safe to call with no pointer arguments; caller owns the returned RC=1 handle.
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_datetime_and_tz_validation
-pub unsafe extern "C" fn rt_batt_datetime_now_utc() -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_datetime_now_utc() -> *mut ObjHeader {
     let (sec, nsec) = os_impl::now_utc_parts();
     let encoded = encode_utc_timestamp(sec, nsec);
     alloc_u8_array_handle(&encoded)
 }
 
-/// Queries system timezone information or loads raw TZif bytes from `/usr/share/zoneinfo`.
-///
-/// - `op = 0`: detect system IANA timezone -> `[1, ..tz_name_utf8]`.
-/// - `op = 1`: validate `tz_name` and read `/usr/share/zoneinfo/<tz_name>` -> `[1, ..raw_tzif_bytes]`.
-///
-/// # Safety
-/// `tz_name` must be null or a valid live Finch `String` / `[UInt8]` `ObjHeader` handle.
-#[unsafe(no_mangle)]
-// KANI: proof_batt_sys_datetime_and_tz_validation
-pub unsafe extern "C" fn rt_batt_datetime_tz_info(
-    op: i64,
-    tz_name: *const ObjHeader,
-) -> *mut ObjHeader {
-    match op {
-        TZ_OP_DETECT_SYSTEM => {
-            let tz = os_impl::detect_system_tz();
-            alloc_ok_wire(tz.as_bytes())
-        }
-        TZ_OP_READ_TZIF => {
-            // SAFETY: Caller guarantees `tz_name` is null or a valid live Finch String handle.
-            // KANI: proof_batt_sys_datetime_and_tz_validation
-            let name = match unsafe { read_string_handle(tz_name) } {
-                Ok(s) => s,
-                Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
-            };
-            let validated = match validate_tz_name(&name) {
-                Ok(v) => v,
-                Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
-            };
-            match os_impl::read_tzif_file(validated) {
-                Ok(bytes) => alloc_ok_wire(&bytes),
-                Err((code, msg)) => alloc_err_wire(code, &msg),
-            }
-        }
-        _ => alloc_err_wire(FS_ERR_INVALID_INPUT, "unknown datetime tz_info op"),
+buffer_export! {
+    /// Detect the system IANA timezone.
+    fn rt_datetime_system_tz() -> *mut ObjHeader => system_tz;
+}
+
+fn system_tz() -> *mut ObjHeader {
+    let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+    alloc_ok_wire(os_impl::detect_system_tz().as_bytes())
+}
+
+buffer_export! {
+    /// Load a validated IANA timezone file.
+    fn rt_datetime_read_tzif(tz_name: input) -> *mut ObjHeader => read_tzif;
+}
+
+fn read_tzif(tz_name: Input<'_>) -> *mut ObjHeader {
+    let Ok(name) = tz_name.text() else {
+        return alloc_err_wire(FS_ERR_INVALID_INPUT, "invalid timezone UTF-8");
+    };
+    let validated = match validate_tz_name(name) {
+        Ok(v) => v,
+        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    };
+    let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+    match os_impl::read_tzif_file(validated) {
+        Ok(bytes) => alloc_ok_wire(&bytes),
+        Err((code, msg)) => alloc_err_wire(code, &msg),
     }
 }

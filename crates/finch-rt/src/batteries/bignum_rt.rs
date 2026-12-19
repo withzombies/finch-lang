@@ -1,406 +1,372 @@
-//! Rust `num-bigint`-backed arbitrary-precision integer C-ABI intrinsics for
-//! Finch (`stdlib/bignum/bignum.finch`).
+//! Arbitrary-precision integer operations. Magnitudes are normalized little-
+//! endian bytes. Zero has an empty handle and sign 0. The other signs are
+//! -1 and 1. The optional presence flag is independent of an empty handle.
 //!
-//! Canonical unsigned magnitude representation is normalized little-endian bytes
-//! (`0` is `&[]`; non-zero values have `last() != Some(&0)`).
-//! Signed values encode `[sign_u8, ..mag_le]` where `0 = zero`, `1 = +`, `2 = -`.
+//! Fallible calls return 0 on success and a nonzero error code on failure.
+//! The adapter initializes every out slot first. Validation precedes all
+//! allocations of owned Finch results.
 
+use crate::batteries::input::buffer_export;
+use crate::batteries::wire::{
+    ERR_INVALID_INPUT, alloc_u8_array, validate_bignum_pow_exp, validate_bignum_radix,
+    validate_bignum_shift,
+};
+use crate::collections::string::string_from_str;
 use finch_abi::ObjHeader;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 
-use crate::batteries::wire::{
-    ERR_INVALID_INPUT, encode_len_prefixed_pair, encode_signed_bignum_pair,
-    encode_signed_bignum_triple, read_bytes_obj, read_str_obj, validate_bignum_pow_exp,
-    validate_bignum_radix, validate_bignum_shift, wire_err, wire_ok,
-};
+type Handle = *mut ObjHeader;
+type Text<'a> = Result<&'a str, core::str::Utf8Error>;
 
-// Unsigned & signed bignum numeric opcodes (`rt_batt_bignum_op`).
-const OP_ADD: i64 = 1;
-const OP_SUB: i64 = 2;
-const OP_MUL: i64 = 3;
-const OP_DIV_REM: i64 = 4;
-const OP_POW: i64 = 5;
-const OP_MOD_POW: i64 = 6;
-const OP_GCD: i64 = 7;
-const OP_LCM: i64 = 8;
-const OP_SHL: i64 = 9;
-const OP_SHR: i64 = 10;
-const OP_CMP: i64 = 11;
-const OP_BIT_LEN: i64 = 12;
-const OP_TEST_BIT: i64 = 13;
-const OP_SIGNED_EXTENDED_GCD: i64 = 14;
-const OP_SIGNED_MOD_INVERSE: i64 = 15;
-const OP_SIGNED_DIV_REM_EUCLID: i64 = 16;
-const OP_SIGNED_DIV_REM_TRUNC: i64 = 17;
-const OP_STRIP_TRAILING_TENS: i64 = 18;
+fn magnitude(value: &BigUint) -> Handle {
+    if value.is_zero() {
+        return core::ptr::null_mut();
+    }
+    alloc_u8_array(&value.to_bytes_le())
+}
 
-// String / radix opcodes (`rt_batt_bignum_str_op`).
-const STR_OP_PARSE_RADIX: i64 = 1;
-const STR_OP_FORMAT_RADIX: i64 = 2;
-
-#[inline]
-fn biguint_to_canon_le(v: &BigUint) -> Vec<u8> {
-    if v.is_zero() {
-        Vec::new()
-    } else {
-        v.to_bytes_le()
+fn signed(sign: i64, bytes: &[u8]) -> Option<BigInt> {
+    let mag = BigUint::from_bytes_le(bytes);
+    match sign {
+        -1 => Some(BigInt::from_biguint(Sign::Minus, mag)),
+        0 if mag.is_zero() => Some(BigInt::zero()),
+        1 => Some(BigInt::from_biguint(Sign::Plus, mag)),
+        _ => None,
     }
 }
 
-#[inline]
-fn decode_signed(bytes: &[u8]) -> Result<BigInt, (u8, &'static str)> {
-    let Some((&sign_tag, mag_bytes)) = bytes.split_first() else {
-        return Ok(BigInt::zero());
-    };
-    let sign = match sign_tag {
-        0 => return Ok(BigInt::zero()),
-        1 => Sign::Plus,
-        2 => Sign::Minus,
-        _ => return Err((ERR_INVALID_INPUT, "invalid bignum sign tag")),
-    };
-    let mag = BigUint::from_bytes_le(mag_bytes);
-    if mag.is_zero() {
-        Ok(BigInt::zero())
-    } else {
-        Ok(BigInt::from_biguint(sign, mag))
-    }
-}
-
-#[inline]
-fn encode_sign_tag(v: &BigInt) -> u8 {
-    match v.sign() {
+fn write_signed(value: &BigInt, sign: &mut i64, bytes: &mut Handle) {
+    *sign = match value.sign() {
+        Sign::Minus => -1,
         Sign::NoSign => 0,
         Sign::Plus => 1,
-        Sign::Minus => 2,
-    }
-}
-
-/// Executes an arbitrary-precision numeric operation using Rust `num-bigint`.
-///
-/// Wire response (`[UInt8]`): `[1, ..payload]` on success or
-/// `[0, err_code, ..utf8_msg]` on error.
-///
-/// # Safety
-/// `a`, `b`, and `c` must each be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_wire_read_and_alloc_u8_array
-pub unsafe extern "C" fn rt_batt_bignum_op(
-    op: i64,
-    a: *const ObjHeader,
-    b: *const ObjHeader,
-    c: *const ObjHeader,
-    param: i64,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `a`, `b`, and `c` are null or live `BufferHeader`s.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let (a_bytes, b_bytes, c_bytes) =
-        unsafe { (read_bytes_obj(a), read_bytes_obj(b), read_bytes_obj(c)) };
-
-    match op {
-        OP_ADD => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            wire_ok(&biguint_to_canon_le(&(lhs + rhs)))
-        }
-        OP_SUB => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            if lhs < rhs {
-                wire_ok(&[0u8])
-            } else {
-                let diff = biguint_to_canon_le(&(lhs - rhs));
-                let mut payload = Vec::with_capacity(1 + diff.len());
-                payload.push(1u8);
-                payload.extend_from_slice(&diff);
-                wire_ok(&payload)
-            }
-        }
-        OP_MUL => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            wire_ok(&biguint_to_canon_le(&(lhs * rhs)))
-        }
-        OP_DIV_REM => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            if rhs.is_zero() {
-                return wire_err(ERR_INVALID_INPUT, "division by zero");
-            }
-            let (q, r) = lhs.div_rem(&rhs);
-            let q_le = biguint_to_canon_le(&q);
-            let r_le = biguint_to_canon_le(&r);
-            match encode_len_prefixed_pair(&q_le, &r_le) {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
-        }
-        OP_POW => {
-            let exp = match validate_bignum_pow_exp(param) {
-                Ok(e) => e,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let base = BigUint::from_bytes_le(a_bytes);
-            wire_ok(&biguint_to_canon_le(&base.pow(exp)))
-        }
-        OP_MOD_POW => {
-            let base = BigUint::from_bytes_le(a_bytes);
-            let exp = BigUint::from_bytes_le(b_bytes);
-            let modulus = BigUint::from_bytes_le(c_bytes);
-            if modulus.is_zero() {
-                return wire_err(ERR_INVALID_INPUT, "modulus is zero");
-            }
-            wire_ok(&biguint_to_canon_le(&base.modpow(&exp, &modulus)))
-        }
-        OP_GCD => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            wire_ok(&biguint_to_canon_le(&lhs.gcd(&rhs)))
-        }
-        OP_LCM => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            wire_ok(&biguint_to_canon_le(&lhs.lcm(&rhs)))
-        }
-        OP_SHL => {
-            if param <= 0 {
-                let lhs = BigUint::from_bytes_le(a_bytes);
-                return wire_ok(&biguint_to_canon_le(&lhs));
-            }
-            let shift = match validate_bignum_shift(param) {
-                Ok(s) => s,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            wire_ok(&biguint_to_canon_le(&(lhs << shift)))
-        }
-        OP_SHR => {
-            if param <= 0 {
-                let lhs = BigUint::from_bytes_le(a_bytes);
-                return wire_ok(&biguint_to_canon_le(&lhs));
-            }
-            let shift = match validate_bignum_shift(param) {
-                Ok(s) => s,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            wire_ok(&biguint_to_canon_le(&(lhs >> shift)))
-        }
-        OP_CMP => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            let rhs = BigUint::from_bytes_le(b_bytes);
-            let tag = match lhs.cmp(&rhs) {
-                core::cmp::Ordering::Less => 0u8,
-                core::cmp::Ordering::Equal => 1u8,
-                core::cmp::Ordering::Greater => 2u8,
-            };
-            wire_ok(&[tag])
-        }
-        OP_BIT_LEN => {
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            wire_ok(&lhs.bits().to_be_bytes())
-        }
-        OP_TEST_BIT => {
-            if param < 0 {
-                return wire_ok(&[0u8]);
-            }
-            let lhs = BigUint::from_bytes_le(a_bytes);
-            wire_ok(&[u8::from(lhs.bit(param as u64))])
-        }
-        OP_SIGNED_EXTENDED_GCD => {
-            let lhs = match decode_signed(a_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let rhs = match decode_signed(b_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let egcd = lhs.extended_gcd(&rhs);
-            let (g, x, y) = if egcd.gcd.is_negative() {
-                (-egcd.gcd, -egcd.x, -egcd.y)
-            } else {
-                (egcd.gcd, egcd.x, egcd.y)
-            };
-            let g_le = biguint_to_canon_le(g.magnitude());
-            let x_le = biguint_to_canon_le(x.magnitude());
-            let y_le = biguint_to_canon_le(y.magnitude());
-            match encode_signed_bignum_triple(
-                encode_sign_tag(&g),
-                &g_le,
-                encode_sign_tag(&x),
-                &x_le,
-                encode_sign_tag(&y),
-                &y_le,
-            ) {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
-        }
-        OP_SIGNED_MOD_INVERSE => {
-            let lhs = match decode_signed(a_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let modulus = match decode_signed(b_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            if modulus <= BigInt::one() {
-                return wire_ok(&[0u8]);
-            }
-            let egcd = lhs.extended_gcd(&modulus);
-            let (g, x) = if egcd.gcd.is_negative() {
-                (-egcd.gcd, -egcd.x)
-            } else {
-                (egcd.gcd, egcd.x)
-            };
-            if g != BigInt::one() {
-                return wire_ok(&[0u8]);
-            }
-            let mut inv = x % &modulus;
-            if inv.is_negative() {
-                inv += &modulus;
-            }
-            let inv_le = biguint_to_canon_le(inv.magnitude());
-            let mut payload = Vec::with_capacity(1 + inv_le.len());
-            payload.push(1u8);
-            payload.extend_from_slice(&inv_le);
-            wire_ok(&payload)
-        }
-        OP_SIGNED_DIV_REM_EUCLID => {
-            let lhs = match decode_signed(a_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let rhs = match decode_signed(b_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            if rhs.is_zero() {
-                return wire_err(ERR_INVALID_INPUT, "division by zero");
-            }
-            let (mut q, mut r) = lhs.div_rem(&rhs);
-            if r.is_negative() {
-                if rhs.is_positive() {
-                    q -= BigInt::one();
-                    r += &rhs;
-                } else {
-                    q += BigInt::one();
-                    r -= &rhs;
-                }
-            }
-            let q_le = biguint_to_canon_le(q.magnitude());
-            let r_le = biguint_to_canon_le(r.magnitude());
-            match encode_signed_bignum_pair(encode_sign_tag(&q), &q_le, encode_sign_tag(&r), &r_le)
-            {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
-        }
-        OP_SIGNED_DIV_REM_TRUNC => {
-            let lhs = match decode_signed(a_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            let rhs = match decode_signed(b_bytes) {
-                Ok(v) => v,
-                Err((code, msg)) => return wire_err(code, msg),
-            };
-            if rhs.is_zero() {
-                return wire_err(ERR_INVALID_INPUT, "division by zero");
-            }
-            let (q, r) = lhs.div_rem(&rhs);
-            let q_le = biguint_to_canon_le(q.magnitude());
-            let r_le = biguint_to_canon_le(r.magnitude());
-            match encode_signed_bignum_pair(encode_sign_tag(&q), &q_le, encode_sign_tag(&r), &r_le)
-            {
-                Ok(payload) => wire_ok(&payload),
-                Err((code, msg)) => wire_err(code, msg),
-            }
-        }
-        OP_STRIP_TRAILING_TENS => {
-            let mut val = BigUint::from_bytes_le(a_bytes);
-            let mut stripped = 0u64;
-            if !val.is_zero() {
-                let ten = BigUint::from(10u32);
-                let max_strip = if param < 0 { u64::MAX } else { param as u64 };
-                while stripped < max_strip {
-                    let (q, r) = val.div_rem(&ten);
-                    if !r.is_zero() {
-                        break;
-                    }
-                    val = q;
-                    stripped += 1;
-                }
-            }
-            let le = biguint_to_canon_le(&val);
-            let mut payload = Vec::with_capacity(8 + le.len());
-            payload.extend_from_slice(&stripped.to_be_bytes());
-            payload.extend_from_slice(&le);
-            wire_ok(&payload)
-        }
-        _ => wire_err(ERR_INVALID_INPUT, "unknown bignum operation"),
-    }
-}
-
-/// Parses or formats an unsigned `BigUint` in an arbitrary radix (`2..=36`)
-/// using Rust `num-bigint`.
-///
-/// - `op == 1` (`parse_radix`): parses `text` (ignoring `_` digit separators) in
-///   radix `param` (`2..=36`), returning `[1, ..canon_le_bytes]`.
-/// - `op == 2` (`format_radix`): formats `bytes` (LE `BigUint`) in radix `param`
-///   (`2..=36`), returning `[1, ..ascii_utf8]`.
-///
-/// # Safety
-/// `text` and `bytes` must each be null or a valid live Finch `String` / `[UInt8]` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_wire_read_and_alloc_u8_array
-pub unsafe extern "C" fn rt_batt_bignum_str_op(
-    op: i64,
-    text: *const ObjHeader,
-    bytes: *const ObjHeader,
-    param: i64,
-) -> *mut ObjHeader {
-    let radix = match validate_bignum_radix(param) {
-        Ok(r) => r,
-        Err((code, msg)) => return wire_err(code, msg),
     };
-    match op {
-        STR_OP_PARSE_RADIX => {
-            // SAFETY: Caller guarantees `text` is null or a live `BufferHeader`.
-            // KANI: proof_batteries_wire_read_and_alloc_u8_array
-            let raw = match unsafe { read_str_obj(text) } {
-                Ok(s) => s,
-                Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid utf-8 in bignum string"),
-            };
-            let mut cleaned = Vec::with_capacity(raw.len());
-            for &b in raw.as_bytes() {
-                if b == b'_' {
-                    continue;
-                }
-                if !b.is_ascii_alphanumeric() {
-                    return wire_err(ERR_INVALID_INPUT, "invalid digit in bignum string");
-                }
-                cleaned.push(b);
-            }
-            if cleaned.is_empty() {
-                return wire_err(ERR_INVALID_INPUT, "empty bignum digit sequence");
-            }
-            let Some(val) = BigUint::parse_bytes(&cleaned, radix) else {
-                return wire_err(ERR_INVALID_INPUT, "digit out of range for radix");
-            };
-            wire_ok(&biguint_to_canon_le(&val))
+    *bytes = magnitude(value.magnitude());
+}
+
+buffer_export! {
+    fn rt_bignum_parse_radix(text: text, radix: i64)
+        out(result: Handle) -> u8 => parse_radix, 0;
+}
+
+fn parse_radix(text: Text<'_>, radix: i64, result: &mut Handle) -> u8 {
+    let (Ok(raw), Ok(radix)) = (text, validate_bignum_radix(radix)) else {
+        return 0;
+    };
+    let mut digits = Vec::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b == b'_' {
+            continue;
         }
-        STR_OP_FORMAT_RADIX => {
-            // SAFETY: Caller guarantees `bytes` is null or a live `BufferHeader`.
-            // KANI: proof_batteries_wire_read_and_alloc_u8_array
-            let mag_bytes = unsafe { read_bytes_obj(bytes) };
-            let val = BigUint::from_bytes_le(mag_bytes);
-            let formatted = val.to_str_radix(radix);
-            wire_ok(formatted.as_bytes())
+        if !b.is_ascii_alphanumeric() {
+            return 0;
         }
-        _ => wire_err(ERR_INVALID_INPUT, "unknown bignum string operation"),
+        digits.push(b);
     }
+    let Some(value) = BigUint::parse_bytes(&digits, radix) else {
+        return 0;
+    };
+    *result = magnitude(&value);
+    1
+}
+
+buffer_export! {
+    fn rt_bignum_format_radix(bytes: bytes, radix: i64) -> Handle => format_radix;
+}
+
+fn format_radix(bytes: &[u8], radix: i64) -> Handle {
+    let Ok(radix) = validate_bignum_radix(radix) else {
+        // The public wrapper validates its base and checks the non-empty
+        // formatter postcondition. An invalid base never reaches num-bigint.
+        return core::ptr::null_mut();
+    };
+    string_from_str(&BigUint::from_bytes_le(bytes).to_str_radix(radix)).cast()
+}
+
+buffer_export! {
+    fn rt_bignum_add(a: bytes, b: bytes) -> Handle => add;
+}
+
+fn add(a: &[u8], b: &[u8]) -> Handle {
+    magnitude(&(BigUint::from_bytes_le(a) + BigUint::from_bytes_le(b)))
+}
+
+buffer_export! {
+    fn rt_bignum_checked_sub(a: bytes, b: bytes)
+        out(diff: Handle) -> u8 => checked_sub, 0;
+}
+
+fn checked_sub(a: &[u8], b: &[u8], diff: &mut Handle) -> u8 {
+    let (lhs, rhs) = (BigUint::from_bytes_le(a), BigUint::from_bytes_le(b));
+    if lhs < rhs {
+        return 0;
+    }
+    *diff = magnitude(&(lhs - rhs));
+    1
+}
+
+buffer_export! {
+    fn rt_bignum_mul(a: bytes, b: bytes) -> Handle => mul;
+}
+
+fn mul(a: &[u8], b: &[u8]) -> Handle {
+    magnitude(&(BigUint::from_bytes_le(a) * BigUint::from_bytes_le(b)))
+}
+
+buffer_export! {
+    fn rt_bignum_div_rem(a: bytes, b: bytes)
+        out(quotient: Handle, remainder: Handle) -> u8 => div_rem, ERR_INVALID_INPUT;
+}
+
+fn div_rem(a: &[u8], b: &[u8], quotient: &mut Handle, remainder: &mut Handle) -> u8 {
+    let rhs = BigUint::from_bytes_le(b);
+    if rhs.is_zero() {
+        return ERR_INVALID_INPUT;
+    }
+    let (q, r) = BigUint::from_bytes_le(a).div_rem(&rhs);
+    *quotient = magnitude(&q);
+    *remainder = magnitude(&r);
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_pow(a: bytes, exp: i64)
+        out(result: Handle) -> u8 => pow, ERR_INVALID_INPUT;
+}
+
+fn pow(a: &[u8], exp: i64, result: &mut Handle) -> u8 {
+    let exp = match validate_bignum_pow_exp(exp) {
+        Ok(n) => n,
+        Err((code, _)) => return code,
+    };
+    *result = magnitude(&BigUint::from_bytes_le(a).pow(exp));
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_mod_pow(a: bytes, exp: bytes, modulus: bytes)
+        out(result: Handle) -> u8 => mod_pow, ERR_INVALID_INPUT;
+}
+
+fn mod_pow(a: &[u8], exp: &[u8], modulus: &[u8], result: &mut Handle) -> u8 {
+    let modulus = BigUint::from_bytes_le(modulus);
+    if modulus.is_zero() {
+        return ERR_INVALID_INPUT;
+    }
+    *result = magnitude(&BigUint::from_bytes_le(a).modpow(&BigUint::from_bytes_le(exp), &modulus));
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_gcd(a: bytes, b: bytes) -> Handle => gcd;
+}
+
+fn gcd(a: &[u8], b: &[u8]) -> Handle {
+    magnitude(&BigUint::from_bytes_le(a).gcd(&BigUint::from_bytes_le(b)))
+}
+
+buffer_export! {
+    fn rt_bignum_lcm(a: bytes, b: bytes) -> Handle => lcm;
+}
+
+fn lcm(a: &[u8], b: &[u8]) -> Handle {
+    let (lhs, rhs) = (BigUint::from_bytes_le(a), BigUint::from_bytes_le(b));
+    if lhs.is_zero() || rhs.is_zero() {
+        return core::ptr::null_mut();
+    }
+    magnitude(&lhs.lcm(&rhs))
+}
+
+buffer_export! {
+    fn rt_bignum_shl(a: bytes, bits: i64)
+        out(result: Handle) -> u8 => shl, ERR_INVALID_INPUT;
+}
+
+fn shl(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
+    let bits = match validate_bignum_shift(bits) {
+        Ok(n) => n,
+        Err((code, _)) => return code,
+    };
+    *result = magnitude(&(BigUint::from_bytes_le(a) << bits));
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_shr(a: bytes, bits: i64)
+        out(result: Handle) -> u8 => shr, ERR_INVALID_INPUT;
+}
+
+fn shr(a: &[u8], bits: i64, result: &mut Handle) -> u8 {
+    let bits = match validate_bignum_shift(bits) {
+        Ok(n) => n,
+        Err((code, _)) => return code,
+    };
+    *result = magnitude(&(BigUint::from_bytes_le(a) >> bits));
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_cmp(a: bytes, b: bytes) -> i64 => cmp;
+}
+
+fn cmp(a: &[u8], b: &[u8]) -> i64 {
+    BigUint::from_bytes_le(a).cmp(&BigUint::from_bytes_le(b)) as i64
+}
+
+buffer_export! {
+    fn rt_bignum_bit_len(a: bytes) -> i64 => bit_len;
+}
+
+fn bit_len(a: &[u8]) -> i64 {
+    BigUint::from_bytes_le(a).bits() as i64
+}
+
+buffer_export! {
+    fn rt_bignum_test_bit(a: bytes, index: i64) -> u8 => test_bit;
+}
+
+fn test_bit(a: &[u8], index: i64) -> u8 {
+    u8::from(index >= 0 && BigUint::from_bytes_le(a).bit(index as u64))
+}
+
+buffer_export! {
+    fn rt_bignum_signed_extended_gcd(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
+        out(gs: i64, g: Handle, xs: i64, x: Handle, ys: i64, y: Handle) -> () => extended_gcd, Default::default();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extended_gcd(
+    a_sign: i64,
+    a: &[u8],
+    b_sign: i64,
+    b: &[u8],
+    gs: &mut i64,
+    g: &mut Handle,
+    xs: &mut i64,
+    x: &mut Handle,
+    ys: &mut i64,
+    y: &mut Handle,
+) {
+    let (Some(a), Some(b)) = (signed(a_sign, a), signed(b_sign, b)) else {
+        return;
+    };
+    let egcd = a.extended_gcd(&b);
+    let (divisor, u, v) = if egcd.gcd.is_negative() {
+        (-egcd.gcd, -egcd.x, -egcd.y)
+    } else {
+        (egcd.gcd, egcd.x, egcd.y)
+    };
+    write_signed(&divisor, gs, g);
+    write_signed(&u, xs, x);
+    write_signed(&v, ys, y);
+}
+
+buffer_export! {
+    fn rt_bignum_signed_mod_inverse(a_sign: i64, a: bytes, m_sign: i64, m: bytes)
+        out(present: u8, sign: i64, result: Handle) -> u8 => mod_inverse, ERR_INVALID_INPUT;
+}
+
+fn mod_inverse(
+    a_sign: i64,
+    a: &[u8],
+    m_sign: i64,
+    m: &[u8],
+    present: &mut u8,
+    sign: &mut i64,
+    result: &mut Handle,
+) -> u8 {
+    let (Some(a), Some(modulus)) = (signed(a_sign, a), signed(m_sign, m)) else {
+        return ERR_INVALID_INPUT;
+    };
+    if modulus <= BigInt::one() {
+        return ERR_INVALID_INPUT;
+    }
+    if let Some(inverse) = a.modinv(&modulus) {
+        *present = 1;
+        write_signed(&inverse, sign, result);
+    }
+    0
+}
+
+fn division_inputs(a_sign: i64, a: &[u8], b_sign: i64, b: &[u8]) -> Option<(BigInt, BigInt)> {
+    let rhs = signed(b_sign, b)?;
+    if rhs.is_zero() {
+        return None;
+    }
+    Some((signed(a_sign, a)?, rhs))
+}
+
+buffer_export! {
+    fn rt_bignum_signed_div_rem_euclid(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
+        out(qs: i64, q: Handle, rs: i64, r: Handle) -> u8 => div_rem_euclid, ERR_INVALID_INPUT;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn div_rem_euclid(
+    a_sign: i64,
+    a: &[u8],
+    b_sign: i64,
+    b: &[u8],
+    qs: &mut i64,
+    q: &mut Handle,
+    rs: &mut i64,
+    r: &mut Handle,
+) -> u8 {
+    let Some((lhs, rhs)) = division_inputs(a_sign, a, b_sign, b) else {
+        return ERR_INVALID_INPUT;
+    };
+    let (mut quotient, mut remainder) = lhs.div_rem(&rhs);
+    if remainder.is_negative() {
+        quotient -= rhs.signum();
+        remainder += rhs.abs();
+    }
+    write_signed(&quotient, qs, q);
+    write_signed(&remainder, rs, r);
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_signed_div_rem_trunc(a_sign: i64, a: bytes, b_sign: i64, b: bytes)
+        out(qs: i64, q: Handle, rs: i64, r: Handle) -> u8 => div_rem_trunc, ERR_INVALID_INPUT;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn div_rem_trunc(
+    a_sign: i64,
+    a: &[u8],
+    b_sign: i64,
+    b: &[u8],
+    qs: &mut i64,
+    q: &mut Handle,
+    rs: &mut i64,
+    r: &mut Handle,
+) -> u8 {
+    let Some((lhs, rhs)) = division_inputs(a_sign, a, b_sign, b) else {
+        return ERR_INVALID_INPUT;
+    };
+    let (quotient, remainder) = lhs.div_rem(&rhs);
+    write_signed(&quotient, qs, q);
+    write_signed(&remainder, rs, r);
+    0
+}
+
+buffer_export! {
+    fn rt_bignum_strip_trailing_tens(a: bytes, limited: u8, limit: i64)
+        out(result: Handle, count: i64) -> () => strip_trailing_tens, Default::default();
+}
+
+fn strip_trailing_tens(a: &[u8], limited: u8, limit: i64, result: &mut Handle, count: &mut i64) {
+    let mut value = BigUint::from_bytes_le(a);
+    let ten = BigUint::from(10u8);
+    while !value.is_zero() && (limited == 0 || *count < limit) {
+        let (q, remainder) = value.div_rem(&ten);
+        if !remainder.is_zero() {
+            break;
+        }
+        value = q;
+        *count += 1;
+    }
+    *result = magnitude(&value);
 }

@@ -4,12 +4,23 @@
 //! historical design archive: `book/plan.md` lines 517–588).
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicPtr;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use finch_abi::CallStatus;
+use finch_abi::{CallStatus, ObjHeader, TypeDesc};
 
+use crate::arc::header::rt_rc_dec_acyclic;
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, module_handle, new_handle};
 use crate::scope::scope::{RtScope, Scope};
+use crate::stream::elem_box::ElemBox;
+
+#[cfg(test)]
+mod tests;
+mod typed;
 use crate::sync::bridge::{CancelMaskGuard, Interruption, TaskId, WaiterHandle, scheduler_hooks};
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) use typed::take_factory_payload;
+pub use typed::{rt_service_call_closure, rt_service_serve_closure};
 
 /// Default bounded mailbox capacity for a [`Service<State>`].
 pub const DEFAULT_MAILBOX_CAPACITY: usize = 64;
@@ -73,6 +84,62 @@ trait SlotControl: Send + Sync {
     fn close_after_dispatch(&self) -> Option<WaiterHandle>;
     /// Returns `true` if the caller abandoned this slot before dispatch.
     fn is_abandoned(&self) -> bool;
+}
+
+/// One owner, one waiting caller. Scope shutdown and the factory race to
+/// publish a result. The caller can abandon the wait even after publication.
+struct StartupSlot<E> {
+    result: Option<Result<(), StartupError<E>>>,
+    waiter: Option<WaiterHandle>,
+}
+
+impl<E> StartupSlot<E> {
+    fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            result: None,
+            waiter: None,
+        }))
+    }
+
+    fn publish(slot: &Mutex<Self>, result: Result<(), StartupError<E>>) {
+        let wake = {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if st.result.is_some() {
+                // The unclaimed error, if any, drops after unlocking.
+                return;
+            }
+            st.result = Some(result);
+            st.waiter.take()
+        };
+        if let Some(waiter) = wake {
+            scheduler_hooks().wake_waiter(&waiter);
+        }
+    }
+
+    /// None means the caller was interrupted. Leave a terminal value so the
+    /// cancellation hook cannot retain a late error until its scope exits.
+    fn wait(slot: &Mutex<Self>) -> Option<Result<(), StartupError<E>>> {
+        let hooks = scheduler_hooks();
+        loop {
+            let waiter = {
+                let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+                let interrupted = hooks.check_interruption().is_some();
+                if interrupted || st.result.is_some() {
+                    let result = st
+                        .result
+                        .replace(Err(StartupError::Service(ServiceError::Closed)));
+                    drop(st);
+                    return if interrupted { None } else { result };
+                }
+                let waiter = hooks.create_waiter();
+                st.waiter = Some(waiter);
+                waiter
+            };
+            let _ = hooks.park_waiter(&waiter, true);
+            hooks.retire_waiter(&waiter);
+            slot.lock().unwrap_or_else(|e| e.into_inner()).waiter = None;
+        }
+    }
 }
 
 enum ReplySlotOutcome<R> {
@@ -166,20 +233,27 @@ struct MailboxEntry<State> {
     job: OwnerJob<State>,
 }
 
-struct CapacityWaiter {
-    id: u64,
-    waiter: WaiterHandle,
-}
-
 struct ServiceInner<State> {
     capacity: usize,
     lifecycle: ServiceLifecycle,
     start_generation: u64,
     next_entry_id: u64,
     queue: VecDeque<MailboxEntry<State>>,
-    capacity_waiters: VecDeque<CapacityWaiter>,
+    capacity_waiters: VecDeque<WaiterHandle>,
     in_flight: Option<Arc<dyn SlotControl>>,
     owner_waiter: Option<WaiterHandle>,
+}
+
+impl<State> ServiceInner<State> {
+    // The oldest waiter keeps the next place until it admits its request or
+    // withdraws. Popping on wake would let a cancelled waiter strand the rest.
+    fn next_waiter(&self) -> Option<WaiterHandle> {
+        if self.queue.len() < self.capacity {
+            self.capacity_waiters.front().copied()
+        } else {
+            None
+        }
+    }
 }
 
 /// Actor-style service handle (`Service<State>`) backed by a bounded mailbox
@@ -223,7 +297,9 @@ impl<State: 'static> Service<State> {
                 lifecycle: ServiceLifecycle::Idle,
                 start_generation: 0,
                 next_entry_id: 1,
-                queue: VecDeque::with_capacity(capacity),
+                // Capacity limits admission. Allocate only when the first
+                // request arrives so idle and failed services stay small.
+                queue: VecDeque::new(),
                 capacity_waiters: VecDeque::new(),
                 in_flight: None,
                 owner_waiter: None,
@@ -258,6 +334,10 @@ impl<State: 'static> Service<State> {
         E: Send + 'static,
         F: FnOnce() -> Result<State, E> + Send + 'static,
     {
+        if scheduler_hooks().check_interruption().is_some() {
+            return Err(StartupError::Service(ServiceError::Closed));
+        }
+
         // Claim handle atomically (`Idle -> Starting`) BEFORE spawning or running factory.
         let my_gen = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,21 +362,7 @@ impl<State: 'static> Service<State> {
             }
         };
 
-        // One-shot startup readiness rendezvous between owner and `serve` caller.
-        enum ReadyResult<E> {
-            Pending,
-            Ready,
-            InitErr(E),
-            Closed,
-        }
-        struct ReadySlot<E> {
-            result: ReadyResult<E>,
-            waiter: Option<WaiterHandle>,
-        }
-        let ready = Arc::new(Mutex::new(ReadySlot {
-            result: ReadyResult::Pending,
-            waiter: None,
-        }));
+        let ready = StartupSlot::new();
 
         // Register a generation-scoped cancel hook so scope exit immediately
         // closes admission and marks any in-flight call `.outcomeUnknown` —
@@ -306,18 +372,10 @@ impl<State: 'static> Service<State> {
         let ready_for_hook = Arc::clone(&ready);
         scope.register_on_cancel(Arc::new(move || {
             service_for_hook.close_if_generation(my_gen);
-            let wake = {
-                let mut r = ready_for_hook.lock().unwrap_or_else(|e| e.into_inner());
-                if matches!(r.result, ReadyResult::Pending) {
-                    r.result = ReadyResult::Closed;
-                    r.waiter.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(w) = wake {
-                scheduler_hooks().wake_waiter(&w);
-            }
+            StartupSlot::publish(
+                &ready_for_hook,
+                Err(StartupError::Service(ServiceError::Closed)),
+            );
         }));
 
         let service_for_owner = self.clone();
@@ -329,26 +387,30 @@ impl<State: 'static> Service<State> {
                     .inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if matches!(st.lifecycle, ServiceLifecycle::Starting { .. }) {
-                    st.lifecycle = ServiceLifecycle::Starting {
-                        owner_task_id: Some(owner_tid),
-                    };
+                if st.start_generation != my_gen
+                    || !matches!(st.lifecycle, ServiceLifecycle::Starting { .. })
+                    || ctx.is_cancelled()
+                {
+                    drop(st);
+                    service_for_owner.close_if_generation(my_gen);
+                    StartupSlot::publish(
+                        &ready_for_owner,
+                        Err(StartupError::Service(ServiceError::Closed)),
+                    );
+                    return;
                 }
+                st.lifecycle = ServiceLifecycle::Starting {
+                    owner_task_id: Some(owner_tid),
+                };
             }
 
-            // Run factory on the owner task!
-            let state_result = make_state();
-            let mut state = match state_result {
+            let mut state = match make_state() {
                 Ok(s) => s,
                 Err(init_err) => {
-                    let wake = {
-                        let mut r = ready_for_owner.lock().unwrap_or_else(|e| e.into_inner());
-                        r.result = ReadyResult::InitErr(init_err);
-                        r.waiter.take()
-                    };
-                    if let Some(w) = wake {
-                        scheduler_hooks().wake_waiter(&w);
-                    }
+                    StartupSlot::publish(
+                        &ready_for_owner,
+                        Err(StartupError::Initialization(init_err)),
+                    );
                     return;
                 }
             };
@@ -379,30 +441,14 @@ impl<State: 'static> Service<State> {
                 // Shutdown won before readiness: drop newly opened `state`
                 // exactly once on the owner task without accepting any work!
                 drop(state);
-                let wake = {
-                    let mut r = ready_for_owner.lock().unwrap_or_else(|e| e.into_inner());
-                    if matches!(r.result, ReadyResult::Pending) {
-                        r.result = ReadyResult::Closed;
-                    }
-                    r.waiter.take()
-                };
-                if let Some(w) = wake {
-                    scheduler_hooks().wake_waiter(&w);
-                }
+                StartupSlot::publish(
+                    &ready_for_owner,
+                    Err(StartupError::Service(ServiceError::Closed)),
+                );
                 return;
             }
 
-            // Notify `serve` caller that the service is ready.
-            {
-                let wake = {
-                    let mut r = ready_for_owner.lock().unwrap_or_else(|e| e.into_inner());
-                    r.result = ReadyResult::Ready;
-                    r.waiter.take()
-                };
-                if let Some(w) = wake {
-                    scheduler_hooks().wake_waiter(&w);
-                }
-            }
+            StartupSlot::publish(&ready_for_owner, Ok(()));
 
             // Owner mailbox dispatch loop.
             let hooks = scheduler_hooks();
@@ -442,7 +488,7 @@ impl<State: 'static> Service<State> {
                         }
                         entry.slot.mark_dispatched();
                         st.in_flight = Some(Arc::clone(&entry.slot));
-                        let cap_wake = st.capacity_waiters.pop_front().map(|cw| cw.waiter);
+                        let cap_wake = st.next_waiter();
                         let job = entry.job;
                         NextAction::Run(job, cap_wake)
                     } else if matches!(st.lifecycle, ServiceLifecycle::Closed) || ctx.is_cancelled()
@@ -498,41 +544,12 @@ impl<State: 'static> Service<State> {
             return Err(StartupError::Service(ServiceError::Closed));
         };
 
-        // Wait for readiness or failure from the owner task.
-        let hooks = scheduler_hooks();
-        let mut interrupted_during_startup = false;
-        let outcome = loop {
-            let waiter = {
-                let mut r = ready.lock().unwrap_or_else(|e| e.into_inner());
-                match std::mem::replace(&mut r.result, ReadyResult::Pending) {
-                    ReadyResult::Ready => break Ok(()),
-                    ReadyResult::InitErr(e) => break Err(StartupError::Initialization(e)),
-                    ReadyResult::Closed => break Err(StartupError::Service(ServiceError::Closed)),
-                    ReadyResult::Pending => {
-                        if hooks.check_interruption().is_some() {
-                            interrupted_during_startup = true;
-                            break Err(StartupError::Service(ServiceError::Closed));
-                        }
-                        let w = hooks.create_waiter();
-                        r.waiter = Some(w);
-                        w
-                    }
-                }
-            };
-            let _ = hooks.park_waiter(&waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&waiter);
-            let mut r = ready.lock().unwrap_or_else(|e| e.into_inner());
-            if r.waiter == Some(waiter) {
-                r.waiter = None;
-            }
-        };
-
-        if interrupted_during_startup {
-            // Close this startup generation and cancel the spawned owner so it
-            // cannot transition `Starting -> Running` after `serve` returns
-            // `Closed`.
+        let Some(outcome) = StartupSlot::wait(&ready) else {
+            // Cancellation of the waiting caller also stops an owner in an
+            // independent scope, even if the factory already published.
             self.close_if_generation(my_gen);
-        }
+            return Err(StartupError::Service(ServiceError::Closed));
+        };
 
         if let Err(StartupError::Initialization(_)) = &outcome {
             // Join the failed owner BEFORE returning handle to `Idle` for retry
@@ -563,7 +580,7 @@ impl<State: 'static> Service<State> {
     ///   `Unavailable` **before** waiting for mailbox capacity!
     /// - Shutdown before dispatch -> `Closed` (0 invocations).
     /// - Shutdown after dispatch before reply -> `OutcomeUnknown`.
-    /// - Reply published before shutdown -> preserved `Ok(reply)`.
+    /// - A live caller keeps a reply published before shutdown.
     /// - Caller cancellation/timeout -> withdraws if queued (0 invocations), or
     ///   marks abandoned after dispatch (dropping any late reply once).
     pub fn call<R, F>(&self, work: F) -> Result<R, ServiceCallError>
@@ -572,6 +589,48 @@ impl<State: 'static> Service<State> {
         F: FnOnce(&mut State) -> R + Send + 'static,
     {
         self.call_with_hooks(|| {}, work)
+    }
+
+    /// Hold the admission lock through enqueue so a new request cannot
+    /// take capacity just granted to an older waiter.
+    fn reserve(&self) -> Result<MutexGuard<'_, ServiceInner<State>>, ServiceCallError> {
+        let hooks = scheduler_hooks();
+        let me = hooks.current_task_id();
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut first = false;
+        loop {
+            if let Some(intr) = hooks.check_interruption() {
+                if first && let Some(next) = st.next_waiter() {
+                    drop(st);
+                    hooks.wake_waiter(&next);
+                }
+                return Err(ServiceCallError::Interrupted(intr));
+            }
+            match st.lifecycle {
+                ServiceLifecycle::Running { owner_task_id } if owner_task_id != me => {}
+                ServiceLifecycle::Closed => {
+                    return Err(ServiceCallError::Service(ServiceError::Closed));
+                }
+                // Includes a synchronous self-call, even when the queue is full.
+                _ => return Err(ServiceCallError::Service(ServiceError::Unavailable)),
+            }
+            if st.queue.len() < st.capacity && (first || st.capacity_waiters.is_empty()) {
+                return Ok(st);
+            }
+
+            let waiter = hooks.create_waiter();
+            st.capacity_waiters.push_back(waiter);
+            drop(st);
+            let _ = hooks.park_waiter(&waiter, true);
+            hooks.retire_waiter(&waiter);
+            st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            first = st.capacity_waiters.front() == Some(&waiter);
+            if first {
+                st.capacity_waiters.pop_front();
+            } else if let Some(i) = st.capacity_waiters.iter().position(|w| *w == waiter) {
+                st.capacity_waiters.remove(i);
+            }
+        }
     }
 
     /// Test-hooked variant of [`Self::call`] invoking `on_after_reply_ready`
@@ -589,111 +648,68 @@ impl<State: 'static> Service<State> {
         F: FnOnce(&mut State) -> R + Send + 'static,
     {
         let hooks = scheduler_hooks();
-        let me = hooks.current_task_id();
-
         let slot = ReplySlot::<R>::new();
-        let mut pending_work = Some(work);
-
-        // Step 1: Reserve capacity & enqueue (cancellable on full mailbox).
-        let entry_id = loop {
-            let cap_wait = {
-                let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                match st.lifecycle {
-                    ServiceLifecycle::Idle | ServiceLifecycle::Starting { .. } => {
-                        drop(st);
-                        drop(pending_work);
-                        return Err(ServiceCallError::Service(ServiceError::Unavailable));
-                    }
-                    ServiceLifecycle::Closed => {
-                        drop(st);
-                        drop(pending_work);
-                        return Err(ServiceCallError::Service(ServiceError::Closed));
-                    }
-                    ServiceLifecycle::Running { owner_task_id } => {
-                        // Self-call check BEFORE checking/waiting for capacity!
-                        if owner_task_id == me {
-                            drop(st);
-                            drop(pending_work);
-                            return Err(ServiceCallError::Service(ServiceError::Unavailable));
-                        }
-                    }
-                }
-
-                if let Some(intr) = hooks.check_interruption() {
-                    drop(st);
-                    drop(pending_work);
-                    return Err(ServiceCallError::Interrupted(intr));
-                }
-
-                if st.queue.len() < st.capacity {
-                    let entry_id = st.next_entry_id;
-                    st.next_entry_id += 1;
-
-                    let Some(work_fn) = pending_work.take() else {
-                        drop(st);
-                        return Err(ServiceCallError::Service(ServiceError::Unavailable));
-                    };
-                    let slot_for_job = Arc::clone(&slot);
-                    let inner_for_job = Arc::clone(&self.inner);
-                    let job: OwnerJob<State> = Box::new(move |state: &mut State| {
-                        let reply = work_fn(state);
-                        let (wake, late_reply) = {
-                            let mut inner = inner_for_job.lock().unwrap_or_else(|e| e.into_inner());
-                            inner.in_flight = None;
-                            slot_for_job.publish(reply)
-                        };
-                        // Drop late unclaimed reply once outside all locks!
-                        drop(late_reply);
-                        wake
-                    });
-
-                    let slot_ctrl: Arc<dyn SlotControl> = slot.clone();
-                    st.queue.push_back(MailboxEntry {
-                        entry_id,
-                        slot: slot_ctrl,
-                        job,
-                    });
-                    let owner_wake = st.owner_waiter.take();
-                    drop(st);
-                    if let Some(w) = owner_wake {
-                        hooks.wake_waiter(&w);
-                    }
-                    break entry_id;
-                }
-
-                // Mailbox full: park cancellably waiting for capacity.
-                let cid = st.next_entry_id;
-                st.next_entry_id += 1;
-                let w = hooks.create_waiter();
-                st.capacity_waiters
-                    .push_back(CapacityWaiter { id: cid, waiter: w });
-                (cid, w)
-            };
-
-            let (cid, waiter) = cap_wait;
-            let _ = hooks.park_waiter(&waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&waiter);
-
-            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.capacity_waiters.retain(|cw| cw.id != cid);
-            if matches!(st.lifecycle, ServiceLifecycle::Closed) {
-                drop(st);
-                drop(pending_work);
-                return Err(ServiceCallError::Service(ServiceError::Closed));
+        let entry_id = {
+            let mut st = self.reserve()?;
+            let entry_id = st.next_entry_id;
+            st.next_entry_id = entry_id.wrapping_add(1);
+            let slot_for_job = Arc::clone(&slot);
+            let inner_for_job = Arc::clone(&self.inner);
+            let job: OwnerJob<State> = Box::new(move |state| {
+                let reply = work(state);
+                let (wake, late_reply) = {
+                    let mut inner = inner_for_job.lock().unwrap_or_else(|e| e.into_inner());
+                    inner.in_flight = None;
+                    slot_for_job.publish(reply)
+                };
+                drop(late_reply);
+                wake
+            });
+            st.queue.push_back(MailboxEntry {
+                entry_id,
+                slot: slot.clone(),
+                job,
+            });
+            let owner = st.owner_waiter.take();
+            let next = st.next_waiter();
+            drop(st);
+            for waiter in [owner, next].into_iter().flatten() {
+                hooks.wake_waiter(&waiter);
             }
-            if let Some(intr) = hooks.check_interruption() {
-                drop(st);
-                drop(pending_work);
-                return Err(ServiceCallError::Interrupted(intr));
-            }
+            entry_id
         };
 
-        // Step 2: Wait for reply on our per-call typed ReplySlot<R>.
+        // Wait for a typed reply. Only the caller can consume it.
         let mut before_read_hook = Some(on_before_read_reply);
         loop {
             let waiter = {
                 let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let mut slot_st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(intr) = hooks.check_interruption() {
+                    // A reply can arrive after cancellation but before we
+                    // resume. Leave it in the slot to drop outside both locks.
+                    if !matches!(slot_st.outcome, ReplySlotOutcome::Pending) {
+                        return Err(ServiceCallError::Interrupted(intr));
+                    }
+                    slot_st.outcome = ReplySlotOutcome::Abandoned;
+                    let was_queued = slot_st.phase == SlotPhase::Queued;
+                    drop(slot_st);
+                    let mut withdrawn_entry = None;
+                    let mut cap_wake = None;
+                    if was_queued
+                        && let Some(pos) = st.queue.iter().position(|e| e.entry_id == entry_id)
+                    {
+                        withdrawn_entry = st.queue.remove(pos);
+                        cap_wake = st.next_waiter();
+                    }
+                    drop(st);
+                    // Drop withdrawn closure outside lock (0 invocations!).
+                    drop(withdrawn_entry);
+                    if let Some(w) = cap_wake {
+                        hooks.wake_waiter(&w);
+                    }
+                    return Err(ServiceCallError::Interrupted(intr));
+                }
                 match &mut slot_st.outcome {
                     ReplySlotOutcome::Replied(opt) => {
                         if let Some(reply) = opt.take() {
@@ -711,27 +727,6 @@ impl<State: 'static> Service<State> {
                         return Err(ServiceCallError::Interrupted(Interruption::Cancelled));
                     }
                     ReplySlotOutcome::Pending => {
-                        if let Some(intr) = hooks.check_interruption() {
-                            slot_st.outcome = ReplySlotOutcome::Abandoned;
-                            let was_queued = slot_st.phase == SlotPhase::Queued;
-                            drop(slot_st);
-                            let mut withdrawn_entry = None;
-                            let mut cap_wake = None;
-                            if was_queued
-                                && let Some(pos) =
-                                    st.queue.iter().position(|e| e.entry_id == entry_id)
-                            {
-                                withdrawn_entry = st.queue.remove(pos);
-                                cap_wake = st.capacity_waiters.pop_front().map(|cw| cw.waiter);
-                            }
-                            drop(st);
-                            // Drop withdrawn closure outside lock (0 invocations!).
-                            drop(withdrawn_entry);
-                            if let Some(w) = cap_wake {
-                                hooks.wake_waiter(&w);
-                            }
-                            return Err(ServiceCallError::Interrupted(intr));
-                        }
                         let w = hooks.create_waiter();
                         slot_st.waiter = Some(w);
                         w
@@ -782,9 +777,7 @@ impl<State: 'static> Service<State> {
             st.lifecycle = ServiceLifecycle::Closed;
 
             let mut wakes = Vec::new();
-            while let Some(cw) = st.capacity_waiters.pop_front() {
-                wakes.push(cw.waiter);
-            }
+            wakes.extend(st.capacity_waiters.drain(..));
 
             let mut retired_entries = Vec::new();
             while let Some(entry) = st.queue.pop_front() {
@@ -851,182 +844,48 @@ pub(crate) unsafe fn write_opt_u8(out: *mut u8, val: u8) {
     }
 }
 
-/// Copies up to `min(src.len(), max_len)` bytes from `src` into non-null `dst`.
-///
-/// # Safety
-/// If `dst` is non-null and `min(src.len(), max_len) > 0`, `dst` must point to at least
-/// `min(src.len(), max_len)` writable bytes non-overlapping with `src`.
-// KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-pub(crate) unsafe fn copy_bounded_out_bytes(src: &[u8], dst: *mut u8, max_len: usize) {
-    if dst.is_null() || src.is_empty() || max_len == 0 {
-        return;
-    }
-    let copy_len = src.len().min(max_len);
-    // SAFETY: Caller guarantees `dst` is valid and non-overlapping for `copy_len` writable bytes.
-    // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-    unsafe {
-        std::ptr::copy_nonoverlapping(src.as_ptr(), dst, copy_len);
-    }
-}
-
-/// Computes the `usize`-word count for a `ThreeExit` outcome buffer covering a 16-byte
-/// `OutcomeHeader` plus at least `payload_bytes` payload bytes.
-pub(crate) fn outcome_buffer_words(payload_bytes: usize) -> usize {
-    let min_bytes = 16usize.saturating_add(payload_bytes.max(core::mem::size_of::<usize>()));
-    min_bytes
-        .div_ceil(core::mem::size_of::<usize>())
-        .saturating_add(2)
-}
-
-/// Pure decoded representation of a `ThreeExit` service factory outcome buffer
-/// (free of `Drop` hooks so Kani can symbolically verify buffer decoding directly).
-pub(crate) enum DecodedFactoryOutcome {
-    Scalar(usize),
-    ArcPtr(*mut finch_abi::ObjHeader),
-    ErrBytes(Vec<u8>),
-}
-
-/// Decodes the `Result<State, E>` discriminant and payload from a `ThreeExit` outcome buffer
-/// into a pure [`DecodedFactoryOutcome`] without attaching ARC drop hooks.
-///
-/// # Safety
-/// `buf` must have been allocated with `outcome_buffer_words(required_payload)` where
-/// `required_payload >= payload_offset + max(size_of::<usize>(), err_buf_size)`.
-// KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-pub(crate) unsafe fn decode_service_factory_outcome_raw(
-    buf: &[usize],
-    payload_offset: usize,
-    state_is_arc: bool,
-    err_buf_size: usize,
-) -> DecodedFactoryOutcome {
-    let outcome_ptr = buf.as_ptr().cast::<u8>();
-    // SAFETY: `buf` covers at least `16 + 8` bytes, so `outcome_ptr + 16` holds a valid `u32` tag.
-    // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-    let tag = unsafe { *(outcome_ptr.add(16).cast::<u32>()) };
-    if tag == 0 {
-        if state_is_arc {
-            // SAFETY: Caller sized `buf` to cover `16 + payload_offset + size_of::<*mut ObjHeader>()`.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            let state_ptr = unsafe {
-                *(outcome_ptr
-                    .add(16 + payload_offset)
-                    .cast::<*mut finch_abi::ObjHeader>())
-            };
-            DecodedFactoryOutcome::ArcPtr(state_ptr)
-        } else {
-            // SAFETY: Caller sized `buf` to cover `16 + payload_offset + size_of::<usize>()`.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            let state_word = unsafe { *(outcome_ptr.add(16 + payload_offset).cast::<usize>()) };
-            DecodedFactoryOutcome::Scalar(state_word)
-        }
-    } else {
-        let mut err_bytes = vec![0u8; err_buf_size];
-        if err_buf_size > 0 {
-            // SAFETY: Caller sized `buf` to cover `16 + payload_offset + err_buf_size` bytes.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    outcome_ptr.add(16 + payload_offset),
-                    err_bytes.as_mut_ptr(),
-                    err_buf_size,
-                );
-            }
-        }
-        DecodedFactoryOutcome::ErrBytes(err_bytes)
-    }
-}
-
-/// Decodes the `Result<State, E>` discriminant and payload from a `ThreeExit` outcome buffer.
-///
-/// # Safety
-/// `buf` must have been allocated with `outcome_buffer_words(required_payload)` where
-/// `required_payload >= payload_offset + max(size_of::<usize>(), err_buf_size)`.
-// KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-pub(crate) unsafe fn decode_service_factory_outcome(
-    buf: &[usize],
-    payload_offset: usize,
-    state_is_arc: bool,
-    err_buf_size: usize,
-) -> Result<RawState, Vec<u8>> {
-    // SAFETY: Caller upholds the `decode_service_factory_outcome_raw` buffer-sizing preconditions.
-    // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-    match unsafe {
-        decode_service_factory_outcome_raw(buf, payload_offset, state_is_arc, err_buf_size)
-    } {
-        DecodedFactoryOutcome::Scalar(word) => Ok(RawState::Scalar {
-            word,
-            drop_fn: None,
-        }),
-        DecodedFactoryOutcome::ArcPtr(ptr) => Ok(RawState::ArcObj(ptr)),
-        DecodedFactoryOutcome::ErrBytes(bytes) => Err(bytes),
-    }
-}
-
-/// Pure ownership release predicate for `OwnedClosureEnv::drop`.
-pub(crate) const fn should_drop_unconsumed_closure_env(consumed: bool, ptr: *mut u8) -> bool {
-    !consumed && !ptr.is_null()
-}
-
-/// Converts a scalar state word into a provenance-free `*mut u8` for closure calls.
-pub(crate) fn scalar_word_as_closure_ptr(word: usize) -> *mut u8 {
-    core::ptr::without_provenance_mut(word)
-}
-
+/// The low-level word ABI and compiled Finch closures use separate state
+/// representations. The owner task constructs and destroys both locally.
 pub(crate) enum RawState {
-    Scalar {
-        word: usize,
-        drop_fn: Option<unsafe extern "C" fn(usize)>,
-    },
-    ArcObj(*mut finch_abi::ObjHeader),
+    Scalar(OwnedWord),
+    Finch(ElemBox),
 }
 
-// SAFETY: `RawState::ArcObj` points to a Finch object owned exclusively by the
-// service's owner task (or promoted to shared atomic RC mode before handoff).
-// KANI: proof_service_raw_state_and_owned_env_lifecycle
-unsafe impl Send for RawState {}
-
-impl RawState {
-    pub(crate) fn as_scalar_word(&self) -> usize {
-        match *self {
-            Self::Scalar { word, .. } => word,
-            Self::ArcObj(ptr) => ptr.addr(),
-        }
-    }
-
-    pub(crate) fn as_closure_state_ptr(&self) -> *mut u8 {
-        match *self {
-            Self::Scalar { word, .. } => scalar_word_as_closure_ptr(word),
-            Self::ArcObj(ptr) => ptr.cast::<u8>(),
-        }
-    }
+/// A scalar state or reply in the low-level callback ABI. A late reply
+/// still owns its cleanup hook when the waiting client has already left.
+pub(crate) struct OwnedWord {
+    pub(crate) word: usize,
+    pub(crate) drop_fn: Option<unsafe extern "C" fn(usize)>,
 }
 
-impl Drop for RawState {
+impl Drop for OwnedWord {
     fn drop(&mut self) {
-        match self {
-            Self::Scalar { word, drop_fn } => {
-                if let Some(f) = drop_fn.take() {
-                    // SAFETY: Caller supplied `drop_fn` to release owner state once on owner task.
-                    // KANI: proof_service_raw_state_and_owned_env_lifecycle
-                    unsafe { f(*word) };
-                }
-            }
-            Self::ArcObj(ptr) => {
-                let raw = core::mem::replace(ptr, core::ptr::null_mut());
-                if !raw.is_null() {
-                    // SAFETY: `raw` is an owned ARC object pointer created by the factory
-                    // with intact pointer provenance; released once on service teardown.
-                    // KANI: proof_service_raw_state_and_owned_env_lifecycle
-                    unsafe { crate::arc::header::rt_rc_dec(raw) };
-                }
-            }
+        if let Some(f) = self.drop_fn.take() {
+            // SAFETY: The callback ABI pairs each owned word with its destructor.
+            // KANI: proof_service_raw_state_and_owned_env_lifecycle
+            unsafe { f(self.word) };
         }
     }
 }
 
-/// Opaque C ABI handle for a `Service`.
-pub struct RtService {
-    service: Service<RawState>,
+/// Client references share a handle. The owner task and its cancellation hook
+/// hold their own mailbox references until scope shutdown.
+pub type RtService = ObjHeader;
+
+static SERVICE_DESC: TypeDesc =
+    handle_desc(0x4649_4E43_485F_5356, destroy_boxed::<Service<RawState>>);
+
+/// # Safety
+/// The caller holds a live service claim for the duration of the borrow.
+// SAFETY: A service handle owns its boxed mailbox reference until final release.
+// KANI: proof_service_c_abi_null_and_lifecycle_guards
+pub(crate) unsafe fn service_ref<'a>(service: *const RtService) -> &'a Service<RawState> {
+    // SAFETY: The caller keeps the service alive and the descriptor checks its type.
+    // KANI: proof_service_c_abi_null_and_lifecycle_guards
+    match unsafe { handle_ref::<Service<RawState>>(service, &SERVICE_DESC) } {
+        Some(service) => service,
+        None => std::process::abort(),
+    }
 }
 
 /// C ABI service factory signature:
@@ -1051,9 +910,24 @@ pub extern "C" fn rt_service_new(capacity: usize) -> *mut RtService {
     } else {
         capacity
     };
-    Box::into_raw(Box::new(RtService {
-        service: Service::with_capacity(cap),
-    }))
+    new_handle(&SERVICE_DESC, Service::<RawState>::with_capacity(cap))
+}
+
+/// Return a new claim on the persistent service for one module declaration.
+///
+/// # Safety
+/// The slot is a distinct, zero-initialized, pointer-aligned compiler
+/// global. It remains allocated and exclusively managed here until exit.
+// SAFETY: The compiler emits a single atomic pointer per declaration.
+// KANI: proof_service_c_abi_null_and_lifecycle_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_module_service(
+    slot: &AtomicPtr<RtService>,
+    capacity: usize,
+) -> *mut RtService {
+    // SAFETY: The dedicated slot holds only fresh shared service handles.
+    // KANI: proof_service_c_abi_null_and_lifecycle_guards
+    unsafe { module_handle(slot, || rt_service_new(capacity)) }
 }
 
 /// Starts a `Service` owner inside `scope` (`finch_abi::symbols::RT_SERVICE_SERVE`).
@@ -1087,7 +961,7 @@ pub unsafe extern "C" fn rt_service_serve(
     }
     // SAFETY: Caller guarantees `service` and `scope` are live valid pointers.
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let svc_ref = unsafe { &(*service).service };
+    let svc_ref = unsafe { service_ref(service) };
     // SAFETY: Caller guarantees `scope` is a live valid `RtScope`.
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
     let scope_arc = unsafe { &(*scope).scope };
@@ -1106,10 +980,10 @@ pub unsafe extern "C" fn rt_service_serve(
         // KANI: proof_service_c_abi_null_and_lifecycle_guards
         let status = unsafe { factory(raw_ctx.0, &mut state_word, &mut err_word) };
         if status == CallStatus::Ok.as_u8() {
-            Ok(RawState::Scalar {
+            Ok(RawState::Scalar(OwnedWord {
                 word: state_word,
                 drop_fn: drop_state,
-            })
+            }))
         } else {
             Err(err_word)
         }
@@ -1175,7 +1049,7 @@ pub unsafe extern "C" fn rt_service_call(
     }
     // SAFETY: Caller guarantees `service` is a valid live `RtService` pointer.
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let svc_ref = unsafe { &(*service).service };
+    let svc_ref = unsafe { service_ref(service) };
 
     struct SendPtr(*mut u8);
     // SAFETY: Finch handoff rules guarantee call captures are `Send`.
@@ -1183,42 +1057,42 @@ pub unsafe extern "C" fn rt_service_call(
     unsafe impl Send for SendPtr {}
     let ctx_send = SendPtr(ctx);
 
-    struct RawReply {
-        word: usize,
-        drop_fn: Option<unsafe extern "C" fn(usize)>,
-    }
-    impl Drop for RawReply {
-        fn drop(&mut self) {
-            if let Some(f) = self.drop_fn.take() {
-                // SAFETY: Drops unclaimed/late reply exactly once.
-                // KANI: proof_service_raw_state_and_owned_env_lifecycle
-                unsafe { f(self.word) };
-            }
-        }
-    }
-
     let res = svc_ref.call(move |state: &mut RawState| {
+        let RawState::Scalar(state) = state else {
+            return None;
+        };
         let mut reply_word: usize = 0;
         let raw_ctx = ctx_send;
         // SAFETY: Caller guarantees `work` and `ctx` satisfy the C ABI.
         // KANI: proof_service_c_abi_null_and_lifecycle_guards
-        let _ = unsafe { work(state.as_scalar_word(), raw_ctx.0, &mut reply_word) };
-        RawReply {
+        let _ = unsafe { work(state.word, raw_ctx.0, &mut reply_word) };
+        Some(OwnedWord {
             word: reply_word,
             drop_fn: drop_reply,
-        }
+        })
     });
 
     match res {
-        Ok(mut reply) => {
-            let word = reply.word;
-            reply.drop_fn = None;
+        Ok(Some(mut reply)) => {
             if !out_reply.is_null() {
+                let word = reply.word;
+                reply.drop_fn = None;
                 // SAFETY: Caller guarantees `out_reply` is writable.
                 // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
                 unsafe { *out_reply = word };
             }
             CallStatus::Ok.as_u8()
+        }
+        Ok(None) => {
+            // SAFETY: The optional error output is writable by contract.
+            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
+            unsafe {
+                write_opt_u8(
+                    out_err_kind,
+                    service_error_kind_code(ServiceError::Unavailable),
+                )
+            };
+            CallStatus::Err.as_u8()
         }
         Err(ServiceCallError::Service(err)) => {
             let code = service_error_kind_code(err);
@@ -1243,254 +1117,18 @@ pub unsafe extern "C" fn rt_service_close(service: *mut RtService) {
     }
     // SAFETY: Caller guarantees `service` is a valid live `RtService` pointer.
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let svc_ref = unsafe { &(*service).service };
+    let svc_ref = unsafe { service_ref(service) };
     svc_ref.close();
 }
 
-/// Frees a C ABI `RtService` allocated by `rt_service_new`.
+/// Releases one client claim. The owner closes the mailbox on scope exit.
 ///
 /// # Safety
-/// `service` must be null or a valid pointer from `rt_service_new` not yet freed.
+/// `service` must be null or a live service with one claim transferred here.
+// SAFETY: A live service is an acyclic ARC handle created by `rt_service_new`.
 // KANI: proof_service_c_abi_null_and_lifecycle_guards
 pub unsafe fn rt_service_free(service: *mut RtService) {
-    if !service.is_null() {
-        // SAFETY: Caller transfers ownership from `rt_service_new`.
-        // KANI: proof_service_c_abi_null_and_lifecycle_guards
-        unsafe { drop(Box::from_raw(service)) };
-    }
-}
-
-/// Owned `Send` wrapper for a transferred closure environment ARC handle.
-///
-/// If the closure is rejected, cancelled, or dropped before being invoked,
-/// [`Drop`] releases the caller's transferred strong reference exactly once.
-pub(crate) struct OwnedClosureEnv {
-    pub(crate) ptr: *mut u8,
-    pub(crate) consumed: bool,
-}
-
-// SAFETY: Finch handoff rules promote `env_ptr` to shared atomic RC mode
-// (`rt_make_shared`) and verify all captures are `Send` prior to transfer.
-// KANI: proof_service_raw_state_and_owned_env_lifecycle
-unsafe impl Send for OwnedClosureEnv {}
-
-impl OwnedClosureEnv {
-    /// Marks the transferred environment claim as consumed by the compiled
-    /// closure entrypoint and returns the raw environment pointer.
-    pub(crate) fn take_ptr(&mut self) -> *mut u8 {
-        self.consumed = true;
-        self.ptr
-    }
-}
-
-impl Drop for OwnedClosureEnv {
-    fn drop(&mut self) {
-        if should_drop_unconsumed_closure_env(self.consumed, self.ptr) {
-            // SAFETY: Caller transferred one live strong reference to `ptr` and
-            // `fn_ptr` never ran to consume it.
-            // KANI: proof_service_raw_state_and_owned_env_lifecycle
-            unsafe { crate::arc::header::rt_rc_dec(self.ptr.cast()) };
-        }
-    }
-}
-
-/// Starts a `Service` owner inside `scope` using a compiled `ThreeExit` Finch factory
-/// closure `(outcome_ptr, env_ptr) -> u8` returning `Result<State, E>`.
-///
-/// Owns all cross-task data in heap-allocated/move closures (never passing caller-stack
-/// pointers across tasks) and releases `env_ptr` if startup is rejected before the
-/// factory closure runs.
-///
-/// # Safety
-/// - `service` and `scope` must be valid live handles (or null, which returns `Unavailable`).
-/// - `fn_ptr` must be a valid `ThreeExit` closure returning `Result<State, E>`.
-/// - Caller transfers one strong reference to `env_ptr` (or passes null).
-/// - `out_err_kind` and `out_err_buf` (when `err_buf_size > 0`) must be writable on caller's stack.
-// KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_service_serve_closure(
-    service: *mut RtService,
-    scope: *mut RtScope,
-    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
-    env_ptr: *mut u8,
-    result_size: usize,
-    payload_offset: usize,
-    state_is_arc: u8,
-    out_err_kind: *mut u8,
-    out_err_buf: *mut u8,
-    err_buf_size: usize,
-) -> u8 {
-    let mut owned_env = OwnedClosureEnv {
-        ptr: env_ptr,
-        consumed: false,
-    };
-
-    if service.is_null() || scope.is_null() {
-        // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-        // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-        unsafe { write_opt_u8(out_err_kind, 1) };
-        return CallStatus::Err.as_u8();
-    }
-
-    // SAFETY: Caller guarantees `service` and `scope` are live valid pointers.
+    // SAFETY: The caller transfers one live claim or null.
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let svc_ref = unsafe { &(*service).service };
-    // SAFETY: Caller guarantees `scope` is a live valid `RtScope`.
-    // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let scope_arc = unsafe { &(*scope).scope };
-
-    let res = svc_ref.serve(scope_arc, move || -> Result<RawState, Vec<u8>> {
-        let required_payload = result_size
-            .max(payload_offset.saturating_add(err_buf_size.max(core::mem::size_of::<usize>())));
-        let words = outcome_buffer_words(required_payload);
-        let mut buf = vec![0usize; words];
-        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
-        let env_raw = owned_env.take_ptr();
-        // SAFETY: `fn_ptr` writes `Result<State, E>` into `outcome_ptr + 16` and consumes `env_ptr`.
-        // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-        let _status = unsafe { fn_ptr(outcome_ptr, env_raw) };
-        // SAFETY: `buf` was sized by `outcome_buffer_words(required_payload)` covering tag & payload.
-        // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-        unsafe {
-            decode_service_factory_outcome(&buf, payload_offset, state_is_arc != 0, err_buf_size)
-        }
-    });
-
-    match res {
-        Ok(()) => CallStatus::Ok.as_u8(),
-        Err(StartupError::Service(ServiceError::Unavailable)) => {
-            // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe { write_opt_u8(out_err_kind, 1) };
-            CallStatus::Err.as_u8()
-        }
-        Err(StartupError::Service(ServiceError::Closed | ServiceError::OutcomeUnknown)) => {
-            // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe { write_opt_u8(out_err_kind, 2) };
-            CallStatus::Err.as_u8()
-        }
-        Err(StartupError::Initialization(err_bytes)) => {
-            // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe { write_opt_u8(out_err_kind, 3) };
-            // SAFETY: Caller's `out_err_buf` covers `err_buf_size` writable bytes when non-null.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe { copy_bounded_out_bytes(&err_bytes, out_err_buf, err_buf_size) };
-            CallStatus::Err.as_u8()
-        }
-    }
-}
-
-/// Submits a typed call to `service` using a compiled `ThreeExit` Finch closure
-/// `(outcome_ptr, env_ptr, state_word) -> u8` returning `Reply` of `reply_size` bytes.
-///
-/// Owns all cross-task data in a move closure returning an owned `Vec<u8>` reply buffer,
-/// copying into `reply_buf` only back on the caller's thread after `svc_ref.call` returns
-/// `Ok`. If the caller is cancelled or the service closes mid-flight, no caller-stack
-/// pointer is ever dereferenced by the owner task, and uninvoked `env_ptr` claims are
-/// released via `Drop`.
-///
-/// # Safety
-/// - `service` must be a valid live `RtService` pointer (or null, which returns `Unavailable`).
-/// - `fn_ptr` must be a valid `ThreeExit` closure `(outcome_ptr, env_ptr, state) -> u8`.
-/// - Caller transfers one strong reference to `env_ptr` (or passes null).
-/// - `reply_buf` (when `reply_size > 0`) and `out_err_kind` must be writable on caller's stack.
-// KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_service_call_closure(
-    service: *mut RtService,
-    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> u8,
-    env_ptr: *mut u8,
-    state_is_arc: u8,
-    reply_buf: *mut u8,
-    reply_size: usize,
-    out_err_kind: *mut u8,
-) -> u8 {
-    let mut owned_env = OwnedClosureEnv {
-        ptr: env_ptr,
-        consumed: false,
-    };
-
-    if service.is_null() {
-        // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-        // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-        unsafe { write_opt_u8(out_err_kind, 1) };
-        return CallStatus::Err.as_u8();
-    }
-
-    // SAFETY: Caller guarantees `service` is a valid live `RtService` pointer.
-    // KANI: proof_service_c_abi_null_and_lifecycle_guards
-    let svc_ref = unsafe { &(*service).service };
-
-    let res = svc_ref.call(move |state: &mut RawState| -> (u8, Vec<u8>) {
-        if (state_is_arc & 1) != 0
-            && let RawState::ArcObj(state_ptr) = *state
-            && !state_ptr.is_null()
-        {
-            // Retain `state` for the closure's consumed parameter claim so the service
-            // preserves ownership of `state` across calls (with full pointer provenance).
-            // SAFETY: `state_ptr` is a live ARC object header pointer owned by the service.
-            // KANI: proof_service_raw_state_and_owned_env_lifecycle
-            unsafe { crate::arc::header::rt_rc_inc(state_ptr) };
-        }
-        let words = outcome_buffer_words(reply_size);
-        let mut buf = vec![0usize; words];
-        let outcome_ptr = buf.as_mut_ptr().cast::<u8>();
-        let env_raw = owned_env.take_ptr();
-        let state_arg = state.as_closure_state_ptr();
-        // SAFETY: `fn_ptr` writes `reply_size` bytes into `outcome_ptr + 16` and consumes `env_ptr`.
-        // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-        let status = unsafe { fn_ptr(outcome_ptr, env_raw, state_arg) };
-        let mut reply_bytes = Vec::new();
-        if status == CallStatus::Ok.as_u8() && reply_size > 0 {
-            if (state_is_arc & 2) != 0
-                && reply_size == core::mem::size_of::<*mut finch_abi::ObjHeader>()
-            {
-                // Promote the returned ARC handle (and its reachable subtree) to `Shared`
-                // atomic mode on the service actor thread BEFORE crossing the reply channel
-                // to the caller thread, preventing non-atomic `Local` refcount races.
-                // SAFETY: `outcome_ptr + 16` holds a live owned ARC handle returned by `fn_ptr`.
-                // KANI: proof_service_raw_state_and_owned_env_lifecycle
-                unsafe {
-                    let reply_ptr = core::ptr::read_unaligned(
-                        outcome_ptr.add(16).cast::<*mut finch_abi::ObjHeader>(),
-                    );
-                    if !reply_ptr.is_null() {
-                        crate::arc::header::rt_make_shared(reply_ptr);
-                    }
-                }
-            }
-            reply_bytes.resize(reply_size, 0);
-            // SAFETY: `outcome_ptr + 16` covers `reply_size` bytes inside `buf`.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    outcome_ptr.add(16),
-                    reply_bytes.as_mut_ptr(),
-                    reply_size,
-                );
-            }
-        }
-        (status, reply_bytes)
-    });
-
-    match res {
-        Ok((status, reply_bytes)) => {
-            if status == CallStatus::Ok.as_u8() {
-                // SAFETY: Caller's `reply_buf` is live and covers `reply_size` bytes when non-null.
-                // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-                unsafe { copy_bounded_out_bytes(&reply_bytes, reply_buf, reply_size) };
-            }
-            status
-        }
-        Err(ServiceCallError::Service(err)) => {
-            let code = service_error_kind_code(err);
-            // SAFETY: Caller guarantees `out_err_kind` is writable when non-null.
-            // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
-            unsafe { write_opt_u8(out_err_kind, code) };
-            CallStatus::Err.as_u8()
-        }
-        Err(ServiceCallError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
-    }
+    unsafe { rt_rc_dec_acyclic(service) };
 }

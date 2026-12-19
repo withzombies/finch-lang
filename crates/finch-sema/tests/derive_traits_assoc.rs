@@ -155,6 +155,20 @@ impl Debug for AccessToken {}
 }
 
 #[test]
+fn reject_synthesized_encode_when_an_enum_payload_lacks_encode() {
+    assert_reject(
+        r#"
+struct Handle { let id: Int }
+enum Job: Encode {
+    case idle
+    case pending(Handle)
+}
+"#,
+        "payload type",
+    );
+}
+
+#[test]
 fn reject_synthesized_encode_when_stored_field_lacks_encode() {
     assert_reject(
         r#"
@@ -342,6 +356,207 @@ impl Fmt.Serialize for PublicID {
         "unexpected errors: {:#?}",
         out.diagnostics.diagnostics()
     );
+}
+
+#[test]
+fn conditional_bounds_apply_to_every_way_of_calling_a_method() {
+    let declarations = r#"
+trait Mark {}
+trait Score {
+    func score() -> Int
+    static func rating() -> Int
+}
+struct Box<T> { let value: T }
+struct Good { let n: Int }
+impl Mark for Good {}
+impl<T: Mark> Score for Box<T> {
+    func score() -> Int { 37 }
+    static func rating() -> Int { 5 }
+}
+func bounded<S: Score>(_ s: S) -> Int { s.score() + S.rating() }
+"#;
+    for expr in [
+        "Box(value: Good(n: 1)).score()",
+        "Box<Good>.rating()",
+        "bounded(Box(value: Good(n: 1)))",
+    ] {
+        assert_ok(&format!("{declarations}func main() {{ print({expr}) }}"));
+    }
+    for (expr, reason) in [
+        ("Box(value: 1).score()", "score"),
+        ("Box<Int>.rating()", "rating"),
+        ("bounded(Box(value: 1))", "Score"),
+    ] {
+        assert_reject(
+            &format!("{declarations}func main() {{ print({expr}) }}"),
+            reason,
+        );
+    }
+}
+
+#[test]
+fn constraints_on_the_impl_apply_to_method_bodies_calls_and_references() {
+    let source = r#"
+trait Source {
+    associatedtype Value
+    func fetch() -> Self.Value
+}
+struct Reading<T> { let value: T }
+impl<T> Source for Reading<T> { func fetch() -> T { self.value } }
+struct Wrapper<T> { let item: T }
+impl<T: Source> Wrapper<T> where T.Value == Int {
+    func measure() -> Int { self.item.fetch() }
+    func add(by amount: Int) -> Int { self.item.fetch() + amount }
+    static func offset() -> Int { 11 }
+}
+func main() {
+    let packet = Wrapper(item: Reading(value: VALUE))
+    CALL
+}
+"#;
+    for call in [
+        "print(packet.measure())",
+        "let get = packet.measure\nprint(get())",
+        "let add = packet.add(by:)\nprint(add(1))",
+        "print(Wrapper<Reading<TYPE>>.offset())",
+    ] {
+        let case = source.replace("CALL", call);
+        assert_ok(&case.replace("VALUE", "9").replace("TYPE", "Int"));
+        assert_reject(
+            &case.replace("VALUE", "\"nine\"").replace("TYPE", "String"),
+            "equality constraint not satisfied",
+        );
+    }
+}
+
+#[test]
+fn static_calls_bind_the_owner_and_method_independently() {
+    let source = r#"
+struct Holder<T> { let value: T }
+impl<T> Holder<T> {
+    static func make(_ value: T) -> Holder<T> { Holder(value: value) }
+    func again() -> Holder<T> { Holder<T>.make(self.value) }
+    static func amount<U>(_ value: U) -> Int { 11 }
+}
+func main() {
+    print(Holder(value: 42).again().value)
+    print(Holder<Int>.amount<Int>(5))
+}
+"#;
+    assert_ok(source);
+    assert_reject(
+        &source.replace("amount<Int>", "amount<Int, String>"),
+        "wrong number of generic arguments",
+    );
+}
+
+#[test]
+fn recursive_generic_calls_can_use_their_own_type_parameter() {
+    assert_ok(
+        r#"
+func repeatValue<T: Equatable>(_ value: T, times: Int) -> T {
+    if times == 0 { return value }
+    if times == 1 { return repeatValue<T>(value, times: 0) }
+    return repeatValue(value, times: times - 1)
+}
+func main() { print(repeatValue("finch", times: 3)) }
+"#,
+    );
+    // A caller's unrelated T is insufficient when no argument or result
+    // supplies the callee's parameter.
+    assert_reject(
+        r#"
+func empty<T>() -> Int { 0 }
+func call<T>(_ value: T) -> Int { empty() }
+func main() { print(call(1)) }
+"#,
+        "cannot infer generic type parameter `T`",
+    );
+}
+
+#[test]
+fn aliases_preserve_owner_arguments_and_bounds_at_static_calls() {
+    let program = r#"
+trait Mark { func number() -> Int }
+struct Tagged { let n: Int }
+impl Mark for Tagged { func number() -> Int { self.n } }
+struct Pair<A, B> { let first: A; let second: B }
+impl<A, B> Pair<A, B> {
+    static func make(_ a: A, _ b: B) -> Pair<A, B> { Pair(first: a, second: b) }
+}
+typealias Concrete = Pair<String, Int>
+typealias Reversed<A, B: Mark> = Pair<B, A>
+enum Choice<T> { case empty; case found(T) }
+typealias IntChoice = Choice<Int>
+func main() {
+    let direct: Pair<String, Int> = Pair<String, Int>.make("score", 42)
+    let copy: Concrete = Concrete.make("score", 42)
+    let swapped: Pair<Tagged, String> = Reversed<String, Tagged>.make(Tagged(n: 3), "tag")
+    let empty: Choice<Int> = IntChoice.empty
+    let found: Choice<Int> = IntChoice.found(42)
+    BODY
+}
+"#;
+    assert_ok(&program.replace("BODY", "print(swapped.second)"));
+    for (call, message) in [
+        ("Concrete.make(1, 2)", "expected `String`"),
+        (
+            "Concrete<Int>.make(\"n\", 1)",
+            "wrong number of generic arguments",
+        ),
+        (
+            "Reversed<String, Int>.make(1, \"n\")",
+            "required bound `Mark`",
+        ),
+        (
+            "Reversed<String, Int>(first: 1, second: \"n\")",
+            "required bound `Mark`",
+        ),
+        ("IntChoice.found(\"wrong\")", "expected `Int`"),
+        ("IntChoice.found", "requires 1 payload argument"),
+        ("IntChoice.found()", "expects 1 argument(s), found 0"),
+        ("IntChoice.found(1, 2)", "expects 1 argument(s), found 2"),
+        ("IntChoice.found(number: 42)", "unexpected argument label"),
+        (
+            "IntChoice.found<String>(42)",
+            "wrong number of generic arguments",
+        ),
+        (
+            "Choice<Int>.found<String>(42)",
+            "wrong number of generic arguments",
+        ),
+    ] {
+        assert_reject(&program.replace("BODY", call), message);
+    }
+}
+
+#[test]
+fn specialized_inherent_methods_match_the_entire_receiver() {
+    let source = r#"
+struct Pair<L, R> { let left: L; let right: R }
+IMPL {
+    func tag() -> Int { 1 }
+    static func mark() -> Int { 2 }
+}
+func main() {
+    let pair = Pair(left: 1, right: VALUE)
+    CALL
+}
+"#;
+    for header in ["impl<T> Pair<T, T>", "impl Pair<Int, Int>"] {
+        for call in [
+            "print(pair.tag())",
+            "let get = pair.tag\nprint(get())",
+            "print(Pair<Int, TYPE>.mark())",
+        ] {
+            let case = source.replace("IMPL", header).replace("CALL", call);
+            assert_ok(&case.replace("VALUE", "2").replace("TYPE", "Int"));
+            assert_reject(
+                &case.replace("VALUE", "\"two\"").replace("TYPE", "String"),
+                "receiver does not match the impl type",
+            );
+        }
+    }
 }
 
 #[test]
@@ -602,6 +817,42 @@ impl Parseable for Num {
 }
 
 #[test]
+fn erasure_checks_every_bound_before_forgetting_the_type() {
+    let declarations = r#"
+trait Scored { func points() -> Int }
+trait Named { func label() -> String }
+class Card { var value: Int }
+impl Scored for Card { func points() -> Int { self.value } }
+struct Award { let item: any Scored }
+"#;
+    for (body, code) in [
+        ("func invalid() -> any Scored { false }", "E0371"),
+        ("func invalid() -> Award { Award(item: false) }", "E0371"),
+        (
+            "func invalid(_ card: Card) -> any Scored & Named { card }",
+            "E0371",
+        ),
+        (
+            "func invalid(_ card: Card) -> any Scored & Send { card }",
+            "E0370",
+        ),
+        (
+            "func invalid(_ card: any Scored) -> any Scored & Send { card }",
+            "E0370",
+        ),
+    ] {
+        let checked = check_source("invalid.finch", format!("{declarations}\n{body}"));
+        let diagnostics = checked.diagnostics.diagnostics();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code.is_some_and(|c| c.as_str() == code)),
+            "{body}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn existential_object_safety_and_cursor_drop_special_rules() {
     // Object-safe `any Scored` accepted!
     assert_ok(
@@ -679,5 +930,35 @@ func main() {
 }
 "#,
         "only be invoked by the runtime",
+    );
+}
+
+#[test]
+fn enum_payload_labels_are_checked_in_declaration_order() {
+    let decl = "enum Event { case ready(id: Int, String, count: Int) }";
+    assert_ok(&format!(
+        r#"{decl}
+func make() -> Event {{ .ready(id: 1, "ok", count: 2) }}
+func main() {{ let value = Event.ready(id: 1, "ok", count: 2) }}"#
+    ));
+    for name in ["Event.ready", ".ready"] {
+        for args in [
+            r#"1, "ok", count: 2"#,
+            r#"count: 1, "ok", id: 2"#,
+            r#"id: 1, text: "ok", count: 2"#,
+        ] {
+            assert_reject(
+                &format!("{decl} func make() -> Event {{ {name}({args}) }}"),
+                "argument label",
+            );
+        }
+    }
+    assert_reject(
+        "enum Event { case ready(id: Int, id: String) }",
+        "duplicate enum payload key",
+    );
+    assert_reject(
+        "enum Event { case ready(Int, _0: String) }",
+        "duplicate enum payload key",
     );
 }

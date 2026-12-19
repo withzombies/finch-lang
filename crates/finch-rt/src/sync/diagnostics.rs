@@ -241,6 +241,17 @@ impl LockDiagnostics {
         }
     }
 
+    /// Inspect turn/child/mutex dependencies in one consistent snapshot.
+    /// The caller holds the turn registry first. No mutex metadata can change
+    /// between finding a cycle and rechecking its wait generations.
+    pub(super) fn with_mutex_edges<R>(
+        &self,
+        f: impl FnOnce(&BTreeMap<TaskId, WaitRecord>, &BTreeMap<u64, HoldRecord>) -> R,
+    ) -> R {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&st.waits, &st.holds)
+    }
+
     /// Returns a consistent snapshot of all live holds and waits.
     pub fn snapshot(&self) -> (Vec<HoldRecord>, Vec<WaitRecord>) {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -8,6 +8,7 @@ description = "Lexer, conditional compilation, AST, and recursive-descent parser
 
 [dependencies]
 finch-diagnostics.workspace = true
+unicode-segmentation.workspace = true
 
 [features]
 kani-check = []

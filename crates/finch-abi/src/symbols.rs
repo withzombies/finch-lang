@@ -52,6 +52,13 @@ pub const RT_PRINT_STR: &str = "rt_print_str";
 pub const RT_PRINT_BOOL: &str = "rt_print_bool";
 pub const RT_ASSERT_FAIL: &str = "rt_assert_fail";
 pub const RT_PRECONDITION_FAIL: &str = "rt_precondition_fail";
+pub const RT_TEST_CASE_INDEX: &str = "rt_test_case_index";
+pub const RT_TEST_CASE_PROGRESS: &str = "rt_test_case_progress";
+/// Private append-only progress log for serial test subprocesses. Each
+/// entry holds a zero-based case index encoded as a little-endian i64.
+pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
+/// Private child-process selector. Zero executes the whole suite in one process.
+pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 
 // ---------------------------------------------------------------------------
 // Memory / ARC / Weak / Cycle Collection / Outcomes
@@ -85,6 +92,9 @@ pub const RT_YIELD_NOW: &str = "rt_yield_now";
 pub const RT_SLEEP_MS: &str = "rt_sleep_ms";
 pub const RT_SCOPE_BEGIN: &str = "rt_scope_begin";
 pub const RT_SCOPE_SPAWN: &str = "rt_scope_spawn";
+pub const RT_SIGNAL_REGISTER: &str = "rt_signal_register";
+pub const RT_TASK_BIND: &str = "rt_task_bind";
+pub const RT_TASK_READ: &str = "rt_task_read";
 pub const RT_TASK_JOIN: &str = "rt_task_join";
 pub const RT_SCOPE_SIGNAL_ERR: &str = "rt_scope_signal_err";
 pub const RT_SCOPE_CANCEL: &str = "rt_scope_cancel";
@@ -111,12 +121,14 @@ pub const RT_STRING_FROM_UTF8: &str = "rt_string_from_utf8";
 pub const RT_STRING_FROM_UTF8_ARRAY: &str = "rt_string_from_utf8_array";
 pub const RT_STRING_FROM_UTF8_LOSSY_ARRAY: &str = "rt_string_from_utf8_lossy_array";
 pub const RT_STRING_BYTE_LEN: &str = "rt_string_byte_len";
+pub const RT_STRING_BYTE_AT: &str = "rt_string_byte_at";
 pub const RT_STRING_BYTES_PTR: &str = "rt_string_bytes_ptr";
 pub const RT_STRING_CONCAT: &str = "rt_string_concat";
 pub const RT_STRING_EQ: &str = "rt_string_eq";
 pub const RT_STRING_CMP: &str = "rt_string_cmp";
 pub const RT_STRING_HASH: &str = "rt_string_hash";
 pub const RT_STRING_CLUSTER_COUNT: &str = "rt_string_cluster_count";
+pub const RT_STRING_CLUSTER_AT: &str = "rt_string_cluster_at";
 pub const RT_STRING_PREFIX: &str = "rt_string_prefix";
 pub const RT_STRING_SUFFIX: &str = "rt_string_suffix";
 pub const RT_STRING_SLICE_UTF8: &str = "rt_string_slice_utf8";
@@ -151,11 +163,17 @@ pub const RT_SET_REMOVE: &str = "rt_set_remove";
 // ---------------------------------------------------------------------------
 
 pub const RT_ATOMIC_NEW: &str = "rt_atomic_new";
+pub const RT_MODULE_ATOMIC: &str = "rt_module_atomic";
 pub const RT_ATOMIC_READ: &str = "rt_atomic_read";
 pub const RT_ATOMIC_STORE: &str = "rt_atomic_store";
 pub const RT_ATOMIC_ADD: &str = "rt_atomic_add";
 pub const RT_ATOMIC_FETCH_ADD: &str = "rt_atomic_fetch_add";
+pub const RT_ACTOR_ENTER: &str = "rt_actor_enter";
+pub const RT_ACTOR_EXIT: &str = "rt_actor_exit";
+pub const RT_ACTOR_INLINE_ENTER: &str = "rt_actor_inline_enter";
+pub const RT_ACTOR_INLINE_EXIT: &str = "rt_actor_inline_exit";
 pub const RT_MUTEX_NEW: &str = "rt_mutex_new";
+pub const RT_MUTEX_FREE: &str = "rt_mutex_free";
 pub const RT_MUTEX_LOCK: &str = "rt_mutex_lock";
 pub const RT_MUTEX_UNLOCK: &str = "rt_mutex_unlock";
 pub const RT_MUTEX_LOCK_MULTI: &str = "rt_mutex_lock_multi";
@@ -165,6 +183,7 @@ pub const RT_SEMAPHORE_ACQUIRE: &str = "rt_semaphore_acquire";
 pub const RT_SEMAPHORE_TRY_ACQUIRE: &str = "rt_semaphore_try_acquire";
 pub const RT_SEMAPHORE_RELEASE: &str = "rt_semaphore_release";
 pub const RT_SERVICE_NEW: &str = "rt_service_new";
+pub const RT_MODULE_SERVICE: &str = "rt_module_service";
 pub const RT_SERVICE_SERVE: &str = "rt_service_serve";
 pub const RT_SERVICE_CALL: &str = "rt_service_call";
 pub const RT_SERVICE_CLOSE: &str = "rt_service_close";
@@ -212,6 +231,7 @@ pub const RT_STREAM_EMPTY: &str = "rt_stream_empty";
 pub const RT_STREAM_FROM_ARRAY: &str = "rt_stream_from_array";
 pub const RT_STREAM_FROM_SET: &str = "rt_stream_from_set";
 pub const RT_STREAM_FROM_RANGE: &str = "rt_stream_from_range";
+pub const RT_STREAM_FROM_PULL: &str = "rt_stream_from_pull";
 pub const RT_STREAM_MAP: &str = "rt_stream_map";
 pub const RT_STREAM_FILTER: &str = "rt_stream_filter";
 pub const RT_STREAM_CHAIN: &str = "rt_stream_chain";
@@ -268,6 +288,18 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_PRINT_BOOL,
+        category: SymbolCategory::Core,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_TEST_CASE_INDEX,
+        category: SymbolCategory::Core,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_TEST_CASE_PROGRESS,
         category: SymbolCategory::Core,
         may_park: false,
         may_trap: false,
@@ -425,6 +457,24 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         may_trap: true,
     },
     RuntimeSymbol {
+        name: RT_SIGNAL_REGISTER,
+        category: SymbolCategory::Scheduler,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_TASK_BIND,
+        category: SymbolCategory::Scheduler,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_TASK_READ,
+        category: SymbolCategory::Scheduler,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
         name: RT_TASK_JOIN,
         category: SymbolCategory::Scheduler,
         may_park: true,
@@ -511,6 +561,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         may_trap: false,
     },
     RuntimeSymbol {
+        name: RT_STRING_BYTE_AT,
+        category: SymbolCategory::String,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
         name: RT_STRING_BYTES_PTR,
         category: SymbolCategory::String,
         may_park: false,
@@ -545,6 +601,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         category: SymbolCategory::String,
         may_park: false,
         may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STRING_CLUSTER_AT,
+        category: SymbolCategory::String,
+        may_park: false,
+        may_trap: true,
     },
     RuntimeSymbol {
         name: RT_STRING_PREFIX,
@@ -699,6 +761,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     // Sync
     RuntimeSymbol {
+        name: RT_MODULE_ATOMIC,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
         name: RT_ATOMIC_NEW,
         category: SymbolCategory::Sync,
         may_park: false,
@@ -727,6 +795,36 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         category: SymbolCategory::Sync,
         may_park: false,
         may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ACTOR_ENTER,
+        category: SymbolCategory::Sync,
+        may_park: true,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ACTOR_EXIT,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ACTOR_INLINE_ENTER,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ACTOR_INLINE_EXIT,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_MUTEX_FREE,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: false,
     },
     RuntimeSymbol {
         name: RT_MUTEX_NEW,
@@ -778,6 +876,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_SEMAPHORE_RELEASE,
+        category: SymbolCategory::Sync,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_MODULE_SERVICE,
         category: SymbolCategory::Sync,
         may_park: false,
         may_trap: true,
@@ -1005,6 +1109,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         category: SymbolCategory::Parallel,
         may_park: false,
         may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STREAM_FROM_PULL,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: true,
     },
     RuntimeSymbol {
         name: RT_STREAM_MAP,

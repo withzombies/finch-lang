@@ -2,9 +2,11 @@
 /// covering Hex, RFC 4648 Base64 (standard, URL-safe, padded & unpadded with
 /// strict canonical pad-bit checking), RFC 4648 Base32 / Base32Hex, Crockford
 /// Base32 (with `0/O` and `1/I/L` alias decoding), and RFC 3986 percent / form
-/// query encoding.
+/// query encoding and incremental UTF-8 CSV.
 
-/// Errors returned while decoding binary-to-text or percent-encoded representations.
+import strings
+
+/// Conversion errors for binary-to-text encodings, percent escapes and CSV.
 pub enum EncodingError: Equatable, Debug {
     /// Encountered an unexpected character at the given byte index.
     case invalidCharacter(String, Int)
@@ -16,6 +18,8 @@ pub enum EncodingError: Equatable, Debug {
     case invalidUtf8
     /// Percent escape (`%XX`) at the given byte index is truncated or contains non-hex digits.
     case malformedEscape(Int)
+    /// One-based record, one-based field and the validation failure.
+    case csv(Int, Int, CsvErrorReason)
 }
 
 impl Display for EncodingError {
@@ -25,6 +29,7 @@ impl Display for EncodingError {
             case let .invalidLength(len) => "invalid encoded length \(len)"
             case .invalidPadding => "invalid padding or non-zero trailing pad bits"
             case .invalidUtf8 => "invalid UTF-8 byte sequence"
+            case let .csv(record, field, reason) => "CSV record \(record), field \(field): \(reason)"
             case let .malformedEscape(idx) => "malformed percent escape at index \(idx)"
         }
     }
@@ -65,42 +70,15 @@ pub func transcode<From: ByteEncoding, To: ByteEncoding>(
 
 // ---- Internal ASCII & UTF-8 helpers ----
 
-func hexLowerDigits() -> [String] {
-    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-}
-
-func hexUpperDigits() -> [String] {
-    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
-}
-
-func asciiTable() -> [String] {
-    [
-        "\0", "\u{01}", "\u{02}", "\u{03}", "\u{04}", "\u{05}", "\u{06}", "\u{07}",
-        "\u{08}", "\t", "\n", "\u{0B}", "\u{0C}", "\r", "\u{0E}", "\u{0F}",
-        "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}",
-        "\u{18}", "\u{19}", "\u{1A}", "\u{1B}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{1F}",
-        " ", "!", "\"", "#", "$", "%", "&", "'",
-        "(", ")", "*", "+", ",", "-", ".", "/",
-        "0", "1", "2", "3", "4", "5", "6", "7",
-        "8", "9", ":", ";", "<", "=", ">", "?",
-        "@", "A", "B", "C", "D", "E", "F", "G",
-        "H", "I", "J", "K", "L", "M", "N", "O",
-        "P", "Q", "R", "S", "T", "U", "V", "W",
-        "X", "Y", "Z", "[", "\\", "]", "^", "_",
-        "`", "a", "b", "c", "d", "e", "f", "g",
-        "h", "i", "j", "k", "l", "m", "n", "o",
-        "p", "q", "r", "s", "t", "u", "v", "w",
-        "x", "y", "z", "{", "|", "}", "~", "\u{7F}",
-    ]
-}
-
-func byteDisplayChar(_ text: String, at index: Int, byte: UInt8) -> String {
-    let code = Int(byte)
-    if code < 128 {
-        let table = asciiTable()
-        return table[code]
+// Codec alphabets are ASCII. On an invalid character, report its first
+// scalar while keeping the byte offset used by the decoder.
+func byteDisplayChar(_ text: String, at index: Int) -> String {
+    for width in 1...4 {
+        if let scalar = text.slice(utf8: index..<(index + width)) {
+            return scalar
+        }
     }
-    return text.slice(utf8: index..<(index + 1)) ?? "?"
+    return "?"
 }
 
 func hexNibble(_ byte: UInt8) -> Int? {
@@ -120,63 +98,7 @@ func hexNibble(_ byte: UInt8) -> Int? {
 /// Validates that `bytes` is well-formed RFC 3629 UTF-8 (rejecting overlong forms,
 /// UTF-16 surrogates `U+D800...U+DFFF`, truncated sequences, and values above `U+10FFFF`).
 pub func validateUtf8(_ bytes: [UInt8]) -> Bool {
-    var idx = 0
-    let len = bytes.count
-    while idx < len {
-        let b0 = Int(bytes[idx])
-        if b0 <= 0x7F {
-            idx += 1
-        } else if b0 >= 0xC2 && b0 <= 0xDF {
-            if idx + 1 >= len {
-                return false
-            }
-            let b1 = Int(bytes[idx + 1])
-            if (b1 & 0xC0) != 0x80 {
-                return false
-            }
-            idx += 2
-        } else if b0 >= 0xE0 && b0 <= 0xEF {
-            if idx + 2 >= len {
-                return false
-            }
-            let b1 = Int(bytes[idx + 1])
-            let b2 = Int(bytes[idx + 2])
-            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
-                return false
-            }
-            // Reject overlong 3-byte sequences (b0 == 0xE0 && b1 < 0xA0)
-            if b0 == 0xE0 && b1 < 0xA0 {
-                return false
-            }
-            // Reject UTF-16 surrogates U+D800..U+DFFF (b0 == 0xED && b1 >= 0xA0)
-            if b0 == 0xED && b1 >= 0xA0 {
-                return false
-            }
-            idx += 3
-        } else if b0 >= 0xF0 && b0 <= 0xF4 {
-            if idx + 3 >= len {
-                return false
-            }
-            let b1 = Int(bytes[idx + 1])
-            let b2 = Int(bytes[idx + 2])
-            let b3 = Int(bytes[idx + 3])
-            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
-                return false
-            }
-            // Reject overlong 4-byte sequences (b0 == 0xF0 && b1 < 0x90)
-            if b0 == 0xF0 && b1 < 0x90 {
-                return false
-            }
-            // Reject code points above U+10FFFF (b0 == 0xF4 && b1 > 0x8F)
-            if b0 == 0xF4 && b1 > 0x8F {
-                return false
-            }
-            idx += 4
-        } else {
-            return false
-        }
-    }
-    return true
+    rt_text_valid_utf8(bytes)
 }
 
 // ---- HexCodec ----
@@ -202,14 +124,14 @@ impl HexCodec {
 
 impl ByteEncoding for HexCodec {
     func encode(_ bytes: [UInt8]) -> String {
-        let digits = if self.uppercase { hexUpperDigits() } else { hexLowerDigits() }
-        var out: [String] = []
+        let digits = if self.uppercase { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        var out: [UInt8] = []
         for b in bytes {
             let v = Int(b)
-            out = out.appending(digits[(v >> 4) & 0x0F])
-            out = out.appending(digits[v & 0x0F])
+            out = out.appending(digits.utf8[v >> 4])
+            out = out.appending(digits.utf8[v & 0x0F])
         }
-        return out.join("")
+        return String.fromUtf8(out) ?? ""
     }
 
     func decode(_ text: String) -> Result<[UInt8], EncodingError> {
@@ -221,10 +143,10 @@ impl ByteEncoding for HexCodec {
         var idx = 0
         while idx < raw.count {
             guard let hi = hexNibble(raw[idx]) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx, byte: raw[idx]), idx))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
             }
             guard let lo = hexNibble(raw[idx + 1]) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1, byte: raw[idx + 1]), idx + 1))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
             }
             out = out.appending(UInt8((hi << 4) | lo))
             idx += 2
@@ -413,16 +335,16 @@ impl ByteEncoding for Base64Codec {
         var idx = 0
         while idx + 4 <= dataLen {
             guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx, byte: raw[idx]), idx))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
             }
             guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1, byte: raw[idx + 1]), idx + 1))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
             }
             guard let v2 = base64DecodeChar(raw[idx + 2], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2, byte: raw[idx + 2]), idx + 2))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2), idx + 2))
             }
             guard let v3 = base64DecodeChar(raw[idx + 3], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 3, byte: raw[idx + 3]), idx + 3))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 3), idx + 3))
             }
             let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
             out = out.appending(UInt8((triple >> 16) & 0xFF))
@@ -434,10 +356,10 @@ impl ByteEncoding for Base64Codec {
         let rem = dataLen - idx
         if rem == 2 {
             guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx, byte: raw[idx]), idx))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
             }
             guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1, byte: raw[idx + 1]), idx + 1))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
             }
             // RFC 4648 §3.5: trailing 4 pad bits must be zero
             if (v1 & 0x0F) != 0 {
@@ -446,13 +368,13 @@ impl ByteEncoding for Base64Codec {
             out = out.appending(UInt8((v0 << 2) | (v1 >> 4)))
         } else if rem == 3 {
             guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx, byte: raw[idx]), idx))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
             }
             guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1, byte: raw[idx + 1]), idx + 1))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
             }
             guard let v2 = base64DecodeChar(raw[idx + 2], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2, byte: raw[idx + 2]), idx + 2))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2), idx + 2))
             }
             // RFC 4648 §3.5: trailing 2 pad bits must be zero
             if (v2 & 0x03) != 0 {
@@ -767,7 +689,7 @@ impl ByteEncoding for Base32Codec {
             let b = filteredBytes[i]
             guard let v = base32DecodeChar(b, alphabet: self.alphabet) else {
                 let oi = origIndices[i]
-                return .err(.invalidCharacter(byteDisplayChar(text, at: oi, byte: b), oi))
+                return .err(.invalidCharacter(byteDisplayChar(text, at: oi), oi))
             }
             values = values.appending(v)
             i += 1
@@ -889,10 +811,7 @@ func isUnreservedByte(_ code: Int) -> Bool {
     return code == 45 || code == 46 || code == 95 || code == 126
 }
 
-func isPathSegmentByte(_ code: Int) -> Bool {
-    if isUnreservedByte(code) {
-        return true
-    }
+func isPathSegmentDelimiter(_ code: Int) -> Bool {
     // RFC 3986 pchar sub-delims + ':' + '@'
     // ! $ & ' ( ) * + , ; = : @
     return code == 33 || code == 36 || code == 38 || code == 39 ||
@@ -919,24 +838,27 @@ impl PercentCodec {
     }
 }
 
+func encodePercent(_ bytes: [UInt8], plusAsSpace: Bool, pathSegment: Bool) -> String {
+    let hex = "0123456789ABCDEF".utf8
+    var out: [UInt8] = []
+    for byte in bytes {
+        let code = Int(byte)
+        if plusAsSpace && code == 32 {
+            out = out.appending(43)
+        } else if isUnreservedByte(code) || (pathSegment && isPathSegmentDelimiter(code)) {
+            out = out.appending(byte)
+        } else {
+            out = out.appending(37)
+            out = out.appending(hex[code >> 4])
+            out = out.appending(hex[code & 0x0F])
+        }
+    }
+    return String.fromUtf8(out) ?? ""
+}
+
 impl ByteEncoding for PercentCodec {
     func encode(_ bytes: [UInt8]) -> String {
-        let ascii = asciiTable()
-        let hex = hexUpperDigits()
-        var out: [String] = []
-        for b in bytes {
-            let code = Int(b)
-            if self.plusAsSpace && code == 32 {
-                out = out.appending("+")
-            } else if isUnreservedByte(code) {
-                out = out.appending(ascii[code])
-            } else {
-                out = out.appending("%")
-                out = out.appending(hex[(code >> 4) & 0x0F])
-                out = out.appending(hex[code & 0x0F])
-            }
-        }
-        return out.join("")
+        encodePercent(bytes, plusAsSpace: self.plusAsSpace, pathSegment: false)
     }
 
     func decode(_ text: String) -> Result<[UInt8], EncodingError> {
@@ -982,20 +904,7 @@ pub func percentEncode(_ text: String) -> String {
 
 /// Percent-encodes `text` as an RFC 3986 URL path segment (`pchar` rules; encodes `/`, `?`, `#`, `%`, spaces, and non-ASCII UTF-8).
 pub func percentEncodePathSegment(_ text: String) -> String {
-    let ascii = asciiTable()
-    let hex = hexUpperDigits()
-    var out: [String] = []
-    for b in text.utf8.toArray() {
-        let code = Int(b)
-        if isPathSegmentByte(code) {
-            out = out.appending(ascii[code])
-        } else {
-            out = out.appending("%")
-            out = out.appending(hex[(code >> 4) & 0x0F])
-            out = out.appending(hex[code & 0x0F])
-        }
-    }
-    return out.join("")
+    encodePercent(text.utf8.toArray(), plusAsSpace: false, pathSegment: true)
 }
 
 /// Decodes a percent-encoded string into raw bytes, rejecting malformed `%XX` escapes.
@@ -1024,172 +933,211 @@ pub func encodeFormQuery(_ pairs: [(String, String)]) -> String {
     return segments.join("&")
 }
 
-func decodeFormComponentToString(_ component: String) -> Result<String, EncodingError> {
-    let raw = component.utf8.toArray()
-    let ascii = asciiTable()
-    var decodedBytes: [UInt8] = []
-    var outParts: [String] = []
-    var idx = 0
-    while idx < raw.count {
-        let code = Int(raw[idx])
-        if code == 43 {
-            decodedBytes = decodedBytes.appending(UInt8(32))
-            outParts = outParts.appending(" ")
-            idx += 1
-        } else if code == 37 {
-            if idx + 2 >= raw.count {
-                return .err(.malformedEscape(idx))
-            }
-            guard let hi = hexNibble(raw[idx + 1]) else {
-                return .err(.malformedEscape(idx))
-            }
-            guard let lo = hexNibble(raw[idx + 2]) else {
-                return .err(.malformedEscape(idx))
-            }
-            let byteVal = (hi << 4) | lo
-            decodedBytes = decodedBytes.appending(UInt8(byteVal))
-            if byteVal < 128 {
-                outParts = outParts.appending(ascii[byteVal])
-            } else {
-                // Collect contiguous percent-escaped non-ASCII bytes and validate UTF-8
-                var seq: [UInt8] = [UInt8(byteVal)]
-                var nextIdx = idx + 3
-                while nextIdx + 2 < raw.count && Int(raw[nextIdx]) == 37 {
-                    guard let nhi = hexNibble(raw[nextIdx + 1]) else {
-                        return .err(.malformedEscape(nextIdx))
-                    }
-                    guard let nlo = hexNibble(raw[nextIdx + 2]) else {
-                        return .err(.malformedEscape(nextIdx))
-                    }
-                    let nb = (nhi << 4) | nlo
-                    if nb < 128 {
-                        break
-                    }
-                    seq = seq.appending(UInt8(nb))
-                    decodedBytes = decodedBytes.appending(UInt8(nb))
-                    nextIdx += 3
-                }
-                if !validateUtf8(seq) {
-                    return .err(.invalidUtf8)
-                }
-                // Preserve canonical percent notation for validated non-ASCII sequences
-                // when callers decode to String without a UTF-8 byte constructor.
-                let hex = hexUpperDigits()
-                for sb in seq {
-                    let sc = Int(sb)
-                    outParts = outParts.appending("%")
-                    outParts = outParts.appending(hex[(sc >> 4) & 0x0F])
-                    outParts = outParts.appending(hex[sc & 0x0F])
-                }
-                idx = nextIdx
+// Split on literal delimiters first so escaped ampersands and equals signs stay data.
+func decodeForm<T>(_ query: String, _ convert: ([UInt8]) -> T?) -> Result<[(T, T)], EncodingError> {
+    let codec = PercentCodec.formUrlEncoded()
+    var pairs: [(T, T)] = []
+    for part in query.split(separator: "&") {
+        if part.isEmpty {
+            continue
+        }
+        let fields = strings.splitOnce(part, separator: "=") ?? (part, "")
+        guard let key = convert(codec.decode(fields.0)?) else { return .err(.invalidUtf8) }
+        guard let value = convert(codec.decode(fields.1)?) else { return .err(.invalidUtf8) }
+        pairs = pairs.appending((key, value))
+    }
+    return .ok(pairs)
+}
+
+/// Decodes a form query into ordered UTF-8 key-value pairs, retaining duplicate keys.
+pub func decodeFormQuery(_ query: String) -> Result<[(String, String)], EncodingError> {
+    decodeForm(query) { bytes in String.fromUtf8(bytes) }
+}
+
+/// Returns the decoded bytes after validating every key and value as UTF-8.
+pub func decodeFormQueryBytes(_ query: String) -> Result<[([UInt8], [UInt8])], EncodingError> {
+    decodeForm(query) { bytes in
+        if validateUtf8(bytes) { return .some(bytes) }
+        return nil
+    }
+}
+
+// ---- Comma-separated records ----
+
+/// Record and field numbers in EncodingError.csv start at one.
+pub enum CsvErrorReason: Equatable, Debug {
+    case unclosedQuote
+    case unexpectedQuote
+    case afterQuote
+    case bareCarriageReturn
+    case invalidUtf8
+    case emptyRecord
+    case wrongWidth(Int, Int)
+    case closed
+}
+
+impl Display for CsvErrorReason {
+    func description() -> String {
+        match self {
+            case .unclosedQuote => "unclosed quoted field"
+            case .unexpectedQuote => "quote inside an unquoted field"
+            case .afterQuote => "expected a separator or record terminator after a closing quote"
+            case .bareCarriageReturn => "expected LF after CR"
+            case .invalidUtf8 => "invalid UTF-8 in field"
+            case .emptyRecord => "a record must have at least one field"
+            case let .wrongWidth(expected, found) => "expected \(expected) fields, found \(found)"
+            case .closed => "CSV parser is closed"
+        }
+    }
+}
+
+func csvWidth(_ actual: Int, expected: Int, record: Int) -> Result<Int, EncodingError> {
+    if actual == 0 { return .err(.csv(record, 1, .emptyRecord)) }
+    if expected == 0 || actual == expected { return .ok(actual) }
+    let field = if actual < expected { actual + 1 } else { expected + 1 }
+    return .err(.csv(record, field, .wrongWidth(expected, actual)))
+}
+
+enum CsvState: Equatable {
+    case start
+    case unquoted
+    case quoted
+    case quoteSeen
+    case carriageReturn
+}
+
+/// A task-local parser. Each push returns completed records and retains
+/// only the current incomplete record. Finish exactly once at EOF.
+pub class CsvParser {
+    var state: CsvState
+    var data: [UInt8]
+    var fields: [String]
+    var record: Int = 1
+    var width: Int = 0
+    var closed: Bool = false
+}
+
+impl CsvParser {
+    pub static func new() -> CsvParser {
+        CsvParser(state: .start, data: [], fields: [])
+    }
+
+    pub func push(_ text: String) -> Result<[[String]], EncodingError> {
+        self.consume(text.utf8.toArray(), final: false)
+    }
+
+    /// Chunks may end inside a UTF-8 sequence, a doubled quote or CRLF.
+    pub func push(bytes chunk: [UInt8]) -> Result<[[String]], EncodingError> {
+        self.consume(chunk, final: false)
+    }
+
+    pub func finish() -> Result<[[String]], EncodingError> {
+        self.consume([], final: true)
+    }
+
+    func consume(_ chunk: [UInt8], final: Bool) -> Result<[[String]], EncodingError> {
+        if self.closed { return .err(.csv(self.record, 1, .closed)) }
+        // Clear stored references before appending. A failure drops the
+        // partial record and permanently closes the parser.
+        self.closed = true
+        var data = self.data
+        var fields = self.fields
+        self.data = []
+        self.fields = []
+        var state = self.state
+        var rows: [[String]] = []
+        for byte in chunk {
+            if state == .quoted {
+                if byte == 34 { state = .quoteSeen }
+                else { data = data.appending(byte) }
                 continue
             }
-            idx += 3
-        } else if code < 128 {
-            decodedBytes = decodedBytes.appending(raw[idx])
-            outParts = outParts.appending(ascii[code])
-            idx += 1
-        } else {
-            // Literal UTF-8 sequence already inside `component`: copy slice verbatim
-            let start = idx
-            idx += 1
-            while idx < raw.count {
-                let nc = Int(raw[idx])
-                if nc < 128 {
-                    break
+            if state == .carriageReturn && byte != 10 {
+                return .err(.csv(self.record, fields.count + 1, .bareCarriageReturn))
+            }
+            if byte == 34 {
+                if state == .quoteSeen { data = data.appending(byte) }
+                else if state != .start { return .err(.csv(self.record, fields.count + 1, .unexpectedQuote)) }
+                state = .quoted
+                continue
+            }
+            if byte == 13 {
+                state = .carriageReturn
+                continue
+            }
+            if byte == 44 || byte == 10 {
+                guard let field = String.fromUtf8(data) else {
+                    return .err(.csv(self.record, fields.count + 1, .invalidUtf8))
                 }
-                idx += 1
+                fields = fields.appending(field)
+                data = []
+                state = .start
+                if byte == 10 {
+                    self.width = csvWidth(fields.count, expected: self.width, record: self.record)?
+                    rows = rows.appending(fields)
+                    fields = []
+                    self.record += 1
+                }
+                continue
             }
-            var j = start
-            while j < idx {
-                decodedBytes = decodedBytes.appending(raw[j])
-                j += 1
-            }
-            guard let chunk = component.slice(utf8: start..<idx) else {
-                return .err(.invalidUtf8)
-            }
-            outParts = outParts.appending(chunk)
+            if state == .quoteSeen { return .err(.csv(self.record, fields.count + 1, .afterQuote)) }
+            state = .unquoted
+            data = data.appending(byte)
         }
+
+        if final {
+            if state == .quoted { return .err(.csv(self.record, fields.count + 1, .unclosedQuote)) }
+            if state == .carriageReturn { return .err(.csv(self.record, fields.count + 1, .bareCarriageReturn)) }
+            // A terminal newline has already emitted its record. A trailing
+            // comma leaves one more empty field in an unfinished record.
+            if state != .start || !fields.isEmpty {
+                guard let field = String.fromUtf8(data) else {
+                    return .err(.csv(self.record, fields.count + 1, .invalidUtf8))
+                }
+                fields = fields.appending(field)
+                self.width = csvWidth(fields.count, expected: self.width, record: self.record)?
+                rows = rows.appending(fields)
+            }
+        } else {
+            self.fields = fields
+            self.data = data
+            self.state = state
+            self.closed = false
+        }
+        return .ok(rows)
     }
-    if !validateUtf8(decodedBytes) {
-        return .err(.invalidUtf8)
-    }
-    return .ok(outParts.join(""))
 }
 
-/// Decodes an `application/x-www-form-urlencoded` query string into `(key, value)` pairs.
-pub func decodeFormQuery(_ query: String) -> Result<[(String, String)], EncodingError> {
-    if query.isEmpty {
-        return .ok([])
-    }
-    var out: [(String, String)] = []
-    let parts = query.split(separator: "&")
-    for part in parts {
-        if part.isEmpty {
-            continue
-        }
-        if let eqPos = part.byteOffset(of: "=") {
-            let keyRaw = part.slice(utf8: 0..<eqPos) ?? ""
-            let valRaw = part.slice(utf8: (eqPos + 1)..<part.utf8.count) ?? ""
-            let key = decodeFormComponentToString(keyRaw)?
-            let val = decodeFormComponentToString(valRaw)?
-            out = out.appending((key, val))
-        } else {
-            let key = decodeFormComponentToString(part)?
-            out = out.appending((key, ""))
-        }
-    }
-    return .ok(out)
+/// Read UTF-8 CSV with CRLF or LF record separators. The first row is data.
+pub func parseCsv(_ text: String) -> Result<[[String]], EncodingError> {
+    CsvParser.new().consume(text.utf8.toArray(), final: true)
 }
 
-/// Decodes an `application/x-www-form-urlencoded` query string into lossless `(keyBytes, valueBytes)` pairs,
-/// validating that every key and value is valid RFC 3629 UTF-8.
-pub func decodeFormQueryBytes(_ query: String) -> Result<[([UInt8], [UInt8])], EncodingError> {
-    if query.isEmpty {
-        return .ok([])
+func csvField(_ text: String, only: Bool) -> String {
+    // Quote a single empty field so a one-record document differs from
+    // empty input, including when the final record is empty.
+    if only && text.isEmpty { return "\"\"" }
+    if text.utf8.firstIndex(where: { byte in
+        byte == 34 || byte == 44 || byte == 10 || byte == 13
+    }) == nil { return text }
+    return "\"" + text.replacing("\"", with: "\"\"") + "\""
+}
+
+/// Encode records with CRLF between rows. Preserve spaces and embedded
+/// newlines. Quote special fields and double embedded quotes.
+pub func formatCsv(_ rows: [[String]]) -> Result<String, EncodingError> {
+    var output: [String] = []
+    var width = 0
+    for row in rows {
+        width = csvWidth(row.count, expected: width, record: output.count + 1)?
+        let only = width == 1
+        let fields = row.map { text in csvField(text, only: only) }
+        output = output.appending(fields.join(","))
     }
-    let codec = PercentCodec.formUrlEncoded()
-    var out: [([UInt8], [UInt8])] = []
-    let parts = query.split(separator: "&")
-    for part in parts {
-        if part.isEmpty {
-            continue
-        }
-        if let eqPos = part.byteOffset(of: "=") {
-            let keyRaw = part.slice(utf8: 0..<eqPos) ?? ""
-            let valRaw = part.slice(utf8: (eqPos + 1)..<part.utf8.count) ?? ""
-            let keyBytes = codec.decode(keyRaw)?
-            let valBytes = codec.decode(valRaw)?
-            if !validateUtf8(keyBytes) || !validateUtf8(valBytes) {
-                return .err(.invalidUtf8)
-            }
-            out = out.appending((keyBytes, valBytes))
-        } else {
-            let keyBytes = codec.decode(part)?
-            if !validateUtf8(keyBytes) {
-                return .err(.invalidUtf8)
-            }
-            out = out.appending((keyBytes, []))
-        }
-    }
-    return .ok(out)
+    return .ok(output.join("\r\n"))
 }
 
 // ---- Tests ----
-
-func bytesEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-    if a.count != b.count {
-        return false
-    }
-    var i = 0
-    while i < a.count {
-        if a[i] != b[i] {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
 
 @Test
 func hexEncodeLowerUpperAndEmpty() {
@@ -1209,7 +1157,7 @@ func hexDecodeMixedCaseAndRfc4648Vectors() {
         case .err(_) => #expect(false)
     }
     match decodeHex("666F6f626172") {
-        case let .ok(b) => #expect(bytesEqual(b, "foobar".utf8.toArray()))
+        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
         case .err(_) => #expect(false)
     }
     #expect(encodeHexUpper("foobar".utf8.toArray()) == "666F6F626172")
@@ -1252,7 +1200,7 @@ func base64Rfc4648Section10TestVectors() {
     ]
     for p in pairs {
         match decodeBase64(p.0) {
-            case let .ok(decoded) => #expect(bytesEqual(decoded, p.1.utf8.toArray()))
+            case let .ok(decoded) => #expect(decoded == p.1.utf8.toArray())
             case .err(_) => #expect(false)
         }
     }
@@ -1266,7 +1214,7 @@ func base64UrlSafeAlphabetDistinctFromStandard() {
     #expect(encodeBase64Url(raw) == "-_-_")
 
     match decodeBase64Url("-_-_") {
-        case let .ok(b) => #expect(bytesEqual(b, raw))
+        case let .ok(b) => #expect(b == raw)
         case .err(_) => #expect(false)
     }
 
@@ -1293,11 +1241,11 @@ func base64NoPadAndUrlNoPadRoundtrip() {
     #expect(encodeBase64UrlNoPad([0xFB, 0xFF]) == "-_8")
 
     match decodeBase64NoPad("Zg") {
-        case let .ok(b) => #expect(bytesEqual(b, "f".utf8.toArray()))
+        case let .ok(b) => #expect(b == "f".utf8.toArray())
         case .err(_) => #expect(false)
     }
     match decodeBase64UrlNoPad("-_8") {
-        case let .ok(b) => #expect(bytesEqual(b, [0xFB, 0xFF]))
+        case let .ok(b) => #expect(b == [0xFB, 0xFF])
         case .err(_) => #expect(false)
     }
 }
@@ -1388,7 +1336,7 @@ func base32Rfc4648Section10TestVectors() {
     ]
     for v in vectors {
         match decodeBase32(v.0) {
-            case let .ok(b) => #expect(bytesEqual(b, v.1.utf8.toArray()))
+            case let .ok(b) => #expect(b == v.1.utf8.toArray())
             case .err(_) => #expect(false)
         }
     }
@@ -1406,7 +1354,7 @@ func base32HexRfc4648Section10TestVectors() {
     #expect(encodeBase32Hex("foobar".utf8.toArray()) == "CPNMUOJ1E8======")
 
     match decodeBase32Hex("CPNMUOJ1E8======") {
-        case let .ok(b) => #expect(bytesEqual(b, "foobar".utf8.toArray()))
+        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
         case .err(_) => #expect(false)
     }
 }
@@ -1445,7 +1393,7 @@ func crockfordBase32EncodingAndAliasDecoding() {
 
     // Crockford aliases: O/o -> 0, I/i/L/l -> 1, hyphens ignored, case-insensitive!
     match decodeCrockford32("O0o-g4-or4") {
-        case let .ok(b) => #expect(bytesEqual(b, raw))
+        case let .ok(b) => #expect(b == raw)
         case .err(_) => #expect(false)
     }
 
@@ -1455,7 +1403,7 @@ func crockfordBase32EncodingAndAliasDecoding() {
     match onesA {
         case let .ok(a) => {
             match onesB {
-                case let .ok(b) => #expect(bytesEqual(a, b))
+                case let .ok(b) => #expect(a == b)
                 case .err(_) => #expect(false)
             }
         }
@@ -1483,7 +1431,7 @@ func crockfordBase32RoundtripsArbitraryLengths() {
     for s in samples {
         let enc = encodeCrockford32(s)
         match decodeCrockford32(enc) {
-            case let .ok(dec) => #expect(bytesEqual(dec, s))
+            case let .ok(dec) => #expect(dec == s)
             case .err(_) => #expect(false)
         }
     }
@@ -1510,7 +1458,7 @@ func percentDecodeRoundtripAndMalformedEscapeDiagnostics() {
     let rocket = "go 🚀 café!"
     let encoded = percentEncode(rocket)
     match percentDecodeUtf8(encoded) {
-        case let .ok(b) => #expect(bytesEqual(b, rocket.utf8.toArray()))
+        case let .ok(b) => #expect(b == rocket.utf8.toArray())
         case .err(_) => #expect(false)
     }
 
@@ -1602,10 +1550,10 @@ func formQueryEmojiAndLosslessByteDecode() {
     match decodeFormQueryBytes(encoded) {
         case let .ok(pairs) => {
             #expect(pairs.count == 2)
-            #expect(bytesEqual(pairs[0].0, "icon".utf8.toArray()))
-            #expect(bytesEqual(pairs[0].1, "🚀".utf8.toArray()))
-            #expect(bytesEqual(pairs[1].0, "city".utf8.toArray()))
-            #expect(bytesEqual(pairs[1].1, "café".utf8.toArray()))
+            #expect(pairs[0].0 == "icon".utf8.toArray())
+            #expect(pairs[0].1 == "🚀".utf8.toArray())
+            #expect(pairs[1].0 == "city".utf8.toArray())
+            #expect(pairs[1].1 == "café".utf8.toArray())
         }
         case .err(_) => #expect(false)
     }
@@ -1631,27 +1579,27 @@ func polymorphicByteEncodingTraitSwapAndTranscode() {
     let pctStr = encodeWith(payload, using: PercentCodec.rfc3986())
 
     match decodeWith(hexStr, using: HexCodec.uppercaseCodec()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
     match decodeWith(b64Str, using: Base64Codec.standard()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
     match decodeWith(b64UrlStr, using: Base64Codec.urlNoPad()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
     match decodeWith(b32Str, using: Base32Codec.standard()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
     match decodeWith(crockStr, using: Base32Codec.crockford()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
     match decodeWith(pctStr, using: PercentCodec.rfc3986()) {
-        case let .ok(b) => #expect(bytesEqual(b, payload))
+        case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
 
@@ -1708,7 +1656,7 @@ func base32UnpaddedRoundtripAndInvalidLengths() {
     let enc = codec.encode(data)
     #expect(!enc.contains("="))
     match codec.decode(enc) {
-        case let .ok(dec) => #expect(bytesEqual(dec, data))
+        case let .ok(dec) => #expect(dec == data)
         case .err(_) => #expect(false)
     }
 
@@ -1735,7 +1683,7 @@ func base32HexUnpaddedAndCaseInsensitiveDecode() {
     let enc = codec.encode(data)
     #expect(enc == "D1IMOR3F")
     match codec.decode("d1imor3f") {
-        case let .ok(dec) => #expect(bytesEqual(dec, data))
+        case let .ok(dec) => #expect(dec == data)
         case .err(_) => #expect(false)
     }
 }
@@ -1745,4 +1693,109 @@ func encodeStringWithPolymorphicHelper() {
     #expect(encodeStringWith("foo", using: Base64Codec.standard()) == "Zm9v")
     #expect(encodeStringWith("foo", using: HexCodec.lowercase()) == "666f6f")
     #expect(encodeStringWith("foo", using: Base32Codec.standard()) == "MZXW6===")
+}
+
+@Test
+func csvRoundTripPreservesSpacesLineBreaksQuotesAndEmptyFields() {
+    let rows = [
+        ["name", "note", "extra"],
+        ["Finch, Inc.", "one\r\ntwo", ""],
+        ["", "said \"hello\"", " 🐦 "],
+        [" ", "x\ny", " "],
+    ]
+    let expected = "name,note,extra\r\n\"Finch, Inc.\",\"one\r\ntwo\",\r\n,\"said \"\"hello\"\"\", 🐦 \r\n ,\"x\ny\", "
+    #expect(formatCsv(rows).unwrapOr("") == expected)
+    #expect(parseCsv(expected).unwrapOr([]) == rows)
+    #expect(parseCsv(expected + "\r\n").unwrapOr([]) == rows)
+    #expect(parseCsv("a,b\nc,d\n").unwrapOr([]) == [["a", "b"], ["c", "d"]])
+    #expect(parseCsv("a,b,").unwrapOr([]) == [["a", "b", ""]])
+    #expect(parseCsv("\r\n\n").unwrapOr([]) == [[""], [""]])
+    #expect(parseCsv("").unwrapOr([["error"]]) == [])
+    #expect(formatCsv([]).unwrapOr("error") == "")
+    #expect(formatCsv([[""], [""]]).unwrapOr("") == "\"\"\r\n\"\"")
+    #expect(parseCsv("\"\"").unwrapOr([]) == [[""]])
+}
+
+func csvReadSplit(_ bytes: [UInt8], split: Int) -> Result<[[String]], EncodingError> {
+    let parser = CsvParser.new()
+    let first = parser.push(bytes: bytes.slice(0..<split))?
+    let empty = parser.push(bytes: [])?
+    let second = parser.push(bytes: bytes.slice(split..<bytes.count))?
+    let tail = parser.finish()?
+    return .ok(first.appending(contentsOf: empty).appending(contentsOf: second).appending(contentsOf: tail))
+}
+
+@Test
+func csvEveryByteBoundaryPreservesDoubledQuotesAndUnicode() {
+    let text = "name,note\r\n\"🐦,e\u{301}\",\"x\"\"y\r\nz\"\nlast,"
+    let rows = [["name", "note"], ["🐦,e\u{301}", "x\"y\r\nz"], ["last", ""]]
+    let bytes = text.utf8.toArray()
+    for index in 0...bytes.count {
+        #expect(csvReadSplit(bytes, split: index).unwrapOr([]) == rows)
+    }
+    let reader = CsvParser.new()
+    var actual: [[String]] = []
+    for byte in bytes {
+        let next = reader.push(bytes: [byte]).unwrapOr([["error"]])
+        actual = actual.appending(contentsOf: next)
+    }
+    #expect(actual == rows.prefix(2))
+    #expect(reader.finish().unwrapOr([]) == rows.suffix(1))
+    #expect(reader.finish().isErr)
+    #expect(reader.push("later").isErr)
+}
+
+func csvFailure(_ result: Result<[[String]], EncodingError>) -> EncodingError? {
+    match result {
+        case let .err(error) => .some(error)
+        case .ok(_) => nil
+    }
+}
+
+@Test
+func csvFailuresNameFirstBadRecordAndFieldAcrossPushes() {
+    #expect(csvFailure(parseCsv("a,\"unfinished")) == .some(.csv(1, 2, .unclosedQuote)))
+    #expect(csvFailure(parseCsv("a,b\nc")) == .some(.csv(2, 2, .wrongWidth(2, 1))))
+    #expect(csvFailure(parseCsv("a\nb,c\n")) == .some(.csv(2, 2, .wrongWidth(1, 2))))
+    #expect(csvFailure(parseCsv("a,b\r")) == .some(.csv(1, 2, .bareCarriageReturn)))
+    #expect(csvFailure(parseCsv("a\rb")) == .some(.csv(1, 1, .bareCarriageReturn)))
+    #expect(csvFailure(parseCsv("a,b\"c")) == .some(.csv(1, 2, .unexpectedQuote)))
+    #expect(csvFailure(parseCsv("a,\"b\"c")) == .some(.csv(1, 2, .afterQuote)))
+    let reader = CsvParser.new()
+    #expect(reader.push("a,b\r").unwrapOr([["error"]]) == [])
+    #expect(reader.push("\n1,\"two\r\n").unwrapOr([]) == [["a", "b"]])
+    #expect(csvFailure(reader.finish()) == .some(.csv(2, 2, .unclosedQuote)))
+    #expect(reader.push("more").isErr)
+    let invalid = CsvParser.new()
+    #expect(csvFailure(invalid.push(bytes: [65, 44, 255, 10])) == .some(.csv(1, 2, .invalidUtf8)))
+    #expect(invalid.finish().isErr)
+    let mismatch = match formatCsv([["a", "b"], ["x"]]) {
+        case let .err(e) => e.description()
+        case .ok(_) => ""
+    }
+    #expect(mismatch == "CSV record 2, field 2: expected 2 fields, found 1")
+    #expect(formatCsv([[]]).isErr)
+}
+
+@Test
+func formTextDecodesEscapedUnicodeAndSplitsOnlyBeforeDecoding() {
+    let fields = [("clé", "🚀 café"), ("a+b", "=&"), ("empty", ""), ("nul", "\0")]
+    #expect(decodeFormQuery(encodeFormQuery(fields)).unwrapOr([]) == fields)
+    #expect(decodeFormQuery("clé=%F0%9F%9A%80+caf%c3%a9&a%2bb=%3D%26&empty&nul=%00").unwrapOr([]) == fields)
+    #expect(decodeFormQuery("x=%ed%a0%80").err() == .some(.invalidUtf8))
+    #expect(decodeFormQuery("%ff=x").err() == .some(.invalidUtf8))
+    #expect(decodeFormQuery("x=a%2").err() == .some(.malformedEscape(1)))
+}
+
+@Test
+func percentAndHexPreserveAllBytesAndReportTheInvalidScalar() {
+    var all: [UInt8] = []
+    for byte in 0..<256 { all = all.appending(UInt8(byte)) }
+    #expect(decodeHex(encodeHex(all)).ok() == .some(all))
+    #expect(decodeHex(encodeHexUpper(all)).ok() == .some(all))
+    #expect(percentDecode(percentEncodeBytes(all)).ok() == .some(all))
+    let form = PercentCodec.formUrlEncoded()
+    #expect(form.decode(form.encode(all)).ok() == .some(all))
+    #expect(decodeHex("01é").err() == .some(.invalidCharacter("é", 2)))
+    #expect(decodeHex("🚀").err() == .some(.invalidCharacter("🚀", 0)))
 }

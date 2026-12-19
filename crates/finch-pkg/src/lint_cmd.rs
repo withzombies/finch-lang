@@ -9,7 +9,7 @@ use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_lint::{
     LintConfig, format_summary, lint_checked_package, lint_package, lint_standalone_file,
 };
-use finch_sema::load_directory_input;
+use finch_sema::{ImportGraph, load_directory_input};
 
 use crate::linker::{
     BuildError, ResolvedRustBinding, assemble_binary_package_input, assemble_library_package_input,
@@ -28,6 +28,25 @@ pub struct LintOptions {
     pub manifest_path: Option<PathBuf>,
     pub target: Option<String>,
     pub target_path: Option<PathBuf>,
+}
+
+fn module_warnings(
+    sema: &finch_sema::SemaOutput,
+    config: &LintConfig,
+    pending: &BTreeSet<String>,
+) -> finch_diagnostics::DiagnosticBag {
+    let mut bag = lint_checked_package(&sema.package, &sema.source_map, config, Some(pending));
+    for diagnostic in sema.diagnostics.diagnostics() {
+        if diagnostic
+            .primary_span()
+            .and_then(|span| sema.source_map.get(span.file))
+            .is_some_and(|file| pending.contains(file.name()))
+        {
+            bag.emit(diagnostic.clone());
+        }
+    }
+    bag.sort_deterministic();
+    bag
 }
 
 /// Summary of a `finch lint` run.
@@ -194,6 +213,7 @@ fn lint_workspace(
     let ws = Workspace::discover(cwd, manifest_path, options.target.as_deref())?;
     config.target = ws.target;
     let selected = ws.select_packages(options.package.as_deref(), options.workspace)?;
+    let ws = ws.with_dev_dependencies(&selected)?;
 
     let mut rust_cache: BTreeMap<String, ResolvedRustBinding> = BTreeMap::new();
     let mut linted_files: BTreeSet<String> = BTreeSet::new();
@@ -210,14 +230,14 @@ fn lint_workspace(
 
         if pkg.targets.lib.is_some() {
             let (pkg_input, _rust_list) =
-                assemble_library_package_input(&ws, pkg, &mut rust_cache)?;
-            let sema = run_sema_checked(&pkg_input, ws.target)?;
+                assemble_library_package_input(&ws, pkg, &mut rust_cache, ImportGraph::Tests)?;
+            let sema = run_sema_checked(&pkg_input, ws.target, ImportGraph::Tests)?;
             let pending: BTreeSet<String> = pkg_files
                 .iter()
                 .filter(|f| !linted_files.contains(*f))
                 .cloned()
                 .collect();
-            let bag = lint_checked_package(&sema.package, &sema.source_map, config, Some(&pending));
+            let bag = module_warnings(&sema, config, &pending);
             for sf in sema.source_map.files() {
                 if pending.contains(sf.name()) {
                     linted_files.insert(sf.name().to_string());
@@ -238,14 +258,14 @@ fn lint_workspace(
 
         for bin in &pkg.targets.bins {
             let (pkg_input, _rust_list) =
-                assemble_binary_package_input(&ws, pkg, bin, &mut rust_cache)?;
-            let sema = run_sema_checked(&pkg_input, ws.target)?;
+                assemble_binary_package_input(&ws, pkg, bin, &mut rust_cache, ImportGraph::Tests)?;
+            let sema = run_sema_checked(&pkg_input, ws.target, ImportGraph::Tests)?;
             let pending: BTreeSet<String> = pkg_files
                 .iter()
                 .filter(|f| !linted_files.contains(*f))
                 .cloned()
                 .collect();
-            let bag = lint_checked_package(&sema.package, &sema.source_map, config, Some(&pending));
+            let bag = module_warnings(&sema, config, &pending);
             for sf in sema.source_map.files() {
                 if pending.contains(sf.name()) {
                     linted_files.insert(sf.name().to_string());

@@ -63,7 +63,7 @@ pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
             | TokenKind::Semi
             | TokenKind::VirtualSemi
             | TokenKind::StringStart
-            | TokenKind::InterpStart
+            | TokenKind::InterpStart | TokenKind::FieldStart
             | TokenKind::DocComment(_)
     )
 }
@@ -82,6 +82,7 @@ pub fn is_leading_continuation(kind: &TokenKind) -> bool {
             | TokenKind::Semi
             | TokenKind::VirtualSemi
             | TokenKind::InterpEnd
+            | TokenKind::FieldEnd
             | TokenKind::StringEnd
             | TokenKind::Eof
     )
@@ -117,10 +118,16 @@ pub fn insert_virtual_semicolons(tokens: Vec<Token>) -> Vec<Token> {
         }
 
         match tok.kind {
-            TokenKind::LParen | TokenKind::LBracket | TokenKind::InterpStart => {
+            TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::InterpStart
+            | TokenKind::FieldStart => {
                 grouping_depth += 1;
             }
-            TokenKind::RParen | TokenKind::RBracket | TokenKind::InterpEnd => {
+            TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::InterpEnd
+            | TokenKind::FieldEnd => {
                 grouping_depth = grouping_depth.saturating_sub(1);
             }
             _ => {}

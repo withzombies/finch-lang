@@ -4,19 +4,22 @@
 //! Follows `guide/src/stdlib/tasks.md`, `guide/src/actors-locks-and-cleanup.md`, and historical design archive: `book/plan.md`
 //! lines 975–998:
 //! - Runs the body on the **calling task** (preserving `current_task_id()`).
-//! - First outcome publication wins: a result published before the timer
+//! - A real request budget also checks elapsed time on entry and return.
+//! - At the timer layer first publication wins: a result published before the timer
 //!   callback runs beats a delayed timer even past the nominal deadline; a
 //!   timer callback firing first immediately cancels the timed subtree and
 //!   returns [`TimeoutError::Expired`] even if the body later computes a value.
 //! - Always drains the timed subtree with cancellation masked before returning.
 //! - Ancestor cancellation or an outer timeout overrides inner recovery.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use finch_abi::CallStatus;
 
 use crate::scope::cancellation::BodyOutcome;
-use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
+use crate::scope::race::race_claim;
+use crate::scope::scope::{RtScope, Scope};
 use crate::sync::bridge::{Clock, Interruption, RuntimeClock};
 
 /// Error returned by [`with_timeout`] (`tasks.TimeoutError<E>`).
@@ -38,13 +41,6 @@ pub enum WithTimeoutOutcome<T, E> {
     AncestorInterrupted(Interruption),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TimeoutWinner {
-    Pending,
-    Published,
-    Expired,
-}
-
 /// Runs `body` on the **calling task** with a timeout of `duration_ms`
 /// milliseconds using the active runtime monotonic clock.
 pub fn with_timeout<T, E, F>(
@@ -55,7 +51,25 @@ pub fn with_timeout<T, E, F>(
 where
     F: FnOnce(&Arc<Scope>) -> BodyOutcome<T, E>,
 {
-    with_timeout_on_clock(duration_ms, &RuntimeClock, parent_scope, body)
+    let start = std::time::Instant::now();
+    with_timeout_on_clock(duration_ms, &RuntimeClock, parent_scope, |boundary| {
+        // Restore the outer budget before draining. An earlier local limit
+        // must not hide the caller's deadline during mandatory cleanup.
+        let _deadline = super::deadline::enter(start, duration_ms, boundary.id());
+        // A blocking call may return before its timer callback gets a turn.
+        // A request out of budget must not admit another operation or
+        // surface a local deadline error as a domain failure.
+        let expired = || BodyOutcome::Interrupted(Interruption::Targeted(boundary.id()));
+        if duration_ms == 0 || super::deadline::expired() {
+            return expired();
+        }
+        let result = body(boundary);
+        if super::deadline::expired() {
+            expired()
+        } else {
+            result
+        }
+    })
 }
 
 /// Runs `body` on the **calling task** with a timeout of `duration_ms`
@@ -71,17 +85,15 @@ where
     C: Clock + ?Sized,
     F: FnOnce(&Arc<Scope>) -> BodyOutcome<T, E>,
 {
-    let boundary = Scope::begin(parent_scope);
+    let _external_wake = crate::sync::actor::waits::interruptible();
+    let boundary = match Scope::begin_boundary(parent_scope) {
+        Ok(scope) => scope,
+        Err(outer) => return WithTimeoutOutcome::AncestorInterrupted(outer),
+    };
 
-    // If an ancestor is already cancelled or interrupted by an outer timeout,
-    // propagate immediately without starting the body or timer.
-    if let Some(outer) = boundary.has_outer_interruption() {
-        boundary.end();
-        return WithTimeoutOutcome::AncestorInterrupted(outer);
-    }
-
-    let winner = Arc::new(Mutex::new(TimeoutWinner::Pending));
-
+    // The callback and the operation compete for one publication. Neither
+    // needs to inspect the other side's payload or run a destructor in a lock.
+    let winner = Arc::new(AtomicBool::new(false));
     let deadline_ns = clock
         .now_ns()
         .saturating_add(duration_ms.saturating_mul(1_000_000));
@@ -91,62 +103,25 @@ where
     let timer_handle = clock.schedule_timer(
         deadline_ns,
         Box::new(move || {
-            let won = {
-                let mut st = winner_for_timer.lock().unwrap_or_else(|e| e.into_inner());
-                if *st == TimeoutWinner::Pending {
-                    *st = TimeoutWinner::Expired;
-                    true
-                } else {
-                    false
-                }
-            };
-            if won {
+            if race_claim(&winner_for_timer) {
                 scope_for_timer.cancel();
                 scope_for_timer.notify_owner_targeted();
             }
         }),
     );
 
-    // Execute `body` directly on the calling task (same TaskId!).
-    let body_outcome = body(&boundary);
-
-    // Race result publication against timer expiry under one lock.
-    let published_result: Option<Result<T, E>> = {
-        let mut st = winner.lock().unwrap_or_else(|e| e.into_inner());
-        match (*st, body_outcome) {
-            (TimeoutWinner::Pending, BodyOutcome::Result(res)) => {
-                *st = TimeoutWinner::Published;
-                Some(res)
-            }
-            (TimeoutWinner::Expired, _) => None,
-            (TimeoutWinner::Pending, BodyOutcome::Interrupted(_)) => None,
-            (TimeoutWinner::Published, BodyOutcome::Result(res)) => Some(res),
-            (TimeoutWinner::Published, BodyOutcome::Interrupted(_)) => None,
-        }
-    };
-
-    // Always cancel/retire the timer so no live timers remain after exit.
+    let outcome = body(&boundary);
+    let published = race_claim(&winner);
     clock.cancel_timer(timer_handle);
-
-    // Cancel any leftover children inside the timed boundary and drain with
-    // cancellation masked before returning either outcome.
-    boundary.cancel();
-    let drain_exit = boundary.drain();
-    boundary.end();
-
-    // Ancestor cancellation or an outer timeout overrides inner recovery,
-    // including if it arrived during drain.
-    if let Some(outer) = boundary.has_outer_interruption() {
-        return WithTimeoutOutcome::AncestorInterrupted(outer);
-    }
-    if let ScopeExitOutcome::Interrupted(outer) = drain_exit {
+    if let Some(outer) = boundary.finish_boundary() {
         return WithTimeoutOutcome::AncestorInterrupted(outer);
     }
 
-    match published_result {
-        Some(Ok(val)) => WithTimeoutOutcome::Result(Ok(val)),
-        Some(Err(err)) => WithTimeoutOutcome::Result(Err(TimeoutError::Operation(err))),
-        None => WithTimeoutOutcome::Result(Err(TimeoutError::Expired)),
+    match outcome {
+        BodyOutcome::Result(result) if published => {
+            WithTimeoutOutcome::Result(result.map_err(TimeoutError::Operation))
+        }
+        _ => WithTimeoutOutcome::Result(Err(TimeoutError::Expired)),
     }
 }
 

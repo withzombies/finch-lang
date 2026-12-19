@@ -583,20 +583,9 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         MirType::Void,
         Span::DUMMY,
     );
-    b1.register_handoff_site(
-        b1.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok1 = b1.new_block();
     b1.make_shared_leaves(LocalId::new(2), Span::DUMMY);
-    b1.call(
+    b1.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -606,7 +595,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         bb_ok1,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b1.switch_to_block(bb_ok1);
@@ -633,24 +629,13 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         MirType::Void,
         Span::DUMMY,
     );
-    b2.register_handoff_site(
-        b2.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![LocalId::new(3)],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok2 = b2.new_block();
     b2.flush_suspects(Span::DUMMY);
     // BUG: cyclic RcDec after FlushSuspects can repopulate suspect buffer!
     b2.rc_dec(LocalId::new(3), true, Span::DUMMY);
     b2.storage_dead(LocalId::new(3), Span::DUMMY);
     b2.make_shared_leaves(LocalId::new(2), Span::DUMMY);
-    b2.call(
+    b2.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -660,7 +645,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         bb_ok2,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![LocalId::new(3)],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b2.switch_to_block(bb_ok2);
@@ -683,21 +675,10 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         MirType::Void,
         Span::DUMMY,
     );
-    b3.register_handoff_site(
-        b3.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![LocalId::new(3)],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok3 = b3.new_block();
     b3.flush_suspects(Span::DUMMY);
     b3.make_shared_leaves(LocalId::new(2), Span::DUMMY);
-    b3.call(
+    b3.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -707,7 +688,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         bb_ok3,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![LocalId::new(3)],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b3.switch_to_block(bb_ok3);
@@ -736,22 +724,11 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         MirType::Void,
         Span::DUMMY,
     );
-    b4.register_handoff_site(
-        b4.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
     let bb_ok4 = b4.new_block();
     b4.flush_suspects(Span::DUMMY);
     b4.poll_check(Span::DUMMY);
     b4.make_shared_leaves(LocalId::new(2), Span::DUMMY);
-    b4.call(
+    b4.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -761,7 +738,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         bb_ok4,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b4.switch_to_block(bb_ok4);
@@ -783,19 +767,8 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         MirType::Void,
         Span::DUMMY,
     );
-    b5.register_handoff_site(
-        b5.current_block(),
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: true,
-            }],
-        },
-    );
     let bb_ok5 = b5.new_block();
-    b5.call(
+    b5.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -805,7 +778,14 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         bb_ok5,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: true,
+            }],
+        }),
         Span::DUMMY,
     );
     b5.switch_to_block(bb_ok5);
@@ -815,6 +795,101 @@ fn reject_missing_flush_late_cyclic_rc_dec_and_live_alias_at_handoff() {
         &b5.finish(),
         VerifyErrorKind::MissingFlushSuspects { arg_index: 1 },
     );
+}
+
+#[test]
+fn calls_distinguish_a_discard_from_an_explicit_void_slot() {
+    let span = Span::DUMMY;
+    let mut m = MirModule::new("direct_result");
+    let cursor = m.add_class(
+        "Cursor",
+        vec![],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        span,
+    );
+    let mut iter = MirBuilder::new_function(
+        m.next_func_id(),
+        "iter",
+        vec![],
+        MirType::Class(cursor),
+        span,
+    );
+    iter.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::AllocClass {
+            class_id: cursor,
+            fields: vec![],
+        },
+        span,
+    );
+    iter.ret(span);
+    let iter_id = m.add_function(iter.finish());
+    let mut count =
+        MirBuilder::new_function(m.next_func_id(), "count", vec![], MirType::i64(), span);
+    count.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::const_i64(1)),
+        span,
+    );
+    count.ret(span);
+    let count_id = m.add_function(count.finish());
+    let table = m.add_witness_table(
+        "methods",
+        finch_mir::TraitId::new(0),
+        MirType::Class(cursor),
+        vec![count_id, iter_id],
+        finch_abi::TypeFlags::default(),
+    );
+    let caller = |callee, param: Option<MirType>, slot: Option<MirType>| {
+        let params = param.into_iter().map(|ty| (None, ty, span)).collect();
+        let mut b =
+            MirBuilder::new_function(m.next_func_id(), "caller", params, MirType::Void, span);
+        let ok = b.new_block();
+        let dest = slot.map(|ty| Place::local(b.new_temp(ty, None, span)));
+        b.call(callee, vec![], dest, ok, None, None, false, span);
+        b.switch_to_block(ok);
+        b.ret(span);
+        b.finish()
+    };
+    let count = MirCallee::Direct(count_id);
+    verify_function(&m, &caller(count.clone(), None, None))
+        .expect("a scalar result can be ignored");
+    verify_function(&m, &caller(count, None, Some(MirType::i64()))).expect("matching result slot");
+
+    let target = Place::local(LocalId::new(1));
+    let ret = Box::new(MirType::Class(cursor));
+    let closure = MirType::Closure {
+        params: vec![],
+        ret: ret.clone(),
+    };
+    let pointer = MirType::FnPtr {
+        params: vec![],
+        ret,
+    };
+    for (callee, param, slot) in [
+        (MirCallee::Direct(iter_id), None, MirType::Void),
+        (MirCallee::Direct(iter_id), None, MirType::i64()),
+        (MirCallee::Witness { table, slot: 1 }, None, MirType::Void),
+        (
+            MirCallee::Closure(target.clone()),
+            Some(closure),
+            MirType::Void,
+        ),
+        (MirCallee::FnPtr(target), Some(pointer), MirType::Void),
+    ] {
+        let errors = verify_function(&m, &caller(callee, param, Some(slot)))
+            .expect_err("a returned cursor needs a cursor slot");
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(&e.kind, VerifyErrorKind::InvalidStructure(s) if s.contains("returns `Cursor`"))),
+            "{errors:#?}"
+        );
+    }
 }
 
 #[test]
@@ -864,4 +939,116 @@ fn reject_structural_errors_missing_terminator_oob_block_and_bad_projection() {
         errs3[0].kind,
         VerifyErrorKind::InvalidStructure(_)
     ));
+}
+
+#[test]
+fn reject_releasing_or_returning_borrowed_storage() {
+    let mut module = MirModule::new("borrow");
+    let ty = MirType::Class(module.add_class(
+        "MutexBox",
+        vec![
+            FieldDef::immutable("lock", MirType::RawPtr),
+            FieldDef::mutable("value", MirType::i64()),
+        ],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::MutexStorage,
+        Span::DUMMY,
+    ));
+    let lock = LocalId::new(1);
+    for release in [false, true] {
+        let mut builder = MirBuilder::new_function(
+            FuncId::new(0),
+            "bad",
+            vec![(Some("lock".into()), ty.clone(), Span::DUMMY)],
+            if release { MirType::Void } else { ty.clone() },
+            Span::DUMMY,
+        );
+        builder.func_mut().borrowed_params.insert(lock);
+        if release {
+            builder.rc_dec(Place::local(lock), false, Span::DUMMY);
+        } else {
+            // A temporary pin cannot turn a borrow into an owned return.
+            let temp = builder.new_temp(ty.clone(), None, Span::DUMMY);
+            builder.assign(temp, Rvalue::Use(Operand::copy_local(lock)), Span::DUMMY);
+            builder.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Use(Operand::move_local(temp)),
+                Span::DUMMY,
+            );
+        }
+        builder.ret(Span::DUMMY);
+        let issues =
+            verify_function(&module, &builder.finish()).expect_err("borrow must not escape");
+        assert!(
+            issues
+                .iter()
+                .any(|e| matches!(e.kind, VerifyErrorKind::InvalidStorageBorrow { .. })),
+            "{issues:?}"
+        );
+    }
+}
+
+#[test]
+fn buffer_identity_borrows_only_initialized_compatible_arrays() {
+    let module = MirModule::new("array_handles");
+    let span = Span::DUMMY;
+    for ty in [MirType::array(MirType::i64()), MirType::String] {
+        let mut b =
+            MirBuilder::new_function(FuncId::new(0), "handles", vec![], MirType::Bool, span);
+        let a = b.new_local(ty.clone(), false, None, span);
+        let b_slot = b.new_local(ty.clone(), false, None, span);
+        b.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::SameBuffer(Place::local(a), Place::local(b_slot)),
+            span,
+        );
+        b.ret(span);
+        let function = b.finish();
+        if ty == MirType::String {
+            let errors = verify_function(&module, &function).unwrap_err();
+            assert!(errors.iter().any(|e| matches!(&e.kind, VerifyErrorKind::InvalidStructure(s) if s.contains("SameBuffer"))));
+        } else {
+            for local in [a, b_slot] {
+                assert_rejects(
+                    &module,
+                    &function,
+                    VerifyErrorKind::UninitializedRead { local },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cannot_read_a_void_temporary_as_a_cursor() {
+    let span = Span::DUMMY;
+    let mut m = MirModule::new("lost_cursor");
+    let id = m.add_class(
+        "Cursor",
+        vec![],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        span,
+    );
+    let mut b =
+        MirBuilder::new_function(m.next_func_id(), "next", vec![], MirType::Class(id), span);
+    let slot = b.new_temp(MirType::Void, None, span);
+    b.assign(slot, Rvalue::Use(Operand::const_void()), span);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(slot)),
+        span,
+    );
+    b.ret(span);
+    let errors = verify_function(&m, &b.finish()).expect_err("Void read as cursor");
+    assert!(
+        errors.iter().any(|e| e.message.contains("class slot")),
+        "{errors:?}"
+    );
 }

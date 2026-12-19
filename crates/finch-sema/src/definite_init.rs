@@ -14,6 +14,7 @@ use crate::hir::{
 };
 use crate::ids::LocalId;
 use crate::ty::Ty;
+use crate::visit::{Visitor, visit_block};
 
 /// Per-path initialization state for a local variable or `self` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +166,7 @@ pub fn check_function_definite_init(
         })
         .collect();
 
-    let mut state = FlowState {
+    let state = FlowState {
         reachable: true,
         locals: initial_locals,
         self_fields,
@@ -184,40 +185,80 @@ pub fn check_function_definite_init(
         bag,
     };
 
-    checker.check_block(body, &mut state);
+    checker.check_callable_body(body, state, &func.ret_ty, func.span, Some(&func.name));
+}
 
-    // At end of function body:
-    if state.reachable {
-        if checker.is_init {
-            checker.check_all_self_fields_init(&state, func.span);
-        } else if func.ret_ty.is_never() {
-            // `-> Never` function cannot finish normally (`guide/src/error-handling.md#impossible-errors-with-never`).
-            checker.bag.emit(
-                Diagnostic::error(format!(
-                    "function `{}` returning `Never` cannot finish normally",
-                    func.name
-                ))
-                .with_code("E0320")
-                .with_primary_label(
-                    func.span,
-                    "this path reaches the end of a `Never`-returning function",
-                ),
-            );
-        } else if func.ret_ty != Ty::Void && !func.ret_ty.is_error() && body.tail_expr.is_none() {
-            checker.bag.emit(
-                Diagnostic::error(format!(
-                    "missing return in function `{}` expected to return `{}`",
-                    func.name,
-                    ctx.display_ty(&func.ret_ty)
-                ))
-                .with_code("E0321")
-                .with_primary_label(func.span, "not all control paths return a value"),
-            );
+/// A statement that cannot reach the next statement also cannot contribute
+/// a value to a surrounding expression. Nested branches carry this fact in
+/// their type. A `guard` can succeed and a `par let` runs in a child.
+pub(crate) fn statement_diverges(stmt: &HirStmt) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Return(_) | HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
+            init.as_ref().is_some_and(|expr| expr.ty.is_never())
         }
+        HirStmtKind::Assign { value, .. } | HirStmtKind::Expr(value) => value.ty.is_never(),
+        HirStmtKind::While { conditions, body } => {
+            matches!(
+                conditions.as_slice(),
+                [HirCondition::Expr(HirExpr {
+                    kind: HirExprKind::BoolLit(true),
+                    ..
+                })]
+            ) && !block_contains_break(body)
+        }
+        HirStmtKind::ParLet { .. } | HirStmtKind::Guard { .. } | HirStmtKind::For { .. } => false,
     }
 }
 
 impl<'a> InitChecker<'a> {
+    /// A closure has its own exit paths, even when its return type comes from
+    /// the surrounding call. Consume the local state so it cannot leak out.
+    fn check_callable_body(
+        &mut self,
+        body: &HirBlock,
+        mut state: FlowState,
+        ret_ty: &Ty,
+        span: Span,
+        name: Option<&str>,
+    ) {
+        self.check_block(body, &mut state);
+        if !state.reachable {
+            return;
+        }
+        let owner = || name.map_or_else(|| "closure".to_owned(), |n| format!("function `{n}`"));
+        if self.is_init {
+            self.check_all_self_fields_init(&state, span);
+        } else if ret_ty.is_never() {
+            let kind = if name.is_some() {
+                "function"
+            } else {
+                "closure"
+            };
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "{} returning `Never` cannot finish normally",
+                    owner()
+                ))
+                .with_code("E0320")
+                .with_primary_label(
+                    span,
+                    format!("this path reaches the end of a `Never`-returning {kind}"),
+                ),
+            );
+        } else if *ret_ty != Ty::Void && !ret_ty.is_error() && body.tail_expr.is_none() {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "missing return in {} expected to return `{}`",
+                    owner(),
+                    self.ctx.display_ty(ret_ty)
+                ))
+                .with_code("E0321")
+                .with_primary_label(span, "not all control paths return a value"),
+            );
+        }
+    }
+
     fn check_block(&mut self, block: &HirBlock, state: &mut FlowState) {
         for stmt in &block.stmts {
             if !state.reachable {
@@ -236,15 +277,14 @@ impl<'a> InitChecker<'a> {
     }
 
     fn check_stmt(&mut self, stmt: &HirStmt, state: &mut FlowState) {
+        let diverges = statement_diverges(stmt);
         match &stmt.kind {
             HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
                 if let Some(expr) = init {
                     self.check_expr(expr, state);
-                    if expr.ty.is_never() {
-                        state.reachable = false;
-                        return;
+                    if !diverges {
+                        self.mark_pattern_init(pattern, InitState::Init, state);
                     }
-                    self.mark_pattern_init(pattern, InitState::Init, state);
                 } else {
                     self.mark_pattern_init(pattern, InitState::Uninit, state);
                 }
@@ -260,11 +300,9 @@ impl<'a> InitChecker<'a> {
                     self.check_assign_target_read(target, stmt.span, state);
                 }
                 self.check_expr(value, state);
-                if value.ty.is_never() {
-                    state.reachable = false;
-                    return;
+                if !diverges {
+                    self.check_assign_target_write(target, stmt.span, state);
                 }
-                self.check_assign_target_write(target, stmt.span, state);
             }
             HirStmtKind::Return(opt_expr) => {
                 if let Some(expr) = opt_expr {
@@ -288,7 +326,6 @@ impl<'a> InitChecker<'a> {
                         );
                     }
                 }
-                state.reachable = false;
             }
             HirStmtKind::Guard {
                 conditions,
@@ -311,14 +348,6 @@ impl<'a> InitChecker<'a> {
                 }
             }
             HirStmtKind::While { conditions, body } => {
-                let is_while_true = conditions.len() == 1
-                    && matches!(
-                        &conditions[0],
-                        HirCondition::Expr(HirExpr {
-                            kind: HirExprKind::BoolLit(true),
-                            ..
-                        })
-                    );
                 let pre_loop = state.clone();
                 let mut pass1 = state.clone();
                 let diags_before = self.bag.len();
@@ -382,10 +411,7 @@ impl<'a> InitChecker<'a> {
                     }
                 }
 
-                if is_while_true && !block_contains_break(body) {
-                    // `while true` with no `break` diverges (never falls through)!
-                    state.reachable = false;
-                } else {
+                if !diverges {
                     // Loop might execute 0 times, so join pre-loop state with post-body state.
                     *state = FlowState::join(&pre_loop, &pass1);
                 }
@@ -458,21 +484,16 @@ impl<'a> InitChecker<'a> {
 
                 *state = FlowState::join(&pre_loop, &pass1);
             }
-            HirStmtKind::Break => {
-                state.reachable = false;
-            }
+            HirStmtKind::Break => {}
             HirStmtKind::Continue => {
                 if let Some(top) = self.continue_states.last_mut() {
                     top.push(state.clone());
                 }
-                state.reachable = false;
             }
-            HirStmtKind::Expr(expr) => {
-                self.check_expr(expr, state);
-                if expr.ty.is_never() {
-                    state.reachable = false;
-                }
-            }
+            HirStmtKind::Expr(expr) => self.check_expr(expr, state),
+        }
+        if diverges {
+            state.reachable = false;
         }
     }
 
@@ -638,9 +659,29 @@ impl<'a> InitChecker<'a> {
         }
     }
 
+    // Actor construction happens outside the turn queue. Even after the
+    // last field receives a value, an initializer can still write to it.
+    // Publishing an identity here would let a second task enter a method
+    // and race that write. Direct access to self.field is checked separately.
+    fn check_actor_init_escape(&mut self, span: Span) {
+        if self
+            .func
+            .owner_ty
+            .as_ref()
+            .is_some_and(|ty| self.ctx.is_actor(ty))
+        {
+            self.bag.emit(
+                Diagnostic::error("an actor initializer cannot publish `self` before it returns")
+                    .with_code("E0326")
+                    .with_primary_label(span, "the actor is still under construction")
+                    .with_help("read or write stored fields through `self` here and call actor methods after construction"),
+            );
+        }
+    }
+
     fn check_expr(&mut self, expr: &HirExpr, state: &mut FlowState) {
         match &expr.kind {
-            HirExprKind::Local(loc) => {
+            HirExprKind::Local(loc) | HirExprKind::Move { local: loc, .. } => {
                 if self.is_init && Some(*loc) == self.self_local {
                     // Bare `self` used outside direct `self.field` access -> check ALL fields initialized!
                     if let Some(missing) = self.first_uninit_self_field(state) {
@@ -654,6 +695,8 @@ impl<'a> InitChecker<'a> {
                                 format!("partially initialized `self` escapes here (`{missing}` not yet initialized)"),
                             ),
                         );
+                    } else {
+                        self.check_actor_init_escape(expr.span);
                     }
                 } else {
                     self.check_local_read(*loc, expr.span, state);
@@ -682,16 +725,8 @@ impl<'a> InitChecker<'a> {
                 }
             }
             HirExprKind::ComputedPropAccess { receiver, .. }
-            | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::OptionalChainField { receiver, .. }
-            | HirExprKind::OptionalChainTupleIndex { receiver, .. } => {
+            | HirExprKind::TupleIndex { receiver, .. } => {
                 self.check_expr(receiver, state);
-            }
-            HirExprKind::OptionalChainCall { receiver, args, .. } => {
-                self.check_expr(receiver, state);
-                for a in args {
-                    self.check_expr(a, state);
-                }
             }
             HirExprKind::Call {
                 callee,
@@ -739,7 +774,7 @@ impl<'a> InitChecker<'a> {
             }
             HirExprKind::InterpolatedString(parts) => {
                 for p in parts {
-                    if let crate::hir::HirStringPart::Expr(e) = p {
+                    for e in p.expressions() {
                         self.check_expr(e, state);
                     }
                 }
@@ -752,6 +787,7 @@ impl<'a> InitChecker<'a> {
             HirExprKind::Closure {
                 captures,
                 locals,
+                ret_ty,
                 body,
                 ..
             } => {
@@ -766,12 +802,13 @@ impl<'a> InitChecker<'a> {
                                 .with_code("E0326")
                                 .with_primary_label(expr.span, "closure captures `self` before all fields are initialized"),
                             );
+                        } else {
+                            self.check_actor_init_escape(cap.span);
                         }
                     } else {
                         self.check_local_read(cap.local, cap.span, state);
                     }
                 }
-                // Also run definite-init inside the closure body itself!
                 let mut inner_state = state.clone();
                 for loc in locals {
                     if loc.is_param {
@@ -780,7 +817,7 @@ impl<'a> InitChecker<'a> {
                 }
                 let saved_is_init = self.is_init;
                 self.is_init = false;
-                self.check_block(body, &mut inner_state);
+                self.check_callable_body(body, inner_state, ret_ty, expr.span, None);
                 self.is_init = saved_is_init;
             }
             HirExprKind::Block(b) => {
@@ -923,37 +960,27 @@ impl<'a> InitChecker<'a> {
 }
 
 fn block_contains_break(blk: &HirBlock) -> bool {
-    for s in &blk.stmts {
-        match &s.kind {
-            HirStmtKind::Break => return true,
-            HirStmtKind::Guard { else_body, .. } if block_contains_break(else_body) => {
-                return true;
-            }
-            HirStmtKind::Expr(e) if expr_contains_break(e) => {
-                return true;
-            }
-            // Do not descend into nested loops (their `break` targets the inner loop).
-            HirStmtKind::While { .. } | HirStmtKind::For { .. } => {}
-            _ => {}
-        }
+    struct BreakFinder {
+        found: bool,
     }
-    blk.tail_expr.as_deref().is_some_and(expr_contains_break)
-}
 
-fn expr_contains_break(e: &HirExpr) -> bool {
-    match &e.kind {
-        HirExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            block_contains_break(then_branch)
-                || else_branch.as_deref().is_some_and(expr_contains_break)
+    impl Visitor for BreakFinder {
+        fn statement(&mut self, stmt: &HirStmt) {
+            self.found |= matches!(stmt.kind, HirStmtKind::Break);
         }
-        HirExprKind::Match { arms, .. } => arms.iter().any(|a| expr_contains_break(&a.body)),
-        HirExprKind::Block(b) => block_contains_break(b),
-        _ => false,
+
+        fn loop_body(&mut self, _body: &HirBlock) -> bool {
+            false
+        }
+
+        fn expression(&mut self, expr: &HirExpr) -> bool {
+            !self.found && !matches!(expr.kind, HirExprKind::Closure { .. })
+        }
     }
+
+    let mut finder = BreakFinder { found: false };
+    visit_block(blk, &mut finder);
+    finder.found
 }
 
 /// Collects all locals declared by `let`/`var`/`par let`/`for`/`if let`/`guard let`

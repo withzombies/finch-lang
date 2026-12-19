@@ -47,6 +47,8 @@ impl TypeFlags {
     pub const IS_CLASS: Self = Self(1 << 4);
     /// The class defines a `Drop` conformance (`drop_hook` is populated).
     pub const HAS_DROP: Self = Self(1 << 5);
+    /// Shared actor identity. A turn protects its private object graph.
+    pub const IS_ACTOR: Self = Self(1 << 6);
 
     /// Creates an empty flag set.
     pub const fn empty() -> Self {
@@ -96,6 +98,11 @@ impl TypeFlags {
     /// Returns `true` when `IS_CLASS` is set.
     pub const fn is_class(self) -> bool {
         self.contains(Self::IS_CLASS)
+    }
+
+    /// Returns `true` when the allocation is an actor.
+    pub const fn is_actor(self) -> bool {
+        self.contains(Self::IS_ACTOR)
     }
 
     /// Returns `true` when `HAS_DROP` is set.

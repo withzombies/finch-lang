@@ -7,7 +7,7 @@
 //! - Exhaustive `match`, `guard let`, definite initialization & standalone `init`
 //! - Immutability, struct `self`, cross-module visibility, `copy`, strings & dicts
 //! - Traits, `associatedtype`, `where` constraints, coherence, synthesis & `Decode`
-//! - Closures, `Send`, `sending` region isolation, `Scope`, `weak var`, `Drop`,
+//! - Closures, `Send`, `move` region isolation, `Scope`, `weak var`, `Drop`,
 //!   `scoped` `onExit` verification & module state
 //!
 //! For every **Reject** case this suite asserts:
@@ -1522,12 +1522,12 @@ func main() {
 }
 
 #[test]
-fn reject_consuming_sending_capture_in_twice() {
+fn reject_consuming_move_capture_in_twice() {
     assert_compile_fails(
-        "consuming_sending_twice",
+        "consuming_move_twice",
         r#"
 class Scratch { var bytes: [Int] }
-func process(_ buffer: sending Scratch) {}
+func process(_ buffer: Scratch) {}
 
 func twice(_ work: () -> Void) {
     work()
@@ -1536,7 +1536,7 @@ func twice(_ work: () -> Void) {
 
 func main() {
     let buffer = Scratch(bytes: [10])
-    twice { process(buffer) }
+    twice { process(move buffer) }
 }
 "#,
         &["may be invoked more than once"],
@@ -1544,18 +1544,18 @@ func main() {
 }
 
 #[test]
-fn reject_reading_sender_alias_after_sending_transfer() {
+fn reject_reading_sender_alias_after_move() {
     // 1. Direct alias read after transfer
     assert_compile_fails(
-        "sending_direct_alias",
+        "move_direct_alias",
         r#"
 class Buffer { var bytes: [Int] }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 
 func bad() {
     let a = Buffer(bytes: [1])
     let alias = a
-    consume(a)
+    consume(move a)
     print(alias.bytes.count)
 }
 "#,
@@ -1564,7 +1564,7 @@ func bad() {
 
     // 2. Alias inside enum `Job.pending(buf)`
     assert_compile_fails(
-        "sending_enum_alias",
+        "move_enum_alias",
         r#"
 class Buffer { var bytes: [Int] }
 enum Job {
@@ -1575,7 +1575,7 @@ enum Job {
 func submit(_ queue: Channel<Job>) -> Result<Void, SendError> {
     let buf = Buffer(bytes: [1])
     let job = Job.pending(buf)
-    let res = queue.send(job)
+    let res = queue.send(move job)
     print(buf.bytes.count)
     return res
 }
@@ -1585,15 +1585,15 @@ func submit(_ queue: Channel<Job>) -> Result<Void, SendError> {
 
     // 3. Conditional `if` branch transfer
     assert_compile_fails(
-        "sending_conditional_branch",
+        "move_conditional_branch",
         r#"
 class Buffer { var bytes: [Int] }
-func consume(_ b: sending Buffer) {}
+func consume(_ b: Buffer) {}
 
 func bad(_ flag: Bool) {
     let buf = Buffer(bytes: [1])
     if flag {
-        consume(buf)
+        consume(move buf)
     }
     print(buf.bytes.count)
 }

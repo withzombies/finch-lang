@@ -63,6 +63,10 @@ thread_local! {
 /// RAII guard ensuring `WORKLIST.active` is reset even if a test hook panics.
 struct ActiveGuard;
 
+pub(crate) fn is_destroying() -> bool {
+    WORKLIST.with(|cell| cell.borrow().active)
+}
+
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
         WORKLIST.with(|cell| {
@@ -125,6 +129,8 @@ pub(crate) unsafe fn destroy_object_iterative(obj: *mut ObjHeader) {
             destroy_single_object(cur);
         }
     }
+    drop(_guard);
+    crate::batteries_sys::dispose::flush(false);
 }
 
 /// Pure TLS/lock-free destruction kernel parameterized by the `visit_strong`

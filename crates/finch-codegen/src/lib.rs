@@ -30,13 +30,31 @@ pub use layout::{
 pub use link::{LinkOptions, LinkedExecutable, link_executable, link_objects};
 pub use lower::{CodegenOptions, CompiledObject, ModuleCodegen};
 
-use finch_mir::MirModule;
+use finch_mir::{MirModule, VerifiedModule};
 
-/// Compiles a verified [`MirModule`] into a native Mach-O / ELF object file.
+/// Compiles the immutable result of HIR lowering. Verification already ran
+/// after the final MIR pass, so lowering can start immediately.
+pub fn compile_verified(
+    module: &VerifiedModule,
+    options: &CodegenOptions,
+) -> Result<CompiledObject, CodegenError> {
+    ModuleCodegen::compile(module.as_module(), options)
+}
+
+/// Checks handwritten or modified MIR before generating native code.
 pub fn compile_module(
     module: &MirModule,
     options: &CodegenOptions,
 ) -> Result<CompiledObject, CodegenError> {
+    finch_mir::verify_module(module).map_err(|errors| {
+        CodegenError::MirVerification(
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
     ModuleCodegen::compile(module, options)
 }
 
@@ -54,6 +72,6 @@ pub fn dump_clif_with_options(
 ) -> Result<String, CodegenError> {
     let mut opts = options.clone();
     opts.capture_clif = true;
-    let compiled = ModuleCodegen::compile(module, &opts)?;
+    let compiled = compile_module(module, &opts)?;
     Ok(compiled.clif_ir.unwrap_or_default())
 }

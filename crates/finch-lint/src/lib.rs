@@ -17,13 +17,13 @@ pub use finch_abi::SupportedTarget;
 pub use finch_diagnostics::{
     ColorMode, Diagnostic, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span,
 };
-use finch_sema::{PackageInput, SemaConfig, TypedPackage, check_package};
-use finch_syntax::{TargetEnv, ast, parse_with_target};
+use finch_sema::{PackageInput, SemaConfig, TypedPackage, check_package, target_env_for};
+use finch_syntax::{ast, parse_with_target};
 
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0012`).
+/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0013`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintCode {
     /// `never-mutated-var`: `var` local binding never reassigned or mutated.
@@ -50,11 +50,13 @@ pub enum LintCode {
     L0011,
     /// `single-line-if-else-statement`: statement-level `if ... else` compressed onto a single line.
     L0012,
+    /// `redundant-test-import`: the module already has an ordinary import.
+    L0013,
 }
 
 impl LintCode {
     /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::L0001,
         Self::L0002,
         Self::L0003,
@@ -67,6 +69,7 @@ impl LintCode {
         Self::L0010,
         Self::L0011,
         Self::L0012,
+        Self::L0013,
     ];
 
     /// Stable code string (e.g. `"L0001"`).
@@ -84,6 +87,7 @@ impl LintCode {
             Self::L0010 => "L0010",
             Self::L0011 => "L0011",
             Self::L0012 => "L0012",
+            Self::L0013 => "L0013",
         }
     }
 
@@ -102,6 +106,7 @@ impl LintCode {
             Self::L0010 => "deep-nesting",
             Self::L0011 => "prefer-guard-early-return",
             Self::L0012 => "single-line-if-else-statement",
+            Self::L0013 => "redundant-test-import",
         }
     }
 
@@ -140,6 +145,7 @@ impl LintCode {
             Self::L0012 => {
                 "statement-level `if`/`else` written on a single line; format across multiple lines or bind with `let x = if ...`"
             }
+            Self::L0013 => "`@Test import` duplicates an ordinary import in the same module",
         }
     }
 
@@ -195,7 +201,7 @@ pub struct LintRule {
 
 impl LintRule {
     /// Returns the complete catalog of built-in `finch-lint` rules.
-    pub const fn all() -> [Self; 12] {
+    pub const fn all() -> [Self; LintCode::ALL.len()] {
         [
             LintCode::L0001.rule(),
             LintCode::L0002.rule(),
@@ -209,6 +215,7 @@ impl LintRule {
             LintCode::L0010.rule(),
             LintCode::L0011.rule(),
             LintCode::L0012.rule(),
+            LintCode::L0013.rule(),
         ]
     }
 }
@@ -416,6 +423,7 @@ pub fn lint_checked_package(
     rules::control_flow::check_package(package, &mut ctx);
 
     // Surface AST passes
+    rules::imports::check_package(package, &asts, &mut ctx);
     for ast_file in asts.values() {
         rules::loops::check_file(ast_file, &mut ctx);
         rules::nesting::check_file(ast_file, &mut ctx);
@@ -426,23 +434,6 @@ pub fn lint_checked_package(
 
     ctx.diagnostics.sort_deterministic();
     ctx.diagnostics
-}
-
-fn target_env_for(target: SupportedTarget) -> TargetEnv<'static> {
-    match target {
-        SupportedTarget::MacOsArm64 => TargetEnv {
-            os: "macOS",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxArm64 => TargetEnv {
-            os: "Linux",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxX86_64 => TargetEnv {
-            os: "Linux",
-            arch: "x86_64",
-        },
-    }
 }
 
 /// Formats the canonical summary line (e.g. `finch lint: 3 warnings emitted`).

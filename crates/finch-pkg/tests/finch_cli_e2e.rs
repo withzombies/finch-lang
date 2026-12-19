@@ -418,16 +418,25 @@ fn dev_dependencies_are_linked_for_tests_only() {
     fs::create_dir_all(helper.join("src")).expect("mkdir helper");
     fs::write(
         helper.join("finch.toml"),
-        "[package]\nname = \"test_kit\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"test_kit\"\nversion = \"0.1.0\"\n[dev-dependencies]\nprivate_kit = { path = \"../missing\" }\n",
     )
     .expect("helper toml");
     fs::write(
         helper.join("src/lib.finch"),
-        "pub func expectedAnswer() -> Int {\n    return 42\n}\n\n@Test\nfunc testHelperPrivate() {\n    #expect(expectedAnswer() == 42)\n}\n",
+        "@Test import private_kit\npub func expectedAnswer() -> Int {\n    return 42\n}\n\n@Test\nfunc testHelperPrivate() {\n    #expect(expectedAnswer() == private_kit.answer())\n}\n",
     )
     .expect("helper lib");
 
-    // Consumer library using `test_kit` ONLY in `[dev-dependencies]` and `tests/api.finch`
+    // Missing test dependencies of the selected package matter only for testing.
+    assert_ok(
+        &run_finch(&helper, &["check"]),
+        "check with unavailable dev-dependency",
+    );
+    let unavailable = run_finch(&helper, &["test"]);
+    assert!(!unavailable.status.success());
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("missing"));
+
+    // Consumer uses the helper from inline tests and an integration suite.
     let app = tmp.path().join("core_calc");
     fs::create_dir_all(app.join("src")).expect("mkdir src");
     fs::create_dir_all(app.join("tests")).expect("mkdir tests");
@@ -438,9 +447,14 @@ fn dev_dependencies_are_linked_for_tests_only() {
     .expect("app toml");
     fs::write(
         app.join("src/lib.finch"),
-        "pub func compute() -> Int {\n    return 40 + 2\n}\n",
+        "@Test import test_kit\npub func compute() -> Int {\n    return 40 + 2\n}\n",
     )
     .expect("app lib");
+    fs::write(
+        app.join("src/checks.finch"),
+        "@Test func inlineCheck() { #expect(compute() == test_kit.expectedAnswer()) }\n@Test func secondCheck() { #expect(test_kit.expectedAnswer() == 42) }",
+    )
+    .expect("inline tests");
     fs::write(
         app.join("tests/api.finch"),
         "import core_calc\nimport test_kit\n\n@Test\nfunc testComputeMatchesHelper() {\n    #expect(core_calc.compute() == test_kit.expectedAnswer())\n}\n",
@@ -472,12 +486,82 @@ fn dev_dependencies_are_linked_for_tests_only() {
         !test_stdout.contains("testHelperPrivate"),
         "dev-dep @Test must not leak into consumer test run:\n{test_stdout}"
     );
+    assert!(
+        test_stdout.contains("test inlineCheck ... ok"),
+        "{test_stdout}"
+    );
+    let filtered = run_finch(&app, &["test", "inlineCheck"]);
+    assert_ok(&filtered, "filter retains imports in other files");
+    let stdout = String::from_utf8_lossy(&filtered.stdout);
+    assert!(
+        stdout.contains("test inlineCheck ... ok") && !stdout.contains("secondCheck"),
+        "{stdout}"
+    );
+    fs::write(
+        app.join("src/helper.finch"),
+        "func helper() -> Int { test_kit.expectedAnswer() }",
+    )
+    .expect("ordinary helper");
+    for command in ["check", "test"] {
+        let denied = run_finch(&app, &[command]);
+        let stderr = String::from_utf8_lossy(&denied.stderr);
+        assert!(
+            !denied.status.success() && stderr.contains("E0214"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("helper.finch") && stderr.contains("@Test import test_kit"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn duration_round_trip_and_ordinary_consumer_in_both_profiles() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+    fs::write(
+        dir.join("finch.toml"),
+        "[package]\nname = \"clock_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("toml");
+    fs::write(
+        dir.join("src/main.finch"),
+        "import time\nfunc main() { print(Duration.seconds(2).asMilliseconds()) }",
+    )
+    .expect("main");
+    for release in [false, true] {
+        let args: &[&str] = if release {
+            &["run", "--release"]
+        } else {
+            &["run"]
+        };
+        let out = run_finch(dir, args);
+        assert_ok(&out, "time consumer");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2000");
+    }
+    let duration = include_str!("../../../stdlib/time/duration.finch");
+    fs::write(dir.join("src/main.finch"), duration).expect("duration tests");
+    for release in [false, true] {
+        let args: &[&str] = if release {
+            &["test", "--release", "durationJsonEncodeDecodeRoundTrip"]
+        } else {
+            &["test", "durationJsonEncodeDecodeRoundTrip"]
+        };
+        let out = run_finch(dir, args);
+        assert_ok(&out, "duration JSON round trip");
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .contains("test durationJsonEncodeDecodeRoundTrip ... ok")
+        );
+    }
 }
 
 #[test]
 fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
     // 1. Unit verification of token-accurate `@Test` blanking preserving exact byte length & strings
-    let src = "let s = \"@Test\"\n@Test\nfunc alpha() {}\n\n@Test\npub func beta() {}\n";
+    let src = "@Test import json\nlet s = \"@Test\"\n@Test\nfunc alpha() { let _ = json.encode(1) }\n\n@Test\npub func beta() {}\n";
     let filtered = finch_pkg::filter_test_attributes(src, finch_pkg::TestStripMode::Filter("beta"));
     assert_eq!(
         filtered.source.len(),
@@ -489,7 +573,13 @@ fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
         filtered.source.contains("\"@Test\""),
         "string literal must not be touched"
     );
-    assert!(filtered.source.contains("     \nfunc alpha()"));
+    assert!(filtered.source.contains("@Test import json"));
+    assert!(!filtered.source.contains("func alpha"));
+    assert!(!filtered.source.contains("json.encode"));
+    assert_eq!(filtered.source.find("func beta"), src.find("func beta"));
+    let stripped = finch_pkg::filter_test_attributes(src, finch_pkg::TestStripMode::StripAll);
+    assert!(!stripped.source.contains("import json"));
+    assert!(!stripped.source.contains("func "));
     assert!(filtered.source.contains("@Test\npub func beta()"));
 
     // 2. Failing `@Test` returns non-zero exit code from `finch test`
@@ -523,16 +613,104 @@ fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
     );
 }
 
+fn write_sample_package(root: &Path, file: &str, contents: &str) {
+    fs::create_dir(root.join("src")).expect("src");
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n",
+    )
+    .expect("manifest");
+    fs::write(root.join("src").join(file), contents).expect("source");
+}
+
+#[test]
+fn checking_an_edit_preserves_metadata_for_the_built_archive() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let src = root.join("src/lib.finch");
+    let meta = root.join("target/debug/deps/sample.meta");
+    let original = "pub func value() -> Int { 42 }";
+    write_sample_package(root, "lib.finch", original);
+    assert_ok(&run_finch(root, &["build", "--lib"]), "build original");
+    let built = fs::read(&meta).expect("built metadata");
+
+    fs::write(&src, "pub func renamed() -> Int { 7 }").expect("edit");
+    assert_ok(&run_finch(root, &["check"]), "check edit");
+    let checked =
+        fs::read(root.join("target/debug/deps/check/sample.meta")).expect("check metadata");
+    let checked: finch_pkg::PackageMetaFile =
+        serde_json::from_slice(&checked).expect("parse check metadata");
+    assert!(
+        checked
+            .modules
+            .iter()
+            .flat_map(|module| &module.functions)
+            .any(|function| function.name == "renamed")
+    );
+    fs::write(&src, original).expect("revert");
+    let rebuild = run_finch(root, &["build", "--lib", "-v"]);
+    assert_ok(&rebuild, "build after reverting edit");
+    assert!(String::from_utf8_lossy(&rebuild.stderr).contains("Fresh sample"));
+    assert!(
+        fs::read(meta).expect("fresh metadata") == built,
+        "finch check replaced the built archive's metadata"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_build_revalidates_the_runtime_at_the_same_path() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let runtime = finchc::locate_runtime_lib(&finchc::RuntimeSearchConfig {
+        allow_cargo_build: true,
+        ..Default::default()
+    })
+    .expect("locate runtime");
+    let archive = root.join("runtime.a");
+    std::os::unix::fs::symlink(runtime.canonicalize().expect("absolute runtime"), &archive)
+        .expect("runtime link");
+    write_sample_package(root, "main.finch", "func main() { print(42) }");
+    let args = ["build", "-v", "--runtime-lib", "runtime.a"];
+    assert_ok(&run_finch(root, &args), "link with explicit runtime");
+    let warm = run_finch(root, &args);
+    assert_ok(&warm, "warm build");
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("Fresh sample"));
+
+    fs::remove_file(&archive).expect("remove symlink");
+    fs::write(&archive, "invalid archive").expect("replace runtime");
+    let replaced = run_finch(root, &args);
+    assert!(
+        !replaced.status.success(),
+        "used stale executable after replacing runtime"
+    );
+    assert!(String::from_utf8_lossy(&replaced.stderr).contains("Compiling sample"));
+    fs::remove_file(&archive).expect("remove runtime");
+    let missing = run_finch(root, &args);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("does not exist"));
+}
+
 #[test]
 fn shared_finch_library_with_rust_bindgen_links_into_downstream_app() {
     let tmp = TempDir::new().expect("tempdir");
 
-    // Local Rust crate `scale_rs`
+    // Cargo also tracks dependencies outside the selected crate's directory.
+    let factor = tmp.path().join("factor");
+    fs::create_dir_all(factor.join("src")).expect("mkdir factor");
+    fs::write(
+        factor.join("Cargo.toml"),
+        "[package]\nname = \"factor\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("factor manifest");
+    let value = factor.join("src/lib.rs");
+    fs::write(&value, "pub const EXTRA: i64 = 0;\n").expect("initial factor");
+
     let rust_dir = tmp.path().join("scale_rs");
     fs::create_dir_all(rust_dir.join("src")).expect("mkdir rust");
     fs::write(
         rust_dir.join("Cargo.toml"),
-        "[package]\nname = \"scale_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        "[package]\nname = \"scale_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nfactor = { path = \"../factor\" }\n\n[workspace]\n",
     )
     .expect("Cargo.toml");
     fs::write(
@@ -586,6 +764,31 @@ fn shared_finch_library_with_rust_bindgen_links_into_downstream_app() {
         run_stdout.contains("scaled=42"),
         "unexpected scaled_app output:\n{run_stdout}"
     );
+
+    // The binding signature and all Finch sources stay identical.
+    fs::write(
+        rust_dir.join("src/lib.rs"),
+        "pub fn scale_add(a: i64, b: i64) -> i64 { (a + b) * (3 + factor::EXTRA) }\n",
+    )
+    .expect("change Rust implementation");
+    let changed = run_finch(&app_dir, &["run"]);
+    assert_ok(&changed, "run after Rust body edit");
+    assert_eq!(String::from_utf8_lossy(&changed.stdout).trim(), "scaled=63");
+    fs::write(&value, "pub const EXTRA: i64 = 1;\n").expect("change indirect Rust input");
+    let indirect = run_finch(&app_dir, &["run"]);
+    assert_ok(&indirect, "run after transitive Rust dependency edit");
+    assert_eq!(
+        String::from_utf8_lossy(&indirect.stdout).trim(),
+        "scaled=84"
+    );
+    let warm = run_finch(&app_dir, &["build", "-v"]);
+    assert_ok(&warm, "warm build with Rust dependency");
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("Fresh scaled_app"));
+
+    fs::remove_file(value).expect("delete transitive source");
+    let invalid = run_finch(&app_dir, &["build"]);
+    assert!(!invalid.status.success(), "used an outdated native library");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("factor"));
 }
 
 #[test]
@@ -629,4 +832,110 @@ fn cli_help_version_and_archive_meta_verification() {
         2,
         "expected finch_metrics and finch_metrics.agg summaries"
     );
+}
+
+#[test]
+fn parameterized_tests_keep_case_names_order_filters_and_failure_counts() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"cases\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let file = root.join("src/lib.finch");
+    let src = r#"@Test import http
+@Test(arguments: [(199, false), (200, true), (299, true), (300, false)])
+func successStatus(_ status: Int, expected: Bool) {
+    #expect(http.Response.statusOnly(status).isSuccess() == expected)
+}
+@Test(arguments: ["abc", "👩🏽‍💻"])
+func hasText(_ label: String) { #expect(label.count > 0) }
+@Test func regular() { #expect(true) }
+"#;
+    fs::write(&file, src).unwrap();
+    let serial = run_finch(root, &["test", "--serial"]);
+    let parallel = run_finch(root, &["test", "--jobs", "2"]);
+    assert_ok(&serial, "serial");
+    assert_ok(&parallel, "parallel");
+    assert_eq!(parallel.stdout, serial.stdout);
+    let stdout = String::from_utf8_lossy(&parallel.stdout);
+    assert!(stdout.contains("7 passed; 0 failed"), "{stdout}");
+    assert!(stdout.contains("test successStatus[2] (299, true) ... ok"));
+    let filtered = run_finch(root, &["test", "successStatus[2]"]);
+    assert_ok(&filtered, "one row");
+    let stdout = String::from_utf8_lossy(&filtered.stdout);
+    assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
+    assert!(!stdout.contains("successStatus[1]"));
+    assert!(!run_finch(root, &["test", "--jobs", "0"]).status.success());
+
+    fs::write(&file, src.replace("(200, true)", "(200, false)")).unwrap();
+    let out = run_finch(root, &["test", "--release", "-j", "2"]);
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("6 passed; 1 failed"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("successStatus[1] (200, false) ... FAILED"));
+    assert!(stderr.contains("lib.finch:4:"), "{stderr}");
+    assert!(stderr.contains("was true\n  expected false"), "{stderr}");
+
+    fs::write(&file, src.replace("(299, true)", "(299, 42)")).unwrap();
+    let bad = run_finch(root, &["test"]);
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("lib.finch:2:") && stderr.contains("Bool"),
+        "{stderr}"
+    );
+    fs::write(&file, src.replace("(299, true)", "(299, true, false)")).unwrap();
+    let bad = run_finch(root, &["test"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("test case 2 supplies 3 arguments"));
+}
+
+#[test]
+fn serial_cases_report_the_same_failures_as_isolated_cases() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"mixed\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.finch"),
+        r#"@Test(arguments: [0, 1, 2])
+func mixed(_ n: Int) {
+    print("test fake ...\n\u{1E}finch-test:\(n + 1)\u{1F}")
+    #expect(n == 1)
+}
+"#,
+    )
+    .unwrap();
+    let serial = run_finch(root, &["test"]);
+    let parallel = run_finch(root, &["test", "--jobs", "2"]);
+    assert_eq!(serial.stdout, parallel.stdout);
+    for output in [&serial, &parallel] {
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{out}\n{err}");
+        assert!(out.contains("test mixed[0] 0 ... FAILED"), "{out}\n{err}");
+        assert!(out.contains("test mixed[1] 1 ... ok"), "{out}");
+        assert!(out.contains("test mixed[2] 2 ... FAILED"), "{out}");
+        assert!(out.contains("1 passed; 2 failed"), "{out}");
+        assert_eq!(
+            err.matches("lib.finch:4: #expect(n == 1) failed").count(),
+            2
+        );
+        assert!(err.contains("n was 0") && err.contains("n was 2"), "{err}");
+        assert!(err.contains("\u{1e}finch-test:1\u{1f}\n"), "{err}");
+    }
+    let filtered = run_finch(root, &["test", "--serial", "mixed[2]"]);
+    assert!(!filtered.status.success());
+    let out = String::from_utf8_lossy(&filtered.stdout);
+    assert!(out.contains("test mixed[2] 2 ... FAILED"), "{out}");
+    assert!(out.contains("0 passed; 1 failed"));
+    assert!(!out.contains("mixed[0]") && !out.contains("mixed[1]"));
 }

@@ -187,8 +187,8 @@ pub fn scan(source: &str) -> Vec<Item<'_>> {
             }
         }
 
-        // Standard or multiline strings
-        if ch == '"' {
+        // Standard, multiline or formatted strings
+        if ch == '"' || cursor.starts_with("f\"") {
             skip_string_literal(&mut cursor, 0);
             items.push(Item {
                 kind: ItemKind::StringLit,
@@ -378,6 +378,22 @@ fn skip_block_comment(cursor: &mut ScanCursor<'_>) {
 }
 
 fn skip_string_literal(cursor: &mut ScanCursor<'_>, hash_count: usize) {
+    if cursor.starts_with("f\"") {
+        // Delegate nested Finch expressions and specs to the real lexer.
+        // The original byte slice, including debug labels, stays intact.
+        let mut input =
+            finch_syntax::lexer::cursor::Cursor::new(finch_syntax::FileId::new(0), cursor.rest());
+        finch_syntax::lexer::strings::lex_string(
+            &mut input,
+            0,
+            false,
+            false,
+            &mut Vec::new(),
+            &mut finch_syntax::DiagnosticBag::new(),
+        );
+        cursor.pos += input.pos();
+        return;
+    }
     for _ in 0..hash_count {
         let _ = cursor.bump();
     }
@@ -524,7 +540,7 @@ fn skip_interpolation_body(cursor: &mut ScanCursor<'_>) {
                 continue;
             }
         }
-        if ch == '"' {
+        if ch == '"' || cursor.starts_with("f\"") {
             skip_string_literal(cursor, 0);
             continue;
         }

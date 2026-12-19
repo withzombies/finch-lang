@@ -56,9 +56,14 @@ target-lexicon = "0.13.6"
 
 # Unicode & OS bindings
 unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
 unicode-normalization = "0.1.26"
 libc = "0.2.191"
+rustix = { version = "1.1.6", features = ["fs"] }
+nix = { version = "0.31.3", default-features = false }
 io-uring = "0.7"
+socket2 = "0.6.5"
+hickory-proto = "0.26.2"
 
 # Serialization, config, and test utilities
 serde = { version = "1.0.230", features = ["derive"] }

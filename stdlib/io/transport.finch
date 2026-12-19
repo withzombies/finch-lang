@@ -4,16 +4,198 @@
 /// `RecordingTransport`, direct `TcpConnector`, RFC 1928/1929 `Socks5Connector`,
 /// and HTTP/1.1 `CONNECT` tunnel `HttpConnectConnector`.
 ///
-/// Transports are `struct`s whose mutable state lives behind `Mutex`/`Atomic`
-/// handles, so one end can be handed to a `par let` child or `scope.spawn`
-/// task (class instances never cross tasks).
+/// Each transport implements the read and write traits separately.
+/// A generic ByteTransport supports both operations through its supertraits.
 
+import bytes
+import encoding
+import endian
+import fs
 import io
-import json
+import ip
 import sync
 import tasks
 
 // ---- Traits ----
+
+/// A successful read returns at most `maxBytes`. Only an empty read signals EOF.
+pub trait ByteReader {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError>
+}
+
+/// A successful write accepts every byte, including an empty chunk.
+pub trait ByteWriter {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError>
+}
+
+impl ByteReader for Reader {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        return self.readBytes(maxBytes: maxBytes)
+    }
+}
+
+impl ByteReader for bytes.ByteReader {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let left = self.remaining()
+        return self.readExact(if maxBytes < left { maxBytes } else { left })
+            .mapError { e in IOError.other(e.description()) }
+    }
+}
+
+impl ByteWriter for bytes.ByteWriter {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.writeBytes(chunk)
+        return .ok(())
+    }
+}
+
+/// Close the parent file even if the callback retains or returns its reader.
+pub func withReader<T>(
+    _ path: String,
+    body: (Reader) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let file = File.openReadOnly(path)?
+    return scoped {
+        let input = file.reader()?
+        return body(input)
+    } onExit: {
+        file.close()
+    }
+}
+
+pub typealias WriteMode = fs.WriteMode
+
+/// An output is usable only inside its withWriter call.
+pub class FileWriter {
+    let file: fs.PendingFile
+    var open: Bool = true
+}
+
+/// A short explanation for logs and command-line diagnostics. Keep the
+/// original error value when the caller needs to choose a recovery path.
+pub func errorMessage(_ error: IOError) -> String {
+    match error {
+        case .closed => "stream closed"
+        case .unsupported => "unsupported I/O operation"
+        case .limitExceeded => "byte limit exceeded"
+        case .notFound => "not found"
+        case let .other(message) => message
+    }
+}
+
+func outputError(_ error: fs.FsError) -> IOError {
+    match error {
+        case .notFound(_) => .notFound
+        case .unsupported(_) => .unsupported
+        case _ => .other(error.description())
+    }
+}
+
+impl ByteWriter for FileWriter {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        guard self.open else { return .err(.closed) }
+        return self.file.write(chunk).mapError(outputError)
+    }
+}
+
+func useOutput<T>(
+    _ pending: fs.PendingFile,
+    _ body: (FileWriter) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let writer = FileWriter(file: pending)
+    return scoped {
+        let result = body(writer)
+        match result {
+            case let .err(cause) => {
+                if let cleanup = pending.discard().err() {
+                    return .err(.other("\(errorMessage(cause)) (cleanup failed: \(cleanup))"))
+                }
+                return .err(cause)
+            }
+            case let .ok(value) => {
+                pending.finish().mapError(outputError)?
+                return .ok(value)
+            }
+        }
+    } onExit: {
+        writer.open = false
+        pending.abandon()
+    }
+}
+
+pub func withWriter<T>(
+    _ path: String,
+    mode: WriteMode = .createNew,
+    body: (FileWriter) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let output = fs.openOutput(path, mode: mode).mapError(outputError)?
+    return useOutput(output, body)
+}
+
+/// Stage a streamed file below an open directory, then publish it on success.
+pub func withWriter<T>(
+    _ root: fs.Root,
+    name: String,
+    createParents: Bool = false,
+    replace: Bool = false,
+    body: (FileWriter) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let output = root.stageFile(name, createParents: createParents, replace: replace)
+        .mapError(outputError)?
+    return useOutput(output, body)
+}
+
+/// Once the exact limit is reached, probe just one byte before reporting EOF.
+/// End of stream and limit failures are sticky across subsequent reads.
+pub class LimitedReader<R: ByteReader> {
+    let source: R
+    var remaining: Int
+    var failed: Bool = false
+    var ended: Bool = false
+}
+
+pub func limitReader<R: ByteReader>(_ source: R, maxBytes: Int) -> LimitedReader<R> {
+    LimitedReader(source: source, remaining: maxBytes)
+}
+
+impl<R: ByteReader> ByteReader for LimitedReader<R> {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        guard self.remaining >= 0 else { return .err(.other("negative byte limit")) }
+        if self.failed { return .err(.limitExceeded) }
+        if self.ended { return .ok([]) }
+        let allowance = if self.remaining < maxBytes { self.remaining } else { maxBytes }
+        let size = if allowance == 0 { 1 } else { allowance }
+        let chunk = self.source.read(size)?
+        if chunk.isEmpty {
+            self.ended = true
+        } else if chunk.count > allowance {
+            self.failed = true
+            return .err(.limitExceeded)
+        }
+        self.remaining -= chunk.count
+        return .ok(chunk)
+    }
+}
+
+/// Write each chunk in order. If either sink fails, the other may hold a prefix.
+pub struct TeeWriter<A: ByteWriter, B: ByteWriter> {
+    let first: A
+    let second: B
+}
+
+pub func teeWriter<A: ByteWriter, B: ByteWriter>(_ a: A, _ b: B) -> TeeWriter<A, B> {
+    TeeWriter(first: a, second: b)
+}
+
+impl<A: ByteWriter, B: ByteWriter> ByteWriter for TeeWriter<A, B> {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.first.writeAll(chunk)?
+        return self.second.writeAll(chunk)
+    }
+}
 
 /// A duplex, ordered byte stream (TCP socket, TLS session, in-memory pipe, proxy tunnel).
 ///
@@ -21,15 +203,11 @@ import tasks
 /// stream. `readExact(_:)` and `readLine()` fail with `.closed` when the stream ends early
 /// (`readLine()` returns a final unterminated line if one is pending). Bytes prefetched by
 /// `readLine()` stay buffered for later reads.
-pub trait ByteTransport {
-    /// Reads up to `maxBytes` bytes, waiting until at least one byte or end of stream.
-    func read(_ maxBytes: Int) -> Result<[UInt8], IOError>
+pub trait ByteTransport: ByteReader & ByteWriter {
     /// Reads exactly `count` bytes.
     func readExact(_ count: Int) -> Result<[UInt8], IOError>
     /// Reads one `\n`-terminated UTF-8 line, stripping the `\n` and an optional `\r`.
     func readLine() -> Result<String, IOError>
-    /// Writes every byte of `bytes`.
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
     /// Flushes buffered output (a no-op for unbuffered transports).
     func flush() -> Result<Void, IOError>
     /// Closes the transport. Never suspends.
@@ -48,51 +226,6 @@ pub trait StreamConnector: Send {
 }
 
 // ---- UTF-8 helpers ----
-
-func tpAsciiChar(_ code: Int) -> String {
-    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-    if code >= 32 && code <= 126 {
-        return table.slice(utf8: (code - 32)..<(code - 31)) ?? ""
-    }
-    if code == 9 {
-        return "\t"
-    }
-    if code == 10 {
-        return "\n"
-    }
-    if code == 13 {
-        return "\r"
-    }
-    return ""
-}
-
-func tpHexDigit(_ nibble: Int) -> String {
-    let digits = "0123456789abcdef"
-    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
-}
-
-func tpHex4(_ code: Int) -> String {
-    tpHexDigit((code >> 12) & 15) + tpHexDigit((code >> 8) & 15) + tpHexDigit((code >> 4) & 15) + tpHexDigit(code & 15)
-}
-
-func tpJsonEscapeScalar(_ cp: Int) -> String {
-    if cp == 34 {
-        return "\\\""
-    }
-    if cp == 92 {
-        return "\\\\"
-    }
-    if cp >= 32 && cp <= 126 {
-        return tpAsciiChar(cp)
-    }
-    if cp <= 65535 {
-        return "\\u" + tpHex4(cp)
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    return "\\u" + tpHex4(hi) + "\\u" + tpHex4(lo)
-}
 
 /// Decodes strict RFC 3629 UTF-8 `bytes` into a `String`, returning `nil` for malformed input
 /// (overlong forms, surrogates, scalars above `U+10FFFF`, truncated sequences).
@@ -126,23 +259,12 @@ func tpPushFront(_ pending: Mutex<[UInt8]>, _ bytes: [UInt8]) {
     let _ = pending.update { q in bytes.appending(contentsOf: q) }
 }
 
-func tpIndexOfNewline(_ bytes: [UInt8], from start: Int) -> Int? {
-    var i = start
-    while i < bytes.count {
-        if bytes[i] == UInt8(10) {
-            return .some(i)
-        }
-        i += 1
-    }
-    return nil
-}
-
 func tpLineFromBytes(_ raw: [UInt8]) -> Result<String, IOError> {
     var line = raw
     if !line.isEmpty && line[line.count - 1] == UInt8(13) {
         line = line.slice(0..<(line.count - 1))
     }
-    guard let text = decodeUtf8(line) else {
+    guard let text = String.fromUtf8(line) else {
         return .err(.other("invalid UTF-8 in line"))
     }
     return .ok(text)
@@ -153,10 +275,7 @@ func tpBufferedRead(
     _ maxBytes: Int,
     _ raw: (Int) -> Result<[UInt8], IOError>
 ) -> Result<[UInt8], IOError> {
-    if maxBytes <= 0 {
-        let none: [UInt8] = []
-        return .ok(none)
-    }
+    guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
     let buffered = tpTakeUpTo(pending, maxBytes)
     if !buffered.isEmpty {
         return .ok(buffered)
@@ -200,7 +319,7 @@ func tpBufferedReadLine(
     var acc = tpTakeAll(pending)
     var scanFrom = 0
     while true {
-        if let idx = tpIndexOfNewline(acc, from: scanFrom) {
+        if let idx = acc.firstIndex(of: 10, in: scanFrom..<acc.count) {
             tpPushFront(pending, acc.slice((idx + 1)..<acc.count))
             return tpLineFromBytes(acc.slice(0..<idx))
         }
@@ -239,7 +358,7 @@ func tpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> 
 /// Bytes prefetched by `readLine()` remain in an internal buffer so `read`, `readExact`,
 /// and `readLine` compose without losing data. The transport is `Send`: one task may
 /// read while another writes.
-pub struct SocketTransport {
+pub class SocketTransport {
     let socket: Socket
     let pending: Mutex<[UInt8]>
     let chunkSize: Int
@@ -274,12 +393,23 @@ impl SocketTransport {
     }
 }
 
-impl ByteTransport for SocketTransport {
+impl ByteReader for SocketTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let sock = self.socket
         return tpBufferedRead(self.pending, maxBytes, { n in sock.read(maxBytes: n) })
     }
+}
 
+impl ByteWriter for SocketTransport {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        return tpSocketWrite(self.socket, bytes)
+    }
+}
+
+impl ByteTransport for SocketTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         let sock = self.socket
         return tpBufferedReadExact(self.pending, count, { n in sock.read(maxBytes: n) })
@@ -288,13 +418,6 @@ impl ByteTransport for SocketTransport {
     func readLine() -> Result<String, IOError> {
         let sock = self.socket
         return tpBufferedReadLine(self.pending, self.chunkSize, { n in sock.read(maxBytes: n) })
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if bytes.isEmpty {
-            return .ok(())
-        }
-        return tpSocketWrite(self.socket, bytes)
     }
 
     func flush() -> Result<Void, IOError> {
@@ -308,54 +431,44 @@ impl ByteTransport for SocketTransport {
 
 // ---- MemoryDuplexTransport ----
 
+// A direction owns its byte queue and the flag set by its writer.
+// The two endpoints view that same direction as an inbox and an outbox.
+class PipeDirection {
+    let bytes: Mutex<[UInt8]>
+    let closed: Atomic<Int>
+}
+
 /// One end of an in-memory duplex byte pipe. Create connected ends with
 /// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
 ///
 /// Both ends are `Send`, so client and server tasks in `par let` or `scope.spawn` can
 /// speak arbitrary binary protocols with no OS sockets. `close()` on either end ends the
 /// stream for the peer once queued bytes are drained.
-pub struct MemoryDuplexTransport {
-    let inbox: Mutex<[UInt8]>
-    let outbox: Mutex<[UInt8]>
+pub class MemoryDuplexTransport {
+    let inbox: PipeDirection
+    let outbox: PipeDirection
     let pending: Mutex<[UInt8]>
-    let selfClosed: Atomic<Int>
-    let peerClosed: Atomic<Int>
     let bytesSent: Atomic<Int>
 }
 
 impl MemoryDuplexTransport {
     /// Creates two connected ends `(a, b)`.
     pub static func pair() -> (MemoryDuplexTransport, MemoryDuplexTransport) {
-        let e1: [UInt8] = []
-        let e2: [UInt8] = []
-        let e3: [UInt8] = []
-        let e4: [UInt8] = []
-        let aToB = Mutex(e1)
-        let bToA = Mutex(e2)
-        let aClosed = Atomic(0)
-        let bClosed = Atomic(0)
+        let empty: [UInt8] = []
+        let aToB = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
+        let bToA = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
         let a = MemoryDuplexTransport(
-            inbox: bToA,
-            outbox: aToB,
-            pending: Mutex(e3),
-            selfClosed: aClosed,
-            peerClosed: bClosed,
-            bytesSent: Atomic(0)
+            inbox: bToA, outbox: aToB, pending: Mutex(empty), bytesSent: Atomic(0)
         )
         let b = MemoryDuplexTransport(
-            inbox: aToB,
-            outbox: bToA,
-            pending: Mutex(e4),
-            selfClosed: bClosed,
-            peerClosed: aClosed,
-            bytesSent: Atomic(0)
+            inbox: aToB, outbox: bToA, pending: Mutex(empty), bytesSent: Atomic(0)
         )
         return (a, b)
     }
 
     /// Returns `true` once either end has been closed.
     pub func isClosed() -> Bool {
-        self.selfClosed.read() > 0 || self.peerClosed.read() > 0
+        self.outbox.closed.read() > 0 || self.inbox.closed.read() > 0
     }
 
     /// Returns the total number of bytes written through this end.
@@ -366,16 +479,14 @@ impl MemoryDuplexTransport {
     func rawRead(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         var spins = 0
         while true {
-            if self.selfClosed.read() > 0 {
+            if self.outbox.closed.read() > 0 {
                 return .err(.closed)
             }
-            let got = tpTakeUpTo(self.inbox, maxBytes)
-            if !got.isEmpty {
+            // An empty read is EOF only after observing the peer close.
+            let closed = self.inbox.closed.read() > 0
+            let got = tpTakeUpTo(self.inbox.bytes, maxBytes)
+            if !got.isEmpty || closed {
                 return .ok(got)
-            }
-            if self.peerClosed.read() > 0 {
-                let late = tpTakeUpTo(self.inbox, maxBytes)
-                return .ok(late)
             }
             if spins < 64 {
                 tasks.yieldNow()
@@ -388,12 +499,30 @@ impl MemoryDuplexTransport {
     }
 }
 
-impl ByteTransport for MemoryDuplexTransport {
+impl ByteReader for MemoryDuplexTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let me = self
         return tpBufferedRead(self.pending, maxBytes, { n in me.rawRead(n) })
     }
+}
 
+impl ByteWriter for MemoryDuplexTransport {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        let accepted = self.outbox.bytes.withLock { q in
+            if self.isClosed() {
+                return (q, false)
+            }
+            return (q.appending(contentsOf: bytes), true)
+        }
+        if !accepted {
+            return .err(.closed)
+        }
+        let _ = self.bytesSent.add(bytes.count)
+        return .ok(())
+    }
+}
+
+impl ByteTransport for MemoryDuplexTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         let me = self
         return tpBufferedReadExact(self.pending, count, { n in me.rawRead(n) })
@@ -404,24 +533,12 @@ impl ByteTransport for MemoryDuplexTransport {
         return tpBufferedReadLine(self.pending, 4096, { n in me.rawRead(n) })
     }
 
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if self.selfClosed.read() > 0 || self.peerClosed.read() > 0 {
-            return .err(.closed)
-        }
-        if bytes.isEmpty {
-            return .ok(())
-        }
-        let _ = self.outbox.update { q in q.appending(contentsOf: bytes) }
-        let _ = self.bytesSent.add(bytes.count)
-        return .ok(())
-    }
-
     func flush() -> Result<Void, IOError> {
         .ok(())
     }
 
     func close() {
-        let _ = self.selfClosed.add(1)
+        let _ = self.outbox.closed.add(1)
     }
 }
 
@@ -429,7 +546,7 @@ impl ByteTransport for MemoryDuplexTransport {
 
 /// Wraps any `ByteTransport` and records every byte slice read and written, in order,
 /// for protocol debugging and tests.
-pub struct RecordingTransport<Inner: ByteTransport> {
+pub class RecordingTransport<Inner: ByteTransport> {
     let inner: Inner
     let readLog: Mutex<[[UInt8]]>
     let writeLog: Mutex<[[UInt8]]>
@@ -442,7 +559,7 @@ pub func recording<Inner: ByteTransport>(_ inner: Inner) -> RecordingTransport<I
     return RecordingTransport(inner: inner, readLog: Mutex(r), writeLog: Mutex(w))
 }
 
-impl < Inner: ByteTransport > RecordingTransport<Inner> {
+impl<Inner: ByteTransport> RecordingTransport<Inner> {
     /// Returns the wrapped transport.
     pub func innerTransport() -> Inner {
         self.inner
@@ -483,13 +600,22 @@ impl < Inner: ByteTransport > RecordingTransport<Inner> {
     }
 }
 
-impl < Inner: ByteTransport > ByteTransport for RecordingTransport<Inner> {
+impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let got = self.inner.read(maxBytes)?
         self.recordRead(got)
         return .ok(got)
     }
+}
 
+impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        let _ = self.writeLog.update { log in log.appending(bytes) }
+        return self.inner.writeAll(bytes)
+    }
+}
+
+impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         let got = self.inner.readExact(count)?
         self.recordRead(got)
@@ -500,11 +626,6 @@ impl < Inner: ByteTransport > ByteTransport for RecordingTransport<Inner> {
         let line = self.inner.readLine()?
         self.recordRead(line.utf8.toArray().appending(UInt8(10)))
         return .ok(line)
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        let _ = self.writeLog.update { log in log.appending(bytes) }
-        return self.inner.writeAll(bytes)
     }
 
     func flush() -> Result<Void, IOError> {
@@ -518,115 +639,17 @@ impl < Inner: ByteTransport > ByteTransport for RecordingTransport<Inner> {
 
 // ---- Endpoint helpers ----
 
-func tpParsePort(_ text: String) -> Int? {
-    let raw = text.utf8.toArray()
-    if raw.isEmpty || raw.count > 5 {
-        return nil
-    }
-    var acc = 0
-    for b in raw {
-        let c = Int(b)
-        if c < 48 || c > 57 {
-            return nil
-        }
-        acc = acc * 10 + (c - 48)
-    }
-    if acc < 1 || acc > 65535 {
-        return nil
-    }
-    return .some(acc)
-}
-
-/// Splits `"host:port"` (or `"[v6]:port"`) into `(host, port)`.
+/// Split a validated destination into an unbracketed host and a TCP port.
 pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
-    let raw = endpoint.utf8.toArray()
-    var colon = -1
-    var i = raw.count - 1
-    while i >= 0 {
-        if raw[i] == UInt8(58) {
-            colon = i
-            break
-        }
-        i -= 1
+    guard case let .ok(pair) = HostPort.parse(endpoint) else {
+        return .err(.other("invalid endpoint '\(endpoint)'"))
     }
-    if colon <= 0 {
-        return .err(.other("invalid endpoint '\(endpoint)': expected host:port"))
-    }
-    var host = endpoint.slice(utf8: 0..<colon) ?? ""
-    if host.hasPrefix("[") && host.hasSuffix("]") {
-        let hb = host.utf8.count
-        host = host.slice(utf8: 1..<(hb - 1)) ?? ""
-    }
-    if host.isEmpty {
-        return .err(.other("invalid endpoint '\(endpoint)': empty host"))
-    }
-    let portText = endpoint.slice(utf8: (colon + 1)..<raw.count) ?? ""
-    guard let port = tpParsePort(portText) else {
-        return .err(.other("invalid endpoint '\(endpoint)': bad port"))
-    }
-    return .ok((host, port))
-}
-
-func tpParseIpv4(_ host: String) -> [UInt8]? {
-    let parts = host.split(separator: ".")
-    if parts.count != 4 {
-        return nil
-    }
-    var out: [UInt8] = []
-    for part in parts {
-        let raw = part.utf8.toArray()
-        if raw.isEmpty || raw.count > 3 {
-            return nil
-        }
-        var acc = 0
-        for b in raw {
-            let c = Int(b)
-            if c < 48 || c > 57 {
-                return nil
-            }
-            acc = acc * 10 + (c - 48)
-        }
-        if acc > 255 {
-            return nil
-        }
-        out = out.appending(UInt8(acc))
-    }
-    return .some(out)
-}
-
-func tpBase64(_ bytes: [UInt8]) -> String {
-    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    var parts: [String] = []
-    var i = 0
-    while i < bytes.count {
-        let b0 = Int(bytes[i])
-        let b1 = if i + 1 < bytes.count { Int(bytes[i + 1]) } else { 0 }
-        let b2 = if i + 2 < bytes.count { Int(bytes[i + 2]) } else { 0 }
-        let triple = (b0 << 16) | (b1 << 8) | b2
-        let idx0 = (triple >> 18) & 63
-        let idx1 = (triple >> 12) & 63
-        let idx2 = (triple >> 6) & 63
-        let idx3 = triple & 63
-        parts = parts.appending(alphabet.slice(utf8: idx0..<(idx0 + 1)) ?? "")
-        parts = parts.appending(alphabet.slice(utf8: idx1..<(idx1 + 1)) ?? "")
-        if i + 1 < bytes.count {
-            parts = parts.appending(alphabet.slice(utf8: idx2..<(idx2 + 1)) ?? "")
-        } else {
-            parts = parts.appending("=")
-        }
-        if i + 2 < bytes.count {
-            parts = parts.appending(alphabet.slice(utf8: idx3..<(idx3 + 1)) ?? "")
-        } else {
-            parts = parts.appending("=")
-        }
-        i += 3
-    }
-    return parts.join("")
+    return .ok((pair.host, pair.port))
 }
 
 /// Builds a `Basic` `Proxy-Authorization` header value from `username` and `password`.
 pub func proxyBasicAuth(username: String, password: String) -> String {
-    "Basic " + tpBase64((username + ":" + password).utf8.toArray())
+    "Basic " + encoding.encodeBase64((username + ":" + password).utf8.toArray())
 }
 
 // ---- TcpConnector ----
@@ -660,23 +683,29 @@ func tpSocks5ReplyText(_ rep: Int) -> String {
     }
 }
 
-/// Builds the RFC 1928 `CONNECT` request for `host:port`, using `ATYP=0x01` for IPv4
-/// literals and `ATYP=0x03` (length-prefixed domain name) otherwise.
+/// Encode IPv4 and IPv6 literals directly. A name is sent to the proxy
+/// unchanged for remote resolution. SOCKS5 has no IPv6 zone field.
 pub func socks5ConnectRequest(host: String, port: Int) -> Result<[UInt8], IOError> {
     var req: [UInt8] = [UInt8(5), UInt8(1), UInt8(0)]
-    if let ip = tpParseIpv4(host) {
-        req = req.appending(UInt8(1)).appending(contentsOf: ip)
+    if case let .ok(address) = IpAddress.parse(host) {
+        let kind = if address.family() == .ipv4 { UInt8(1) } else { UInt8(4) }
+        req = req.appending(kind).appending(contentsOf: address.bytes())
     } else {
+        if host.contains("%") || HostPort.of(host, port: port).isErr {
+            return .err(.other("socks5: invalid endpoint"))
+        }
         let name = host.utf8.toArray()
         if name.isEmpty || name.count > 255 {
             return .err(.other("socks5: host name must be 1...255 bytes"))
         }
-        req = req.appending(UInt8(3)).appending(UInt8(name.count)).appending(contentsOf: name)
+        req = req.appending(UInt8(3))
+            .appending(UInt8(name.count))
+            .appending(contentsOf: name)
     }
     if port < 1 || port > 65535 {
         return .err(.other("socks5: port out of range"))
     }
-    return .ok(req.appending(UInt8((port >> 8) & 255)).appending(UInt8(port & 255)))
+    return .ok(endian.appendU16(UInt16(port), to: req, order: .big))
 }
 
 func tpSocks5Handshake<T: ByteTransport>(
@@ -687,7 +716,11 @@ func tpSocks5Handshake<T: ByteTransport>(
     password: String?
 ) -> Result<Void, IOError> {
     let useAuth = username.isSome
-    let greeting: [UInt8] = if useAuth { [UInt8(5), UInt8(1), UInt8(2)] } else { [UInt8(5), UInt8(1), UInt8(0)] }
+    let greeting: [UInt8] = if useAuth {
+        [UInt8(5), UInt8(1), UInt8(2)]
+    } else {
+        [UInt8(5), UInt8(1), UInt8(0)]
+    }
     t.writeAll(greeting)?
     t.flush()?
     let choice = t.readExact(2)?
@@ -755,7 +788,7 @@ pub struct Socks5Connector<Inner: StreamConnector> {
     pub let password: String? = nil
 }
 
-impl < Inner: StreamConnector > StreamConnector for Socks5Connector<Inner> {
+impl<Inner: StreamConnector> StreamConnector for Socks5Connector<Inner> {
     func connect(_ endpoint: String) -> Result<Inner.Transport, IOError> {
         let target = splitHostPort(endpoint)?
         let t = self.inner.connect(self.proxyAddress)?
@@ -801,8 +834,8 @@ pub func socks5Accept<T: ByteTransport>(
         let user = client.readExact(Int(ver[1]))?
         let plen = client.readExact(1)?
         let pass = client.readExact(Int(plen[0]))?
-        let okUser = decodeUtf8(user) == username
-        let okPass = decodeUtf8(pass) == password
+        let okUser = String.fromUtf8(user) == username
+        let okPass = String.fromUtf8(pass) == password
         if !(okUser && okPass) {
             client.writeAll([UInt8(1), UInt8(1)])?
             return .err(.other("socks5: bad credentials"))
@@ -815,20 +848,31 @@ pub func socks5Accept<T: ByteTransport>(
     }
     let atyp = Int(req[3])
     var host = ""
-    if atyp == 1 {
-        let ip = client.readExact(4)?
-        host = "\(Int(ip[0])).\(Int(ip[1])).\(Int(ip[2])).\(Int(ip[3]))"
+    if atyp == 1 || atyp == 4 {
+        let size = if atyp == 1 { 4 } else { 16 }
+        let bytes = client.readExact(size)?
+        guard case let .ok(address) = IpAddress.fromBytes(bytes) else {
+            return .err(.other("socks5: invalid numeric address"))
+        }
+        host = address.description()
     } else if atyp == 3 {
         let len = client.readExact(1)?
         let name = client.readExact(Int(len[0]))?
-        host = decodeUtf8(name) ?? ""
+        host = String.fromUtf8(name) ?? ""
+        if host.contains("%") || host.contains(":") {
+            return .err(.other("socks5: invalid domain"))
+        }
     } else {
         let _ = client.writeAll([UInt8(5), UInt8(8), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
         return .err(.other("socks5: unsupported address type \(atyp)"))
     }
     let portBytes = client.readExact(2)?
-    let port = (Int(portBytes[0]) << 8) | Int(portBytes[1])
-    return .ok("\(host):\(port)")
+    guard let value = endian.readU16(portBytes, at: 0, order: .big) else { return .err(.closed) }
+    let port = Int(value)
+    guard case let .ok(target) = HostPort.of(host, port: port) else {
+        return .err(.other("socks5: invalid endpoint"))
+    }
+    return .ok(target.format())
 }
 
 /// Sends a SOCKS5 reply with `code` (`0` = succeeded, `5` = connection refused, ...) and an
@@ -903,7 +947,7 @@ pub struct HttpConnectConnector<Inner: StreamConnector> {
     pub let proxyAuthorization: String? = nil
 }
 
-impl < Inner: StreamConnector > StreamConnector for HttpConnectConnector<Inner> {
+impl<Inner: StreamConnector> StreamConnector for HttpConnectConnector<Inner> {
     func connect(_ endpoint: String) -> Result<Inner.Transport, IOError> {
         let _ = splitHostPort(endpoint)?
         let t = self.inner.connect(self.proxyAddress)?
@@ -976,13 +1020,15 @@ pub func httpConnectConnector(_ proxyAddress: String) -> TcpHttpConnectConnector
 }
 
 /// Copies bytes from `source` to `sink` until `source` ends, returning the byte count.
-pub func pumpBytes<A: ByteTransport, B: ByteTransport>(from source: A, to sink: B) -> Result<Int, IOError> {
+pub func pumpBytes<A: ByteReader, B: ByteWriter>(from source: A, to sink: B) -> Result<Int, IOError> {
     var total = 0
     while true {
         let chunk = source.read(16384)?
         if chunk.isEmpty {
             return .ok(total)
         }
+        guard chunk.count <= 16384 else { return .err(.other("reader exceeded requested size")) }
+        guard total <= 9223372036854775807 - chunk.count else { return .err(.limitExceeded) }
         sink.writeAll(chunk)?
         total += chunk.count
     }
@@ -990,6 +1036,70 @@ pub func pumpBytes<A: ByteTransport, B: ByteTransport>(from source: A, to sink: 
 }
 
 // ---- Test fixtures ----
+
+// Exercise the two directions independently with a short-reading source.
+class ShortSource {
+    var reads: Int = 0
+    var sizes: [Int] = []
+    let input: bytes.ByteReader
+}
+
+impl ByteReader for ShortSource {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.reads += 1
+        self.sizes = self.sizes.appending(maxBytes)
+        return self.input.read(if maxBytes > 2 { 2 } else { maxBytes })
+    }
+}
+
+struct FailedSink {}
+impl ByteWriter for FailedSink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+@Test
+func pumpShortReadsIntoIndependentSinks() {
+    let input = ShortSource(input: bytes.ByteReader.fromBytes("abcde".utf8.toArray()))
+    let a = bytes.ByteWriter.empty()
+    let b = bytes.ByteWriter.empty()
+    let source = limitReader(input, maxBytes: 5)
+    let copied = pumpBytes(from: source, to: teeWriter(a, b))
+    #expect(copied == .ok(5))
+    #expect(a.toBytes() == "abcde".utf8.toArray())
+    #expect(b.toBytes() == a.toBytes())
+    #expect(source.read(1).unwrapOr([UInt8(1)]).isEmpty)
+    #expect(input.reads == 4)
+    #expect(input.sizes == [5, 3, 1, 1])
+}
+
+@Test
+func pumpLimitNeverWritesItsProbe() {
+    let input = bytes.ByteReader.fromBytes("abcdefg".utf8.toArray())
+    let out = bytes.ByteWriter.empty()
+    let source = limitReader(input, maxBytes: 3)
+    #expect(pumpBytes(from: source, to: out) == .err(.limitExceeded))
+    #expect(out.toBytes() == "abc".utf8.toArray())
+    #expect(source.read(1) == .err(.limitExceeded))
+    #expect(input.position() == 4)
+    #expect(input.read(0).isErr)
+    #expect(input.read(-1).isErr)
+    #expect(limitReader(input, maxBytes: -1).read(5).isErr)
+    #expect(input.position() == 4)
+    #expect(limitReader(input, maxBytes: 0).read(5) == .err(.limitExceeded))
+    #expect(input.position() == 5)
+    let empty = limitReader(bytes.ByteReader.fromBytes([]), maxBytes: 0)
+    #expect(pumpBytes(from: empty, to: out) == .ok(0))
+}
+
+@Test
+func pumpStopsAtFirstSinkError() {
+    let input = ShortSource(input: bytes.ByteReader.fromBytes("abcde".utf8.toArray()))
+    let out = bytes.ByteWriter.empty()
+    #expect(pumpBytes(from: input, to: teeWriter(out, FailedSink())) == .err(.closed))
+    #expect(input.reads == 1)
+    #expect(input.input.position() == 2)
+    #expect(out.toBytes() == "ab".utf8.toArray())
+}
 
 struct TpFixedConnector {
     let end: MemoryDuplexTransport
@@ -1005,13 +1115,13 @@ func tpBytes(_ text: String) -> [UInt8] {
     text.utf8.toArray()
 }
 
-func tpErrText(_ e: IOError) -> String {
-    match e {
-        case .closed => "closed"
-        case .unsupported => "unsupported"
-        case .notFound => "notFound"
-        case let .other(m) => m
-    }
+@Test
+func ioErrorMessagesPreserveUnderlyingCauses() {
+    #expect(errorMessage(.closed) == "stream closed")
+    #expect(errorMessage(.unsupported) == "unsupported I/O operation")
+    #expect(errorMessage(.limitExceeded) == "byte limit exceeded")
+    #expect(errorMessage(.notFound) == "not found")
+    #expect(errorMessage(.other("disk full")) == "disk full")
 }
 
 func tpLoopbackPair(_ listener: Listener) -> Result<(SocketTransport, SocketTransport), IOError> {
@@ -1162,6 +1272,30 @@ func transportMemoryDuplexCloseEndsPeerAfterDrain() {
 }
 
 @Test
+func transportMemoryDuplexCloseRaceDrainsAcceptedWrites() {
+    let empty: [UInt8] = []
+    for _ in 0..<64 {
+        let ends = MemoryDuplexTransport.pair()
+        let sender = ends.0
+        let receiver = ends.1
+        let delivered = Atomic(0)
+        withScope { scope in
+            scope.spawn {
+                if sender.writeAll([7]).isOk {
+                    _ = delivered.add(1)
+                }
+            }
+            sender.close()
+            if receiver.read(8) == .ok([7]) {
+                _ = delivered.add(-1)
+            }
+        }
+        #expect(delivered.read() == 0)
+        #expect(receiver.read(1) == .ok(empty))
+    }
+}
+
+@Test
 func transportMemoryDuplexFinalUnterminatedLine() {
     let ends = MemoryDuplexTransport.pair()
     let _ = ends.0.writeAll(tpBytes("only"))
@@ -1203,15 +1337,17 @@ func transportSplitHostPortAndIpv4() {
     #expect(splitHostPort("nohost").isErr)
     #expect(splitHostPort("h:0").isErr)
     #expect(splitHostPort("h:70000").isErr)
-    #expect(tpParseIpv4("10.0.0.255") == .some([UInt8(10), UInt8(0), UInt8(0), UInt8(255)]))
-    #expect(tpParseIpv4("10.0.0.256") == nil)
-    #expect(tpParseIpv4("db.internal") == nil)
 }
 
 @Test
 func transportSocks5RequestEncodingIpv4AndDomain() {
     let v4 = socks5ConnectRequest(host: "127.0.0.1", port: 8080)
     #expect(v4 == .ok([UInt8(5), UInt8(1), UInt8(0), UInt8(1), UInt8(127), UInt8(0), UInt8(0), UInt8(1), UInt8(0x1F), UInt8(0x90)]))
+    let v6 = socks5ConnectRequest(host: "2001:db8::7", port: 443)
+    let packet: [UInt8] = [5, 1, 0, 4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 1, 187]
+    #expect(v6 == .ok(packet))
+    #expect(socks5ConnectRequest(host: "10.0.0.256", port: 1).isErr)
+    #expect(socks5ConnectRequest(host: "fe80::1%en0", port: 1).isErr)
     let domain = socks5ConnectRequest(host: "db.local", port: 5432)
     let expected = [UInt8(5), UInt8(1), UInt8(0), UInt8(3), UInt8(8)]
         .appending(contentsOf: tpBytes("db.local"))
@@ -1227,8 +1363,8 @@ func transportSocks5ConnectorNoAuthOverMemory() {
     let proxySide = ends.1
     let connector = Socks5Connector(inner: TpFixedConnector(end: ends.0), proxyAddress: "proxy:1080")
     let res: Result<(String, String), IOError> = withScope { _ in
-        par let target = socks5Accept(proxySide, username: nil, password: nil)?
         par let sent = tpDialAndSend(connector, "10.1.2.3:443", tpBytes("through\n"))?
+        let target = socks5Accept(proxySide, username: nil, password: nil)?
         socks5Reply(proxySide, code: 0)?
         let line = proxySide.readLine()?
         return .ok((target, line))
@@ -1267,8 +1403,8 @@ func transportSocks5ConnectorDomainAndPasswordAuth() {
         password: .some("s3cret")
     )
     let res: Result<String, IOError> = withScope { _ in
-        par let target = socks5Accept(proxySide, username: .some("alice"), password: .some("s3cret"))?
         par let dialed = tpDial(connector, "db.local:5432")?
+        let target = socks5Accept(proxySide, username: .some("alice"), password: .some("s3cret"))?
         socks5Reply(proxySide, code: 0)?
         return .ok(target)
     }
@@ -1291,7 +1427,7 @@ func transportSocks5ConnectorRejectsBadCredentials() {
         let dialed = tpDial(connector, "db.local:5432")
         let msg = match dialed {
             case .ok(_) => "unexpected success"
-            case let .err(e) => tpErrText(e)
+            case let .err(e) => errorMessage(e)
         }
         return (served.isErr, msg)
     }
@@ -1308,7 +1444,7 @@ func transportSocks5ConnectorReportsRefusedReply() {
         par let served = tpRefusingSocksProxy(proxySide)
         return match tpDial(connector, "10.9.9.9:22") {
             case .ok(_) => "unexpected success"
-            case let .err(e) => tpErrText(e)
+            case let .err(e) => errorMessage(e)
         }
     }
     #expect(msg == "socks5: connection refused")
@@ -1326,8 +1462,8 @@ func transportHttpConnectConnectorWithProxyAuthorization() {
         proxyAuthorization: .some(auth)
     )
     let res: Result<(String, String?, String), IOError> = withScope { _ in
-        par let accepted = httpConnectAccept(proxySide)?
         par let sent = tpDialAndSend(connector, "api.internal:8443", tpBytes("tunneled\n"))?
+        let accepted = httpConnectAccept(proxySide)?
         httpConnectReply(proxySide, status: 200, reason: "Connection Established")?
         let line = proxySide.readLine()?
         return .ok((accepted.0, accepted.1, line))
@@ -1344,7 +1480,7 @@ func transportHttpConnectConnectorRejectsNon2xx() {
         par let served = tpRejectingConnectProxy(proxySide)
         return match tpDial(connector, "api.internal:8443") {
             case .ok(_) => "unexpected success"
-            case let .err(e) => tpErrText(e)
+            case let .err(e) => errorMessage(e)
         }
     }
     #expect(msg == "http connect: proxy responded 407")
@@ -1493,7 +1629,7 @@ func transportLiveSocks5ProxyTunnelsToUpstreamEcho() {
             #expect(pair.1.hasPrefix("127.0.0.1:"))
         }
         case let .err(e) => {
-            print(tpErrText(e))
+            print(errorMessage(e))
             #expect(false)
         }
     }
@@ -1553,7 +1689,7 @@ func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
             #expect(pair.1 == .some("Basic c3ZjOnRva2Vu"))
         }
         case let .err(e) => {
-            print(tpErrText(e))
+            print(errorMessage(e))
             #expect(false)
         }
     }

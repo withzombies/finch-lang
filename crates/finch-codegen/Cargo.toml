@@ -8,6 +8,7 @@ description = "Cranelift native object code generator and platform linker driver
 
 [features]
 kani-check = []
+cross-compile = ["cranelift-codegen/arm64", "cranelift-codegen/x86"]
 
 [dependencies]
 finch-abi.workspace = true

@@ -1,0 +1,96 @@
+//! F-strings use the same traits and evaluation rules as ordinary Finch.
+use finch_sema::check_source;
+
+#[test]
+fn formatted_fields_accept_generic_bounds_and_preserve_nested_calls() {
+    let out = check_source(
+        "positive.finch",
+        r#"
+struct Point: Debug { let x: Int }
+impl Display for Point {
+    func description() -> String { f"({self.x})" }
+}
+func inspect<T: Debug>(_ x: T) -> String { f"{x!r}" }
+func show<T: Display>(_ x: T, width: Int) -> String { f"{x:>{width}.3s}" }
+func main() {
+    let p = Point(x: 3)
+    print(f"{p=} {p=!s} {p!r:^20} {show(p, width: 7)} {inspect(p)}")
+    print(f"{-42:#08x} {12345:_d} {3.4:,.2f} {0.125:{10}.{2}%} {42!s:0>6}")
+}
+"#,
+    );
+    assert!(out.is_ok(), "{:?}", out.diagnostics);
+}
+
+#[test]
+fn invalid_format_flags_point_within_the_field() {
+    for (field, needle, message) in [
+        ("{name:04d}", "d", "presentation"),
+        ("{n:.2f}", "f", "presentation"),
+        ("{n:.2d}", ".", "precision"),
+        ("{n!r:04x}", "x", "presentation"),
+        ("{cost:{name}.2f}", "name", "width"),
+        ("{cost:.{name}g}", "name", "precision"),
+        ("{n!s:04}", "0", "numeric flag"),
+        ("{n:08q}", "q", "presentation"),
+        ("{n:#d}", "#", "prefix"),
+        ("{cost:.4}", ".", "presentation"),
+        ("{n:,X}", ",", "commas"),
+        ("{name:=8}", "=", "numeric flag"),
+        ("{n:{-1}}", "-1", "nonnegative"),
+        ("{cost:.{1 - 2}f}", "1 - 2", "nonnegative"),
+        ("{flag:5}", ":", "Bool"),
+    ] {
+        let src = format!(
+            "func demo(name: String, n: Int, cost: Float64, flag: Bool) {{ print(f\"{field}\") }}"
+        );
+        let out = check_source("bad.finch", src);
+        assert!(
+            out.diagnostics
+                .diagnostics()
+                .iter()
+                .any(|d| d.code.map(|c| c.as_str()) == Some("E0398")
+                    && d.message.contains(message)
+                    && d.labels
+                        .iter()
+                        .any(|l| out.source_map.snippet(l.span) == Some(needle))),
+            "{field}: {:?}",
+            out.diagnostics
+        );
+    }
+}
+
+#[test]
+fn display_and_debug_are_distinct_requirements() {
+    for (source, required) in [
+        (
+            r#"struct Item: Debug { let n: Int }
+func demo(x: Item) { print(f"{x}") }"#,
+            "Display",
+        ),
+        (
+            r#"struct Item { let n: Int }
+func demo(x: Item) { print(f"{x!r}") }"#,
+            "Debug",
+        ),
+        (r#"func demo<T: Debug>(x: T) { print(f"{x}") }"#, "Display"),
+        (
+            r#"func demo<T: Display>(x: T) { print(f"{x!r}") }"#,
+            "Debug",
+        ),
+        (
+            r#"func demo<T: Display>(x: T) { print(f"{x:x}") }"#,
+            "presentation",
+        ),
+    ] {
+        let out = check_source("trait.finch", source);
+        assert!(
+            out.diagnostics
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains(required)),
+            "{source}: {:?}",
+            out.diagnostics
+        );
+    }
+}

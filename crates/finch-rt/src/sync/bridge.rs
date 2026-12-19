@@ -8,6 +8,7 @@
 //! every scope, cancellation, timeout, mutex, semaphore, channel, and service
 //! invariant runs for real.
 
+use crate::sched::park::WaitPolicy;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,6 +49,25 @@ pub enum Interruption {
     Targeted(ScopeId),
 }
 
+impl Interruption {
+    /// Task cancellation always wins. A boundary resolving its outcome
+    /// skips its own signal, even when that signal arrived first.
+    pub(crate) fn pending(
+        cancelled: bool,
+        targets: &[ScopeId],
+        local: Option<ScopeId>,
+    ) -> Option<Self> {
+        if cancelled {
+            return Some(Self::Cancelled);
+        }
+        targets
+            .iter()
+            .copied()
+            .find(|id| Some(*id) != local)
+            .map(Self::Targeted)
+    }
+}
+
 /// Outcome of parking a task on a [`WaiterHandle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitResult {
@@ -79,7 +99,13 @@ pub trait SchedulerHooks: Send + Sync + 'static {
     /// If [`Self::wake_waiter`] already fired for `waiter`'s generation before
     /// `park_waiter` is entered, this returns [`WaitResult::Woken`] immediately
     /// without sleeping.
-    fn park_waiter(&self, waiter: &WaiterHandle, respect_cancel: bool) -> WaitResult;
+    fn park_waiter(&self, waiter: &WaiterHandle, respect_cancel: bool) -> WaitResult {
+        self.park_with_policy(waiter, WaitPolicy::normal(respect_cancel))
+    }
+
+    /// A drain forwards the first interruption without ever dropping its
+    /// cancellation mask. Normal callers should use [`Self::park_waiter`].
+    fn park_with_policy(&self, waiter: &WaiterHandle, policy: WaitPolicy) -> WaitResult;
 
     /// Wakes a previously created waiter if its generation is still active.
     ///
@@ -90,20 +116,22 @@ pub trait SchedulerHooks: Send + Sync + 'static {
     /// Retires `waiter` so any future late wakes for its generation are ignored.
     fn retire_waiter(&self, waiter: &WaiterHandle);
 
+    /// Can a mandatory dependency still be proved for this exact generation?
+    /// Unknown scheduler implementations conservatively decline the proof.
+    fn wait_is_pending(&self, _waiter: WaiterHandle) -> bool {
+        false
+    }
+
     /// Checks whether the current task has an observable interruption.
     ///
     /// Returns `None` while cancellation is masked. When unmasked, unconditional
     /// [`Interruption::Cancelled`] takes precedence over any targeted interrupt.
     fn check_interruption(&self) -> Option<Interruption>;
 
-    /// Returns `true` if the current task has unconditional ancestor
-    /// cancellation pending, **even while cancellation is masked** (used during
-    /// scope drain resolution).
-    fn has_ancestor_cancel(&self) -> bool;
-
-    /// Returns `true` if `scope_id` is currently in the task's pending targeted
-    /// interruptions set (regardless of mask state).
-    fn has_targeted_interrupt(&self, scope_id: ScopeId) -> bool;
+    /// Inspect pending interruption while resolving a boundary, excluding
+    /// the boundary's own signal. Never consume a signal or lift a cleanup
+    /// mask. Ordinary waits and cancellation points use `check_interruption`.
+    fn outer_interruption(&self, local: ScopeId) -> Option<Interruption>;
 
     /// Removes `scope_id` from the current task's pending targeted interruptions
     /// without disturbing outer targets or ancestor cancellation.
@@ -410,17 +438,11 @@ impl TaskState {
         }
     }
 
-    fn observable_interruption(&self) -> Option<Interruption> {
-        if self.cancel_mask_depth > 0 {
+    fn interruption(&self, policy: WaitPolicy) -> Option<Interruption> {
+        if !policy.wakes_on_cancel(self.cancel_mask_depth > 0) {
             return None;
         }
-        if self.ancestor_cancelled {
-            return Some(Interruption::Cancelled);
-        }
-        self.targeted_interrupts
-            .first()
-            .copied()
-            .map(Interruption::Targeted)
+        Interruption::pending(self.ancestor_cancelled, &self.targeted_interrupts, None)
     }
 }
 
@@ -674,14 +696,14 @@ impl SchedulerHooks for DefaultSchedulerHooks {
         }
     }
 
-    fn park_waiter(&self, waiter: &WaiterHandle, respect_cancel: bool) -> WaitResult {
+    fn park_with_policy(&self, waiter: &WaiterHandle, policy: WaitPolicy) -> WaitResult {
         let tcb = self.ensure_tcb(waiter.task_id);
         let mut st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if st.woken_gen == Some(waiter.generation) {
                 return WaitResult::Woken;
             }
-            if respect_cancel && let Some(intr) = st.observable_interruption() {
+            if let Some(intr) = st.interruption(policy) {
                 return WaitResult::Interrupted(intr);
             }
             if st.active_waiter_gen != Some(waiter.generation) {
@@ -717,22 +739,27 @@ impl SchedulerHooks for DefaultSchedulerHooks {
         }
     }
 
+    fn wait_is_pending(&self, waiter: WaiterHandle) -> bool {
+        let Some(tcb) = self.lookup_tcb(waiter.task_id) else {
+            return false;
+        };
+        let state = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active_waiter_gen == Some(waiter.generation)
+            && state.woken_gen != Some(waiter.generation)
+            && !state.ancestor_cancelled
+            && state.targeted_interrupts.is_empty()
+    }
+
     fn check_interruption(&self) -> Option<Interruption> {
         let (_, tcb) = self.current_tcb();
         let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.observable_interruption()
+        st.interruption(WaitPolicy::FollowMask)
     }
 
-    fn has_ancestor_cancel(&self) -> bool {
+    fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
         let (_, tcb) = self.current_tcb();
         let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.ancestor_cancelled
-    }
-
-    fn has_targeted_interrupt(&self, scope_id: ScopeId) -> bool {
-        let (_, tcb) = self.current_tcb();
-        let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.targeted_interrupts.contains(&scope_id)
+        Interruption::pending(st.ancestor_cancelled, &st.targeted_interrupts, Some(local))
     }
 
     fn consume_targeted_interrupt(&self, scope_id: ScopeId) -> bool {

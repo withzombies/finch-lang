@@ -1,9 +1,13 @@
 //! Basic-block terminators, callees, and trap reasons.
 
+use std::borrow::Cow;
+
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 
-use crate::ir::place::{Operand, Place};
+use crate::ir::MirModule;
+use crate::ir::func::{HandoffArg, HandoffMeta, HandoffMode, MirFunction};
+use crate::ir::place::{MirConst, Operand, Place};
 use crate::ir::types::{BlockId, FuncId, WitnessTableId};
 
 /// Target of a [`TerminatorKind::Call`].
@@ -13,19 +17,66 @@ pub enum MirCallee {
     Direct(FuncId),
     /// Indirect trait dispatch through a static [`WitnessTableDef`](crate::ir::WitnessTableDef) slot.
     Witness {
-        /// Witness table index (or dynamic witness table extracted from existential).
+        /// Witness table index for this statically known implementation.
         table: WitnessTableId,
         /// Method slot index inside the witness table.
         slot: usize,
     },
+    /// Indirect dispatch through the first argument's existential box.
+    DynamicWitness {
+        /// Selected requirement, checked independently of the slot.
+        requirement: u32,
+        /// Absolute method slot across all bounds in declaration order.
+        slot: usize,
+    },
     /// Call to a canonical `finch-rt` C ABI symbol (`finch_abi::symbols::RT_*`).
     Runtime(String),
+    /// A trusted private declaration with a compiler-owned ABI contract.
+    Builtin(finch_abi::builtins::BuiltinId),
     /// Call to a generated C/Rust FFI wrapper symbol via the native stack bridge.
     Foreign(String),
     /// Indirect call through a capturing closure place.
     Closure(Place),
     /// Indirect call through a non-capturing function pointer place.
     FnPtr(Place),
+}
+
+/// Which arguments the runtime takes across a task boundary.
+#[derive(Clone, Copy)]
+pub(crate) enum Publication {
+    /// A channel can receive shared values or a private graph by transfer.
+    Channel,
+    /// A factory or request closure follows the borrowed handles.
+    Service { callback: usize },
+    /// A closure, or a constant thunk followed by its captures.
+    Spawn,
+}
+
+impl Publication {
+    /// Position of the payload in a direct source method call.
+    pub(crate) fn payload(self) -> usize {
+        match self {
+            Self::Channel | Self::Spawn => 1,
+            Self::Service { callback } => callback,
+        }
+    }
+
+    pub(crate) fn contains(self, index: usize) -> bool {
+        index == self.payload() || (matches!(self, Self::Spawn) && index > self.payload())
+    }
+
+    /// The thunk in a `par let` spawn is the only variadic form.
+    pub(crate) fn accepts(self, args: &[Operand]) -> bool {
+        args.len() == self.payload() + 1
+            || (matches!(self, Self::Spawn)
+                && matches!(args, [_, Operand::Const(MirConst::FnPtr(_)), ..]))
+    }
+
+    /// The runtime uses a shared closure environment even if the sender
+    /// gives up its last claim. A thunk's captures keep their own modes.
+    pub(crate) fn shared_callback(self, index: usize) -> bool {
+        !matches!(self, Self::Channel) && index == self.payload()
+    }
 }
 
 impl MirCallee {
@@ -39,16 +90,77 @@ impl MirCallee {
         Self::Foreign(name.into())
     }
 
-    /// Returns `true` if this callee is a known cross-task publication runtime
-    /// primitive (`rt_channel_send`, `rt_scope_spawn`, `rt_service_call`).
-    pub fn is_cross_task_publication(&self) -> bool {
+    /// Runtime effects are independent of a call's explicit cancellation edge.
+    /// Resolve private builtins by declaration identity, never by spelling.
+    pub(crate) fn may_block_or_suspend(&self) -> bool {
         match self {
-            Self::Runtime(name) => matches!(
-                name.as_str(),
-                symbols::RT_CHANNEL_SEND | symbols::RT_SCOPE_SPAWN | symbols::RT_SERVICE_CALL
-            ),
-            _ => false,
+            Self::Runtime(name) => symbols::lookup_runtime_symbol(name).is_some_and(|s| s.may_park),
+            Self::Builtin(id) => id.declaration().effects.may_block_or_suspend(),
+            Self::Direct(_)
+            | Self::Witness { .. }
+            | Self::DynamicWitness { .. }
+            | Self::Foreign(_)
+            | Self::Closure(_)
+            | Self::FnPtr(_) => false,
         }
+    }
+
+    /// A service factory follows both scope and client. Other operations
+    /// borrow only the receiver before their payload.
+    pub(crate) fn publication(&self) -> Option<Publication> {
+        match self.runtime_name()? {
+            symbols::RT_SCOPE_SPAWN => Some(Publication::Spawn),
+            symbols::RT_CHANNEL_SEND => Some(Publication::Channel),
+            symbols::RT_SERVICE_CALL => Some(Publication::Service { callback: 1 }),
+            symbols::RT_SERVICE_SERVE => Some(Publication::Service { callback: 2 }),
+            _ => None,
+        }
+    }
+
+    /// Does the runtime give an argument to another task?
+    pub fn is_cross_task_publication(&self) -> bool {
+        self.publication().is_some()
+    }
+
+    /// Preserve ownership decisions made before ARC rewrote last uses.
+    /// For raw MIR without metadata, lowering and verification must agree
+    /// on which operands actually cross the task boundary.
+    pub(crate) fn handoff_args<'a>(
+        &self,
+        module: &MirModule,
+        func: &MirFunction,
+        operands: &[Operand],
+        explicit: Option<&'a HandoffMeta>,
+    ) -> Cow<'a, [HandoffArg]> {
+        if let Some(site) = explicit {
+            return Cow::Borrowed(&site.args);
+        }
+        let Some(publication) = self.publication() else {
+            return Cow::Borrowed(&[]);
+        };
+        let mut inferred = Vec::new();
+        for (arg_index, operand) in operands.iter().enumerate() {
+            if !publication.contains(arg_index) {
+                continue;
+            }
+            let mode = match operand {
+                Operand::Move(_) => HandoffMode::Transfer,
+                Operand::Copy(_) => HandoffMode::ShareCopy,
+                Operand::Const(_) => continue,
+            };
+            if module
+                .operand_ty(func, operand)
+                .is_some_and(|ty| ty.needs_arc(module))
+            {
+                inferred.push(HandoffArg {
+                    arg_index,
+                    mode,
+                    aliases: Vec::new(),
+                    relies_on_drain: false,
+                });
+            }
+        }
+        Cow::Owned(inferred)
     }
 
     /// Returns the runtime symbol name if this is a [`MirCallee::Runtime`].
@@ -137,6 +249,9 @@ pub enum TerminatorKind {
         /// `true` if a normal return from this call commits an acquisition grant
         /// that must be armed with `ArmExitAction` before any cancellation poll.
         commits_grant: bool,
+        /// Describes publication of this call's arguments. Kept with the call
+        /// across block splits. Ordinary calls need no allocation.
+        handoff: Option<Box<HandoffMeta>>,
     },
 }
 
@@ -173,7 +288,7 @@ impl TerminatorKind {
     }
 
     /// Visits every [`Operand`] read by this terminator immutably.
-    pub fn for_each_operand(&self, mut f: impl FnMut(&Operand)) {
+    pub fn for_each_operand<'a>(&'a self, mut f: impl FnMut(&'a Operand)) {
         match self {
             Self::SwitchInt { discr, .. } => f(discr),
             Self::PropagateError { error: Some(op) } => f(op),

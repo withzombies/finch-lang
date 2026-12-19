@@ -8,20 +8,30 @@ pub mod definite_init;
 pub mod derive;
 pub mod exhaustiveness;
 pub mod exit_check;
+mod formatting;
+mod graph;
 pub mod hir;
 pub mod ids;
 pub mod infer;
 pub mod isolation;
 pub mod meta;
 pub mod module_loader;
+mod noncopyable;
+mod ownership;
+pub use ownership::OwnershipSummary;
+mod process_text;
+pub mod ranges;
 pub mod resolve;
+mod saturation;
 pub mod traits;
 pub mod ty;
+mod type_bounds;
+pub mod visit;
 
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use finch_abi::SupportedTarget;
@@ -33,7 +43,7 @@ pub use hir::{
     FuncKind, HirBlock, HirClass, HirClosureCapture, HirConformance, HirEnum, HirExpr, HirExprKind,
     HirField, HirFunction, HirImpl, HirLocal, HirMatchArm, HirModule, HirModuleLet, HirParam,
     HirPattern, HirPatternKind, HirStmt, HirStmtKind, HirStruct, HirTrait, MaxInvocations,
-    ParamSummary, SemaMetrics, TypeFacts, TypedPackage, Vis,
+    NumericConversion, ParamSummary, SemaMetrics, TypeFacts, TypedPackage, Vis,
 };
 pub use ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,
@@ -42,7 +52,8 @@ pub use ids::{
 pub use meta::{MetaError, ModuleSummary};
 pub use module_loader::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
-    ExternalTypeSummary, ExternalUnselectedHint, ModuleInput, PackageInput, load_directory_input,
+    ExternalTypeSummary, ExternalUnselectedHint, ImportGraph, ModuleInput, PackageInput,
+    load_directory_input,
 };
 pub use ty::{IntKind, TupleFieldTy, Ty};
 
@@ -110,65 +121,26 @@ pub fn check_directory(
 /// 4. Trait coherence, local associated-type inference & `where` group validation (`traits` + `assoc`)
 /// 5. Synthesized field conformance verification (`derive`)
 /// 6. Bidirectional type checking, constant evaluation, pattern exhaustiveness & definite init (`infer`, `exhaustiveness`, `definite_init`)
-/// 7. Derived `Send`, Tarjan SCC cycle reachability, `Drop` acyclicity & module state checks (`isolation`)
+/// 7. Derived `Send`, strong reference cycle reachability, `Drop` acyclicity & module state checks (`isolation`)
 /// 8. Interprocedural callback summaries, closure capture & stored-closure sharing proofs (`closures`)
-/// 9. Region-based CFG isolation dataflow for `sending T` (`isolation`)
+/// 9. Region-based CFG isolation dataflow for caller-side `move` (`isolation`)
 /// 10. Transitive `onExit` (direct + forwarded + indirect `scoped`) & `Drop.drop` verification (`exit_check`)
 pub fn check_package(input: &PackageInput, config: SemaConfig) -> SemaOutput {
+    check_package_for(input, config, ImportGraph::Tests)
+}
+
+/// Check a package in the selected graph. Production builds omit test
+/// declarations and their private dependencies before name resolution.
+pub fn check_package_for(
+    input: &PackageInput,
+    config: SemaConfig,
+    graph: ImportGraph,
+) -> SemaOutput {
     let mut bag = DiagnosticBag::new();
     let target_env = target_env_for(config.target);
-
-    // 1. Load & parse all files, verify acyclic import graph.
-    let loaded = module_loader::load_package(input, target_env, &mut bag);
-
-    // 2. Seed prelude/stdlib/externals & collect all declarations, visibility, overlaps, struct init/copy.
-    let mut ctx = collect::SemaContext::new(&loaded);
-    collect::collect_package(&mut ctx, &loaded, &mut bag);
-
-    // 3. Expand compiler-synthesized traits (`: Encode, Decode, Debug, Equatable, Hashable`) BEFORE coherence.
-    let pending_synthesis = derive::expand_synthesized_traits(&mut ctx, &mut bag);
-
-    // 4. Coherence checking, special `Cursor`/`Drop`/`Send` trait rules, local associated-type inference.
-    traits::check_traits_and_coherence(&mut ctx, &mut bag);
-
-    // 5. Verify stored fields of synthesized types conform to their requested traits.
-    derive::verify_synthesized_field_bounds(&ctx, &pending_synthesis, &mut bag);
-
-    // 6. Bidirectional type checking, const eval, exhaustiveness, definite init -> typed HIR.
-    let mut hir_modules = infer::check_all_bodies(&mut ctx, &mut bag);
-
-    // 7. Derived `Send`, Tarjan SCC `can_cycle`/`reaches_cycle`, `Drop` acyclicity, module state checks.
-    isolation::derive_type_facts_and_check_module_state(&mut ctx, &hir_modules, &mut bag);
-
-    // 8. Interprocedural callback summary inference, closure captures, stored-closure sharing, `par let` & `Scope`.
-    closures::analyze_closures_and_callbacks(&mut ctx, &mut hir_modules, &mut bag);
-
-    // 9. Region-based CFG isolation dataflow for `sending T`.
-    isolation::check_region_isolation(&ctx, &hir_modules, &mut bag);
-
-    // 10. Transitive `onExit` (direct + forwarded + indirect `scoped`) & `Drop.drop` verifier.
-    exit_check::verify_exit_actions_and_drops(&mut ctx, &hir_modules, &mut bag);
-
+    let loaded = module_loader::load_package_for(input, target_env, graph, &mut bag);
+    let package = analyze_loaded_package(&loaded, &mut bag).into_typed_package();
     bag.sort_deterministic();
-
-    let def_names: HashMap<DefId, String> = ctx
-        .defs
-        .iter()
-        .map(|(&id, info)| (id, info.name.clone()))
-        .collect();
-
-    let package = TypedPackage {
-        package_id: ctx.package_id,
-        package_name: ctx.package_name,
-        root_module: ctx.root_module,
-        modules: hir_modules,
-        def_names,
-        type_facts: ctx.type_facts,
-        conformances: ctx.conformances,
-        callback_summaries: ctx.callback_summaries,
-        exit_summaries: ctx.exit_summaries,
-        metrics: ctx.metrics,
-    };
 
     SemaOutput {
         package,
@@ -177,7 +149,84 @@ pub fn check_package(input: &PackageInput, config: SemaConfig) -> SemaOutput {
     }
 }
 
-fn target_env_for(target: SupportedTarget) -> TargetEnv<'static> {
+/// Full front-end state. Editors need declarations as well as typed bodies.
+/// Batch clients can discard the lookup tables with [`Self::into_typed_package`].
+pub struct PackageAnalysis {
+    pub ctx: collect::SemaContext,
+    pub modules: BTreeMap<ModuleId, HirModule>,
+}
+
+impl PackageAnalysis {
+    /// Transfer the results needed for lowering, linting and metadata emission.
+    pub fn into_typed_package(self) -> TypedPackage {
+        let Self { ctx, modules } = self;
+        let mut prelude_enums: Vec<_> = ctx
+            .enums
+            .values()
+            .filter(|e| e.module_id == ModuleId::PRELUDE)
+            .map(HirEnum::from)
+            .collect();
+        prelude_enums.sort_unstable_by_key(|e| e.def_id);
+        TypedPackage {
+            erased_impl_bounds: traits::erased_impl_bounds(&ctx),
+            prelude_requirements: ctx
+                .traits
+                .values()
+                .filter(|t| t.module_id == ModuleId::PRELUDE)
+                .flat_map(|t| &t.methods)
+                .filter_map(|id| ctx.funcs.get(id).map(|sig| (*id, sig.callable_key.clone())))
+                .collect(),
+            package_id: ctx.package_id,
+            package_name: ctx.package_name,
+            root_module: ctx.root_module,
+            modules,
+            prelude_enums,
+            def_names: ctx
+                .defs
+                .into_iter()
+                .map(|(id, info)| (id, info.name))
+                .collect(),
+            runtime_builtins: ctx.runtime_builtins,
+            type_facts: ctx.type_facts,
+            conformances: ctx.conformances,
+            callback_summaries: ctx.callback_summaries,
+            ownership_summaries: ctx.ownership_summaries,
+            exit_summaries: ctx.exit_summaries,
+            metrics: ctx.metrics,
+        }
+    }
+}
+
+/// Check an already parsed import graph. Both editor overlays and batch builds
+/// use this pass order. The caller adds any tool-specific diagnostics and sorts
+/// the bag once before reporting. The syntax trees stay with the caller.
+pub fn analyze_loaded_package(
+    loaded: &module_loader::LoadedPackage,
+    bag: &mut DiagnosticBag,
+) -> PackageAnalysis {
+    let mut ctx = collect::SemaContext::new(loaded);
+    let bodies = collect::collect_package(&mut ctx, loaded, bag);
+
+    // Coherence must see synthesized impls before field bounds are checked.
+    let pending_synthesis = derive::expand_synthesized_traits(&mut ctx, bag);
+    traits::check_traits_and_coherence(&mut ctx, bag);
+    derive::verify_synthesized_field_bounds(&ctx, &pending_synthesis, bag);
+
+    let mut modules = infer::check_all_bodies(&mut ctx, &bodies, bag);
+    drop(bodies);
+    for module in modules.values() {
+        type_bounds::check_declarations(&ctx, module, bag);
+    }
+    isolation::derive_type_facts_and_check_module_state(&mut ctx, &modules, bag);
+    closures::analyze_closures_and_callbacks(&mut ctx, &mut modules, bag);
+    isolation::check_region_isolation(&mut ctx, &mut modules, bag);
+    exit_check::verify_exit_actions_and_drops(&mut ctx, &modules, bag);
+
+    PackageAnalysis { ctx, modules }
+}
+
+/// Conditional compilation environment shared by parsing and test selection.
+pub fn target_env_for(target: SupportedTarget) -> TargetEnv<'static> {
     match target {
         SupportedTarget::MacOsArm64 => TargetEnv {
             os: "macOS",

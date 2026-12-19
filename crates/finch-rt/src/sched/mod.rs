@@ -1,10 +1,18 @@
-//! M:N green-thread scheduler, macOS arm64 context switching, `kqueue` poller,
-//! `sysmon` monitor, bounded blocking pool, and startup CLI flags.
+//! M:N scheduler with AArch64 and Linux AMD64 context switching,
+//! kqueue and io_uring pollers, sysmon, blocking pool and startup flags.
 
 pub mod asm_verify;
 pub mod blocking_pool;
 pub mod cli_flags;
+// The portable ABI smoke suite checks the AArch64 register layout on all
+// targets. The assembly and hardware tests are gated inside the module.
 pub mod context_aarch64;
+#[cfg(any(target_arch = "x86_64", test, kani, feature = "kani-check"))]
+pub mod context_x86_64;
+#[cfg(target_arch = "aarch64")]
+pub use context_aarch64 as context;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub use context_x86_64 as context;
 pub mod park;
 pub mod poller_io_uring;
 pub mod poller_kqueue;
@@ -20,7 +28,7 @@ pub use cli_flags::{
     DEFAULT_PAR_MAP_LIMIT, FlagError, RuntimeFlags, current_par_map_default, parse_c_argv,
     parse_runtime_args, set_par_map_default,
 };
-pub use context_aarch64::{CpuContext, NativeThunkFn, TaskEntryFn};
+pub use context::{CpuContext, NativeThunkFn, TaskEntryFn};
 pub use park::{
     ParkCommit, ParkState, ParkStateMachine, WaitOutcome, WakeDecision, WakeReason, WakeReasons,
 };

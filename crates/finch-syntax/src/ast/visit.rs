@@ -2,8 +2,8 @@
 
 use super::{
     AssignTarget, Block, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam, IfCondition,
-    ImplItem, Param, Pattern, PatternKind, SourceFile, Stmt, StmtKind, StringPart, TraitBound,
-    TypeExpr, TypeKind, WhereClause, WherePredicate,
+    ImplItem, Param, Pattern, PatternKind, SourceFile, Stmt, StmtKind, TraitBound, TypeExpr,
+    TypeKind, WhereClause, WherePredicate,
 };
 
 /// Immutable AST visitor with default recursive traversal via `walk_*` functions.
@@ -147,6 +147,11 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
 }
 
 pub fn walk_func_decl<'ast, V: Visitor<'ast>>(v: &mut V, func: &'ast FuncDecl) {
+    for row in &func.test_cases {
+        for arg in &row.arguments {
+            v.visit_expr(arg);
+        }
+    }
     walk_generics(v, &func.generics);
     walk_params(v, &func.params);
     if let Some(ret) = &func.ret_ty {
@@ -301,7 +306,7 @@ pub fn walk_expr<'ast, V: Visitor<'ast>>(v: &mut V, expr: &'ast Expr) {
         | ExprKind::Error => {}
         ExprKind::InterpolatedString(parts) => {
             for p in parts {
-                if let StringPart::Expr(e) = p {
+                for e in p.expressions() {
                     v.visit_expr(e);
                 }
             }
@@ -430,7 +435,7 @@ pub fn walk_type<'ast, V: Visitor<'ast>>(v: &mut V, ty: &'ast TypeExpr) {
                 }
             }
         }
-        TypeKind::Optional(inner) | TypeKind::Array(inner) | TypeKind::Sending(inner) => {
+        TypeKind::Optional(inner) | TypeKind::Array(inner) => {
             v.visit_type(inner);
         }
         TypeKind::Dict { key, value } => {

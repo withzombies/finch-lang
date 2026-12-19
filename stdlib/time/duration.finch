@@ -1,7 +1,7 @@
 /// Monotonic non-negative `Duration` value type with millisecond precision,
 /// arithmetic, ordering, `Encode`/`Decode`, and `@Test` suite.
 
-import json
+@Test import json
 
 /// A non-negative span of time stored at millisecond resolution.
 pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {

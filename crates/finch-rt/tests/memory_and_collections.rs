@@ -1138,6 +1138,41 @@ fn cycle_collector_regression_cases_live_ring_self_loop_chained_rings_and_array_
 // ===========================================================================
 
 #[test]
+fn string_cluster_counts_clamp_signed_int_arguments() {
+    use finch_rt::collections::string::{rt_string_drop_first, rt_string_drop_last};
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    let text = "e\u{301}👩🏽‍💻";
+    let input = string_from_str(text);
+    // SAFETY: The input stays live through all borrowed calls. Each returned
+    // string, including the null empty handle, is released exactly once.
+    unsafe {
+        for (count, expected) in [
+            (i64::MIN, ["", "", text, text]),
+            (-1, ["", "", text, text]),
+            (0, ["", "", text, text]),
+            (1, ["e\u{301}", "👩🏽‍💻", "👩🏽‍💻", "e\u{301}"]),
+            (2, [text, text, "", ""]),
+            (i64::MAX, [text, text, "", ""]),
+        ] {
+            let bits = count as usize;
+            let actual = [
+                rt_string_prefix(input, bits),
+                rt_string_suffix(input, bits),
+                rt_string_drop_first(input, bits),
+                rt_string_drop_last(input, bits),
+            ];
+            for (result, want) in actual.into_iter().zip(expected) {
+                assert_eq!(string_as_str(result), want, "Finch count {count}");
+                rt_rc_dec_acyclic(result.cast::<ObjHeader>());
+            }
+        }
+        rt_rc_dec_acyclic(input.cast::<ObjHeader>());
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
+#[test]
 fn string_utf8_validation_exact_equality_hash_normalization_graphemes_and_slice() {
     let _guard = lock_telemetry();
     let snap = TelemetrySnapshot::capture();

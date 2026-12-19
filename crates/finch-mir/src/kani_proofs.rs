@@ -35,8 +35,8 @@ thread_local! {
 
 #[cfg(kani)]
 #[inline]
-fn check(cond: bool, msg: &'static str) {
-    kani::assert(cond, msg);
+fn check(cond: bool, _msg: &'static str) {
+    kani::assert(cond, "MIR invariant failed");
 }
 
 #[cfg(not(kani))]
@@ -461,6 +461,7 @@ pub fn proof_three_exit_call_successors_exact_set() {
         err,
         cancel,
         commits_grant: false,
+        handoff: None,
     };
     let succs = kind.successors();
     let expected_len = 1 + usize::from(has_err) + usize::from(has_cancel);
@@ -1060,22 +1061,10 @@ pub fn proof_handoff_sending_move_zeroes_sender_no_double_release() {
         MirType::Void,
         Span::DUMMY,
     );
-    let bb_send = b.current_block();
     let bb_ok = b.new_block();
     let bb_cancel = b.new_block();
 
-    b.register_handoff_site(
-        bb_send,
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
-    b.call(
+    b.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1085,7 +1074,14 @@ pub fn proof_handoff_sending_move_zeroes_sender_no_double_release() {
         bb_ok,
         None,
         Some(bb_cancel),
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b.switch_to_block(bb_ok);
@@ -1145,11 +1141,19 @@ pub fn proof_handoff_post_move_use_rejected() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_handoff_duplicate_error_path_drop_rejected() {
     let on_cancel = any_bool();
-    let m = MirModule::new("dup_drop");
+    let mut m = MirModule::new("dup_drop");
+    let channel = m.add_opaque("Channel<String>", false, true, false, false, false);
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "dup_err_drop",
-        vec![(Some("msg".into()), MirType::String, Span::DUMMY)],
+        vec![
+            (Some("msg".into()), MirType::String, Span::DUMMY),
+            (
+                Some("ch".into()),
+                MirType::OpaqueHandle(channel),
+                Span::DUMMY,
+            ),
+        ],
         MirType::Void,
         Span::DUMMY,
     );
@@ -1157,7 +1161,10 @@ pub fn proof_handoff_duplicate_error_path_drop_rejected() {
     let bb_fail = b.new_block();
     b.call(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
-        vec![Operand::move_local(LocalId::new(1))],
+        vec![
+            Operand::copy_local(LocalId::new(2)),
+            Operand::move_local(LocalId::new(1)),
+        ],
         None,
         bb_ok,
         if on_cancel { None } else { Some(bb_fail) },
@@ -1227,20 +1234,8 @@ pub fn proof_handoff_retires_sender_aliases_before_flush_suspects() {
         Rvalue::Use(Operand::copy_local(LocalId::new(2))),
         Span::DUMMY,
     );
-    let bb_send = b.current_block();
     let bb_ok = b.new_block();
-    b.register_handoff_site(
-        bb_send,
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![alias],
-                relies_on_drain: false,
-            }],
-        },
-    );
-    b.call(
+    b.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1250,7 +1245,14 @@ pub fn proof_handoff_retires_sender_aliases_before_flush_suspects() {
         bb_ok,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![alias],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b.switch_to_block(bb_ok);
@@ -1293,20 +1295,8 @@ pub fn proof_handoff_acyclic_skips_flush_cyclic_emits_flush() {
         MirType::Void,
         Span::DUMMY,
     );
-    let bb_send = b.current_block();
     let bb_ok = b.new_block();
-    b.register_handoff_site(
-        bb_send,
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain,
-            }],
-        },
-    );
-    b.call(
+    b.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1316,7 +1306,14 @@ pub fn proof_handoff_acyclic_skips_flush_cyclic_emits_flush() {
         bb_ok,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain,
+            }],
+        }),
         Span::DUMMY,
     );
     b.switch_to_block(bb_ok);
@@ -1368,20 +1365,8 @@ pub fn proof_handoff_missing_flush_suspects_rejected() {
         MirType::Void,
         Span::DUMMY,
     );
-    let bb_send = b.current_block();
     let bb_ok = b.new_block();
-    b.register_handoff_site(
-        bb_send,
-        HandoffMeta {
-            args: vec![HandoffArg {
-                arg_index: 1,
-                mode: HandoffMode::Transfer,
-                aliases: vec![],
-                relies_on_drain: false,
-            }],
-        },
-    );
-    b.call(
+    b.publish(
         MirCallee::runtime(symbols::RT_CHANNEL_SEND),
         vec![
             Operand::copy_local(LocalId::new(1)),
@@ -1391,7 +1376,14 @@ pub fn proof_handoff_missing_flush_suspects_rejected() {
         bb_ok,
         None,
         None,
-        false,
+        Some(HandoffMeta {
+            args: vec![HandoffArg {
+                arg_index: 1,
+                mode: HandoffMode::Transfer,
+                aliases: vec![],
+                relies_on_drain: false,
+            }],
+        }),
         Span::DUMMY,
     );
     b.switch_to_block(bb_ok);
@@ -1805,6 +1797,66 @@ pub fn proof_uninitialized_read_and_return_slot_rejected() {
     }
 }
 
+/// 37. The native cursor is a class handle. For any two class identities,
+///     substituting Void or a different class must fail in either direction.
+///     Exercise the same compatibility check used by calls and value moves.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_cursor_result_slot_identity() {
+    use crate::ir::ClassId;
+    use crate::verify::compatible_value;
+    #[cfg(kani)]
+    let (a, b): (u32, u32) = kani::any();
+    #[cfg(not(kani))]
+    let (a, b) = (next_u64() as u32, next_u64() as u32);
+    let cursor = MirType::Class(ClassId::new(a));
+    let other = MirType::Class(ClassId::new(b));
+    check(
+        !compatible_value(&MirType::Void, &cursor),
+        "cursor returned into Void",
+    );
+    check(
+        !compatible_value(&cursor, &MirType::Void),
+        "Void read as cursor",
+    );
+    check(
+        compatible_value(&cursor, &other) == (a == b),
+        "cursor class identity lost",
+    );
+}
+
+/// 38. Check the optimizer decision for a call with one argument, an
+///     optional destination and an indirect callee. Each can independently
+///     refer to the cursor. A field can be passed on its own.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub fn proof_cursor_call_escape() {
+    use crate::passes::cursor_sroa::call_exposes_cursor;
+    let cursor = LocalId::new(1);
+    let other = LocalId::new(2);
+    let local = |alias| Place::local(if alias { cursor } else { other });
+    let (arg_alias, dest_alias, callee_alias) = (any_bool(), any_bool(), any_bool());
+    let has_dest = any_bool();
+    let arg = local(arg_alias);
+    let callee = if any_bool() {
+        MirCallee::Closure(local(callee_alias))
+    } else {
+        MirCallee::FnPtr(local(callee_alias))
+    };
+    let field = any_bool();
+    let arg = if field { arg.class_field(0) } else { arg };
+    let dest = local(dest_alias);
+    let expected = (arg_alias && !field) || (dest_alias && has_dest) || callee_alias;
+    check(
+        call_exposes_cursor(
+            &callee,
+            has_dest.then_some(&dest),
+            std::iter::once(&arg),
+            |id| id == cursor,
+        ) == expected,
+        "cursor escape through call",
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
@@ -1821,7 +1873,7 @@ mod tests {
 
     #[test]
     fn kani_smoke_check() {
-        let proofs: [(&str, fn()); 36] = [
+        let proofs: &[(&str, fn())] = &[
             (
                 "proof_cfg_pred_succ_symmetry_symbolic",
                 proof_cfg_pred_succ_symmetry_symbolic,
@@ -1962,13 +2014,18 @@ mod tests {
                 "proof_mir_type_needs_arc_and_shareable_leaves_invariants",
                 proof_mir_type_needs_arc_and_shareable_leaves_invariants,
             ),
+            ("proof_cursor_call_escape", proof_cursor_call_escape),
+            (
+                "proof_cursor_result_slot_identity",
+                proof_cursor_result_slot_identity,
+            ),
             (
                 "proof_uninitialized_read_and_return_slot_rejected",
                 proof_uninitialized_read_and_return_slot_rejected,
             ),
         ];
 
-        for (name, proof) in proofs {
+        for &(name, proof) in proofs {
             run_proof(name, proof);
         }
     }

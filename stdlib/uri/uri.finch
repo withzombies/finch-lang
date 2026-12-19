@@ -120,11 +120,6 @@ func defaultPortForScheme(_ scheme: String) -> Int? {
     }
 }
 
-func hexUpperDigit(_ nibble: Int) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
-    return digits[nibble & 0x0F]
-}
-
 func hexNibble(_ code: Int) -> Int? {
     if code >= 48 && code <= 57 {
         return .some(code - 48)
@@ -134,41 +129,6 @@ func hexNibble(_ code: Int) -> Int? {
     }
     if code >= 97 && code <= 102 {
         return .some(code - 97 + 10)
-    }
-    return nil
-}
-
-func findByte(_ raw: [UInt8], target: Int) -> Int? {
-    var idx = 0
-    for b in raw {
-        if Int(b) == target {
-            return .some(idx)
-        }
-        idx += 1
-    }
-    return nil
-}
-
-func findLastByte(_ raw: [UInt8], target: Int) -> Int? {
-    var idx = 0
-    var found: Int? = nil
-    for b in raw {
-        if Int(b) == target {
-            found = .some(idx)
-        }
-        idx += 1
-    }
-    return found
-}
-
-func findFirstOfThree(_ raw: [UInt8], a: Int, b: Int, c: Int) -> Int? {
-    var idx = 0
-    for byte in raw {
-        let code = Int(byte)
-        if code == a || code == b || code == c {
-            return .some(idx)
-        }
-        idx += 1
     }
     return nil
 }
@@ -188,7 +148,7 @@ pub func percentEncode(_ text: String) -> String {
             if idx > segStart {
                 parts = parts.appending(text.slice(utf8: segStart..<idx) ?? "")
             }
-            parts = parts.appending("%" + hexUpperDigit(code >> 4) + hexUpperDigit(code))
+            parts = parts.appending(f"%{code:02X}")
             segStart = idx + 1
         }
         idx += 1
@@ -226,7 +186,7 @@ func percentDecodeInternal(_ raw: String, plusAsSpace: Bool) -> Result<String, U
             pos += 1
         }
     }
-    guard let decoded = strings.fromUtf8(out) else {
+    guard let decoded = String.fromUtf8(out) else {
         return .err(.invalidPercentEncoding(raw))
     }
     return .ok(decoded)
@@ -262,6 +222,17 @@ func parsePortText(_ portText: String) -> Result<Int?, UriError> {
     return .ok(.some(parsed))
 }
 
+// An IPv6 address is case-insensitive. Its zone names a local interface
+// and preserves case, including through reference resolution.
+func foldedHost(_ host: String) -> String {
+    if host.hasPrefix("[") {
+        if let zone = strings.splitOnce(host, separator: "%") {
+            return zone.0.lowercased() + "%" + zone.1
+        }
+    }
+    return host.lowercased()
+}
+
 func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, UriError> {
     var userinfo: String? = nil
     var hostPort = raw
@@ -282,7 +253,7 @@ func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, Ur
         port = parsePortText(colonPair.1)?
     }
     if shouldLowercaseHost(scheme) {
-        host = host.lowercased()
+        host = foldedHost(host)
     }
     return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
 }
@@ -293,15 +264,14 @@ func parseBracketedAuthority(
     scheme: String,
     raw: String
 ) -> Result<ParsedAuthority, UriError> {
-    let bytes = hostPort.utf8.toArray()
-    guard let closeIdx = findByte(bytes, target: 93) else {
+    guard let closeIdx = hostPort.byteOffset(of: "]") else {
         return .err(.invalidAuthority(raw))
     }
     var host = hostPort.slice(utf8: 0..<(closeIdx + 1)) ?? ""
     if shouldLowercaseHost(scheme) {
-        host = host.lowercased()
+        host = foldedHost(host)
     }
-    let after = hostPort.slice(utf8: (closeIdx + 1)..<bytes.count) ?? ""
+    let after = hostPort.slice(utf8: (closeIdx + 1)..<hostPort.utf8.count) ?? ""
     if after.isEmpty {
         return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: nil))
     }
@@ -327,14 +297,12 @@ struct ParsedReference {
 }
 
 func detectScheme(_ rest: String) -> (String, String)? {
-    let bytes = rest.utf8.toArray()
-    guard let colonIdx = findByte(bytes, target: 58) else {
-        return nil
-    }
+    let bytes = rest.utf8
+    guard let colonIdx = bytes.firstIndex(where: { byte in
+        byte == 58 || byte == 47 || byte == 63 || byte == 35
+    }) else { return nil }
+    if bytes[colonIdx] != 58 { return nil }
     let candidate = rest.slice(utf8: 0..<colonIdx) ?? ""
-    if candidate.contains("/") || candidate.contains("?") || candidate.contains("#") {
-        return nil
-    }
     let after = rest.slice(utf8: (colonIdx + 1)..<bytes.count) ?? ""
     return .some((candidate, after))
 }
@@ -372,10 +340,9 @@ func parseRefParts(_ raw: String) -> Result<ParsedReference, UriError> {
         ))
     }
     let afterSlashes = strings.trimPrefix(rest, prefix: "//")
-    let afterBytes = afterSlashes.utf8.toArray()
-    let authEnd = findByte(afterBytes, target: 47) ?? afterBytes.count
+    let authEnd = afterSlashes.byteOffset(of: "/") ?? afterSlashes.utf8.count
     let authRaw = afterSlashes.slice(utf8: 0..<authEnd) ?? ""
-    let path = afterSlashes.slice(utf8: authEnd..<afterBytes.count) ?? ""
+    let path = afterSlashes.slice(utf8: authEnd..<afterSlashes.utf8.count) ?? ""
     let auth = parseAuthority(authRaw, scheme: scheme)?
     return .ok(ParsedReference(
         scheme: scheme,
@@ -425,34 +392,6 @@ pub func parseReference(_ raw: String) -> Result<Uri, UriError> {
 
 // ---- Path utilities (RFC 3986 §5.2.4) ----
 
-func dropLastString(_ items: [String]) -> [String] {
-    if items.isEmpty {
-        return []
-    }
-    let keep = items.count - 1
-    var out: [String] = []
-    var idx = 0
-    for item in items {
-        if idx < keep {
-            out = out.appending(item)
-        }
-        idx += 1
-    }
-    return out
-}
-
-func sliceStringsFrom(_ items: [String], start: Int) -> [String] {
-    var out: [String] = []
-    var idx = 0
-    for item in items {
-        if idx >= start {
-            out = out.appending(item)
-        }
-        idx += 1
-    }
-    return out
-}
-
 /// Resolves `.` and `..` dot-segments in `path` following RFC 3986 §5.2.4 semantics.
 pub func normalizePath(_ path: String) -> String {
     if path.isEmpty {
@@ -469,7 +408,7 @@ pub func normalizePath(_ path: String) -> String {
         } else if seg == ".." {
             endedWithDot = true
             if !stack.isEmpty && stack[stack.count - 1] != ".." {
-                stack = dropLastString(stack)
+                stack = stack.dropLast()
             } else if !leadingSlash {
                 stack = stack.appending("..")
             }
@@ -499,8 +438,7 @@ pub func parentPath(_ path: String) -> String {
     } else {
         path
     }
-    let raw = trimmed.utf8.toArray()
-    guard let slashIdx = findLastByte(raw, target: 47) else {
+    guard let slashIdx = trimmed.lastByteOffset(of: "/") else {
         return ""
     }
     if slashIdx == 0 {
@@ -515,11 +453,10 @@ pub func fileName(_ path: String) -> String {
         return ""
     }
     let trimmed = strings.trimSuffix(path, suffix: "/")
-    let raw = trimmed.utf8.toArray()
-    guard let slashIdx = findLastByte(raw, target: 47) else {
+    guard let slashIdx = trimmed.lastByteOffset(of: "/") else {
         return trimmed
     }
-    return trimmed.slice(utf8: (slashIdx + 1)..<raw.count) ?? ""
+    return trimmed.slice(utf8: (slashIdx + 1)..<trimmed.utf8.count) ?? ""
 }
 
 /// Returns the file extension (without leading `.`) of the final path segment, or `nil`.
@@ -528,14 +465,13 @@ pub func fileExtension(_ path: String) -> String? {
     if name.isEmpty {
         return nil
     }
-    let raw = name.utf8.toArray()
-    guard let dotIdx = findLastByte(raw, target: 46) else {
+    guard let dotIdx = name.lastByteOffset(of: ".") else {
         return nil
     }
-    if dotIdx == 0 || dotIdx + 1 >= raw.count {
+    if dotIdx == 0 || dotIdx + 1 >= name.utf8.count {
         return nil
     }
-    return name.slice(utf8: (dotIdx + 1)..<raw.count)
+    return name.slice(utf8: (dotIdx + 1)..<name.utf8.count)
 }
 
 func nonEmptySegments(_ path: String) -> [String] {
@@ -565,7 +501,7 @@ pub func relativePath(from fromFile: String, to toFile: String) -> String {
         parts = parts.appending("..")
         upCount += 1
     }
-    for seg in sliceStringsFrom(toSegs, start: common) {
+    for seg in toSegs.dropFirst(common) {
         parts = parts.appending(seg)
     }
     if parts.isEmpty {
@@ -578,8 +514,7 @@ func mergePaths(baseHasAuthority: Bool, basePath: String, relPath: String) -> St
     if baseHasAuthority && basePath.isEmpty {
         return "/" + relPath
     }
-    let raw = basePath.utf8.toArray()
-    guard let slashIdx = findLastByte(raw, target: 47) else {
+    guard let slashIdx = basePath.lastByteOffset(of: "/") else {
         return relPath
     }
     let prefix = basePath.slice(utf8: 0..<(slashIdx + 1)) ?? ""
@@ -637,7 +572,7 @@ impl Uri {
     /// Returns `true` when `self` and `other` share the same scheme, host, and effective port.
     pub func isSameOrigin(_ other: Uri) -> Bool {
         self.scheme == other.scheme &&
-            self.host.lowercased() == other.host.lowercased() &&
+            foldedHost(self.host) == foldedHost(other.host) &&
             self.effectivePort() == other.effectivePort()
     }
 
@@ -701,7 +636,11 @@ impl Uri {
             ))
         }
         if ref.hasAuthority {
-            let normHost = if shouldLowercaseHost(self.scheme) { ref.host.lowercased() } else { ref.host }
+            let normHost = if shouldLowercaseHost(self.scheme) {
+                foldedHost(ref.host)
+            } else {
+                ref.host
+            }
             return .ok(Uri(
                 scheme: self.scheme,
                 userinfo: ref.userinfo,
@@ -807,6 +746,21 @@ impl Uri {
 }
 
 // ---- Tests ----
+
+@Test
+func uriIpv6ZoneKeepsInterfaceCase() {
+    guard case let .ok(upper) = parse("https://[FE80::A%25En0]/one") else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(lower) = parse("https://[fe80::a%25en0]/two") else {
+        #expect(false)
+        return
+    }
+    #expect(upper.host == "[fe80::a%25En0]")
+    #expect(!upper.isSameOrigin(lower))
+    #expect(upper.resolve("//[FE80::A%25En0]/next").map { u in u.host } == .ok(upper.host))
+}
 
 @Test
 func uriParseFullAndInspect() {
@@ -934,6 +888,7 @@ func uriResolveAndResolveHttp() {
 func uriPercentEncodingAndPathHelpers() {
     let encoded = percentEncode("hello world/caf\u{E9}")
     #expect(encoded == "hello%20world%2Fcaf%C3%A9")
+    #expect(percentEncode("\u{00}\n") == "%00%0A")
     #expect(percentDecode(encoded) == .ok("hello world/caf\u{E9}"))
     #expect(percentDecode("%ZZ").isErr)
     #expect(percentDecode("%2").isErr)
@@ -951,4 +906,16 @@ func uriPercentEncodingAndPathHelpers() {
     #expect(fileExtension("/a/README") == nil)
     #expect(relativePath(from: "/docs/a/index.html", to: "/docs/b/style.css") == "../b/style.css")
     #expect(relativePath(from: "/docs/index.html", to: "/docs/app.js") == "app.js")
+}
+
+@Test
+func delimiterSearchPreservesEscapesAndDotfiles() {
+    #expect(fileName("https://example.test/café%2Fbird.tar.gz") == "café%2Fbird.tar.gz")
+    #expect(fileExtension("folder/café.tar.gz") == .some("gz"))
+    #expect(fileExtension("/.config") == nil)
+    #expect(fileExtension("report.") == nil)
+    #expect(parentPath("/🐦/a%2Fb") == "/🐦")
+    #expect(detectScheme("a/b:c") == nil)
+    #expect(detectScheme("a?b:c") == nil)
+    #expect(detectScheme("a#b:c") == nil)
 }

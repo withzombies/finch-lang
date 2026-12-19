@@ -1,8 +1,8 @@
 /// Arbitrary-precision unsigned (`BigUInt`), signed (`BigInt`), and exact
-/// arbitrary-precision decimal (`BigDecimal`) arithmetic in pure Finch,
+/// arbitrary-precision decimal (`BigDecimal`) arithmetic,
 /// unified under the `NumericRing` trait with JSON `Encode` / `Decode` support.
 
-import json
+@Test import json
 
 /// Errors returned by arbitrary-precision parsing and arithmetic operations.
 pub enum BigNumError: Equatable, Debug {
@@ -65,7 +65,7 @@ pub func ringPow<R: NumericRing>(_ base: R, exp: Int) -> Result<R, BigNumError> 
     return .ok(result)
 }
 
-// ---- Native Rust `num-bigint` runtime wire helpers ----
+// ---- Magnitude and formatting helpers ----
 
 func repeatZero(_ count: Int) -> String {
     if count <= 0 {
@@ -102,72 +102,10 @@ func makeBigUInt(_ raw: [UInt8]) -> BigUInt {
     return BigUInt(hashTag: hashBytes64(norm), bytes: norm)
 }
 
-func readWireU32BE(_ buf: [UInt8], at off: Int) -> Int {
-    let b0 = Int(buf[off])
-    let b1 = Int(buf[off + 1])
-    let b2 = Int(buf[off + 2])
-    let b3 = Int(buf[off + 3])
-    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
-}
-
-func readWireU64BE(_ buf: [UInt8], at off: Int) -> Int {
-    var v: UInt64 = 0
-    var i = 0
-    while i < 8 {
-        v = (v << UInt64(8)) | UInt64(buf[off + i])
-        i += 1
-    }
-    return Int(v)
-}
-
-func asciiRadixBytesToString(_ buf: [UInt8], from start: Int) -> String {
-    let digits = [
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-        "k", "l", "m", "n", "o", "p", "q", "r", "s", "t",
-        "u", "v", "w", "x", "y", "z",
-    ]
-    var parts: [String] = []
-    var i = start
-    while i < buf.count {
-        let c = Int(buf[i])
-        if c >= 48 && c <= 57 {
-            parts = parts.appending(digits[c - 48])
-        } else if c >= 97 && c <= 122 {
-            parts = parts.appending(digits[c - 97 + 10])
-        } else if c >= 65 && c <= 90 {
-            parts = parts.appending(digits[c - 65 + 10])
-        }
-        i += 1
-    }
-    return parts.join("")
-}
-
-func encodeSignedWire(_ v: BigInt) -> [UInt8] {
-    if v.sign == 0 || v.mag.isZero() {
-        return [UInt8(0)]
-    }
-    let tag: UInt8 = if v.sign > 0 { UInt8(1) } else { UInt8(2) }
-    var out: [UInt8] = [tag]
-    out = out.appending(contentsOf: v.mag.bytes)
-    return out
-}
-
-func decodeSignTag(_ tag: UInt8) -> Int {
-    if tag == UInt8(1) {
-        return 1
-    }
-    if tag == UInt8(2) {
-        return -1
-    }
-    return 0
-}
-
-func wirePayloadSlice(_ wire: [UInt8]) -> [UInt8] {
-    if wire.count <= 1 {
-        return []
-    }
-    return wire.slice(1..<wire.count)
+func formatMagnitude(_ magnitude: [UInt8], radix: Int) -> String {
+    let text = rt_bignum_format_radix(magnitude, radix: radix)
+    precondition(!text.isEmpty)
+    return text
 }
 
 /// Arbitrary-precision non-negative integer backed by Rust `num-bigint`
@@ -244,11 +182,10 @@ impl BigUInt {
         if s.isEmpty {
             return .err(.invalidSyntax(s))
         }
-        let wire = __rt_bignum_str_op(1, s, [], radix)
-        if wire.isEmpty || wire[0] != UInt8(1) {
+        guard let magnitude = rt_bignum_parse_radix(s, radix: radix) else {
             return .err(.invalidSyntax(s))
         }
-        return .ok(makeBigUInt(wirePayloadSlice(wire)))
+        return .ok(makeBigUInt(magnitude))
     }
 
     /// Returns `true` when this value is `0`.
@@ -274,11 +211,7 @@ impl BigUInt {
         if self.bytes.isEmpty {
             return 0
         }
-        let wire = __rt_bignum_op(12, self.bytes, [], [], 0)
-        if wire.count < 9 || wire[0] != UInt8(1) {
-            return 0
-        }
-        return readWireU64BE(wire, at: 1)
+        return rt_bignum_bit_len(self.bytes)
     }
 
     /// Returns `true` if bit `idx` (0-indexed from LSB) is set.
@@ -286,8 +219,7 @@ impl BigUInt {
         if idx < 0 || self.bytes.isEmpty {
             return false
         }
-        let wire = __rt_bignum_op(13, self.bytes, [], [], idx)
-        return wire.count >= 2 && wire[0] == UInt8(1) && wire[1] != UInt8(0)
+        return rt_bignum_test_bit(self.bytes, idx)
     }
 
     /// Converts to `UInt64` if this value fits in 64 unsigned bits, otherwise `nil`.
@@ -309,11 +241,10 @@ impl BigUInt {
         if bits <= 0 || self.bytes.isEmpty {
             return self
         }
-        let wire = __rt_bignum_op(9, self.bytes, [], [], bits)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return self
+        return match rt_bignum_shl(self.bytes, bits) {
+            case let .ok(bytes) => makeBigUInt(bytes)
+            case .err(_) => self
         }
-        return makeBigUInt(wirePayloadSlice(wire))
     }
 
     /// Shifts right by `bits` positions (returns `self` unchanged if `bits <= 0`).
@@ -321,11 +252,10 @@ impl BigUInt {
         if bits <= 0 || self.bytes.isEmpty {
             return self
         }
-        let wire = __rt_bignum_op(10, self.bytes, [], [], bits)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return BigUInt.zero()
+        return match rt_bignum_shr(self.bytes, bits) {
+            case let .ok(bytes) => makeBigUInt(bytes)
+            case .err(_) => BigUInt.zero()
         }
-        return makeBigUInt(wirePayloadSlice(wire))
     }
 
     /// Returns `self + other`.
@@ -336,20 +266,15 @@ impl BigUInt {
         if other.bytes.isEmpty {
             return self
         }
-        let wire = __rt_bignum_op(1, self.bytes, other.bytes, [], 0)
-        return makeBigUInt(wirePayloadSlice(wire))
+        return makeBigUInt(rt_bignum_add(self.bytes, other.bytes))
     }
 
     /// Returns `self - other`, or `nil` when `self < other`.
     pub func checkedSub(_ other: BigUInt) -> BigUInt? {
-        let wire = __rt_bignum_op(2, self.bytes, other.bytes, [], 0)
-        if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
+        guard let bytes = rt_bignum_checked_sub(self.bytes, other.bytes) else {
             return nil
         }
-        if wire.count == 2 {
-            return .some(BigUInt.zero())
-        }
-        return .some(makeBigUInt(wire.slice(2..<wire.count)))
+        return .some(makeBigUInt(bytes))
     }
 
     /// Saturating subtraction returning `0` when `self < other`.
@@ -362,8 +287,7 @@ impl BigUInt {
         if self.bytes.isEmpty || other.bytes.isEmpty {
             return BigUInt.zero()
         }
-        let wire = __rt_bignum_op(3, self.bytes, other.bytes, [], 0)
-        return makeBigUInt(wirePayloadSlice(wire))
+        return makeBigUInt(rt_bignum_mul(self.bytes, other.bytes))
     }
 
     /// Divides `self` by `rhs`, returning `(quotient, remainder)` via Rust `num-bigint`.
@@ -371,17 +295,10 @@ impl BigUInt {
         if rhs.isZero() {
             return .err(.divisionByZero)
         }
-        let wire = __rt_bignum_op(4, self.bytes, rhs.bytes, [], 0)
-        if wire.count < 9 || wire[0] != UInt8(1) {
-            return .err(.divisionByZero)
+        return match rt_bignum_div_rem(self.bytes, rhs.bytes) {
+            case let .ok(pair) => .ok((makeBigUInt(pair.0), makeBigUInt(pair.1)))
+            case .err(_) => .err(.divisionByZero)
         }
-        let qLen = readWireU32BE(wire, at: 1)
-        let qEnd = 5 + qLen
-        let qBytes: [UInt8] = if qLen == 0 { [] } else { wire.slice(5..<qEnd) }
-        let rLen = readWireU32BE(wire, at: qEnd)
-        let rStart = qEnd + 4
-        let rBytes: [UInt8] = if rLen == 0 { [] } else { wire.slice(rStart..<(rStart + rLen)) }
-        return .ok((makeBigUInt(qBytes), makeBigUInt(rBytes)))
     }
 
     /// Returns the quotient `self / rhs`.
@@ -401,11 +318,10 @@ impl BigUInt {
         if exp < 0 {
             return .err(.negativeExponent(exp))
         }
-        let wire = __rt_bignum_op(5, self.bytes, [], [], exp)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return .err(.overflow)
+        return match rt_bignum_pow(self.bytes, exp) {
+            case let .ok(bytes) => .ok(makeBigUInt(bytes))
+            case .err(_) => .err(.overflow)
         }
-        return .ok(makeBigUInt(wirePayloadSlice(wire)))
     }
 
     /// Computes `(self ^ exp) mod modulus` via Rust `num-bigint` modular exponentiation.
@@ -413,17 +329,15 @@ impl BigUInt {
         if modulus.isZero() {
             return .err(.divisionByZero)
         }
-        let wire = __rt_bignum_op(6, self.bytes, exp.bytes, modulus.bytes, 0)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return .err(.divisionByZero)
+        return match rt_bignum_mod_pow(self.bytes, exp.bytes, modulus.bytes) {
+            case let .ok(bytes) => .ok(makeBigUInt(bytes))
+            case .err(_) => .err(.divisionByZero)
         }
-        return .ok(makeBigUInt(wirePayloadSlice(wire)))
     }
 
     /// Computes the greatest common divisor of `self` and `other`.
     pub func gcd(_ other: BigUInt) -> BigUInt {
-        let wire = __rt_bignum_op(7, self.bytes, other.bytes, [], 0)
-        return makeBigUInt(wirePayloadSlice(wire))
+        return makeBigUInt(rt_bignum_gcd(self.bytes, other.bytes))
     }
 
     /// Computes the least common multiple of `self` and `other` (`0` if either is zero).
@@ -431,35 +345,30 @@ impl BigUInt {
         if self.isZero() || other.isZero() {
             return BigUInt.zero()
         }
-        let wire = __rt_bignum_op(8, self.bytes, other.bytes, [], 0)
-        return makeBigUInt(wirePayloadSlice(wire))
+        return makeBigUInt(rt_bignum_lcm(self.bytes, other.bytes))
+    }
+
+    /// Formats in base 2 through 36 with lowercase digits, no prefix or separators.
+    pub func toRadixString(_ radix: Int) -> Result<String, BigNumError> {
+        if radix < 2 || radix > 36 {
+            return .err(.invalidRadix(radix))
+        }
+        return .ok(formatMagnitude(self.bytes, radix: radix))
     }
 
     /// Formats this value in canonical base-10 decimal notation.
     pub func toString() -> String {
-        if self.bytes.isEmpty {
-            return "0"
-        }
-        let wire = __rt_bignum_str_op(2, "", self.bytes, 10)
-        return asciiRadixBytesToString(wire, from: 1)
+        formatMagnitude(self.bytes, radix: 10)
     }
 
     /// Formats this value in lowercase hexadecimal without a `0x` prefix.
     pub func toHex() -> String {
-        if self.bytes.isEmpty {
-            return "0"
-        }
-        let wire = __rt_bignum_str_op(2, "", self.bytes, 16)
-        return asciiRadixBytesToString(wire, from: 1)
+        formatMagnitude(self.bytes, radix: 16)
     }
 
     /// Formats this value in binary without a `0b` prefix.
     pub func toBinary() -> String {
-        if self.bytes.isEmpty {
-            return "0"
-        }
-        let wire = __rt_bignum_str_op(2, "", self.bytes, 2)
-        return asciiRadixBytesToString(wire, from: 1)
+        formatMagnitude(self.bytes, radix: 2)
     }
 }
 
@@ -481,15 +390,9 @@ impl Equatable for BigUInt {
 
 impl Comparable for BigUInt {
     func compare(to other: BigUInt) -> Ordering {
-        let wire = __rt_bignum_op(11, self.bytes, other.bytes, [], 0)
-        if wire.count >= 2 && wire[0] == UInt8(1) {
-            if wire[1] == UInt8(0) {
-                return .less
-            }
-            if wire[1] == UInt8(2) {
-                return .greater
-            }
-        }
+        let order = rt_bignum_cmp(self.bytes, other.bytes)
+        if order < 0 { return .less }
+        if order > 0 { return .greater }
         return .equal
     }
 }
@@ -563,19 +466,8 @@ func canonicalBigInt(_ sign: Int, _ mag: BigUInt) -> BigInt {
     return BigInt(hashTag: hashBigInt64(normSign, mag), sign: normSign, mag: mag)
 }
 
-func decodeSignedPairWire(_ wire: [UInt8]) -> (BigInt, BigInt) {
-    let qSign = decodeSignTag(wire[1])
-    let qLen = readWireU32BE(wire, at: 2)
-    let qEnd = 6 + qLen
-    let qBytes: [UInt8] = if qLen == 0 { [] } else { wire.slice(6..<qEnd) }
-    let rSign = decodeSignTag(wire[qEnd])
-    let rLen = readWireU32BE(wire, at: qEnd + 1)
-    let rStart = qEnd + 5
-    let rBytes: [UInt8] = if rLen == 0 { [] } else { wire.slice(rStart..<(rStart + rLen)) }
-    return (
-        canonicalBigInt(qSign, makeBigUInt(qBytes)),
-        canonicalBigInt(rSign, makeBigUInt(rBytes))
-    )
+func makeSigned(_ parts: (Int, [UInt8])) -> BigInt {
+    canonicalBigInt(parts.0, makeBigUInt(parts.1))
 }
 
 /// Arbitrary-precision signed integer using canonical sign-magnitude representation.
@@ -745,11 +637,10 @@ impl BigInt {
         if rhs.isZero() {
             return .err(.divisionByZero)
         }
-        let wire = __rt_bignum_op(17, encodeSignedWire(self), encodeSignedWire(rhs), [], 0)
-        if wire.count < 11 || wire[0] != UInt8(1) {
-            return .err(.divisionByZero)
+        return match rt_bignum_signed_div_rem_trunc(self.sign, self.mag.bytes, rhs.sign, rhs.mag.bytes) {
+            case let .ok(pair) => .ok((makeSigned(pair.0), makeSigned(pair.1)))
+            case .err(_) => .err(.divisionByZero)
         }
-        return .ok(decodeSignedPairWire(wire))
     }
 
     /// Truncating quotient `self / rhs`.
@@ -769,11 +660,10 @@ impl BigInt {
         if rhs.isZero() {
             return .err(.divisionByZero)
         }
-        let wire = __rt_bignum_op(16, encodeSignedWire(self), encodeSignedWire(rhs), [], 0)
-        if wire.count < 11 || wire[0] != UInt8(1) {
-            return .err(.divisionByZero)
+        return match rt_bignum_signed_div_rem_euclid(self.sign, self.mag.bytes, rhs.sign, rhs.mag.bytes) {
+            case let .ok(pair) => .ok((makeSigned(pair.0), makeSigned(pair.1)))
+            case .err(_) => .err(.divisionByZero)
         }
-        return .ok(decodeSignedPairWire(wire))
     }
 
     /// Raises `self` to the non-negative integer power `exp`.
@@ -805,31 +695,8 @@ impl BigInt {
 
     /// Extended Euclidean algorithm returning `(g, x, y)` where `g >= 0` and `self * x + other * y == g`.
     pub func extendedGcd(_ other: BigInt) -> (BigInt, BigInt, BigInt) {
-        let wire = __rt_bignum_op(14, encodeSignedWire(self), encodeSignedWire(other), [], 0)
-        if wire.count < 16 || wire[0] != UInt8(1) {
-            return (BigInt.zero(), BigInt.zero(), BigInt.zero())
-        }
-        let gSign = decodeSignTag(wire[1])
-        let gLen = readWireU32BE(wire, at: 2)
-        let gEnd = 6 + gLen
-        let gBytes: [UInt8] = if gLen == 0 { [] } else { wire.slice(6..<gEnd) }
-
-        let xSign = decodeSignTag(wire[gEnd])
-        let xLen = readWireU32BE(wire, at: gEnd + 1)
-        let xStart = gEnd + 5
-        let xEnd = xStart + xLen
-        let xBytes: [UInt8] = if xLen == 0 { [] } else { wire.slice(xStart..<xEnd) }
-
-        let ySign = decodeSignTag(wire[xEnd])
-        let yLen = readWireU32BE(wire, at: xEnd + 1)
-        let yStart = xEnd + 5
-        let yBytes: [UInt8] = if yLen == 0 { [] } else { wire.slice(yStart..<(yStart + yLen)) }
-
-        return (
-            canonicalBigInt(gSign, makeBigUInt(gBytes)),
-            canonicalBigInt(xSign, makeBigUInt(xBytes)),
-            canonicalBigInt(ySign, makeBigUInt(yBytes))
-        )
+        let triple = rt_bignum_signed_extended_gcd(self.sign, self.mag.bytes, other.sign, other.mag.bytes)
+        return (makeSigned(triple.0), makeSigned(triple.1), makeSigned(triple.2))
     }
 
     /// Returns the modular multiplicative inverse `x` in `0..<modulus` with `(self * x) mod modulus == 1`,
@@ -838,12 +705,13 @@ impl BigInt {
         if modulus.sign <= 0 || modulus.equals(BigInt.one()) {
             return nil
         }
-        let wire = __rt_bignum_op(15, encodeSignedWire(self), encodeSignedWire(modulus), [], 0)
-        if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
-            return nil
+        match rt_bignum_signed_mod_inverse(self.sign, self.mag.bytes, modulus.sign, modulus.mag.bytes) {
+            case let .ok(value) => {
+                guard let parts = value else { return nil }
+                return .some(makeSigned(parts))
+            }
+            case .err(_) => { return nil }
         }
-        let invBytes: [UInt8] = if wire.count == 2 { [] } else { wire.slice(2..<wire.count) }
-        return .some(BigInt.fromBigUInt(makeBigUInt(invBytes)))
     }
 
     /// Formats this signed integer as an exact base-10 decimal string.
@@ -1056,24 +924,16 @@ func parseExponentInt(_ s: String) -> Int? {
     return .some(acc)
 }
 
-func stripTrailingTens(_ mag: BigUInt, maxStrip: Int) -> (BigUInt, Int) {
-    if mag.isZero() || maxStrip == 0 {
-        return (mag, 0)
-    }
-    let wire = __rt_bignum_op(18, mag.bytes, [], [], maxStrip)
-    if wire.count < 9 || wire[0] != UInt8(1) {
-        return (mag, 0)
-    }
-    let stripped = readWireU64BE(wire, at: 1)
-    let remBytes: [UInt8] = if wire.count == 9 { [] } else { wire.slice(9..<wire.count) }
-    return (makeBigUInt(remBytes), stripped)
+func stripTrailingTens(_ mag: BigUInt, maxStrip: Int?) -> (BigUInt, Int) {
+    let pair = rt_bignum_strip_trailing_tens(mag.bytes, limit: maxStrip)
+    return (makeBigUInt(pair.0), pair.1)
 }
 
 func canonicalDecimalHash(_ unscaled: BigInt, _ scale: Int) -> Int {
     if unscaled.isZero() {
         return hashBigInt64(0, BigUInt.zero())
     }
-    let pair = stripTrailingTens(unscaled.mag, maxStrip: -1)
+    let pair = stripTrailingTens(unscaled.mag, maxStrip: nil)
     let sc = scale - pair.1
     let canonInt = canonicalBigInt(unscaled.sign, pair.0)
     let h = (1_469_598_103_934_665_603 ^ sc) &* 1_099_511_628_211
@@ -1237,7 +1097,7 @@ impl BigDecimal {
         if self.unscaled.isZero() {
             return BigDecimal.zero()
         }
-        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: -1)
+        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: nil)
         return makeBigDecimal(
             canonicalBigInt(self.unscaled.sign, pair.0),
             self.scale - pair.1
@@ -1252,7 +1112,7 @@ impl BigDecimal {
         if self.scale <= 0 {
             return self
         }
-        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: self.scale)
+        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: .some(self.scale))
         return makeBigDecimal(
             canonicalBigInt(self.unscaled.sign, pair.0),
             self.scale - pair.1

@@ -181,6 +181,22 @@ func fetch(limit: Int) -> Int { limit }
 }
 
 #[test]
+fn many_defaulted_labels_still_distinguish_required_suffixes() {
+    let defaults = (0..96)
+        .map(|i| format!("item{i}: Int = {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first = format!("func read({defaults}, from: Int) -> Int {{ from }}");
+    assert_ok(&format!(
+        "{first}\nfunc read({defaults}, at: Int) -> Int {{ at }}\nfunc main() {{ print(read(item94: 5, at: 3)) }}"
+    ));
+    assert_reject(
+        &format!("{first}\nfunc read(from: Int) -> Int {{ from }}"),
+        "on label sequence `read(from:)`",
+    );
+}
+
+#[test]
 fn reject_user_copy_overlapping_synthesized_copy() {
     assert_reject(
         r#"
@@ -426,6 +442,7 @@ fn external_rust_summary_accepts_exported_and_rejects_unselected_with_hint() {
             is_blocking: false,
             is_audited_exit_safe: false,
             callback_summaries: vec![],
+            ownership_summary: None,
             exit_summary: None,
         }],
         unselected_hints: vec![ExternalUnselectedHint {

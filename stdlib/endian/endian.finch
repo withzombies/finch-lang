@@ -1,0 +1,307 @@
+/// Byte order for an explicitly sized integer, floating value or text code unit.
+pub enum Endian: Equatable, Debug {
+    case big
+    case little
+}
+
+/// An IEEE-754 binary32 value. Its representation is the exact 32-bit word.
+/// Bit round trips preserve NaN payloads, signed zero and subnormals.
+pub struct Float32: Equatable, Debug {
+    let word: UInt32
+}
+
+impl Float32 {
+    pub static func fromBits(_ bits: UInt32) -> Float32 {
+        Float32(word: bits)
+    }
+
+    pub func toBits() -> UInt32 { self.word }
+
+    /// Widen binary32 to binary64. Left-align the NaN payload.
+    pub func toFloat64() -> Float64 {
+        let bits = UInt64(self.word)
+        let sign = (bits >> 31) << 63
+        var exponent = (bits >> 23) & 255
+        var fraction = bits & 0x7fffff
+        if exponent == 255 {
+            exponent = 2047
+        } else if exponent == 0 {
+            if fraction == 0 { return Float64.fromBits(sign) }
+            exponent = 897
+            while fraction < 0x800000 {
+                fraction = fraction << 1
+                exponent -= 1
+            }
+            fraction = fraction & 0x7fffff
+        } else {
+            exponent += 896
+        }
+        return Float64.fromBits(sign | (exponent << 52) | (fraction << 29))
+    }
+
+    /// Narrow with round-to-nearest, ties-to-even. Retain the leading NaN
+    /// payload bits and keep at least one set bit to distinguish infinity.
+    pub static func fromFloat64(_ value: Float64) -> Float32 {
+        let bits = value.toBits()
+        let sign = UInt32((bits >> 32) & 0x80000000)
+        let exponent = Int((bits >> 52) & 2047)
+        let fraction = bits & 0xfffffffffffff
+        if exponent == 2047 {
+            var payload = UInt32(fraction >> 29)
+            if fraction != 0 && payload == 0 { payload = 1 }
+            return Float32(word: sign | 0x7f800000 | payload)
+        }
+        if exponent < 873 { return Float32(word: sign) }
+        if exponent > 1150 { return Float32(word: sign | 0x7f800000) }
+        let significand = fraction | 0x10000000000000
+        if exponent < 897 {
+            let subnormal = rounded(significand, shift: UInt64(926 - exponent))
+            return Float32(word: sign | subnormal)
+        }
+        // Count the implicit leading bit in the rounded significand. A
+        // rounding carry can advance the exponent all the way to infinity.
+        let prefix = UInt32(exponent - 897) << 23
+        return Float32(word: sign | (prefix + rounded(significand, shift: 29)))
+    }
+}
+
+func rounded(_ value: UInt64, shift: UInt64) -> UInt32 {
+    let half = UInt64(1) << (shift - 1)
+    let rest = value & ((half << 1) - 1)
+    let high = UInt32(value >> shift)
+    if rest > half || (rest == half && (high & 1) == 1) { return high + 1 }
+    return high
+}
+
+func fits(_ count: Int, _ offset: Int, _ width: Int) -> Bool {
+    offset >= 0 && offset <= count && width <= count - offset
+}
+
+func appendWord(_ value: UInt64, to data: [UInt8], width: Int, order: Endian) -> [UInt8] {
+    var output = data
+    for i in 0..<width {
+        let position = if order == .little { i } else { width - 1 - i }
+        output = output.appending(UInt8((value >> UInt64(8 * position)) & 255))
+    }
+    return output
+}
+
+func writeWord(_ value: UInt64, into data: [UInt8], at offset: Int, width: Int, order: Endian) -> [UInt8]? {
+    if !fits(data.count, offset, width) { return nil }
+    var output = data
+    for i in 0..<width {
+        let position = if order == .little { i } else { width - 1 - i }
+        output[offset + i] = UInt8((value >> UInt64(8 * position)) & 255)
+    }
+    return .some(output)
+}
+
+/// Read exactly 2 bytes, including at unaligned offsets.
+pub func readU16(_ data: [UInt8], at offset: Int, order: Endian) -> UInt16? {
+    if !fits(data.count, offset, 2) { return nil }
+    let b0 = UInt16(data[offset])
+    let b1 = UInt16(data[offset + 1])
+    if order == .little {
+        return .some(b0 | (b1 << 8))
+    }
+    return .some(b1 | (b0 << 8))
+}
+
+pub func encodeU16(_ value: UInt16, order: Endian) -> [UInt8] {
+    appendU16(value, to: [], order: order)
+}
+
+pub func appendU16(_ value: UInt16, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(UInt64(value), to: data, width: 2, order: order)
+}
+
+pub func writeU16(_ value: UInt16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(UInt64(value), into: data, at: offset, width: 2, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readU32(_ data: [UInt8], at offset: Int, order: Endian) -> UInt32? {
+    if !fits(data.count, offset, 4) { return nil }
+    let b0 = UInt32(data[offset])
+    let b1 = UInt32(data[offset + 1])
+    let b2 = UInt32(data[offset + 2])
+    let b3 = UInt32(data[offset + 3])
+    if order == .little {
+        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+    return .some(b3 | (b2 << 8) | (b1 << 16) | (b0 << 24))
+}
+
+pub func encodeU32(_ value: UInt32, order: Endian) -> [UInt8] {
+    appendU32(value, to: [], order: order)
+}
+
+pub func appendU32(_ value: UInt32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(UInt64(value), to: data, width: 4, order: order)
+}
+
+pub func writeU32(_ value: UInt32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(UInt64(value), into: data, at: offset, width: 4, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readU64(_ data: [UInt8], at offset: Int, order: Endian) -> UInt64? {
+    if !fits(data.count, offset, 8) { return nil }
+    let b0 = UInt64(data[offset])
+    let b1 = UInt64(data[offset + 1])
+    let b2 = UInt64(data[offset + 2])
+    let b3 = UInt64(data[offset + 3])
+    let b4 = UInt64(data[offset + 4])
+    let b5 = UInt64(data[offset + 5])
+    let b6 = UInt64(data[offset + 6])
+    let b7 = UInt64(data[offset + 7])
+    if order == .little {
+        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56))
+    }
+    return .some(b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48) | (b0 << 56))
+}
+
+pub func encodeU64(_ value: UInt64, order: Endian) -> [UInt8] {
+    appendU64(value, to: [], order: order)
+}
+
+pub func appendU64(_ value: UInt64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(value, to: data, width: 8, order: order)
+}
+
+pub func writeU64(_ value: UInt64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(value, into: data, at: offset, width: 8, order: order)
+}
+
+/// Read exactly 2 bytes, including at unaligned offsets.
+pub func readI16(_ data: [UInt8], at offset: Int, order: Endian) -> Int16? {
+    guard let word = readU16(data, at: offset, order: order) else { return nil }
+    return .some(Int16(truncatingIfNeeded: word))
+}
+
+pub func encodeI16(_ value: Int16, order: Endian) -> [UInt8] {
+    appendI16(value, to: [], order: order)
+}
+
+pub func appendI16(_ value: Int16, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU16(UInt16(truncatingIfNeeded: value), to: data, order: order)
+}
+
+pub func writeI16(_ value: Int16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU16(UInt16(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readI32(_ data: [UInt8], at offset: Int, order: Endian) -> Int32? {
+    guard let word = readU32(data, at: offset, order: order) else { return nil }
+    return .some(Int32(truncatingIfNeeded: word))
+}
+
+pub func encodeI32(_ value: Int32, order: Endian) -> [UInt8] {
+    appendI32(value, to: [], order: order)
+}
+
+pub func appendI32(_ value: Int32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU32(UInt32(truncatingIfNeeded: value), to: data, order: order)
+}
+
+pub func writeI32(_ value: Int32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU32(UInt32(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readI64(_ data: [UInt8], at offset: Int, order: Endian) -> Int64? {
+    guard let word = readU64(data, at: offset, order: order) else { return nil }
+    return .some(Int64(truncatingIfNeeded: word))
+}
+
+pub func encodeI64(_ value: Int64, order: Endian) -> [UInt8] {
+    appendI64(value, to: [], order: order)
+}
+
+pub func appendI64(_ value: Int64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU64(UInt64(truncatingIfNeeded: value), to: data, order: order)
+}
+
+pub func writeI64(_ value: Int64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU64(UInt64(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readF32(_ data: [UInt8], at offset: Int, order: Endian) -> Float32? {
+    guard let word = readU32(data, at: offset, order: order) else { return nil }
+    return .some(Float32.fromBits(word))
+}
+
+pub func encodeF32(_ value: Float32, order: Endian) -> [UInt8] {
+    appendF32(value, to: [], order: order)
+}
+
+pub func appendF32(_ value: Float32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU32(value.toBits(), to: data, order: order)
+}
+
+pub func writeF32(_ value: Float32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU32(value.toBits(), into: data, at: offset, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readF64(_ data: [UInt8], at offset: Int, order: Endian) -> Float64? {
+    guard let word = readU64(data, at: offset, order: order) else { return nil }
+    return .some(Float64.fromBits(word))
+}
+
+pub func encodeF64(_ value: Float64, order: Endian) -> [UInt8] {
+    appendF64(value, to: [], order: order)
+}
+
+pub func appendF64(_ value: Float64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU64(value.toBits(), to: data, order: order)
+}
+
+pub func writeF64(_ value: Float64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU64(value.toBits(), into: data, at: offset, order: order)
+}
+
+@Test
+func oddOffsetsAndTruncatedWords() {
+    let frame: [UInt8] = [255, 1, 2, 3, 4]
+    #expect(readU32(frame, at: 1, order: .big) == .some(UInt32(0x01020304)))
+    #expect(readU32(frame, at: 1, order: .little) == .some(UInt32(0x04030201)))
+    #expect(readU32(frame, at: 2, order: .little) == nil)
+    #expect(writeU32(UInt32(0), into: frame, at: -1, order: .big) == nil)
+    #expect(writeU16(UInt16(0), into: frame, at: 9223372036854775807, order: .little) == nil)
+    let copy = writeU16(UInt16(0xbbaa), into: frame, at: 1, order: .little).unwrapOr([])
+    let expected: [UInt8] = [255, 170, 187, 3, 4]
+    #expect(frame[1] == UInt8(1))
+    #expect(copy == expected)
+}
+
+@Test
+func signedWritesPreserveHighBitsAtOddOffsets() {
+    let low: Int64 = -9_223_372_036_854_775_808
+    let frame: [UInt8] = [42, 0, 0, 0, 0, 0, 0, 0, 0, 99]
+    let a = writeI64(low, into: frame, at: 1, order: .big).unwrapOr([])
+    let b = writeI32(-1, into: a, at: 3, order: .little).unwrapOr([])
+    let c = writeI16(-32_768, into: b, at: 7, order: .little).unwrapOr([])
+    let expected: [UInt8] = [42, 128, 0, 255, 255, 255, 255, 0, 128, 99]
+    #expect(c == expected)
+    #expect(readI64(a, at: 1, order: .big) == .some(low))
+    #expect(readI32(b, at: 3, order: .little) == .some(-1))
+    #expect(readI16(c, at: 7, order: .little) == .some(-32_768))
+}
+
+@Test
+func preserveFloatingPointWords() {
+    let words: [UInt32] = [0, 0x80000000, 1, 0x7fffff, 0x800000, 0x7f800000, 0xff800000, 0x7fc12345, 0xff800001]
+    for word in words {
+        let v = Float32.fromBits(word)
+        let wire = encodeF32(v, order: .little)
+        let read = readF32(wire, at: 0, order: .little).unwrapOr(Float32.fromBits(42))
+        #expect(read.toBits() == word)
+        #expect(Float32.fromFloat64(v.toFloat64()).toBits() == word)
+    }
+    // Two exact half-way inputs with opposite parity at the retained bit.
+    #expect(Float32.fromFloat64(Float64.fromBits(0x3ff0000010000000)).toBits() == UInt32(0x3f800000))
+    #expect(Float32.fromFloat64(Float64.fromBits(0x3ff0000030000000)).toBits() == UInt32(0x3f800002))
+}

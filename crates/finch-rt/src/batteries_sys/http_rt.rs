@@ -1,5 +1,5 @@
 //! Native HTTP/HTTPS (TLS, HTTP/1.1, HTTP/2, HTTP/3) client runtime
-//! (`rt_batt_http_exchange`) linked directly against system `-lcurl`.
+//! (`rt_http_exchange`) linked directly against system `-lcurl`.
 
 #![deny(
     clippy::unwrap_used,
@@ -10,13 +10,15 @@
     clippy::unreachable
 )]
 
+use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+use crate::batteries_sys::wire_sys::encode_http_response_wire;
 use crate::batteries_sys::wire_sys::{
     FS_ERR_INVALID_INPUT, FS_ERR_OTHER, HTTP_VER_1_1, HTTP_VER_2, HTTP_VER_3, HTTP_VER_AUTO,
-    HttpRequestSpec, alloc_err_wire, alloc_u8_array_handle, encode_http_response_wire,
-    parse_http_request_wire, read_bytes_handle, read_string_handle, validate_http_method,
-    validate_http_url,
+    HttpRequestSpec, alloc_err_wire, alloc_u8_array_handle, parse_http_request_wire,
+    validate_http_method, validate_http_url,
 };
 
 /// libcurl `CURL_HTTP_VERSION_*` constants matching `<curl/curl.h>`.
@@ -518,21 +520,17 @@ mod os_impl {
     }
 }
 
-/// Performs an HTTP/HTTPS request exchange via libcurl.
-///
-/// # Safety
-/// `method`, `url`, and `req_wire` must each be null or valid live Finch
-/// `String` / `[UInt8]` `ObjHeader` handles.
-#[unsafe(no_mangle)]
-// KANI: proof_batt_sys_http_wire_and_headers
-pub unsafe extern "C" fn rt_batt_http_exchange(
-    method: *const ObjHeader,
-    url: *const ObjHeader,
-    req_wire: *const ObjHeader,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `method` is null or a valid live Finch String handle.
-    // KANI: proof_batt_sys_http_wire_and_headers
-    let method_s = match unsafe { read_string_handle(method) } {
+buffer_export! {
+    /// Performs an HTTP/HTTPS request exchange via libcurl.
+    fn rt_http_exchange(
+        method: input,
+        url: input,
+        req_wire: input,
+    ) -> *mut ObjHeader => http_exchange;
+}
+
+fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut ObjHeader {
+    let method_s = match method.owned_text() {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
@@ -541,9 +539,7 @@ pub unsafe extern "C" fn rt_batt_http_exchange(
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    // SAFETY: Caller guarantees `url` is null or a valid live Finch String handle.
-    // KANI: proof_batt_sys_http_wire_and_headers
-    let url_s = match unsafe { read_string_handle(url) } {
+    let url_s = match url.owned_text() {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
@@ -552,14 +548,19 @@ pub unsafe extern "C" fn rt_batt_http_exchange(
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    // SAFETY: Caller guarantees `req_wire` is null or a valid live `[UInt8]` handle.
-    // KANI: proof_batt_sys_http_wire_and_headers
-    let wire_bytes = unsafe { read_bytes_handle(req_wire) };
-    let spec = match parse_http_request_wire(&wire_bytes) {
+    let wire_bytes = req_wire.bytes().to_vec();
+    let mut spec = match parse_http_request_wire(&wire_bytes) {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
+    let Some(limit) = crate::scope::deadline::limit_millis(
+        spec.timeout_ms,
+        crate::scope::deadline::remaining_millis(),
+    ) else {
+        return alloc_err_wire(FS_ERR_OTHER, "HTTP request deadline expired");
+    };
+    spec.timeout_ms = limit;
     let result = {
         let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
         os_impl::perform_http_exchange(valid_method, valid_url, &spec)

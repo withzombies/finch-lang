@@ -25,6 +25,7 @@ use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
+use crate::lower::emit::{ClifOutput, define_checked};
 use crate::lower::func::emit_memcpy;
 
 // Compile-time assertions locking our byte-serialization offsets to `finch_abi`.
@@ -83,6 +84,7 @@ struct DescriptorRuntimeImports {
     rc_dec_cyclic: ClifFuncId,
     rc_inc: ClifFuncId,
     weak_destroy: ClifFuncId,
+    mutex_free: ClifFuncId,
     make_shared: ClifFuncId,
 }
 
@@ -96,6 +98,29 @@ impl DescriptorTable {
         func_ids: &HashMap<FuncId, ClifFuncId>,
         func_abis: &HashMap<FuncId, FuncAbi>,
         target: SupportedTarget,
+    ) -> Result<Self, CodegenError> {
+        let mut dumps = Vec::new();
+        let mut table = Self::emit(
+            object_module,
+            mir_module,
+            layouts,
+            func_ids,
+            func_abis,
+            target,
+            &mut ClifOutput::Named(&mut dumps),
+        )?;
+        table.clif_dumps = dumps;
+        Ok(table)
+    }
+
+    pub(crate) fn emit(
+        object_module: &mut ObjectModule,
+        mir_module: &MirModule,
+        layouts: &mut LayoutCache,
+        func_ids: &HashMap<FuncId, ClifFuncId>,
+        func_abis: &HashMap<FuncId, FuncAbi>,
+        target: SupportedTarget,
+        output: &mut ClifOutput<'_>,
     ) -> Result<Self, CodegenError> {
         let call_conv = default_call_conv(target);
         let mut table = Self::default();
@@ -141,7 +166,7 @@ impl DescriptorTable {
                         class_layout.payload_offset,
                         drop_clif_id,
                         drop_abi,
-                        &mut table.clif_dumps,
+                        output,
                     )?;
                     Some(thunk_id)
                 } else {
@@ -161,8 +186,9 @@ impl DescriptorTable {
                 &class_layout,
                 flags,
                 drop_hook_id,
+                matches!(class_def.kind, finch_mir::ClassKind::MutexStorage),
                 &mut rt_imports,
-                &mut table.clif_dumps,
+                output,
             )?;
             table.class_descs.insert(class_def.id, desc_id);
         }
@@ -216,8 +242,9 @@ impl DescriptorTable {
                 &env_layout,
                 flags,
                 None,
+                false,
                 &mut rt_imports,
-                &mut table.clif_dumps,
+                output,
             )?;
             table.closure_env_descs.insert(cap_tys, desc_id);
         }
@@ -242,8 +269,9 @@ impl DescriptorTable {
                             &box_layout,
                             wt.type_flags,
                             None,
+                            false,
                             &mut rt_imports,
-                            &mut table.clif_dumps,
+                            output,
                         )?
                     }
                 }
@@ -264,8 +292,9 @@ impl DescriptorTable {
                         &box_layout,
                         wt.type_flags,
                         None,
+                        false,
                         &mut rt_imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?
                 }
             };
@@ -316,7 +345,7 @@ impl DescriptorTable {
                     clif_fid,
                     method_abi,
                     imports,
-                    &mut table.clif_dumps,
+                    output,
                 )?;
                 thunk_ids.push((clif_fid, thunk_id));
             }
@@ -345,7 +374,9 @@ impl DescriptorTable {
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
 
             let mut wt_bytes = vec![0u8; size_of::<WitnessTable>()];
-            wt_bytes[8..16].copy_from_slice(&(wt.trait_id.raw() as u64).to_le_bytes());
+            // The ABI records the leading protocol. Marker-only boxes have no slots.
+            let leading_trait = wt.traits.first().map_or(0, |id| u64::from(id.raw()));
+            wt_bytes[8..16].copy_from_slice(&leading_trait.to_le_bytes());
             wt_bytes[16..24].copy_from_slice(&(wt.methods.len() as u64).to_le_bytes());
 
             let mut wt_desc = DataDescription::new();
@@ -508,6 +539,38 @@ impl DescriptorTable {
                         }
                     };
                     match sym.as_str() {
+                        symbols::RT_TASK_BIND | symbols::RT_TASK_READ => {
+                            if let Some(payload) = args.get(1).and_then(&op_ty) {
+                                push_elem(&payload);
+                            }
+                        }
+                        symbols::RT_SERVICE_SERVE | symbols::RT_SERVICE_CALL => {
+                            // Every reply crosses a typed slot. A factory also
+                            // moves the active result field into its own slot.
+                            if let Some(MirType::Closure { ret, .. }) = args.last().and_then(&op_ty)
+                            {
+                                push_elem(&ret);
+                                if sym == symbols::RT_SERVICE_SERVE
+                                    && let MirType::Enum(id) = *ret
+                                    && let Some(result) = mir_module.enum_def(id)
+                                {
+                                    for field in
+                                        result.variants.iter().flat_map(|case| &case.fields)
+                                    {
+                                        push_elem(field);
+                                    }
+                                }
+                            }
+                        }
+                        symbols::RT_STREAM_FROM_PULL => {
+                            // Both thunk results cross an erased slot boundary.
+                            // The open callback returns C and step returns T?.
+                            for arg in args {
+                                if let Some(MirType::Closure { ret, .. }) = op_ty(arg) {
+                                    push_elem(&ret);
+                                }
+                            }
+                        }
                         symbols::RT_STREAM_FROM_SET => {
                             if let Some(MirType::Set(k)) = args.first().and_then(&op_ty) {
                                 push_elem(&k);
@@ -548,7 +611,7 @@ impl DescriptorTable {
                     &format!("{sym_base}__retain"),
                     &elem_ty,
                     imports,
-                    &mut table.clif_dumps,
+                    output,
                 )?;
                 let rel_id = emit_elem_release_hook(
                     object_module,
@@ -558,7 +621,7 @@ impl DescriptorTable {
                     &format!("{sym_base}__release"),
                     &elem_ty,
                     imports,
-                    &mut table.clif_dumps,
+                    output,
                 )?;
                 let vis_id = emit_elem_visit_hook(
                     object_module,
@@ -567,7 +630,7 @@ impl DescriptorTable {
                     call_conv,
                     &format!("{sym_base}__visit"),
                     &elem_ty,
-                    &mut table.clif_dumps,
+                    output,
                 )?;
                 (Some(ret_id), Some(rel_id), Some(vis_id))
             } else {
@@ -609,11 +672,40 @@ impl DescriptorTable {
         let mut get_key_hash_eq = |om: &mut ObjectModule,
                                    key_ty: &MirType|
          -> Result<(ClifFuncId, ClifFuncId), CodegenError> {
+            if let Some(&(hash, eq)) = mir_module.key_callbacks.get(key_ty) {
+                // A callback gets addresses of live key slots. Reject any MIR
+                // that would pass a value by the wrong convention or width.
+                let callback = |id, params: &[cranelift_codegen::ir::Type], result| {
+                    let valid = func_abis.get(&id).is_some_and(|abi| {
+                        abi.mode == FuncAbiMode::Direct
+                            && abi
+                                .signature
+                                .params
+                                .iter()
+                                .map(|arg| arg.value_type)
+                                .eq(params.iter().copied())
+                            && abi.signature.returns.len() == 1
+                            && abi.signature.returns[0].value_type == result
+                    });
+                    func_ids.get(&id).copied().filter(|_| valid).ok_or_else(|| {
+                        CodegenError::Module(format!("invalid key callback {id} for {key_ty:?}"))
+                    })
+                };
+                return Ok((
+                    callback(hash, &[PTR_CLIF_TYPE, types::I64, types::I64], types::I64)?,
+                    callback(eq, &[PTR_CLIF_TYPE, PTR_CLIF_TYPE], types::I8)?,
+                ));
+            }
             let (hash_sym, eq_sym) = match key_ty {
                 MirType::String => ("rt_key_hash_string", "rt_key_eq_string"),
                 MirType::Bool | MirType::Int { bits: 8, .. } => ("rt_key_hash_u8", "rt_key_eq_u8"),
                 MirType::Int { bits: 32, .. } => ("rt_key_hash_u32", "rt_key_eq_u32"),
-                _ => ("rt_key_hash_i64", "rt_key_eq_i64"),
+                MirType::Int { bits: 64, .. } => ("rt_key_hash_i64", "rt_key_eq_i64"),
+                _ => {
+                    return Err(CodegenError::Module(format!(
+                        "missing collection key callbacks for {key_ty:?}"
+                    )));
+                }
             };
             let hash_id = if let Some(&id) = hash_eq_cache.get(hash_sym) {
                 id
@@ -661,7 +753,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__kret"),
                         &k_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_release_hook(
                         object_module,
@@ -671,7 +763,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__krel"),
                         &k_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_visit_hook(
                         object_module,
@@ -680,7 +772,7 @@ impl DescriptorTable {
                         call_conv,
                         &format!("{sym_base}__kvis"),
                         &k_ty,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                 )
             } else {
@@ -697,7 +789,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__vret"),
                         &v_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_release_hook(
                         object_module,
@@ -707,7 +799,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__vrel"),
                         &v_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_visit_hook(
                         object_module,
@@ -716,7 +808,7 @@ impl DescriptorTable {
                         call_conv,
                         &format!("{sym_base}__vvis"),
                         &v_ty,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                 )
             } else {
@@ -772,7 +864,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__kret"),
                         &k_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_release_hook(
                         object_module,
@@ -782,7 +874,7 @@ impl DescriptorTable {
                         &format!("{sym_base}__krel"),
                         &k_ty,
                         imports,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                     Some(emit_elem_visit_hook(
                         object_module,
@@ -791,7 +883,7 @@ impl DescriptorTable {
                         call_conv,
                         &format!("{sym_base}__kvis"),
                         &k_ty,
-                        &mut table.clif_dumps,
+                        output,
                     )?),
                 )
             } else {
@@ -850,6 +942,7 @@ fn ensure_rt_imports(
         rc_dec_cyclic: decl(object_module, symbols::RT_RC_DEC_CYCLIC)?,
         rc_inc: decl(object_module, symbols::RT_RC_INC)?,
         weak_destroy: decl(object_module, symbols::RT_WEAK_DESTROY)?,
+        mutex_free: decl(object_module, symbols::RT_MUTEX_FREE)?,
         make_shared: decl(object_module, symbols::RT_MAKE_SHARED)?,
     };
     *slot = Some(imports);
@@ -867,8 +960,9 @@ fn emit_type_desc_for_layout(
     class_layout: &ClassLayout,
     flags: TypeFlags,
     drop_hook: Option<ClifFuncId>,
+    owns_mutex: bool,
     rt_imports: &mut Option<DescriptorRuntimeImports>,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<DataId, CodegenError> {
     let has_weak = class_layout.fields.iter().any(|f| f.is_weak);
     let has_strong_arc = class_layout
@@ -876,7 +970,7 @@ fn emit_type_desc_for_layout(
         .iter()
         .any(|f| !f.is_weak && f.ty.needs_arc(mir_module));
 
-    let destroy_fields = if has_weak || has_strong_arc {
+    let destroy_fields = if owns_mutex || has_weak || has_strong_arc {
         let imports = ensure_rt_imports(object_module, call_conv, rt_imports)?;
         Some(emit_destroy_fields_fn(
             object_module,
@@ -885,8 +979,9 @@ fn emit_type_desc_for_layout(
             call_conv,
             &format!("{sym_base}__destroy_fields"),
             &class_layout.fields,
+            owns_mutex,
             imports,
-            clif_dumps,
+            output,
         )?)
     } else {
         None
@@ -900,7 +995,7 @@ fn emit_type_desc_for_layout(
             call_conv,
             &format!("{sym_base}__visit_strong"),
             &class_layout.fields,
-            clif_dumps,
+            output,
         )?)
     } else {
         None
@@ -916,7 +1011,7 @@ fn emit_type_desc_for_layout(
             &format!("{sym_base}__promote_children"),
             &class_layout.fields,
             imports,
-            clif_dumps,
+            output,
         )?)
     } else {
         None
@@ -971,7 +1066,7 @@ fn emit_drop_hook_thunk(
     payload_offset: usize,
     drop_clif_id: ClifFuncId,
     drop_abi: &FuncAbi,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload: *mut u8
@@ -1032,20 +1127,7 @@ fn emit_drop_hook_thunk(
         fb.finalize(object_module.target_config());
     }
 
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(thunk_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(thunk_id)
+    define_checked(object_module, thunk_id, symbol, &mut ctx, output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1056,8 +1138,9 @@ fn emit_destroy_fields_fn(
     call_conv: CallConv,
     symbol: &str,
     fields: &[FieldLayout],
+    owns_mutex: bool,
     imports: DescriptorRuntimeImports,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload: *mut u8
@@ -1080,6 +1163,20 @@ fn emit_destroy_fields_fn(
             object_module.declare_func_in_func(imports.rc_dec_acyclic, fb.func);
         let rc_dec_cyclic_ref = object_module.declare_func_in_func(imports.rc_dec_cyclic, fb.func);
         let weak_destroy_ref = object_module.declare_func_in_func(imports.weak_destroy, fb.func);
+
+        // The lock allocation is separate from the ARC box. Its last
+        // internal pin goes away after users, parked waiters and cleanup
+        // actions have all finished, even when the payload has no ARC fields.
+        if owns_mutex {
+            let release = object_module.declare_func_in_func(imports.mutex_free, fb.func);
+            let lock = fb.ins().load(
+                PTR_CLIF_TYPE,
+                MemFlagsData::trusted(),
+                payload_ptr,
+                fields[0].offset as i32,
+            );
+            fb.ins().call(release, &[lock]);
+        }
 
         for field in fields {
             let field_addr = if field.offset == 0 {
@@ -1113,20 +1210,7 @@ fn emit_destroy_fields_fn(
         fb.finalize(object_module.target_config());
     }
 
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(fn_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(fn_id)
+    define_checked(object_module, fn_id, symbol, &mut ctx, output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1137,7 +1221,7 @@ fn emit_visit_strong_fn(
     call_conv: CallConv,
     symbol: &str,
     fields: &[FieldLayout],
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload: *mut u8
@@ -1200,20 +1284,7 @@ fn emit_visit_strong_fn(
         fb.finalize(object_module.target_config());
     }
 
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(fn_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(fn_id)
+    define_checked(object_module, fn_id, symbol, &mut ctx, output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1225,7 +1296,7 @@ fn emit_promote_children_fn(
     symbol: &str,
     fields: &[FieldLayout],
     imports: DescriptorRuntimeImports,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // payload: *mut u8
@@ -1272,20 +1343,7 @@ fn emit_promote_children_fn(
         fb.finalize(object_module.target_config());
     }
 
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(fn_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(fn_id)
+    define_checked(object_module, fn_id, symbol, &mut ctx, output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1297,7 +1355,7 @@ fn emit_elem_retain_hook(
     symbol: &str,
     elem_ty: &MirType,
     imports: DescriptorRuntimeImports,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let mut sig = Signature::new(call_conv);
     sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
@@ -1329,20 +1387,7 @@ fn emit_elem_retain_hook(
         fb.seal_all_blocks();
         fb.finalize(object_module.target_config());
     }
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(fn_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(fn_id)
+    define_checked(object_module, fn_id, symbol, &mut ctx, output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1354,7 +1399,7 @@ fn emit_elem_release_hook(
     symbol: &str,
     elem_ty: &MirType,
     imports: DescriptorRuntimeImports,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let field = FieldLayout {
         offset: 0,
@@ -1370,8 +1415,9 @@ fn emit_elem_release_hook(
         call_conv,
         symbol,
         &[field],
+        false,
         imports,
-        clif_dumps,
+        output,
     )
 }
 
@@ -1383,7 +1429,7 @@ fn emit_elem_visit_hook(
     call_conv: CallConv,
     symbol: &str,
     elem_ty: &MirType,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let field = FieldLayout {
         offset: 0,
@@ -1399,7 +1445,7 @@ fn emit_elem_visit_hook(
         call_conv,
         symbol,
         &[field],
-        clif_dumps,
+        output,
     )
 }
 
@@ -1546,7 +1592,7 @@ fn emit_witness_method_thunk(
     method_clif_id: ClifFuncId,
     method_abi: &FuncAbi,
     imports: DescriptorRuntimeImports,
-    clif_dumps: &mut Vec<(String, String)>,
+    output: &mut ClifOutput<'_>,
 ) -> Result<ClifFuncId, CodegenError> {
     let method_fn = mir_module
         .function(method_fid)
@@ -1692,20 +1738,7 @@ fn emit_witness_method_thunk(
         fb.finalize(object_module.target_config());
     }
 
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: symbol.to_owned(),
-            details: e.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-    clif_dumps.push((symbol.to_owned(), ir_text));
-    object_module
-        .define_function(fn_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-    Ok(fn_id)
+    define_checked(object_module, fn_id, symbol, &mut ctx, output)
 }
 
 /// Deterministic FNV-1a 64-bit hash for generating stable `TypeDesc::type_id` values.

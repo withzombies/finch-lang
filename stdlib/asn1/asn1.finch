@@ -10,7 +10,8 @@
 /// non-`0xFF` truthy booleans, and indefinite-length EOC), and zero-boilerplate
 /// synthesized `Encode` / `Decode` record serialization.
 
-import json
+import encoding
+import strings
 
 /// Unified codec error returned by `encodeRecordDer(_:)` and `decodeRecordDer(_:)`
 /// and wrapped by `Asn1Error.codec(_:)`.
@@ -365,34 +366,6 @@ class Asn1ValueBox {
     let value: Asn1Value
 }
 
-func asn1ArraysEqual(_ lhs: [Asn1Value], _ rhs: [Asn1Value]) -> Bool {
-    if lhs.count != rhs.count {
-        return false
-    }
-    var i = 0
-    while i < lhs.count {
-        if !(lhs[i].equals(rhs[i])) {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
-func bytesEqual(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
-    if lhs.count != rhs.count {
-        return false
-    }
-    var i = 0
-    while i < lhs.count {
-        if lhs[i] != rhs[i] {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
 impl Equatable for Asn1Value {
     func equals(_ other: Asn1Value) -> Bool {
         return match self {
@@ -401,15 +374,15 @@ impl Equatable for Asn1Value {
                 case _ => false
             }
             case let .integer(a) => match other {
-                case let .integer(b) => bytesEqual(a, b)
+                case let .integer(b) => a == b
                 case _ => false
             }
             case let .bitString(ua, ba) => match other {
-                case let .bitString(ub, bb) => ua == ub && bytesEqual(ba, bb)
+                case let .bitString(ub, bb) => ua == ub && ba == bb
                 case _ => false
             }
             case let .octetString(a) => match other {
-                case let .octetString(b) => bytesEqual(a, b)
+                case let .octetString(b) => a == b
                 case _ => false
             }
             case .nullValue => match other {
@@ -441,31 +414,23 @@ impl Equatable for Asn1Value {
                 case _ => false
             }
             case let .sequence(a) => match other {
-                case let .sequence(b) => asn1ArraysEqual(a, b)
+                case let .sequence(b) => a == b
                 case _ => false
             }
             case let .set(a) => match other {
-                case let .set(b) => asn1ArraysEqual(a, b)
+                case let .set(b) => a == b
                 case _ => false
             }
             case let .explicitContext(ta, va) => match other {
-                case let .explicitContext(tb, vb) => ta == tb && asn1ArraysEqual(va, vb)
+                case let .explicitContext(tb, vb) => ta == tb && va == vb
                 case _ => false
             }
             case let .rawTlv(ta, ba) => match other {
-                case let .rawTlv(tb, bb) => ta == tb && bytesEqual(ba, bb)
+                case let .rawTlv(tb, bb) => ta == tb && ba == bb
                 case _ => false
             }
         }
     }
-}
-
-func formatBytesHex(_ bytes: [UInt8]) -> String {
-    var parts: [String] = []
-    for b in bytes {
-        parts = parts.appending(hex2(Int(b)))
-    }
-    return parts.join("")
 }
 
 func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {
@@ -479,10 +444,14 @@ func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {
 impl Debug for Asn1Value {
     func debugDescription() -> String {
         return match self {
-            case let .boolean(b) => if b { "Asn1Value.boolean(true)" } else { "Asn1Value.boolean(false)" }
-            case let .integer(bs) => "Asn1Value.integer(0x" + formatBytesHex(bs) + ")"
-            case let .bitString(u, bs) => "Asn1Value.bitString(unused:\(u), 0x" + formatBytesHex(bs) + ")"
-            case let .octetString(bs) => "Asn1Value.octetString(0x" + formatBytesHex(bs) + ")"
+            case let .boolean(b) => if b {
+                "Asn1Value.boolean(true)"
+            } else {
+                "Asn1Value.boolean(false)"
+            }
+            case let .integer(bs) => "Asn1Value.integer(0x" + encoding.encodeHexUpper(bs) + ")"
+            case let .bitString(u, bs) => "Asn1Value.bitString(unused:\(u), 0x" + encoding.encodeHexUpper(bs) + ")"
+            case let .octetString(bs) => "Asn1Value.octetString(0x" + encoding.encodeHexUpper(bs) + ")"
             case .nullValue => "Asn1Value.nullValue"
             case let .oid(o) => "Asn1Value.oid(" + o.toString() + ")"
             case let .utf8String(s) => "Asn1Value.utf8String(\"" + s + "\")"
@@ -493,7 +462,7 @@ impl Debug for Asn1Value {
             case let .sequence(items) => formatAsn1ListDebug("Asn1Value.sequence", items)
             case let .set(items) => formatAsn1ListDebug("Asn1Value.set", items)
             case let .explicitContext(tag, items) => formatAsn1ListDebug("Asn1Value.explicitContext[\(tag)]", items)
-            case let .rawTlv(tag, bs) => "Asn1Value.rawTlv(" + tag.debugDescription() + ", 0x" + formatBytesHex(bs) + ")"
+            case let .rawTlv(tag, bs) => "Asn1Value.rawTlv(" + tag.debugDescription() + ", 0x" + encoding.encodeHexUpper(bs) + ")"
         }
     }
 }
@@ -507,7 +476,11 @@ impl Asn1Value {
     /// Unwraps a single-child `[tag] EXPLICIT` context-specific node.
     pub func unwrapExplicit() -> (Int, Asn1Value)? {
         return match self {
-            case let .explicitContext(tag, items) => if items.count == 1 { .some((tag, items[0])) } else { nil }
+            case let .explicitContext(tag, items) => if items.count == 1 {
+                .some((tag, items[0]))
+            } else {
+                nil
+            }
             case _ => nil
         }
     }
@@ -589,66 +562,6 @@ func asn1ValueTagNumber(_ value: Asn1Value) -> Int {
 
 // ---- Low-level encoding & UTF-8 helpers ----
 
-func hexDigitUpper(_ nibble: Int) -> String {
-    let digits = "0123456789ABCDEF"
-    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
-}
-
-func hex2(_ code: Int) -> String {
-    hexDigitUpper((code >> 4) & 15) + hexDigitUpper(code & 15)
-}
-
-func hex4(_ code: Int) -> String {
-    hexDigitUpper((code >> 12) & 15) +
-        hexDigitUpper((code >> 8) & 15) +
-        hexDigitUpper((code >> 4) & 15) +
-        hexDigitUpper(code & 15)
-}
-
-func asciiChar(_ code: Int) -> String {
-    let table = "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func unicodeScalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 {
-        return nil
-    }
-    if cp >= 55296 && cp <= 57343 {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    if cp <= 65535 {
-        let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(jsonLit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(jsonLit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
-/// Strict RFC 3629 UTF-8 validator and decoder converting `[UInt8]` to `String`.
-/// Rejects overlong sequences, UTF-16 surrogates (`U+D800..=U+DFFF`), scalars `> U+10FFFF`,
-/// truncated sequences, and invalid continuation bytes.
-func decodeUtf8Bytes(_ bytes: [UInt8]) -> Result<String, Asn1Error> {
-    match String.fromUtf8(bytes) {
-        case let .some(s) => .ok(s)
-        case nil => .err(.invalidUtf8)
-    }
-}
-
 func isPrintableByte(_ b: Int) -> Bool {
     if b >= 65 && b <= 90 {
         return true
@@ -665,18 +578,15 @@ func isPrintableByte(_ b: Int) -> Bool {
 }
 
 func decodeAsciiChecked(_ bytes: [UInt8], _ printableOnly: Bool) -> Result<String, Asn1Error> {
-    var parts: [String] = []
-    for b in bytes {
-        let code = Int(b)
-        if code >= 128 {
-            return .err(.invalidUtf8)
+    if printableOnly {
+        for byte in bytes {
+            if byte >= 128 { return .err(.invalidUtf8) }
+            if !isPrintableByte(Int(byte)) {
+                return .err(.codec(.invalidValue("invalid character in PrintableString")))
+            }
         }
-        if printableOnly && !isPrintableByte(code) {
-            return .err(.codec(.invalidValue("invalid character in PrintableString")))
-        }
-        parts = parts.appending(asciiChar(code))
     }
-    return .ok(parts.join(""))
+    return strings.decode(bytes, as: .ascii).mapError { _ in Asn1Error.invalidUtf8 }
 }
 
 func encodeBase128(_ value: Int) -> [UInt8] {
@@ -1139,7 +1049,7 @@ impl DerCursor {
         }
 
         if tag.number == TAG_UTF8_STRING {
-            let text = decodeUtf8Bytes(body)?
+            guard let text = String.fromUtf8(body) else { return .err(.invalidUtf8) }
             return .ok(.utf8String(text))
         }
 
@@ -1313,17 +1223,9 @@ pub class Asn1RecordDecoder {
 
 impl Asn1RecordDecoder {
     func findUnknownKey() -> String? {
+        let consumed = Set<String>.from(self.consumed)
         for entry in self.entries {
-            var seen = false
-            for c in self.consumed {
-                if c == entry.key {
-                    seen = true
-                    break
-                }
-            }
-            if !seen {
-                return .some(entry.key)
-            }
+            if !consumed.contains(entry.key) { return .some(entry.key) }
         }
         return nil
     }

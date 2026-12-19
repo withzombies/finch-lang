@@ -1,6 +1,6 @@
 //! `tasks.Pool`: a shared TBB `task_arena`-style concurrency quota with
 //! downstream-first slot hand-off, task-local ambient pool tracking, and the
-//! deadlock-free nested `par let` sibling helper.
+//! nested `par let` sibling helper.
 //!
 //! # Quota
 //!
@@ -11,14 +11,15 @@
 //! admit more. `limit == 0` is unbounded: acquisitions always succeed without
 //! accounting.
 //!
-//! # Deadlock freedom
+//! # Waiting for a slot
 //!
 //! Every task tracks which pools it currently holds a slot in
 //! (`OWNS_POOL_SLOT`). A task that already owns a slot **never** waits for
 //! another slot of the same pool: nested parallel helpers either take a free
-//! slot without waiting or run inline on the caller. Tasks that wait for a slot
-//! own none in that pool, so every waiter depends only on slot holders that
-//! can always make progress — even at `limit == 1`.
+//! slot without waiting or run inline on the caller. A caller with no slot
+//! may park. The application must let a current worker finish independently
+//! of that caller. For example, a parent cannot wait to launch a third
+//! reader in a two-slot pool if both readers need the parent to write.
 //!
 //! # Ambient pools
 //!
@@ -80,8 +81,8 @@ pub(crate) const fn slot_claim_step(current: usize, limit: usize) -> Option<usiz
 /// Pure decision for the nested `par let` sibling helper.
 ///
 /// Returns `Some(true)` to spawn with a freshly claimed slot, `Some(false)` to
-/// run the sibling inline, and `None` when the caller must wait for a slot
-/// (it owns none, so waiting cannot deadlock).
+/// run the sibling inline, and `None` when the caller holds no slot and
+/// must wait for one.
 pub(crate) const fn sibling_decision(
     bounded: bool,
     claimed_free_slot: bool,
@@ -268,7 +269,7 @@ impl Drop for PoolSlot {
 ///
 /// If the task already owns a slot of `pool`, a free slot is taken without
 /// waiting or `Ok(None)` is returned so the caller runs the work inline on
-/// its existing slot (deadlock freedom). Otherwise parks with `depth` priority.
+/// its existing slot. Otherwise parks with `depth` priority.
 pub fn acquire_slot(pool: &Arc<PoolInner>, depth: u32) -> Result<Option<PoolSlot>, Interruption> {
     if !pool.is_bounded() {
         return Ok(Some(PoolSlot::marked(Arc::clone(pool))));
@@ -577,7 +578,7 @@ pub unsafe extern "C" fn rt_pool_pop_ambient(prev: *mut ObjHeader) {
 ///   child calls `rt_pool_sibling_enter(token)` on entry and
 ///   `rt_pool_release_sibling(token)` on exit.
 /// - Pool full and the caller already owns a slot: writes null and returns
-///   `false` — run the sibling inline (no deadlock even at `limit == 1`).
+///   `false` — run the sibling inline on the existing slot.
 /// - Pool full and the caller owns no slot: parks (downstream-first) for a
 ///   slot, then returns `true` with a token; returns `false` if interrupted.
 ///

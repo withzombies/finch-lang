@@ -16,7 +16,9 @@ use core::ffi::c_void;
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::os::fd::RawFd;
+#[cfg(not(target_os = "linux"))]
+use std::os::fd::AsRawFd;
+use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
@@ -45,6 +47,8 @@ pub enum IoError {
     ConnectionRefused,
     /// Broken pipe / connection reset.
     BrokenPipe,
+    /// Name service failure, preserved separately from the TCP stage.
+    Lookup(super::resolver::ResolveError),
     /// Other OS `errno` value.
     Os(i32),
 }
@@ -78,6 +82,8 @@ impl IoError {
             Self::InvalidInput => -libc::EINVAL,
             Self::ConnectionRefused => -libc::ECONNREFUSED,
             Self::BrokenPipe => -libc::EPIPE,
+            Self::Lookup(super::resolver::ResolveError::TimedOut) => -libc::ETIMEDOUT,
+            Self::Lookup(_) => -libc::EHOSTUNREACH,
             Self::Os(code) => -code.abs(),
         }
     }
@@ -94,6 +100,7 @@ impl fmt::Display for IoError {
             Self::InvalidInput => write!(f, "invalid input"),
             Self::ConnectionRefused => write!(f, "connection refused"),
             Self::BrokenPipe => write!(f, "broken pipe"),
+            Self::Lookup(error) => write!(f, "host lookup failed ({error:?})"),
             Self::Os(code) => write!(f, "os error {code}"),
         }
     }
@@ -117,6 +124,7 @@ pub(crate) fn build_sockaddr_in(addr: SocketAddrV4) -> libc::sockaddr_in {
 }
 
 /// Extracts host-byte-order TCP port from a `libc::sockaddr_in`.
+#[cfg(any(kani, feature = "kani-check"))]
 pub(crate) fn sockaddr_in_port(sa: &libc::sockaddr_in) -> u16 {
     u16::from_be(sa.sin_port)
 }
@@ -313,11 +321,7 @@ fn acquire_direction_turn<'a>(
     let my_id = NEXT_WAITER_ID.fetch_add(1, Ordering::Relaxed);
 
     // Fast path: check cancellation before joining queue.
-    if let Some(task) = current_task()
-        && task.park.is_cancel_active()
-    {
-        return Err(IoError::Cancelled);
-    }
+    super::deadline::check_cancellation()?;
 
     // Attempt immediate acquisition under lock.
     {
@@ -692,6 +696,35 @@ pub struct Socket {
 }
 
 impl Socket {
+    pub(super) fn from_stream(stream: std::net::TcpStream) -> Result<Self, IoError> {
+        #[cfg(not(target_os = "linux"))]
+        configure_socket_fd(stream.as_raw_fd())?;
+        Ok(Self {
+            inner: SocketInner::from_configured_fd(stream.into_raw_fd()),
+        })
+    }
+
+    /// Query the peer while the read guard prevents concurrent descriptor reuse.
+    pub fn peer_addr(&self) -> Result<SocketAddr, IoError> {
+        let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+        let fd = guard.ok_or(IoError::Closed)?;
+        // SAFETY: The guard prevents close_once from taking the descriptor.
+        // Neither the socket reference nor its borrow escapes this scope.
+        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+        let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+        socket2::SockRef::from(&borrowed)
+            .peer_addr()
+            .map_err(super::dial::io_error)?
+            .as_socket()
+            .ok_or(IoError::Unsupported)
+    }
+
+    /// Connect to a numeric peer using the poller for both families.
+    pub fn connect(addr: SocketAddr) -> Result<Self, IoError> {
+        let deadline = super::deadline::Deadline::new(super::dial::DEFAULT_TIMEOUT_MS)?;
+        Self::from_stream(super::dial::tcp(&[addr], deadline)?)
+    }
+
     /// Connects asynchronously to a TCP IPv4 address using non-blocking `connect` + OS poller
     /// (`kqueue` on macOS, `io_uring` `IORING_OP_CONNECT` / readiness ring on Linux).
     pub fn connect_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
@@ -1035,94 +1068,30 @@ impl Drop for ListenerInner {
 }
 
 impl Listener {
-    /// Binds a non-blocking TCP IPv4 listener on `addr` (pass port `0` for an ephemeral port).
+    /// Bind an IPv4 listener. Port zero selects an ephemeral port.
     pub fn bind_ipv4(addr: SocketAddrV4) -> Result<Self, IoError> {
-        // SAFETY: Creating an IPv4 TCP socket has no memory safety preconditions.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        let fd = unsafe { libc::socket(libc::AF_INET, stream_socket_type(), 0) };
-        if fd < 0 {
-            return Err(IoError::from_errno(last_errno()));
-        }
+        Self::bind(addr.into())
+    }
 
-        let reuse: libc::c_int = 1;
-        // SAFETY: Setting `SO_REUSEADDR` on a valid open socket descriptor.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        unsafe {
-            let _ = libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&reuse as *const libc::c_int).cast::<c_void>(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        if let Err(err) = configure_socket_fd(fd) {
-            // SAFETY: Close freshly created FD on error.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            unsafe {
-                let _ = libc::close(fd);
-            }
-            return Err(err);
-        }
-
-        let sin = build_sockaddr_in(addr);
-        // SAFETY: `fd` is valid and `sin` is an initialized `sockaddr_in`.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        if unsafe {
-            libc::bind(
-                fd,
-                (&sin as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
-                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            )
-        } < 0
-        {
-            let err = IoError::from_errno(last_errno());
-            // SAFETY: Close FD on bind failure.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            unsafe {
-                let _ = libc::close(fd);
-            }
-            return Err(err);
-        }
-
-        // SAFETY: `fd` is bound and ready to listen with backlog 128.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        if unsafe { libc::listen(fd, 128) } < 0 {
-            let err = IoError::from_errno(last_errno());
-            // SAFETY: Close FD on listen failure.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            unsafe {
-                let _ = libc::close(fd);
-            }
-            return Err(err);
-        }
-
-        // Query actual bound port (crucial when binding port 0).
-        // SAFETY: Zero-initializing C POD `sockaddr_in` is valid.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        let mut bound: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        // SAFETY: `fd` is bound and `bound`/`len` match `sockaddr_in`.
-        // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-        if unsafe {
-            libc::getsockname(
-                fd,
-                (&mut bound as *mut libc::sockaddr_in).cast::<libc::sockaddr>(),
-                &mut len,
-            )
-        } < 0
-        {
-            let err = IoError::from_errno(last_errno());
-            // SAFETY: Close FD on `getsockname` failure.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            unsafe {
-                let _ = libc::close(fd);
-            }
-            return Err(err);
-        }
-        let local_port = sockaddr_in_port(&bound);
+    /// Bind either family. socket2 handles platform layout and network byte order.
+    pub fn bind(addr: SocketAddr) -> Result<Self, IoError> {
+        super::deadline::check_cancellation()?;
+        use super::dial::io_error;
+        use socket2::{Domain, Protocol, Type};
+        let socket =
+            socket2::Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))
+                .map_err(io_error)?;
+        socket.set_nonblocking(true).map_err(io_error)?;
+        socket.set_reuse_address(true).map_err(io_error)?;
+        socket.bind(&addr.into()).map_err(io_error)?;
+        socket.listen(128).map_err(io_error)?;
+        let local_port = socket
+            .local_addr()
+            .map_err(io_error)?
+            .as_socket()
+            .ok_or(IoError::InvalidInput)?
+            .port();
+        let fd = socket.into_raw_fd();
 
         let poller = active_runtime_inner().map(|rt| {
             let token = rt.poller.register_fd(fd);
@@ -1314,30 +1283,28 @@ impl Listener {
     }
 }
 
-/// Parses an IPv4 host buffer `(host, host_len)` and `port` into a `SocketAddrV4`.
+/// Parse a numeric host and port for the low-level C ABI.
 ///
 /// # Safety
 /// If `host` is non-null and `host_len > 0`, `host` must point to `host_len` readable bytes.
 // KANI: proof_socket_c_abi_handle_and_slice_guards
-pub(crate) unsafe fn parse_ipv4_host_ptr(
+pub(crate) unsafe fn parse_host_ptr(
     host: *const u8,
     host_len: usize,
     port: u16,
-) -> Result<SocketAddrV4, IoError> {
+) -> Result<SocketAddr, IoError> {
     if host.is_null() || host_len == 0 {
-        return Ok(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+        return Ok((Ipv4Addr::LOCALHOST, port).into());
     }
     // SAFETY: Caller guarantees `host` points to `host_len` readable bytes.
     // KANI: proof_socket_c_abi_handle_and_slice_guards
     let bytes = unsafe { std::slice::from_raw_parts(host, host_len) };
     let text = std::str::from_utf8(bytes).map_err(|_| IoError::InvalidInput)?;
-    if let Ok(ip) = text.parse::<Ipv4Addr>() {
-        return Ok(SocketAddrV4::new(ip, port));
+    if let Some(host) = super::address::classify_host(text) {
+        return super::dial::numeric(host, port);
     }
-    if let Ok(SocketAddr::V4(v4)) = text.parse::<SocketAddr>() {
-        return Ok(v4);
-    }
-    Err(IoError::InvalidInput)
+    let (host, port) = super::address::split_endpoint(text, true).ok_or(IoError::InvalidInput)?;
+    super::dial::numeric(host, port)
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,10 +1326,10 @@ pub unsafe extern "C" fn rt_socket_connect(
 ) -> *mut c_void {
     // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
     // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let Ok(addr) = (unsafe { parse_ipv4_host_ptr(host, host_len, port) }) else {
+    let Ok(addr) = (unsafe { parse_host_ptr(host, host_len, port) }) else {
         return std::ptr::null_mut();
     };
-    match Socket::connect_ipv4(addr) {
+    match Socket::connect(addr) {
         Ok(sock) => Box::into_raw(Box::new(sock)).cast::<c_void>(),
         Err(_) => std::ptr::null_mut(),
     }
@@ -1453,10 +1420,10 @@ pub unsafe extern "C" fn rt_listener_bind(
 ) -> *mut c_void {
     // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
     // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let Ok(addr) = (unsafe { parse_ipv4_host_ptr(host, host_len, port) }) else {
+    let Ok(addr) = (unsafe { parse_host_ptr(host, host_len, port) }) else {
         return std::ptr::null_mut();
     };
-    match Listener::bind_ipv4(addr) {
+    match Listener::bind(addr) {
         Ok(listener) => Box::into_raw(Box::new(listener)).cast::<c_void>(),
         Err(_) => std::ptr::null_mut(),
     }

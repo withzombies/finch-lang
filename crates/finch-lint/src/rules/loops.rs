@@ -368,10 +368,12 @@ fn count_expr_assigns(expr: &Expr, name: &str) -> usize {
             acc.saturating_add(count_expr_assigns(k, name))
                 .saturating_add(count_expr_assigns(v, name))
         }),
-        ExprKind::InterpolatedString(parts) => parts.iter().fold(0usize, |acc, p| match p {
-            ast::StringPart::Expr(e) => acc.saturating_add(count_expr_assigns(e, name)),
-            ast::StringPart::Literal(_) => acc,
-        }),
+        ExprKind::InterpolatedString(parts) => parts
+            .iter()
+            .flat_map(|p| p.expressions())
+            .fold(0usize, |acc, e| {
+                acc.saturating_add(count_expr_assigns(e, name))
+            }),
         _ => 0,
     }
 }

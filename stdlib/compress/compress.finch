@@ -4,7 +4,10 @@
 /// with compression levels `0..=9` and strict `maxOutputBytes` enforcement
 /// (defaulting to `64 MiB`) to protect callers from decompression bombs.
 
-import json
+import bytes
+import io
+import strings
+@Test import random
 
 // ---- Defaults & Error Type ----
 
@@ -27,6 +30,117 @@ impl Display for CompressError {
             case let .invalidLevel(lvl) => "invalid compression level \(lvl): expected 0..=9"
             case let .corruptStream(msg) => "corrupt compressed stream: \(msg)"
             case let .outputLimitExceeded(limit) => "decompressed output exceeded maxOutputBytes limit (\(limit))"
+        }
+    }
+}
+
+// ---- Incremental gzip adapters ----
+
+// Only this acyclic handle has a Drop hook. Neither finalization nor calls
+// into arbitrary downstream writers belong in mandatory cleanup.
+class CodecHandle {
+    let id: Int
+}
+
+impl Drop for CodecHandle {
+    func drop() { let _ = rt_codec_abandon(self.id) }
+}
+
+enum CodecStatus: Equatable {
+    case open
+    case inProgress
+    case finished
+}
+
+let chunkLimit: Int = 65536
+
+/// Compresses chunks as written and forwards compressed bytes to a sink.
+/// Call finish() before reporting success so trailer errors are observable.
+pub class GzipWriter<W: io.ByteWriter> {
+    let sink: W
+    let encoder: CodecHandle
+    var status: CodecStatus = .open
+}
+
+pub func gzipWriter<W: io.ByteWriter>(_ sink: W) -> GzipWriter<W> {
+    GzipWriter(sink: sink, encoder: CodecHandle(id: rt_gzip_encoder()))
+}
+
+impl<W: io.ByteWriter> GzipWriter<W> {
+    func forward(_ result: [UInt8]) -> Result<Void, IOError> {
+        guard !result.isEmpty && result[0] == UInt8(1) else {
+            return .err(.other("gzip encoding failed"))
+        }
+        if result.count > 1 {
+            self.sink.writeAll(result.slice(1..<result.count))?
+        }
+        return .ok(())
+    }
+
+    /// Write the final compressed bytes and trailer once. An upstream
+    /// write failure leaves this writer closed, including across aliases.
+    pub func finish() -> Result<Void, IOError> {
+        if self.status == .finished { return .ok(()) }
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        self.forward(rt_gzip_finish(self.encoder.id))?
+        self.status = .finished
+        return .ok(())
+    }
+}
+
+impl<W: io.ByteWriter> io.ByteWriter for GzipWriter<W> {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        var offset = 0
+        while offset < chunk.count {
+            let tail = chunk.count - offset
+            let end = if tail > chunkLimit { offset + chunkLimit } else { chunk.count }
+            let bytes = if offset == 0 && end == chunk.count {
+                chunk
+            } else {
+                chunk.slice(offset..<end)
+            }
+            self.forward(rt_gzip_write(self.encoder.id, bytes))?
+            offset = end
+        }
+        self.status = .open
+        return .ok(())
+    }
+}
+
+/// A bounded, pull-based decoder. Read through EOF to validate every trailer.
+pub class GzipReader<R: io.ByteReader> {
+    let source: R
+    let decoder: CodecHandle
+    var status: CodecStatus = .open
+}
+
+pub func gzipReader<R: io.ByteReader>(_ source: R) -> GzipReader<R> {
+    GzipReader(source: source, decoder: CodecHandle(id: rt_gzip_decoder()))
+}
+
+impl<R: io.ByteReader> io.ByteReader for GzipReader<R> {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        if self.status == .finished { return .ok([]) }
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        while true {
+            let result = rt_gzip_read(self.decoder.id, maxBytes)
+            guard !result.isEmpty else { return .err(.other("gzip decoder failed")) }
+            if result[0] == UInt8(1) {
+                self.status = if result.count == 1 { .finished } else { .open }
+                return .ok(result.slice(1..<result.count))
+            }
+            guard result[0] == UInt8(2) else {
+                return .err(.other("invalid or truncated gzip stream"))
+            }
+            let chunk = self.source.read(chunkLimit)?
+            guard rt_gzip_feed(self.decoder.id, chunk) == 1 else {
+                return .err(.other("gzip source exceeded requested size"))
+            }
         }
     }
 }
@@ -70,45 +184,6 @@ pub func decompressWith<C: CompressionCodec>(
 
 // ---- Internal Wire & UTF-8 Helpers ----
 
-func asciiChar(_ code: Int) -> String {
-    let table = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? "?"
-}
-
-func hex4(_ n: Int) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    return digits[(n >> 12) & 0xF] + digits[(n >> 8) & 0xF] + digits[(n >> 4) & 0xF] + digits[n & 0xF]
-}
-
-func unicodeScalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 {
-        return nil
-    }
-    if cp >= 55296 && cp <= 57343 {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    if cp <= 65535 {
-        let lit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(lit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let lit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(lit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
 func decodeUtf8Strict(_ bytes: [UInt8]) -> Result<String, CompressError> {
     match String.fromUtf8(bytes) {
         case let .some(s) => .ok(s)
@@ -117,30 +192,26 @@ func decodeUtf8Strict(_ bytes: [UInt8]) -> Result<String, CompressError> {
 }
 
 func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
-    var parts: [String] = []
-    for b in bytes {
-        let code = Int(b)
-        if code < 128 {
-            parts = parts.appending(asciiChar(code))
-        } else {
-            parts = parts.appending("?")
-        }
-    }
-    return parts.join("")
+    // The wire protocol uses one question mark per non-ASCII byte.
+    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
 }
 
 func runCompress(alg: Int, level: Int, input: [UInt8]) -> Result<[UInt8], CompressError> {
     if level < 0 || level > 9 {
         return .err(.invalidLevel(level))
     }
-    let wire = __rt_compress(alg, level, input)
+    let wire = rt_compress(alg, level, input)
     if wire.isEmpty {
         return .err(.corruptStream("empty runtime response"))
     }
     if wire[0] == UInt8(1) {
         return .ok(wire.slice(1..<wire.count))
     }
-    let msg = if wire.count >= 2 { decodeAsciiLossy(wire.slice(2..<wire.count)) } else { "compression failed" }
+    let msg = if wire.count >= 2 {
+        decodeAsciiLossy(wire.slice(2..<wire.count))
+    } else {
+        "compression failed"
+    }
     return .err(.corruptStream(msg))
 }
 
@@ -148,7 +219,7 @@ func runDecompress(alg: Int, maxOutputBytes: Int, input: [UInt8]) -> Result<[UIn
     if maxOutputBytes < 0 {
         return .err(.outputLimitExceeded(maxOutputBytes))
     }
-    let wire = __rt_decompress(alg, maxOutputBytes, input)
+    let wire = rt_decompress(alg, maxOutputBytes, input)
     if wire.isEmpty {
         return .err(.corruptStream("empty runtime response"))
     }
@@ -158,7 +229,11 @@ func runDecompress(alg: Int, maxOutputBytes: Int, input: [UInt8]) -> Result<[UIn
     if wire.count >= 2 && Int(wire[1]) == 3 {
         return .err(.outputLimitExceeded(maxOutputBytes))
     }
-    let msg = if wire.count >= 2 { decodeAsciiLossy(wire.slice(2..<wire.count)) } else { "decompression failed" }
+    let msg = if wire.count >= 2 {
+        decodeAsciiLossy(wire.slice(2..<wire.count))
+    } else {
+        "decompression failed"
+    }
     return .err(.corruptStream(msg))
 }
 
@@ -369,37 +444,7 @@ pub func inflate(_ input: [UInt8], maxOutputBytes: Int) -> Result<[UInt8], Compr
     DeflateCodec.defaultCodec().decompress(input, maxOutputBytes: maxOutputBytes)
 }
 
-// ---- Unit Tests (18 @Test cases) ----
-
-func bytesEq(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-    if a.count != b.count {
-        return false
-    }
-    var i = 0
-    while i < a.count {
-        if a[i] != b[i] {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
-func makePseudoRandomBytes(_ count: Int) -> [UInt8] {
-    var state = UInt64(0x123456789ABCDEF)
-    var out: [UInt8] = []
-    var i = 0
-    while i < count {
-        // xorshift64*
-        state = state ^ (state >> UInt64(12))
-        state = state ^ (state << UInt64(25))
-        state = state ^ (state >> UInt64(27))
-        let mixed = state &* UInt64(0x2545F4914F6CDD1D)
-        out = out.appending(UInt8((mixed >> UInt64(56)) & UInt64(0xFF)))
-        i += 1
-    }
-    return out
-}
+// ---- Unit tests ----
 
 func makeZeroPayload(_ count: Int) -> [UInt8] {
     var out: [UInt8] = []
@@ -451,7 +496,7 @@ func smallPayloadRoundtripAcrossAllThreeFormats() {
     match gzip(msg) {
         case let .ok(c) => {
             match gunzip(c) {
-                case let .ok(d) => #expect(bytesEq(d, msg))
+                case let .ok(d) => #expect(d == msg)
                 case .err(_) => #expect(false)
             }
         }
@@ -460,7 +505,7 @@ func smallPayloadRoundtripAcrossAllThreeFormats() {
     match zlibCompress(msg) {
         case let .ok(c) => {
             match zlibDecompress(c) {
-                case let .ok(d) => #expect(bytesEq(d, msg))
+                case let .ok(d) => #expect(d == msg)
                 case .err(_) => #expect(false)
             }
         }
@@ -469,7 +514,7 @@ func smallPayloadRoundtripAcrossAllThreeFormats() {
     match deflate(msg) {
         case let .ok(c) => {
             match inflate(c) {
-                case let .ok(d) => #expect(bytesEq(d, msg))
+                case let .ok(d) => #expect(d == msg)
                 case .err(_) => #expect(false)
             }
         }
@@ -484,7 +529,7 @@ func repetitivePayloadCompressesSignificantly() {
         case let .ok(c) => {
             #expect(c.count < payload.count / 10)
             match gunzip(c) {
-                case let .ok(d) => #expect(bytesEq(d, payload))
+                case let .ok(d) => #expect(d == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -494,7 +539,7 @@ func repetitivePayloadCompressesSignificantly() {
         case let .ok(c) => {
             #expect(c.count < payload.count / 10)
             match zlibDecompress(c) {
-                case let .ok(d) => #expect(bytesEq(d, payload))
+                case let .ok(d) => #expect(d == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -504,7 +549,7 @@ func repetitivePayloadCompressesSignificantly() {
         case let .ok(c) => {
             #expect(c.count < payload.count / 10)
             match inflate(c) {
-                case let .ok(d) => #expect(bytesEq(d, payload))
+                case let .ok(d) => #expect(d == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -514,11 +559,14 @@ func repetitivePayloadCompressesSignificantly() {
 
 @Test
 func pseudoRandomBinaryPayloadRoundtrip() {
-    let data = makePseudoRandomBytes(2048)
+    let data = SmallRng.seeded(0x123456789ABCDEF)
+        .bytes(2048)
+        .unwrapOr([])
+    #expect(data.count == 2048)
     match gzip(data) {
         case let .ok(c) => {
             match gunzip(c) {
-                case let .ok(d) => #expect(bytesEq(d, data))
+                case let .ok(d) => #expect(d == data)
                 case .err(_) => #expect(false)
             }
         }
@@ -527,7 +575,7 @@ func pseudoRandomBinaryPayloadRoundtrip() {
     match zlibCompress(data) {
         case let .ok(c) => {
             match zlibDecompress(c) {
-                case let .ok(d) => #expect(bytesEq(d, data))
+                case let .ok(d) => #expect(d == data)
                 case .err(_) => #expect(false)
             }
         }
@@ -536,7 +584,7 @@ func pseudoRandomBinaryPayloadRoundtrip() {
     match deflate(data) {
         case let .ok(c) => {
             match inflate(c) {
-                case let .ok(d) => #expect(bytesEq(d, data))
+                case let .ok(d) => #expect(d == data)
                 case .err(_) => #expect(false)
             }
         }
@@ -555,7 +603,7 @@ func allByteValues0Through255Roundtrip() {
     match deflate(allBytes, level: 9) {
         case let .ok(c) => {
             match inflate(c) {
-                case let .ok(d) => #expect(bytesEq(d, allBytes))
+                case let .ok(d) => #expect(d == allBytes)
                 case .err(_) => #expect(false)
             }
         }
@@ -571,7 +619,7 @@ func allCompressionLevels0Through9Succeed() {
         match gzip(sample, level: lvl) {
             case let .ok(c) => {
                 match gunzip(c) {
-                    case let .ok(d) => #expect(bytesEq(d, sample))
+                    case let .ok(d) => #expect(d == sample)
                     case .err(_) => #expect(false)
                 }
             }
@@ -580,7 +628,7 @@ func allCompressionLevels0Through9Succeed() {
         match zlibCompress(sample, level: lvl) {
             case let .ok(c) => {
                 match zlibDecompress(c) {
-                    case let .ok(d) => #expect(bytesEq(d, sample))
+                    case let .ok(d) => #expect(d == sample)
                     case .err(_) => #expect(false)
                 }
             }
@@ -589,7 +637,7 @@ func allCompressionLevels0Through9Succeed() {
         match deflate(sample, level: lvl) {
             case let .ok(c) => {
                 match inflate(c) {
-                    case let .ok(d) => #expect(bytesEq(d, sample))
+                    case let .ok(d) => #expect(d == sample)
                     case .err(_) => #expect(false)
                 }
             }
@@ -735,7 +783,7 @@ func polymorphicCompressionCodecSwap() {
     match compressWith(payload, using: g) {
         case let .ok(c) => {
             match decompressWith(c, using: g) {
-                case let .ok(out) => #expect(bytesEq(out, payload))
+                case let .ok(out) => #expect(out == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -744,7 +792,7 @@ func polymorphicCompressionCodecSwap() {
     match compressWith(payload, using: z) {
         case let .ok(c) => {
             match decompressWith(c, using: z) {
-                case let .ok(out) => #expect(bytesEq(out, payload))
+                case let .ok(out) => #expect(out == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -753,7 +801,7 @@ func polymorphicCompressionCodecSwap() {
     match compressWith(payload, using: d) {
         case let .ok(c) => {
             match decompressWith(c, using: d) {
-                case let .ok(out) => #expect(bytesEq(out, payload))
+                case let .ok(out) => #expect(out == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -768,7 +816,7 @@ func codecDefaultDecompressHelperWorks() {
     match g.compress(payload) {
         case let .ok(c) => {
             match g.decompress(c) {
-                case let .ok(out) => #expect(bytesEq(out, payload))
+                case let .ok(out) => #expect(out == payload)
                 case .err(_) => #expect(false)
             }
         }
@@ -785,11 +833,11 @@ func level0StoreProducesLargerOutputThanLevel9OnRepetitiveData() {
                 case let .ok(best) => {
                     #expect(best.count < stored.count)
                     match gunzip(stored) {
-                        case let .ok(d1) => #expect(bytesEq(d1, payload))
+                        case let .ok(d1) => #expect(d1 == payload)
                         case .err(_) => #expect(false)
                     }
                     match gunzip(best) {
-                        case let .ok(d2) => #expect(bytesEq(d2, payload))
+                        case let .ok(d2) => #expect(d2 == payload)
                         case .err(_) => #expect(false)
                     }
                 }
@@ -805,4 +853,117 @@ func compressErrorDisplayDescriptions() {
     #expect(CompressError.invalidLevel(12).description().contains("12"))
     #expect(CompressError.corruptStream("bad crc").description().contains("bad crc"))
     #expect(CompressError.outputLimitExceeded(4096).description().contains("4096"))
+}
+
+class OneByteSource {
+    let input: bytes.ByteReader
+    var calls: Int = 0
+    var fail: Bool = false
+}
+
+impl io.ByteReader for OneByteSource {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.calls += 1
+        if self.fail { return .err(.closed) }
+        return self.input.read(1)
+    }
+}
+
+class FailingOutput {
+    var fail: Bool = false
+    var calls: Int = 0
+}
+
+impl io.ByteWriter for FailingOutput {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.calls += 1
+        if self.fail { return .err(.closed) }
+        return .ok(())
+    }
+}
+
+@Test
+func gzipChunksRoundTripLargeBinaryAndEmptyBodies() {
+    let payload = SmallRng.seeded(0x123456789ABCDEF)
+        .bytes(150000)
+        .unwrapOr([])
+    #expect(payload.count == 150000)
+    for data in [payload, makeZeroPayload(0)] {
+        let output = bytes.ByteWriter.empty()
+        let writer = gzipWriter(output)
+        #expect(writer.writeAll([]).isOk)
+        #expect(writer.writeAll(data).isOk)
+        #expect(writer.finish().isOk)
+        let compressed = output.toBytes()
+        #expect(writer.finish().isOk)
+        #expect(output.toBytes() == compressed)
+        #expect(writer.writeAll([]).isErr)
+        #expect(gunzip(compressed).ok() == .some(data))
+        let reader = gzipReader(bytes.ByteReader.fromBytes(compressed))
+        #expect(reader.read(0).isErr)
+        let raw = bytes.ByteWriter.empty()
+        #expect(io.pumpBytes(from: reader, to: raw).ok() == .some(data.count))
+        #expect(raw.toBytes() == data)
+        #expect(reader.read(1).ok() == .some([]))
+    }
+}
+
+@Test
+func incrementalGzipBackpressureChecksTrailersAndAllMembers() {
+    let text = "hello".utf8.toArray()
+    let member = gzip(text).unwrapOr([])
+    let two = member.appending(contentsOf: member)
+    let source = OneByteSource(input: bytes.ByteReader.fromBytes(two))
+    let reader = gzipReader(source)
+    #expect(source.calls == 0)
+    #expect(reader.read(1).ok() == .some(text.slice(0..<1)))
+    #expect(source.calls < member.count)
+    let output = bytes.ByteWriter.empty()
+    #expect(io.pumpBytes(from: reader, to: output).ok() == .some(9))
+    #expect(output.toBytes() == text.slice(1..<5).appending(contentsOf: text))
+    #expect(source.calls == two.count + 1)
+    #expect(reader.read(3).ok() == .some([]))
+    #expect(source.calls == two.count + 1)
+    for end in 0..<member.count {
+        let broken = gzipReader(bytes.ByteReader.fromBytes(member.slice(0..<end)))
+        #expect(io.pumpBytes(from: broken, to: bytes.ByteWriter.empty()).isErr)
+        #expect(broken.read(1).isErr)
+    }
+    var corrupt = member
+    let pos = member.count - 8
+    corrupt[pos] = corrupt[pos] ^ UInt8(1)
+    let damaged = gzipReader(bytes.ByteReader.fromBytes(corrupt))
+    #expect(io.pumpBytes(from: damaged, to: bytes.ByteWriter.empty()).isErr)
+    let badTail = gzipReader(bytes.ByteReader.fromBytes(member.appending(UInt8(0xff))))
+    #expect(io.pumpBytes(from: badTail, to: bytes.ByteWriter.empty()).isErr)
+}
+
+@Test
+func incrementalGzipRespectsDecodedLimitAndPropagatesSinkErrors() {
+    let input = makeZeroPayload(100000)
+    let packed = gzip(input).unwrapOr([])
+    for limit in [0, 99999, 100000] {
+        let reader = gzipReader(bytes.ByteReader.fromBytes(packed))
+        let output = bytes.ByteWriter.empty()
+        let result = io.pumpBytes(from: io.limitReader(reader, maxBytes: limit), to: output)
+        if limit < input.count {
+            #expect(result == .err(.limitExceeded))
+        } else {
+            #expect(result == .ok(input.count))
+        }
+        #expect(output.toBytes().count == limit)
+    }
+    let source = OneByteSource(input: bytes.ByteReader.fromBytes(packed), fail: true)
+    let reader = gzipReader(source)
+    #expect(reader.read(8) == .err(.closed))
+    #expect(source.calls == 1)
+    let sink = FailingOutput()
+    let writer = gzipWriter(sink)
+    #expect(writer.writeAll(input).isOk)
+    sink.fail = true
+    #expect(writer.finish().isErr)
+    let calls = sink.calls
+    #expect(writer.finish().isErr)
+    #expect(writer.writeAll(input).isErr)
+    #expect(sink.calls == calls)
 }

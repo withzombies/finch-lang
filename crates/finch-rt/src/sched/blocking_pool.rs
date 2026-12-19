@@ -18,10 +18,23 @@ use crate::sched::park::{WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::EnqueueCallback;
 use crate::sched::task::Task;
 
-const JOB_QUEUED: u8 = 0;
+pub(crate) const JOB_QUEUED: u8 = 0;
 const JOB_RUNNING: u8 = 1;
 const JOB_COMPLETED: u8 = 2;
 const JOB_CANCELLED_BEFORE_START: u8 = 3;
+
+/// Dispatch and abandonment compete for the same pending job. Only its
+/// winner may own the closure (run it, or drop it without dispatch).
+pub(crate) fn claim_pending(state: &AtomicU8, dispatch: bool) -> bool {
+    let next = if dispatch {
+        JOB_RUNNING
+    } else {
+        JOB_CANCELLED_BEFORE_START
+    };
+    state
+        .compare_exchange(JOB_QUEUED, next, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
 
 /// Errors returned when submitting or awaiting a blocking pool job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +53,14 @@ struct JobWaiter {
     on_enqueue: EnqueueCallback,
 }
 
+impl JobWaiter {
+    fn wake(self) {
+        if self.task.park.wake(self.wait_gen, WakeReason::Ready) == WakeDecision::EnqueueOnce {
+            (self.on_enqueue)(self.task);
+        }
+    }
+}
+
 struct JobCompletion<T> {
     result: Option<T>,
     done: bool,
@@ -48,14 +69,16 @@ struct JobCompletion<T> {
 
 /// Shared handle to an in-flight or queued blocking job.
 pub struct BlockingJobHandle<T: Send + 'static> {
+    ticket: Option<Arc<()>>,
     state: AtomicU8,
     completion: Mutex<JobCompletion<T>>,
     cv: Condvar,
 }
 
 impl<T: Send + 'static> BlockingJobHandle<T> {
-    fn new() -> Arc<Self> {
+    fn new(ticket: Option<Arc<()>>) -> Arc<Self> {
         Arc::new(Self {
+            ticket,
             state: AtomicU8::new(JOB_QUEUED),
             completion: Mutex::new(JobCompletion {
                 result: None,
@@ -71,14 +94,7 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
     /// Returns `true` if cancelled before start (the native closure will NOT execute);
     /// returns `false` if the pool worker already began running or finished it.
     pub fn try_cancel_before_start(&self) -> bool {
-        self.state
-            .compare_exchange(
-                JOB_QUEUED,
-                JOB_CANCELLED_BEFORE_START,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+        claim_pending(&self.state, false)
     }
 
     /// Returns `true` if the job finished running on a pool worker.
@@ -113,6 +129,13 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
         comp.waiter = None;
     }
 
+    /// Poll a single-consumer job without racing completion publication.
+    /// The inner None means native execution ended without a value.
+    pub(crate) fn try_take_completion(&self) -> Option<Option<T>> {
+        let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
+        comp.done.then(|| comp.result.take())
+    }
+
     /// Takes the produced result if completed; returns `None` if not yet finished or already taken.
     pub fn take_result(&self) -> Option<T> {
         self.completion
@@ -141,20 +164,134 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
             comp.waiter.take()
         };
         if let Some(w) = waiter {
-            let decision = w.task.park.wake(w.wait_gen, WakeReason::Ready);
-            if decision == WakeDecision::EnqueueOnce {
-                (w.on_enqueue)(w.task);
-            }
+            w.wake();
         }
     }
 }
 
 type BoxedJob = Box<dyn FnOnce() + Send + 'static>;
 
+struct QueuedJob {
+    ticket: Option<Arc<()>>,
+    run: BoxedJob,
+}
+
+// Only stack-independent wait registrations live here. Jobs and input
+// buffers are built after admission. The head owns the next vacancy,
+// including while resuming from a wake. Abandonment hands it forward.
+pub(crate) struct Admissions<W>(VecDeque<(Arc<()>, Option<W>)>);
+
+impl<W> Admissions<W> {
+    pub(crate) fn new() -> Self {
+        Self(VecDeque::new())
+    }
+
+    pub(crate) fn push(&mut self) -> Arc<()> {
+        let ticket = Arc::new(());
+        self.0.push_back((ticket.clone(), None));
+        ticket
+    }
+
+    pub(crate) fn owns(&self, ticket: Option<&Arc<()>>) -> bool {
+        match (ticket, self.0.front()) {
+            (Some(key), Some((head, _))) => Arc::ptr_eq(key, head),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn register(&mut self, ticket: &Arc<()>, waiter: Option<W>) {
+        if let Some((_, slot)) = self.0.iter_mut().find(|(key, _)| Arc::ptr_eq(key, ticket)) {
+            *slot = waiter;
+        }
+    }
+
+    pub(crate) fn remove(&mut self, ticket: &Arc<()>) {
+        if let Some(i) = self.0.iter().position(|(key, _)| Arc::ptr_eq(key, ticket)) {
+            self.0.remove(i);
+        }
+    }
+
+    pub(crate) fn notify_head(&mut self, available: bool) -> Option<W> {
+        if !available {
+            return None;
+        }
+        self.0.front_mut().and_then(|(_, waiter)| waiter.take())
+    }
+}
+
 struct PoolQueue {
-    jobs: VecDeque<BoxedJob>,
+    jobs: VecDeque<QueuedJob>,
+    waiting: Admissions<JobWaiter>,
     shutdown: bool,
     max_queue: usize,
+}
+
+impl PoolQueue {
+    fn next_waiter(&mut self) -> Option<JobWaiter> {
+        self.waiting.notify_head(self.jobs.len() < self.max_queue)
+    }
+}
+
+/// A pending submitter claims space in FIFO order. Drop covers timeout,
+/// cancellation after a grant and errors from timer registration.
+pub(crate) struct Admission<'a> {
+    pool: &'a BlockingPool,
+    ticket: Arc<()>,
+}
+
+impl Admission<'_> {
+    pub(crate) fn ready(&self) -> bool {
+        let q = self.pool.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.shutdown || (q.jobs.len() < q.max_queue && q.waiting.owns(Some(&self.ticket)))
+    }
+
+    pub(crate) fn register_task_waiter(
+        &self,
+        task: Arc<Task>,
+        wait_gen: u64,
+        on_enqueue: EnqueueCallback,
+    ) -> bool {
+        let mut q = self.pool.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        if q.shutdown || (q.jobs.len() < q.max_queue && q.waiting.owns(Some(&self.ticket))) {
+            return true;
+        }
+        q.waiting.register(
+            &self.ticket,
+            Some(JobWaiter {
+                task,
+                wait_gen,
+                on_enqueue,
+            }),
+        );
+        false
+    }
+
+    pub(crate) fn clear_task_waiter(&self) {
+        let mut q = self.pool.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.waiting.register(&self.ticket, None);
+    }
+
+    pub(crate) fn submit<T, F>(self, job: F) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.pool.submit_inner(job, Some(self.ticket.clone()))
+    }
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        let wake = {
+            let mut q = self.pool.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+            q.waiting.remove(&self.ticket);
+            q.next_waiter()
+        };
+        if let Some(waiter) = wake {
+            waiter.wake();
+        }
+    }
 }
 
 /// Bounded thread pool for blocking foreign calls and filesystem operations.
@@ -175,6 +312,7 @@ impl BlockingPool {
         let queue = Arc::new((
             Mutex::new(PoolQueue {
                 jobs: VecDeque::with_capacity(max_queue.min(64)),
+                waiting: Admissions::new(),
                 shutdown: false,
                 max_queue,
             }),
@@ -203,7 +341,58 @@ impl BlockingPool {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let handle = BlockingJobHandle::<T>::new();
+        self.submit_inner(job, None)
+    }
+
+    pub(crate) fn admission(&self) -> Admission<'_> {
+        let ticket = self
+            .queue
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .push();
+        Admission { pool: self, ticket }
+    }
+
+    /// Owned resolver jobs permit immediate cancellation. Unlike generic
+    /// FFI callers, their unopened arguments can be dropped on this task.
+    pub(crate) fn cancel_queued<T: Send + 'static>(&self, handle: &BlockingJobHandle<T>) {
+        let Some(ticket) = &handle.ticket else { return };
+        if !handle.try_cancel_before_start() {
+            return;
+        }
+        let (cancelled, wake) = {
+            let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+            let index = q.jobs.iter().position(|entry| {
+                entry
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|key| Arc::ptr_eq(key, ticket))
+            });
+            (index.and_then(|i| q.jobs.remove(i)), q.next_waiter())
+        };
+        if let Some(waiter) = wake {
+            waiter.wake();
+        }
+        // The dispatch CAS lost. The normal cancellation branch drops
+        // the arguments and closes completion exactly once. If a worker
+        // already dequeued it, the worker runs that branch instead.
+        if let Some(entry) = cancelled {
+            (entry.run)();
+        }
+    }
+
+    fn submit_inner<T, F>(
+        &self,
+        job: F,
+        ticket: Option<Arc<()>>,
+    ) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let handle = BlockingJobHandle::<T>::new(ticket.clone());
         let handle_for_worker = Arc::clone(&handle);
         let active_counter = Arc::clone(&self.active_jobs);
         let completed_counter = Arc::clone(&self.completed_jobs);
@@ -212,11 +401,7 @@ impl BlockingPool {
         let boxed: BoxedJob = Box::new(move || {
             // Atomically claim Queued -> Running. If cancelled before start, drop `job` once
             // without running it!
-            if handle_for_worker
-                .state
-                .compare_exchange(JOB_QUEUED, JOB_RUNNING, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
+            if !claim_pending(&handle_for_worker.state, true) {
                 skipped_counter.fetch_add(1, Ordering::Relaxed);
                 drop(job);
                 handle_for_worker.finish(None);
@@ -240,10 +425,10 @@ impl BlockingPool {
             if q.shutdown {
                 return Err(BlockingError::ShutDown);
             }
-            if q.jobs.len() >= q.max_queue {
+            if q.jobs.len() >= q.max_queue || !q.waiting.owns(ticket.as_ref()) {
                 return Err(BlockingError::QueueFull);
             }
-            q.jobs.push_back(boxed);
+            q.jobs.push_back(QueuedJob { ticket, run: boxed });
             cv.notify_one();
             q.jobs.len()
         };
@@ -266,27 +451,45 @@ impl BlockingPool {
         if let Ok(handle) = builder.spawn(move || {
             let (lock, cv) = &*queue;
             loop {
-                let next_job = {
+                let (next_job, wake) = {
                     let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
                     while q.jobs.is_empty() && !q.shutdown {
                         q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
-                    if let Some(job) = q.jobs.pop_front() {
-                        Some(job)
-                    } else if q.shutdown {
-                        None
-                    } else {
-                        continue;
-                    }
+                    (q.jobs.pop_front(), q.next_waiter())
                 };
+                if let Some(waiter) = wake {
+                    waiter.wake();
+                }
                 match next_job {
-                    Some(job) => job(),
+                    Some(job) => (job.run)(),
                     None => break,
                 }
             }
         }) {
             workers.push(handle);
         }
+    }
+
+    #[cfg(all(test, not(any(miri, kani))))]
+    pub(crate) fn waiting_submitters(&self) -> usize {
+        self.queue
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .0
+            .len()
+    }
+
+    #[cfg(all(test, not(any(miri, kani))))]
+    pub(crate) fn queued_jobs(&self) -> usize {
+        self.queue
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .len()
     }
 
     /// Number of jobs currently executing on pool threads.
@@ -306,11 +509,17 @@ impl BlockingPool {
 
     /// Shuts down the pool and joins all spawned blocking OS threads.
     pub fn shutdown(&self) {
-        {
+        let waiting = {
             let (lock, cv) = &*self.queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             q.shutdown = true;
             cv.notify_all();
+            std::mem::take(&mut q.waiting.0)
+        };
+        for (_, waiter) in waiting {
+            if let Some(waiter) = waiter {
+                waiter.wake();
+            }
         }
         let handles: Vec<_> = {
             let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());

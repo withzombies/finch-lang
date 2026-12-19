@@ -90,7 +90,7 @@ fn stdlib_all_finch_files_typecheck_cleanly() {
         let rel = file
             .strip_prefix(stdlib_root.parent().unwrap_or(&stdlib_root))
             .unwrap_or(file);
-        let out = check_source(rel.display().to_string(), src);
+        let out = check_source(file.display().to_string(), src);
         if !out.is_ok() {
             let mut msg = format!(
                 "stdlib file `{}` failed semantic checking:\n",
@@ -484,6 +484,91 @@ impl Decoder for BadDec {
 }
 
 #[test]
+fn codec_calls_carry_their_method_type_arguments_in_hir() {
+    use finch_sema::{CallTarget, HirExpr, HirExprKind, Ty, visit::visit_block};
+
+    let out = assert_ok(
+        r#"
+func transfer<T: Encode & Decode, E: Encoder, D: Decoder, R: RecordDecoder>(
+    _ value: T, _ encoder: E, _ decoder: D, _ record: R
+) -> Result<Void, DecodeError> {
+    let _ = value.encode(to: encoder)
+    let _ = encoder.field("id", value: 7)
+    let _: T = T.decode(from: decoder)?
+    let _: Field<String?> = record.field("note")?
+    let _: [Int] = record.required("bays")?
+    let _: Bool? = decoder.optional()?
+    return .ok(())
+}
+"#,
+    );
+    let transfer = &out.package.modules[&out.package.root_module].functions[0];
+    let mut calls = Vec::new();
+    visit_block(transfer.body.as_ref().unwrap(), &mut |expr: &HirExpr| {
+        if let HirExprKind::Call {
+            target:
+                CallTarget::GenericTrait {
+                    method_def,
+                    static_receiver,
+                    type_args,
+                    ..
+                },
+            ..
+        } = &expr.kind
+        {
+            let method = WellKnown::from_def_id(*method_def).unwrap();
+            if method == WellKnown::DecodeMethod {
+                // T selects the conformance. D specializes its decode method.
+                assert_eq!(static_receiver.as_deref(), Some(&transfer.params[0].ty));
+            }
+            calls.push((method, type_args.clone()));
+        }
+        true
+    });
+    assert_eq!(
+        calls,
+        [
+            (WellKnown::EncodeMethod, vec![transfer.params[1].ty.clone()]),
+            (WellKnown::EncoderFieldMethod, vec![Ty::int()]),
+            (WellKnown::DecodeMethod, vec![transfer.params[2].ty.clone()]),
+            (
+                WellKnown::RecordDecoderFieldMethod,
+                vec![Ty::optional(Ty::String)]
+            ),
+            (
+                WellKnown::RecordDecoderRequiredMethod,
+                vec![Ty::array(Ty::int())]
+            ),
+            (WellKnown::DecoderOptionalMethod, vec![Ty::Bool]),
+        ]
+    );
+}
+
+#[test]
+fn ambiguous_codec_calls_report_the_missing_type_at_the_call() {
+    for call in [
+        r#"record.field("note")"#,
+        r#"record.required("id")"#,
+        "decoder.optional()",
+    ] {
+        let source = format!(
+            "func read<R: RecordDecoder, D: Decoder>(_ record: R, _ decoder: D) {{ let _ = {call} }}"
+        );
+        let out = check_source("test.finch", source);
+        let errors = out.diagnostics.diagnostics();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code.is_some_and(|code| code.as_str() == "E0367")
+                    && d.message
+                        .contains("cannot infer generic type parameter `T`")
+                    && d.primary_span().and_then(|s| out.source_map.snippet(s)) == Some(call)),
+            "{call}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn collection_and_string_label_boundaries() {
     // Distinct labels coexist without type-based overloading
     assert_ok(
@@ -635,8 +720,8 @@ func main() {
     let p1 = io.joinPath("/etc", "hosts")
     let p2 = normalizePath("/a/b/../c")
     assert(p1 == "/etc/hosts" && p2 == "/a/c")
-    assert(hp1.unwrapOr(HostPort(host: "x", port: 1)).port == 8080)
-    assert(hp2.unwrapOr(HostPort(host: "x", port: 1)).port == 9000)
+    assert(hp1.map { pair in pair.port }.unwrapOr(0) == 8080)
+    assert(hp2.map { pair in pair.port }.unwrapOr(0) == 9000)
 
     // Qualified + unqualified `collections`
     let q0: collections.Queue<Int> = collections.emptyQueue()
@@ -869,13 +954,13 @@ func main() {
         "STD_TASKS must precede STD_SYNC in topological order"
     );
 
-    // 4. Module-private `__rt_*` runtime intrinsics are NEVER accessible from user modules.
+    // 4. User modules cannot call module-private `rt_*` runtime operations.
     assert_reject(
         r#"
 import crypto
 
 func main() {
-    let _ = crypto.__rt_random_bytes(16)
+    let _ = crypto.rt_crypto_random_bytes(16)
 }
 "#,
         "is private to module `crypto`",
@@ -885,7 +970,7 @@ func main() {
 import sqlite
 
 func main() {
-    let _ = sqlite.__rt_sqlite_open(":memory:", 2)
+    let _ = sqlite.rt_sqlite_open(":memory:", 2)
 }
 "#,
         "is private to module `sqlite`",
@@ -893,186 +978,120 @@ func main() {
 }
 
 #[test]
-fn wave1a_standalone_stdlib_files_seed_private_rt_batt_intrinsics() {
-    let cases: &[(&str, &str)] = &[
+fn combined_core_sources_keep_each_owner_and_reject_an_untrusted_sibling() {
+    let root = workspace_stdlib_dir().join("core");
+    let files = ["math.finch", "strings.finch"].map(|name| {
+        let path = root.join(name);
         (
-            "stdlib/crypto/crypto.finch",
-            r#"
-pub func probe(_ b: [UInt8], _ s: String) -> Int {
-    let r1: [UInt8] = __rt_random_bytes(32)
-    let r2: [UInt8] = __rt_hash_hmac(0, b, b)
-    let r3: [UInt8] = __rt_hkdf_sha256(b, b, b, 32)
-    let r4: [UInt8] = __rt_aead_seal(0, b, b, b, b)
-    let r5: [UInt8] = __rt_aead_open(0, b, b, b, r4)
-    let r6: [UInt8] = __rt_ed25519_pubkey(b)
-    let r7: [UInt8] = __rt_ed25519_sign(b, b)
-    let v1: Int = __rt_ed25519_verify(r6, b, r7)
-    let r8: [UInt8] = __rt_x25519_pubkey(b)
-    let r9: [UInt8] = __rt_x25519_dh(b, r8)
-    let r10: [UInt8] = __rt_argon2id_hash(b, b, 65536, 3, 1)
-    let v2: Int = __rt_argon2id_verify(b, s)
-    let _ = (r1, r2, r3, r5, r9, r10)
-    return v1 + v2
+            path.display().to_string(),
+            fs::read_to_string(path).unwrap(),
+        )
+    });
+    let mut input = finch_sema::PackageInput {
+        package_name: "core".into(),
+        root_module_name: "core".into(),
+        modules: vec![finch_sema::ModuleInput {
+            name: "core".into(),
+            package_name: None,
+            files: files.to_vec(),
+        }],
+        external_modules: vec![],
+    };
+    assert!(finch_sema::check_package(&input, SemaConfig::default()).is_ok());
+    input.modules[0].files.push((
+        "other.finch".into(),
+        "func forged() -> Float64 { rt_math_sqrt(4.0) }".into(),
+    ));
+    assert!(!finch_sema::check_package(&input, SemaConfig::default()).is_ok());
 }
-"#,
-        ),
-        (
-            "stdlib/hash/hash.finch",
-            r#"
-pub func probe(_ b: [UInt8]) -> [UInt8] {
-    let d: [UInt8] = __rt_hash_digest(0, b)
-    return __rt_hash_hmac(0, d, b)
-}
-"#,
-        ),
-        (
-            "stdlib/compress/compress.finch",
-            r#"
-pub func probe(_ b: [UInt8]) -> [UInt8] {
-    let c: [UInt8] = __rt_compress(0, 6, b)
-    return __rt_decompress(0, 1024, c)
-}
-"#,
-        ),
-        (
-            "stdlib/regex/regex.finch",
-            r#"
-pub func probe(_ pat: String, _ text: String) -> Int {
-    let v: [UInt8] = __rt_regex_validate(pat, 0)
-    let m: Int = __rt_regex_is_match(pat, 0, text)
-    let fa: [UInt8] = __rt_regex_find_all(pat, 0, text, 10)
-    let cap: [UInt8] = __rt_regex_captures(pat, 0, text)
-    let rep: [UInt8] = __rt_regex_replace(pat, 0, text, "X", 0)
-    let sp: [UInt8] = __rt_regex_split(pat, 0, text, 0)
-    let _ = (v, fa, cap, rep, sp)
-    return m
-}
-"#,
-        ),
-        (
-            "stdlib/fs/fs.finch",
-            r#"
-pub func probe(_ p: String, _ b: [UInt8]) -> [UInt8] {
-    return __rt_fs_op(1, p, "", b, 0)
-}
-"#,
-        ),
-        (
-            "stdlib/tempfile/tempfile.finch",
-            r#"
-pub func probe(_ dir: String, _ b: [UInt8]) -> [UInt8] {
-    return __rt_fs_op(14, dir, "tmp-", b, 0)
-}
-"#,
-        ),
-        (
-            "stdlib/watch/watch.finch",
-            r#"
-pub func probe(_ w: [UInt8]) -> [UInt8] {
-    return __rt_watch_poll(w, 100)
-}
-"#,
-        ),
-        (
-            "stdlib/datetime/datetime.finch",
-            r#"
-pub func probe(_ tz: String) -> [UInt8] {
-    let now: [UInt8] = __rt_datetime_now_utc()
-    let _ = now
-    return __rt_datetime_tz_info(1, tz)
-}
-"#,
-        ),
-        (
-            "stdlib/sqlite/sqlite.finch",
-            r#"
-pub func probe(_ path: String, _ params: [UInt8]) -> [UInt8] {
-    let opened: [UInt8] = __rt_sqlite_open(path, 2)
-    let rows: [UInt8] = __rt_sqlite_query(1, "SELECT 1", params)
-    let closed: [UInt8] = __rt_sqlite_close(1)
-    let _ = (opened, closed)
-    return rows
-}
-"#,
-        ),
-        (
-            "stdlib/http/http.finch",
-            r#"
-pub func probe(_ url: String, _ wire: [UInt8]) -> [UInt8] {
-    return __rt_http_exchange("GET", url, wire)
-}
-"#,
-        ),
-        (
-            "stdlib/core/math.finch",
-            r#"
-pub func probe(_ x: Float64, _ y: Float64) -> Float64 {
-    let a: Float64 = __rt_math_unary(0, x)
-    return __rt_math_binary(0, a, y)
-}
-"#,
-        ),
-        (
-            "stdlib/bignum/bignum.finch",
-            r#"
-pub func probe(_ a: [UInt8], _ s: String) -> [UInt8] {
-    let parsed: [UInt8] = __rt_bignum_str_op(1, s, [], 10)
-    return __rt_bignum_op(1, a, parsed, [], 0)
-}
-"#,
-        ),
-        (
-            "stdlib/mem/mem.finch",
-            r#"
-pub func probe(_ a: [UInt8], _ b: [UInt8]) -> Int {
-    let eq: Int = __rt_mem_ct_eq(a, b)
-    let w: Int = __rt_mem_wipe_handle(a)
-    return eq + w
-}
-"#,
-        ),
-        (
-            "stdlib/tls/tls.finch",
-            r#"
-pub func probe(_ sni: String, _ cfg: [UInt8], _ pem: String) -> [UInt8] {
-    let c: [UInt8] = __rt_tls_client_new(sni, cfg)
-    let s: [UInt8] = __rt_tls_server_new(pem, pem, cfg)
-    let ioRes: [UInt8] = __rt_tls_io(1, 4, [])
-    let freed: [UInt8] = __rt_tls_free(1)
-    let cert: [UInt8] = __rt_tls_self_signed_cert("localhost")
-    let _ = (c, s, ioRes, freed)
-    return cert
-}
-"#,
-        ),
-        (
-            "stdlib/process/process.finch",
-            r#"
-pub func probe(_ spec: [UInt8], _ data: [UInt8], _ key: String) -> [UInt8] {
-    let r: [UInt8] = __rt_process_run(spec)
-    let s: [UInt8] = __rt_process_spawn(spec)
-    let ioRes: [UInt8] = __rt_process_child_io(1, 10, data, 0)
-    let envRes: [UInt8] = __rt_process_env_op(0, key)
-    let _ = (r, s, ioRes)
-    return envRes
-}
-"#,
-        ),
-    ];
 
-    for &(file_name, src) in cases {
-        let res = check_source(file_name, src);
+#[test]
+fn bare_toolchain_directories_keep_their_own_native_imports() {
+    let directory = workspace_stdlib_dir().join("io");
+    let checked = check_directory(&directory, "io", SemaConfig::default()).unwrap();
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics.diagnostics());
+
+    let input = finch_sema::PackageInput {
+        package_name: "io".into(),
+        root_module_name: "io".into(),
+        modules: vec![finch_sema::ModuleInput {
+            name: "io".into(),
+            package_name: None,
+            files: vec![("user.finch".into(), "import io".into())],
+        }],
+        external_modules: vec![],
+    };
+    assert!(!finch_sema::check_package(&input, SemaConfig::default()).is_ok());
+}
+
+#[test]
+fn private_builtins_require_toolchain_membership_and_declaration_identity() {
+    let source = "func f() -> [UInt8] { rt_crypto_random_bytes(8) }";
+    for file in [
+        "stdlib/crypto/crypto.finch",
+        "/tmp/my/stdlib/crypto/crypto.finch",
+    ] {
+        let checked = check_source(file, source);
         assert!(
-            res.is_ok(),
-            "expected 0 errors checking standalone `{file_name}`, got:\n{}",
-            res.diagnostics
-                .diagnostics()
-                .iter()
-                .map(|d| render_plain(&res.source_map, d))
-                .collect::<Vec<_>>()
-                .join("\n")
+            !checked.is_ok(),
+            "lookalike {file} gained private declarations"
         );
     }
+    let real = workspace_stdlib_dir().join("crypto/crypto.finch");
+    let checked = check_source(real.display().to_string(), source);
+    assert!(
+        !checked.is_ok(),
+        "a forged source with the toolchain path is untrusted"
+    );
+    let checked = check_source(
+        real.display().to_string(),
+        fs::read_to_string(&real).unwrap(),
+    );
+    assert!(checked.is_ok());
+    let declared = checked
+        .package
+        .runtime_builtins
+        .values()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    for decl in finch_abi::builtins::ALL {
+        if decl.lowering == finch_abi::builtins::Lowering::Runtime {
+            assert!(declared.contains(&decl.id), "missing {}", decl.symbol);
+        }
+    }
+    let fake_package = finch_sema::PackageInput {
+        package_name: "crypto".into(),
+        root_module_name: "crypto".into(),
+        modules: vec![finch_sema::ModuleInput {
+            name: "crypto".into(),
+            package_name: None,
+            files: vec![
+                (
+                    real.display().to_string(),
+                    fs::read_to_string(&real).unwrap(),
+                ),
+                ("sibling.finch".into(), source.into()),
+            ],
+        }],
+        external_modules: vec![],
+    };
+    assert!(!finch_sema::check_package(&fake_package, SemaConfig::default()).is_ok());
+    assert_reject(
+        r#"import bignum
+func main() { let _ = bignum.rt_bignum_parse_radix("a", radix: 16) }"#,
+        "BigUInt.parseRadix(_:radix:)",
+    );
+    assert_reject(
+        r#"import bignum
+func main() { let _ = bignum.rt_bignum_format_radix([], radix: 16) }"#,
+        "BigUInt.toRadixString(_:)",
+    );
+    assert_ok(
+        r#"import bignum
+func rt_bignum_parse_radix(_ x: Int) -> Int { x + 1 }
+func __rt_bignum_str_op(_ x: Int) -> Int { x * 2 }
+func main() { print(rt_bignum_parse_radix(__rt_bignum_str_op(3))) }"#,
+    );
 }
 
 #[test]
@@ -1117,4 +1136,101 @@ func probeWriteBytes(_ sock: io.Socket, _ file: io.File, _ raw: [UInt8]) -> Resu
             .modules
             .contains_key(&finch_sema::ModuleId::STD_TLS)
     );
+}
+
+#[test]
+fn router_handlers_are_shared_even_when_forwarded() {
+    assert_reject(
+        r#"import http
+import io
+func add(_ handler: (RoutedRequest) -> Response) -> RouterBuilder {
+    Router.builder().get("/", handler: handler)
+}
+func bad(_ file: File) {
+    let _ = add { _ in
+        let _ = file.readLine()
+        return Response.ok("ok")
+    }
+}
+func main() {}
+"#,
+        "cannot share task-local `file`",
+    );
+    assert_reject(
+        r#"import http
+func main() {
+    var count = 0
+    let _ = Router.builder().get("/") { _ in
+        count += 1
+        return Response.ok("ok")
+    }
+}"#,
+        "count",
+    );
+    assert_reject(
+        r#"struct RouteAction { let invoke: (Int) -> Int }
+func needsShareable<T: Send>(_ value: T) {}
+func bad(_ value: RouteAction) { needsShareable(value) }
+func main() {}"#,
+        "Send",
+    );
+}
+
+#[test]
+fn streaming_response_reader_loans_follow_aliases_and_only_the_reader() {
+    let program = |result: &str, body: &str| {
+        format!(
+            r#"import http
+import io
+class Slot {{ var value: BodyReader? = nil }}
+func remember(_ input: BodyReader, _ slot: Slot) {{ slot.value = .some(input) }}
+func main() {{
+    let slot = Slot()
+    var saved: BodyReader? = nil
+    let client = http.mockClient()
+    let req = Request.get("https://example.test/file")
+    let _: Result<{result}, BodyError<IOError>> = client.withResponseBody(req) {{ response, reader in
+        {body}
+    }}
+}}"#,
+        )
+    };
+    for (output, body) in [
+        ("BodyReader", "return .ok(reader)"),
+        (
+            "() -> Result<[UInt8], IOError>",
+            "return .ok({ reader.read(1) })",
+        ),
+        ("Int", "saved = .some(reader)\n        return .ok(1)"),
+        ("Int", "slot.value = .some(reader)\n        return .ok(1)"),
+        ("Int", "remember(reader, slot)\n        return .ok(1)"),
+        (
+            "[BodyReader]",
+            "let alias = reader\n        return .ok([alias])",
+        ),
+    ] {
+        assert_reject(&program(output, body), "borrowed HTTP response body");
+    }
+    assert_ok(&program("ResponseHead", "return .ok(response)"));
+    assert_ok(&program("[UInt8]", "return reader.read(1024)"));
+    assert_reject(
+        &program("Int", "return .ok(response.status)").replace(
+            "http.mockClient()",
+            "http.clientWithTransport(NativeHttpTransport())",
+        ),
+        "StreamingTransport",
+    );
+}
+
+#[test]
+fn inherent_impl_bounds_are_checked_independently_of_method_generics() {
+    let program = r#"trait Show { func text() -> String }
+struct Box<T> { let value: T }
+impl<T: Show> Box<T> { func display() -> String { self.value.text() } }
+func main() {
+    let box = Box(value: 1)
+    let _ = box.display()
+}"#;
+    assert_reject(program, "does not conform to `Show`");
+    assert_reject(&program.replace("box.display()", "box.display"), "Show");
 }

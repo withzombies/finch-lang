@@ -13,6 +13,10 @@ use core::mem::{align_of, offset_of, size_of};
 /// Current Finch compiler/runtime ABI version.
 pub const ABI_VERSION: u32 = 1;
 
+/// On a failed typed service startup, zero selects the factory error
+/// payload. Nonzero codes are the one-based ServiceError cases.
+pub const SERVICE_FACTORY_ERROR: u8 = 0;
+
 /// Maximum payload size (in bytes) returned directly in registers alongside
 /// `CallStatus` before spilling to a heap/caller outcome record.
 pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;

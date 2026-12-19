@@ -1,20 +1,13 @@
 /// Deterministic scoped and RAII temporary files and directories (`tempfile`).
 ///
-/// Backed by `__rt_fs_op(14, ...)` creating unpredictable 128-bit random names
+/// The runtime creates unpredictable 128-bit random names
 /// with strict owner-only POSIX permissions (`0o600` for files, `0o700` for
 /// directories) and automatic cleanup via both `scoped { ... } onExit: { ... }`
 /// helpers (`withTempFile`, `withTempDir`) and `Drop` on `TempFile`/`TempDir`.
 
 import fs
-import io
+import path
 import sync
-
-let TF_OP_REMOVE: Int = 5
-let TF_OP_CREATE_TEMP: Int = 14
-let TF_REMOVE_FILE: Int = 0
-let TF_REMOVE_DIR_ALL: Int = 2
-let TF_CREATE_FILE: Int = 0
-let TF_CREATE_DIR: Int = 1
 
 func unwrapTempPath(_ wire: [UInt8]) -> Result<String, fs.FsError> {
     if wire.isEmpty {
@@ -75,8 +68,7 @@ impl TempFile {
         suffix: String,
         inDir: String
     ) -> Result<TempFile, fs.FsError> {
-        let suffixBytes = suffix.utf8.toArray()
-        let wire = __rt_fs_op(TF_OP_CREATE_TEMP, inDir, prefix, suffixBytes, TF_CREATE_FILE)
+        let wire = rt_fs_create_temp_file(inDir, prefix, suffix)
         let created = unwrapTempPath(wire)?
         return .ok(TempFile(filePath: created, armed: true))
     }
@@ -140,8 +132,7 @@ impl TempFile {
     func dropQuietly() {
         if self.armed {
             self.armed = false
-            let empty: [UInt8] = []
-            let _ = __rt_fs_op(TF_OP_REMOVE, self.filePath, "", empty, TF_REMOVE_FILE)
+            let _ = rt_fs_dispose_file(self.filePath)
         }
     }
 }
@@ -150,8 +141,7 @@ impl Drop for TempFile {
     func drop() {
         if self.armed {
             self.armed = false
-            let empty: [UInt8] = []
-            let _ = __rt_fs_op(TF_OP_REMOVE, self.filePath, "", empty, TF_REMOVE_FILE)
+            let _ = rt_fs_dispose_file(self.filePath)
         }
     }
 }
@@ -187,8 +177,7 @@ impl TempDir {
         prefix: String,
         inDir: String
     ) -> Result<TempDir, fs.FsError> {
-        let empty: [UInt8] = []
-        let wire = __rt_fs_op(TF_OP_CREATE_TEMP, inDir, prefix, empty, TF_CREATE_DIR)
+        let wire = rt_fs_create_temp_dir(inDir, prefix)
         let created = unwrapTempPath(wire)?
         return .ok(TempDir(dirPath: created, armed: true))
     }
@@ -205,7 +194,7 @@ impl TempDir {
 
     /// Joins relative path `rel` under this temporary directory.
     pub func childPath(_ rel: String) -> String {
-        io.joinPath(self.dirPath, rel)
+        path.join(self.dirPath, rel)
     }
 
     /// Disarms automatic deletion and returns the directory path so the caller owns it.
@@ -231,8 +220,7 @@ impl TempDir {
     func dropQuietly() {
         if self.armed {
             self.armed = false
-            let empty: [UInt8] = []
-            let _ = __rt_fs_op(TF_OP_REMOVE, self.dirPath, "", empty, TF_REMOVE_DIR_ALL)
+            let _ = rt_fs_dispose_dir_all(self.dirPath)
         }
     }
 }
@@ -241,8 +229,7 @@ impl Drop for TempDir {
     func drop() {
         if self.armed {
             self.armed = false
-            let empty: [UInt8] = []
-            let _ = __rt_fs_op(TF_OP_REMOVE, self.dirPath, "", empty, TF_REMOVE_DIR_ALL)
+            let _ = rt_fs_dispose_dir_all(self.dirPath)
         }
     }
 }
@@ -397,7 +384,7 @@ func tempfileCustomPrefixSuffixAndInDir() {
             inDir: dir.path(),
             body: { tf in
                 filePath = tf.path()
-                let name = io.fileName(filePath) ?? ""
+                let name = path.parse(filePath).name
                 #expect(name.hasPrefix("cfg-"))
                 #expect(name.hasSuffix(".json"))
                 #expect(filePath.hasPrefix(dir.path()))
@@ -516,7 +503,7 @@ func tempdirKeepDisarmsAutoDelete() {
     keptDir = res.unwrapOr("")
     #expect(!keptDir.isEmpty)
     #expect(fs.isDir(keptDir))
-    #expect(fs.readString(io.joinPath(keptDir, "saved.txt")).unwrapOr("") == "stay")
+    #expect(fs.readString(path.join(keptDir, "saved.txt")).unwrapOr("") == "stay")
     // Manually clean up after verifying survival
     #expect(fs.removeDirAll(keptDir).isOk)
     #expect(!fs.exists(keptDir))
@@ -528,7 +515,7 @@ func tempdirCustomPrefixAndInDirAndChildPath() {
         var innerPath = ""
         let ok: Result<Bool, fs.FsError> = withTempDir(prefix: "inner-", inDir: outer.path(), body: { inner in
             innerPath = inner.path()
-            let name = io.fileName(innerPath) ?? ""
+            let name = path.parse(innerPath).name
             #expect(name.hasPrefix("inner-"))
             #expect(innerPath.hasPrefix(outer.path()))
             let child = inner.childPath("sub/data.txt")

@@ -1,47 +1,67 @@
-//! Native IEEE-754 `f64` libm transcendental math C-ABI intrinsics for Finch
-//! (`stdlib/core/math.finch`).
-//!
-//! Zero external crate dependencies and zero `unsafe` blocks: compiles under
-//! both default (`batteries`) and `--no-default-features` builds.
+//! Native IEEE-754 libm operations for `stdlib/core/math.finch`.
+//! Each entry point has precisely the arguments of its Finch declaration.
 
-/// Unary `f64` libm operation dispatcher:
-/// - `0`: `sqrt`
-/// - `1`: `sin`
-/// - `2`: `cos`
-/// - `3`: `tan`
-/// - `4`: `exp`
-/// - `5`: `ln`
-/// - `6`: `log2`
-/// - `7`: `log10`
-/// - `8`: `floor`
-/// - `9`: `ceil`
-/// - `10`: `round`
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_batt_math_unary(op: i64, x: f64) -> f64 {
-    match op {
-        0 => x.sqrt(),
-        1 => x.sin(),
-        2 => x.cos(),
-        3 => x.tan(),
-        4 => x.exp(),
-        5 => x.ln(),
-        6 => x.log2(),
-        7 => x.log10(),
-        8 => x.floor(),
-        9 => x.ceil(),
-        10 => x.round(),
-        _ => f64::NAN,
-    }
+pub extern "C" fn rt_math_sqrt(x: f64) -> f64 {
+    x.sqrt()
 }
 
-/// Binary `f64` libm operation dispatcher:
-/// - `0`: `pow` (`a.powf(b)`)
-/// - `1`: `atan2` (`a.atan2(b)`)
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_batt_math_binary(op: i64, a: f64, b: f64) -> f64 {
-    match op {
-        0 => a.powf(b),
-        1 => a.atan2(b),
-        _ => f64::NAN,
-    }
+pub extern "C" fn rt_math_sin(x: f64) -> f64 {
+    x.sin()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_cos(x: f64) -> f64 {
+    x.cos()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_tan(x: f64) -> f64 {
+    x.tan()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_exp(x: f64) -> f64 {
+    x.exp()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_ln(x: f64) -> f64 {
+    x.ln()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_log2(x: f64) -> f64 {
+    x.log2()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_log10(x: f64) -> f64 {
+    x.log10()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_floor(x: f64) -> f64 {
+    x.floor()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_ceil(x: f64) -> f64 {
+    x.ceil()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_round(x: f64) -> f64 {
+    x.round()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_pow(x: f64, y: f64) -> f64 {
+    x.powf(y)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_math_atan2(x: f64, y: f64) -> f64 {
+    x.atan2(y)
 }

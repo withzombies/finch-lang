@@ -1,0 +1,385 @@
+//! Resolve assignment targets before evaluating the right-hand side. A class
+//! receiver and each index are values to save. A path through a struct or
+//! array is storage to revisit, since the RHS can update a sibling field.
+
+use finch_abi::symbols;
+use finch_diagnostics::Span;
+use finch_sema::hir::{AssignOp, HirAssignTarget};
+use finch_sema::{CallTarget, HirExpr, HirExprKind, WellKnown};
+
+use super::fn_lower::{FnLowerer, LocalBinding};
+use super::keys::uses_runtime_key_ops;
+use crate::ir::{LocalId, MirConst, MirType, Operand, Place, Projection, Rvalue, StatementKind};
+
+enum Target {
+    Store(Place),
+    Weak(Place),
+    Dictionary { container: Place, key: LocalId },
+    Tuple(Vec<Target>),
+    Discard,
+}
+
+/// MIR array operations read or replace a whole element. For `a[i][j]`
+/// the inner store changes a temporary row. Install the updated row in
+/// `a[i]` afterwards, proceeding from the innermost array to the root.
+struct Access {
+    place: Place,
+    parents: Vec<(Place, LocalId)>,
+}
+
+impl FnLowerer<'_, '_> {
+    pub(super) fn lower_assign_stmt(
+        &mut self,
+        target: &HirAssignTarget,
+        op: AssignOp,
+        value: &HirExpr,
+        span: Span,
+    ) {
+        // A class-field projection may also refer to a capture box. Track
+        // only the receiver snapshots this assignment actually owns.
+        let mut receivers = Vec::new();
+        let Some(target) = self.prepare_target(target, span, &mut receivers) else {
+            return;
+        };
+        let rhs = if let Some(binary) = op.binary() {
+            let Target::Store(path) = &target else {
+                self.emit_internal_error("invalid compound assignment target", span);
+                return;
+            };
+            let Some(read) = self.access(path.clone(), span) else {
+                return;
+            };
+            let ty = self.lower_ty(&value.ty);
+            let old = self.read_projected_place(read.place, ty, None, span);
+            // The store revisits the current rows. These read snapshots
+            // must not pin old elements if the RHS replaces a row.
+            for (_, row) in read.parents.into_iter().rev() {
+                self.release_assignment_snapshot(row, span);
+            }
+            let rhs = self.lower_expr(value);
+            if !self.is_live() {
+                return;
+            }
+            self.lower_eager_binary(
+                binary,
+                (Operand::move_local(old), span),
+                (rhs, value.span),
+                &value.ty,
+                &value.ty,
+                span,
+            )
+        } else if let Target::Store(place) = &target
+            && let HirExprKind::Call {
+                receiver: Some(receiver),
+                target: CallTarget::Direct { def_id, .. },
+                args,
+                ..
+            } = &value.kind
+            && *def_id == WellKnown::ArrayAppendingMethod.def_id()
+            && let [element] = args.as_slice()
+            && self.needs_append_snapshot(place, receiver)
+        {
+            // Named arrays with observable elements, mutable captures and
+            // stored fields must stay owned until the argument succeeds.
+            let Some(snapshot) = self.save_expr(receiver) else {
+                return;
+            };
+            let element = self.lower_expr(element);
+            if !self.is_live() {
+                return;
+            }
+            self.release_matching_array(place, snapshot, span);
+            self.array_append(
+                Operand::move_local(snapshot),
+                element,
+                &value.ty,
+                value.span,
+            )
+        } else {
+            self.lower_expr(value)
+        };
+        if self.is_live() {
+            self.store_target(target, rhs, span);
+            // Keep every destination alive through tuple stores and
+            // writeback, even if the RHS replaced the original reference.
+            for receiver in receivers.into_iter().rev() {
+                self.release_assignment_snapshot(receiver, span);
+            }
+        }
+    }
+
+    fn release_assignment_snapshot(&mut self, local: LocalId, span: Span) {
+        let ty = self.b.func().locals[local.index()].ty.clone();
+        self.release_snapshot(local, &ty, span);
+    }
+
+    fn needs_append_snapshot(&self, place: &Place, receiver: &HirExpr) -> bool {
+        if matches!(place.projections.as_slice(), [Projection::ClassField(_)]) {
+            return true;
+        }
+        // Unlike a class field, an unrelated local can be uninitialized.
+        // Inspect it only for a self-append. Resolving an unrelated source
+        // with local_place would also emit a capture load or a par let join.
+        if place.is_local()
+            && let HirExprKind::Local(id) = receiver.kind
+            && let Some(LocalBinding::Direct(source)) = self.locals.get(&id)
+            && *source == place.local
+        {
+            return self.b.func().locals[place.local.index()]
+                .ty
+                .release_is_observable(&self.ctx.module);
+        }
+        false
+    }
+
+    /// The slot's own reference otherwise forces a full copy on every push.
+    /// Only relinquish it if the original array is still there. In particular,
+    /// evaluating the element may have replaced the field or left by `?`.
+    /// The saved receiver keeps that array alive. No user code or cancellation
+    /// can observe the empty slot before the non-suspending push and store.
+    /// Any other snapshots or pins still force ordinary copy-on-write.
+    fn release_matching_array(&mut self, place: &Place, snapshot: LocalId, span: Span) {
+        let same = self.b.new_temp(MirType::Bool, None, span);
+        self.b.assign(
+            same,
+            Rvalue::SameBuffer(place.clone(), Place::local(snapshot)),
+            span,
+        );
+        let release = self.b.new_block();
+        let push = self.b.new_block();
+        self.b
+            .switch_int(Operand::move_local(same), vec![(1, release)], push, span);
+        self.b.switch_to_block(release);
+        self.clear_buffer(place, snapshot, span);
+        self.b.goto(push, span);
+        self.b.switch_to_block(push);
+    }
+
+    fn clear_buffer(&mut self, place: &Place, snapshot: LocalId, span: Span) {
+        let ty = self.b.func().locals[snapshot.index()].ty.clone();
+        self.b.assign(
+            place.clone(),
+            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(ty))),
+            span,
+        );
+    }
+
+    fn prepare_target(
+        &mut self,
+        target: &HirAssignTarget,
+        span: Span,
+        receivers: &mut Vec<LocalId>,
+    ) -> Option<Target> {
+        Some(match target {
+            HirAssignTarget::Wildcard => Target::Discard,
+            HirAssignTarget::Tuple(parts) => Target::Tuple(
+                parts
+                    .iter()
+                    .map(|part| self.prepare_target(part, span, receivers))
+                    .collect::<Option<_>>()?,
+            ),
+            HirAssignTarget::Local(id) => Target::Store(self.local_place(*id, span)),
+            HirAssignTarget::Field {
+                receiver,
+                field_index,
+                is_class_field,
+                is_weak,
+                ..
+            } => {
+                let place = self.field_path(receiver, *field_index, *is_class_field, receivers)?;
+                // A weak field has ordinary strong storage in an initializer
+                // until the class instance is actually allocated.
+                if *is_weak && !place.is_local() {
+                    Target::Weak(place)
+                } else {
+                    Target::Store(place)
+                }
+            }
+            HirAssignTarget::Index {
+                receiver,
+                index,
+                is_dict,
+            } => {
+                let container = self.value_path(receiver, receivers)?;
+                let key = self.save_expr(index)?;
+                if *is_dict {
+                    Target::Dictionary { container, key }
+                } else {
+                    Target::Store(container.index(key))
+                }
+            }
+        })
+    }
+
+    fn field_path(
+        &mut self,
+        receiver: &HirExpr,
+        field: usize,
+        class: bool,
+        receivers: &mut Vec<LocalId>,
+    ) -> Option<Place> {
+        if let Some(slot) = self.init_field_slot(receiver, field) {
+            return Some(Place::local(slot));
+        }
+        if class {
+            // A reference boundary ends the value path. An alias can rebind
+            // the original field without changing the selected object.
+            let saved = self.save_expr(receiver)?;
+            receivers.push(saved);
+            Some(Place::local(saved).class_field(field))
+        } else {
+            Some(self.value_path(receiver, receivers)?.field(field))
+        }
+    }
+
+    fn value_path(&mut self, expr: &HirExpr, receivers: &mut Vec<LocalId>) -> Option<Place> {
+        match &expr.kind {
+            HirExprKind::Local(id) => Some(self.local_place(*id, expr.span)),
+            HirExprKind::FieldAccess {
+                receiver,
+                field_index,
+                is_class_field,
+                ..
+            } => self.field_path(receiver, *field_index, *is_class_field, receivers),
+            HirExprKind::TupleIndex { receiver, index } => {
+                Some(self.value_path(receiver, receivers)?.field(*index as usize))
+            }
+            HirExprKind::Index {
+                receiver,
+                index,
+                is_dict: false,
+            } => Some(
+                self.value_path(receiver, receivers)?
+                    .index(self.save_expr(index)?),
+            ),
+            _ => {
+                self.emit_internal_error("expected writable storage for assignment", expr.span);
+                None
+            }
+        }
+    }
+
+    /// Resolve only intermediate indices. A terminal subscript is itself
+    /// a valid MIR load or store, including the array's copy-on-write step.
+    fn access(&mut self, path: Place, span: Span) -> Option<Access> {
+        let mut parents = Vec::new();
+        let prefix = path.projections.len().saturating_sub(1);
+        if !path.projections[..prefix]
+            .iter()
+            .any(|p| matches!(p, Projection::Index(_)))
+        {
+            return Some(Access {
+                place: path,
+                parents,
+            });
+        }
+        let mut place = Place::local(path.local);
+        let mut remaining = path.projections.into_iter();
+        while let Some(step) = remaining.next() {
+            place.projections.push(step);
+            if place.is_array_element() && remaining.len() != 0 {
+                let Some(ty) = self.ctx.module.place_ty(self.b.func(), &place) else {
+                    self.emit_internal_error("missing type for array element", span);
+                    return None;
+                };
+                let element = self.read_projected_place(place.clone(), ty, None, span);
+                parents.push((place, element));
+                place = Place::local(element);
+            }
+        }
+        Some(Access { place, parents })
+    }
+
+    fn store_target(&mut self, target: Target, value: Operand, span: Span) {
+        let (path, dict_key) = match target {
+            Target::Discard => return self.discard_result(value, span),
+            Target::Tuple(parts) => {
+                let Some(ty @ MirType::Tuple(_)) =
+                    self.ctx.module.operand_ty(self.b.func(), &value)
+                else {
+                    self.emit_internal_error("tuple assignment requires a tuple", span);
+                    return;
+                };
+                // Freeze every source before the first store, even for a swap
+                // between two elements of the same row.
+                let tuple = self.b.new_temp(ty, Some("swap_rhs".into()), span);
+                self.b.assign(tuple, Rvalue::Use(value), span);
+                for (i, part) in parts.into_iter().enumerate() {
+                    if matches!(part, Target::Discard) {
+                        continue;
+                    }
+                    let src = Place::local(tuple).field(i);
+                    let Some(ty) = self.ctx.module.place_ty(self.b.func(), &src) else {
+                        self.emit_internal_error("missing tuple element for assignment", span);
+                        return;
+                    };
+                    let element = self.read_projected_place(src, ty, None, span);
+                    self.store_target(part, Operand::move_local(element), span);
+                }
+                self.release_assignment_snapshot(tuple, span);
+                return;
+            }
+            Target::Weak(dest) => {
+                self.b.emit(StatementKind::WeakStore { dest, value }, span);
+                return;
+            }
+            Target::Dictionary { container, key } => (container, Some(key)),
+            Target::Store(path) => (path, None),
+        };
+        let Some(Access { place, parents }) = self.access(path, span) else {
+            return;
+        };
+        let replacement = if let Some(key) = dict_key {
+            let Some(ty) = self.ctx.module.place_ty(self.b.func(), &place) else {
+                self.emit_internal_error("missing dictionary storage", span);
+                return;
+            };
+            let current = self.read_projected_place(place.clone(), ty.clone(), None, span);
+            // Unlike appending, a subscript write reads its container *after*
+            // the RHS. The saved handle therefore still matches. Retain the
+            // field whenever hashing, equality or dropping a displaced value
+            // could run a user method that observes the dictionary.
+            if matches!(place.projections.as_slice(), [Projection::ClassField(_)])
+                && let MirType::Dict(k, v) = &ty
+                && uses_runtime_key_ops(k)
+                && (matches!(v.as_ref(), MirType::String) || !v.needs_arc(&self.ctx.module))
+            {
+                self.clear_buffer(&place, current, span);
+            }
+            let updated = self.b.new_temp(ty, Some("cow_updated".into()), span);
+            self.emit_runtime_call(
+                symbols::RT_DICT_INSERT,
+                vec![
+                    Operand::move_local(current),
+                    Operand::move_local(key),
+                    value,
+                    Operand::Const(MirConst::NullPtr),
+                ],
+                Some(Place::local(updated)),
+                span,
+            );
+            Operand::move_local(updated)
+        } else {
+            // For rows[i][j], access just retained the current row after
+            // evaluating the RHS. Release the slot's claim before the inner
+            // write so a unique row stays unique. Real snapshots still force
+            // CoW. Keep the slot intact for deferred reads and any element
+            // whose release could run user code before we reinstall the row.
+            if let Some((slot, row)) = parents.last()
+                && matches!(place.projections.as_slice(), [Projection::Index(_)])
+                && value.place().is_none_or(Place::is_local)
+                && !self.b.func().locals[row.index()]
+                    .ty
+                    .release_is_observable(&self.ctx.module)
+            {
+                self.clear_buffer(slot, *row, span);
+            }
+            value
+        };
+        self.b.assign(place, Rvalue::Use(replacement), span);
+        for (parent, element) in parents.into_iter().rev() {
+            self.b
+                .assign(parent, Rvalue::Use(Operand::move_local(element)), span);
+        }
+    }
+}

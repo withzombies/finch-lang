@@ -6,6 +6,7 @@
 //!
 //! Runs structural and forward abstract-interpretation checks over the CFG
 //! before Cranelift lowering, rejecting:
+//! - A call that writes its result into a slot with an incompatible type.
 //! - Uninitialized or post-move reads (`Use`, `Copy`, `Move`, `RcInc`, `RcDec`).
 //! - Live owned ARC slots leaked at `Return`, `PropagateError`, `PropagateCancel`,
 //!   or discarded by `StorageDead`.
@@ -25,11 +26,13 @@ use std::fmt;
 use finch_abi::symbols;
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
+use crate::ir::term::Publication;
 use crate::ir::{
-    BlockId, ExitActionId, LocalId, LocalKind, MirCallee, MirFunction, MirModule, Operand, Place,
-    Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+    BlockId, ExitActionId, LocalId, LocalKind, MirCallee, MirConst, MirFunction, MirModule,
+    MirType, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
+    TerminatorKind,
 };
-use crate::pretty::format_place;
+use crate::pretty::{format_place, format_type};
 
 /// Specific MIR invariant violated during verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,10 +105,12 @@ pub enum VerifyErrorKind {
     },
     /// Function exited with cancellation masking still active (`SetCancelMask(true)`).
     UnbalancedCancelMask,
+    /// A borrowed mutex or counter escaped or lost its owner.
+    InvalidStorageBorrow { local: LocalId },
 }
 
 impl VerifyErrorKind {
-    /// Stable diagnostic code (`MIR001`..`MIR015`).
+    /// Stable diagnostic code (`MIR001`..`MIR016`).
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidStructure(_) => "MIR001",
@@ -123,6 +128,7 @@ impl VerifyErrorKind {
             Self::EffectAfterFlushSuspects => "MIR013",
             Self::LiveAliasAtHandoff { .. } => "MIR014",
             Self::UnbalancedCancelMask => "MIR015",
+            Self::InvalidStorageBorrow { .. } => "MIR016",
         }
     }
 }
@@ -213,6 +219,7 @@ pub fn verify_function_diagnostics(
 pub fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
     check_structure(module, func, &mut errors);
+    errors.extend(check_storage_borrows(module, func));
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -228,6 +235,341 @@ pub fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), Vec
 // ---------------------------------------------------------------------------
 // Structural Verification
 // ---------------------------------------------------------------------------
+
+/// Raw storage may have compiler-generated lifetime pins while a helper
+/// parks. None of those pins is a source-level owner. Check before ARC can
+/// fold a last-use copy into a move, then again on the executable MIR.
+pub(crate) fn check_storage_borrows(module: &MirModule, func: &MirFunction) -> Vec<VerifyError> {
+    let mut errors = Vec::new();
+    if func.borrowed_params.is_empty() {
+        return errors;
+    }
+    let mut report = |local: LocalId, block, idx, span, detail: &str| {
+        errors.push(VerifyError {
+            function: func.symbol.clone(),
+            block,
+            stmt_index: idx,
+            kind: VerifyErrorKind::InvalidStorageBorrow { local },
+            span,
+            message: format!("invalid storage borrow of {local}: {detail}"),
+        });
+    };
+    for &id in &func.borrowed_params {
+        if !func.params.contains(&id)
+            || !func.local_decl(id).is_some_and(|d| d.ty.is_storage(module))
+        {
+            report(
+                id,
+                BlockId::ENTRY,
+                None,
+                func.span,
+                "expected a mutex or atomic parameter",
+            );
+        }
+    }
+    // Projected fields reached through a borrow (e.g. the protected
+    // Int) are ordinary values. Only follow the raw storage itself.
+    let mut aliases = func.borrowed_params.clone();
+    loop {
+        let size = aliases.len();
+        for block in &func.blocks {
+            for stmt in &block.statements {
+                if let StatementKind::Assign {
+                    dest,
+                    value: Rvalue::Use(op),
+                } = &stmt.kind
+                    && dest.is_local()
+                    && op
+                        .place()
+                        .is_some_and(|p| p.is_local() && aliases.contains(&p.local))
+                {
+                    aliases.insert(dest.local);
+                }
+            }
+        }
+        if aliases.len() == size {
+            break;
+        }
+    }
+    let borrowed = |op: &Operand| {
+        op.place()
+            .filter(|p| p.is_local() && aliases.contains(&p.local))
+            .map(|p| p.local)
+    };
+    for block in &func.blocks {
+        for (idx, stmt) in block.statements.iter().enumerate() {
+            let mut reject = |local, why| report(local, block.id, Some(idx), stmt.span, why);
+            match &stmt.kind {
+                StatementKind::Assign { dest, value } => {
+                    if dest.is_local() && func.borrowed_params.contains(&dest.local) {
+                        reject(dest.local, "replacing a borrowed parameter");
+                    }
+                    value.for_each_operand(|op| {
+                        let Some(id) = borrowed(op) else { return };
+                        if matches!(op, Operand::Move(_)) && func.borrowed_params.contains(&id) {
+                            reject(id, "moving the caller's storage");
+                        } else if matches!(
+                            value,
+                            Rvalue::AllocClass { .. }
+                                | Rvalue::Aggregate { .. }
+                                | Rvalue::BoxExistential { .. }
+                        ) || matches!(value, Rvalue::Use(_))
+                            && (!dest.is_local()
+                                || dest.local == LocalId::RETURN_PLACE
+                                || func
+                                    .local_decl(dest.local)
+                                    .is_some_and(|d| d.kind == LocalKind::User))
+                        {
+                            reject(id, "returning or storing a borrowed handle");
+                        }
+                    });
+                }
+                StatementKind::RcDec { place, .. }
+                    if place.is_local() && func.borrowed_params.contains(&place.local) =>
+                {
+                    reject(place.local, "releasing the caller's claim");
+                }
+                StatementKind::StorageDead(id) if func.borrowed_params.contains(id) => {
+                    reject(*id, "ending the caller's storage lifetime");
+                }
+                _ => {}
+            }
+        }
+        if let Some(term) = &block.terminator
+            && let TerminatorKind::Call { args, .. } = &term.kind
+        {
+            for arg in args {
+                if matches!(arg, Operand::Move(_))
+                    && let Some(id) = borrowed(arg)
+                    && func.borrowed_params.contains(&id)
+                {
+                    report(
+                        id,
+                        block.id,
+                        None,
+                        term.span,
+                        "transferring the caller's storage",
+                    );
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// A boxed value can drop a Send guarantee or trailing bounds without
+/// changing its slot layout. Other conversions must explicitly box again.
+pub(crate) fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
+    match (expected, actual) {
+        (
+            MirType::Existential { traits, is_send },
+            MirType::Existential {
+                traits: source,
+                is_send: send,
+            },
+        ) => (!is_send || *send) && source.starts_with(traits),
+        _ => expected == actual,
+    }
+}
+
+/// Find the return type independently of the caller's destination. An
+/// unresolved direct ID is possible when checking an isolated MIR function.
+/// Dynamic witnesses are checked against their selected requirement below.
+fn known_call_result<'a>(
+    module: &'a MirModule,
+    func: &'a MirFunction,
+    callee: &MirCallee,
+) -> Option<(&'a str, &'a MirType)> {
+    let id = match callee {
+        MirCallee::Direct(id) => *id,
+        MirCallee::Witness { table, slot } => *module.witness_table(*table)?.methods.get(*slot)?,
+        MirCallee::Closure(place) | MirCallee::FnPtr(place) => {
+            return match module.place_ty_ref(func, place)? {
+                MirType::Closure { ret, .. } => Some(("closure", ret)),
+                MirType::FnPtr { ret, .. } => Some(("function pointer", ret)),
+                _ => None,
+            };
+        }
+        MirCallee::DynamicWitness { .. }
+        | MirCallee::Runtime(_)
+        | MirCallee::Builtin(_)
+        | MirCallee::Foreign(_) => return None,
+    };
+    let target = if id == func.id {
+        func
+    } else {
+        module.function(id)?
+    };
+    Some((&target.symbol, &target.return_ty))
+}
+
+fn check_dynamic_witness(
+    module: &MirModule,
+    func: &MirFunction,
+    args: &[Operand],
+    dest: Option<&Place>,
+    slot: usize,
+    requirement: u32,
+) -> Result<(), &'static str> {
+    let Some(MirType::Existential { traits, .. }) =
+        args.first().and_then(|o| module.operand_ty(func, o))
+    else {
+        return Err("dynamic witness requires an existential receiver");
+    };
+    let mut index = slot;
+    for bound in traits {
+        let methods = module
+            .witness_signatures
+            .get(&bound)
+            .ok_or("unknown existential trait")?;
+        let Some(sig) = methods.get(index) else {
+            index -= methods.len();
+            continue;
+        };
+        if sig.requirement != requirement {
+            return Err("dynamic witness slot selects a different requirement");
+        }
+        if args.len() != 1 + sig.params.len()
+            || !args[1..].iter().zip(&sig.params).all(|(arg, expected)| {
+                module
+                    .operand_ty(func, arg)
+                    .is_some_and(|actual| compatible_value(expected, &actual))
+            })
+        {
+            return Err("dynamic witness argument signature mismatch");
+        }
+        let result = dest
+            .and_then(|p| module.place_ty_ref(func, p))
+            .unwrap_or(&MirType::Void);
+        if !compatible_value(result, &sig.ret) {
+            return Err("dynamic witness return signature mismatch");
+        }
+        return Ok(());
+    }
+    Err("dynamic witness slot is out of bounds")
+}
+
+fn check_box(
+    module: &MirModule,
+    func: &MirFunction,
+    dest: &Place,
+    operand: &Operand,
+    witness: crate::ir::WitnessTableId,
+) -> Result<(), &'static str> {
+    let table = module
+        .witness_table(witness)
+        .ok_or("unknown witness table id")?;
+    let Some(MirType::Existential { traits, is_send }) = module.place_ty_ref(func, dest) else {
+        return Err("BoxExistential requires an existential destination");
+    };
+    if table.traits != *traits
+        || (*is_send && !table.concrete_ty.is_send(module))
+        || module.operand_ty(func, operand).as_ref() != Some(&table.concrete_ty)
+    {
+        return Err("existential witness does not match the payload or destination");
+    }
+    // Static MIR builders need no dynamic dispatch metadata. For typed
+    // modules check each implementation against the unboxing thunk ABI.
+    let mut slots = table.methods.iter();
+    for bound in traits {
+        let Some(requirements) = module.witness_signatures.get(bound) else {
+            return Ok(());
+        };
+        for sig in requirements {
+            let method = slots
+                .next()
+                .and_then(|&id| module.function(id))
+                .ok_or("missing existential witness method")?;
+            let mut params = method
+                .params
+                .iter()
+                .filter_map(|&id| method.local_decl(id).map(|p| &p.ty));
+            if params.next() != Some(&table.concrete_ty)
+                || !params.eq(&sig.params)
+                || method.return_ty != sig.ret
+            {
+                return Err("existential witness implementation signature mismatch");
+            }
+        }
+    }
+    if slots.next().is_some() {
+        return Err("unexpected existential witness method");
+    }
+    Ok(())
+}
+
+/// Raw calls may omit the handoff entirely. Explicit metadata must name
+/// each outgoing reference exactly once, including captures of a `par let`.
+fn check_publication(
+    module: &MirModule,
+    func: &MirFunction,
+    callee: &MirCallee,
+    args: &[Operand],
+    site: Option<&crate::ir::HandoffMeta>,
+) -> Result<(), String> {
+    let Some(publication) = callee.publication() else {
+        return Ok(());
+    };
+    if !publication.accepts(args) {
+        return Err(format!("invalid publication argument count for {callee:?}"));
+    }
+    // The parent packs these values using the child's layout. The child
+    // reads every declared capture, including ones with no ARC metadata.
+    if let (Publication::Spawn, [_, Operand::Const(MirConst::FnPtr(id)), captures @ ..]) =
+        (publication, args)
+    {
+        let thunk = module.function(*id).ok_or("unknown par let child entry")?;
+        let Some((&scope, params)) = thunk.params.split_first() else {
+            return Err("missing par let scope parameter".into());
+        };
+        if thunk.local_decl(scope).map(|p| &p.ty) != Some(&MirType::RawPtr) {
+            return Err("invalid par let scope parameter".into());
+        }
+        if captures.len() != params.len() {
+            return Err(format!(
+                "par let capture count mismatch for {} (expected {}, got {})",
+                thunk.symbol,
+                params.len(),
+                captures.len()
+            ));
+        }
+        for (i, (&param, capture)) in params.iter().zip(captures).enumerate() {
+            let expected = thunk.local_decl(param).ok_or("invalid child parameter")?;
+            if !module
+                .operand_ty(func, capture)
+                .is_some_and(|ty| compatible_value(&expected.ty, &ty))
+            {
+                return Err(format!(
+                    "par let capture #{i} for {} must have type {}",
+                    thunk.symbol,
+                    format_type(module, &expected.ty)
+                ));
+            }
+        }
+    }
+    let Some(site) = site else { return Ok(()) };
+    let mut seen = vec![false; args.len()];
+    for arg in &site.args {
+        let index = arg.arg_index;
+        if index >= args.len() || !publication.contains(index) {
+            return Err(format!("argument #{index} is not a payload of {callee:?}"));
+        }
+        if std::mem::replace(&mut seen[index], true) {
+            return Err(format!("duplicate handoff argument #{index}"));
+        }
+    }
+    for (index, operand) in args.iter().enumerate() {
+        if publication.contains(index)
+            && !seen[index]
+            && module
+                .operand_ty(func, operand)
+                .is_some_and(|ty| ty.needs_arc(module))
+        {
+            return Err(format!("missing handoff argument #{index} for {callee:?}"));
+        }
+    }
+    Ok(())
+}
 
 fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<VerifyError>) {
     let push_struct_err = |errors: &mut Vec<VerifyError>,
@@ -309,6 +651,21 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
         }
     }
 
+    // These local IDs are consumed by dataflow even though they never occur
+    // as ordinary operand places. Diagnose them before indexing the state.
+    for local in &func.locals {
+        if let Some(tracked) = local.kind.tracked_slot()
+            && func.local_decl(tracked).is_none()
+        {
+            push_struct_err(
+                errors,
+                BlockId::ENTRY,
+                None,
+                local.span,
+                format!("flag tracks out-of-bounds local {tracked}"),
+            );
+        }
+    }
     let check_place = |place: &Place,
                        bb: BlockId,
                        stmt_idx: Option<usize>,
@@ -337,7 +694,7 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                 );
             }
         }
-        if module.place_ty(func, place).is_none() {
+        if !place.is_local() && module.place_ty_ref(func, place).is_none() {
             push_struct_err(
                 errors,
                 bb,
@@ -364,14 +721,22 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
             match &stmt.kind {
                 StatementKind::Assign { dest, value } => {
                     check_place(dest, bb, Some(s_idx), stmt.span, errors);
-                    value.for_each_operand(|op| {
-                        if let Some(p) = op.place() {
-                            check_place(p, bb, Some(s_idx), stmt.span, errors);
-                        }
-                    });
+                    value.for_each_place(|p| check_place(p, bb, Some(s_idx), stmt.span, errors));
                     match value {
-                        Rvalue::Discriminant(p) | Rvalue::IsUnique(p) | Rvalue::WeakLoad(p) => {
-                            check_place(p, bb, Some(s_idx), stmt.span, errors);
+                        Rvalue::SameBuffer(a, b) => {
+                            let ty = module.place_ty_ref(func, a);
+                            // Subscripts produce owned copies, not borrowed handles.
+                            if !matches!(ty, Some(MirType::Array(_)))
+                                || ty != module.place_ty_ref(func, b)
+                                || !matches!(module.place_ty_ref(func, dest), Some(MirType::Bool))
+                                || a.projections
+                                    .iter()
+                                    .chain(&b.projections)
+                                    .any(|p| matches!(p, Projection::Index(_)))
+                            {
+                                push_struct_err(errors, bb, Some(s_idx), stmt.span,
+                                    "SameBuffer requires two borrowable arrays of the same type and a Bool destination".to_owned());
+                            }
                         }
                         Rvalue::AllocClass { class_id, .. }
                             if module.class_def(*class_id).is_none() =>
@@ -384,16 +749,41 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                                 format!("unknown class id {class_id}"),
                             );
                         }
-                        Rvalue::BoxExistential { witness, .. }
-                            if module.witness_table(*witness).is_none() =>
-                        {
-                            push_struct_err(
-                                errors,
-                                bb,
-                                Some(s_idx),
-                                stmt.span,
-                                format!("unknown witness table id {witness}"),
-                            );
+                        Rvalue::Use(op) => {
+                            if let Some(
+                                expected @ (MirType::Existential { .. } | MirType::Class(_)),
+                            ) = module.place_ty_ref(func, dest)
+                                && let Some(actual) = module.operand_ty(func, op)
+                                && !compatible_value(expected, &actual)
+                            {
+                                push_struct_err(
+                                    errors,
+                                    bb,
+                                    Some(s_idx),
+                                    stmt.span,
+                                    if matches!(expected, MirType::Existential { .. }) {
+                                        "existential assignment requires a compatible boxed value"
+                                            .to_owned()
+                                    } else {
+                                        format!(
+                                            "cannot assign `{}` to class slot of type `{}`",
+                                            format_type(module, &actual),
+                                            format_type(module, expected)
+                                        )
+                                    },
+                                );
+                            }
+                        }
+                        Rvalue::BoxExistential { operand, witness } => {
+                            if let Err(message) = check_box(module, func, dest, operand, *witness) {
+                                push_struct_err(
+                                    errors,
+                                    bb,
+                                    Some(s_idx),
+                                    stmt.span,
+                                    format!("{message} ({witness})"),
+                                );
+                            }
                         }
                         _ => {}
                     }
@@ -467,19 +857,85 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                     }
                 });
                 if let TerminatorKind::Call {
-                    dest: Some(p),
+                    dest,
                     callee,
+                    args,
+                    handoff,
                     ..
                 } = &term.kind
                 {
-                    check_place(p, bb, None, term.span, errors);
+                    if let MirCallee::DynamicWitness { slot, requirement } = callee
+                        && let Err(message) = check_dynamic_witness(
+                            module,
+                            func,
+                            args,
+                            dest.as_ref(),
+                            *slot,
+                            *requirement,
+                        )
+                    {
+                        push_struct_err(
+                            errors,
+                            bb,
+                            None,
+                            term.span,
+                            format!("{message} (slot {slot})"),
+                        );
+                    }
+                    if let Err(message) =
+                        check_publication(module, func, callee, args, handoff.as_deref())
+                    {
+                        push_struct_err(errors, bb, None, term.span, message);
+                    }
+                    if let Some(site) = handoff {
+                        for arg in &site.args {
+                            if arg.arg_index >= args.len() {
+                                push_struct_err(
+                                    errors,
+                                    bb,
+                                    None,
+                                    term.span,
+                                    format!("out-of-bounds handoff argument #{}", arg.arg_index),
+                                );
+                            }
+                            for &alias in &arg.aliases {
+                                if func.local_decl(alias).is_none() {
+                                    push_struct_err(
+                                        errors,
+                                        bb,
+                                        None,
+                                        term.span,
+                                        format!("out-of-bounds handoff alias {alias}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(p) = dest {
+                        check_place(p, bb, None, term.span, errors);
+                        // None discards a result. An explicit Void slot still
+                        // has a type and cannot hold a returned value.
+                        if let Some((name, actual)) = known_call_result(module, func, callee)
+                            && let Some(expected) = module.place_ty_ref(func, p)
+                            && !compatible_value(expected, actual)
+                        {
+                            push_struct_err(
+                                errors,
+                                bb,
+                                None,
+                                term.span,
+                                format!(
+                                    "call to `{name}` returns `{}` but destination `{}` has type `{}`",
+                                    format_type(module, actual),
+                                    format_place(p),
+                                    format_type(module, expected)
+                                ),
+                            );
+                        }
+                    }
                     if let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee {
                         check_place(cp, bb, None, term.span, errors);
                     }
-                } else if let TerminatorKind::Call { callee, .. } = &term.kind
-                    && let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee
-                {
-                    check_place(cp, bb, None, term.span, errors);
                 }
             }
         }
@@ -559,12 +1015,9 @@ impl FlushState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BlockState {
     slots: Vec<SlotState>,
-    /// `DropFlag` locals currently synchronized with their `tracked` local
-    /// (`flag == true <=> tracked == Init`).
+    /// A true flag proves initialization. Only a drop flag also proves
+    /// that its tracked slot is empty on the false edge.
     synced_flags: BTreeSet<LocalId>,
-    /// `DropFlag`s awaiting `flag = true` or `flag = false` immediately after tracked update.
-    pending_flag_true: BTreeSet<LocalId>,
-    pending_flag_false: BTreeSet<LocalId>,
     /// `DropFlag`s cleared to `false` immediately before a block terminator (`Call`)
     /// that moves the tracked local on entry (resynchronized by `apply_operand_move`).
     pre_cleared_flags: BTreeSet<LocalId>,
@@ -579,6 +1032,27 @@ struct BlockState {
 }
 
 impl BlockState {
+    /// A write to either side of a flag/slot pair invalidates its old proof.
+    /// Constant flag assignments can immediately establish a new one.
+    fn overwrite(
+        &mut self,
+        local: LocalId,
+        value: SlotState,
+        tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
+    ) {
+        self.slots[local.index()] = value;
+        if !self.synced_flags.is_empty() || !self.pre_cleared_flags.is_empty() {
+            self.synced_flags.remove(&local);
+            self.pre_cleared_flags.remove(&local);
+            if let Some(flags) = tracked_to_flags.get(&local) {
+                for flag in flags {
+                    self.synced_flags.remove(flag);
+                    self.pre_cleared_flags.remove(flag);
+                }
+            }
+        }
+    }
+
     fn entry(func: &MirFunction) -> Self {
         let mut slots = vec![SlotState::Uninit; func.locals.len()];
         for &param in &func.params {
@@ -587,8 +1061,6 @@ impl BlockState {
         Self {
             slots,
             synced_flags: BTreeSet::new(),
-            pending_flag_true: BTreeSet::new(),
-            pending_flag_false: BTreeSet::new(),
             pre_cleared_flags: BTreeSet::new(),
             armed_actions: vec![ArmState::Unarmed; func.exit_actions.len()],
             active_scopes: BTreeSet::new(),
@@ -615,26 +1087,10 @@ impl BlockState {
             self.pre_cleared_flags.clear();
             changed = true;
         }
-        let next_synced: BTreeSet<LocalId> = self
-            .synced_flags
-            .intersection(&incoming.synced_flags)
-            .copied()
-            .collect();
-        if next_synced != self.synced_flags {
-            self.synced_flags = next_synced;
-            changed = true;
-        }
-
-        for &f in &incoming.pending_flag_true {
-            if self.pending_flag_true.insert(f) {
-                changed = true;
-            }
-        }
-        for &f in &incoming.pending_flag_false {
-            if self.pending_flag_false.insert(f) {
-                changed = true;
-            }
-        }
+        let synced_before = self.synced_flags.len();
+        self.synced_flags
+            .retain(|id| incoming.synced_flags.contains(id));
+        changed |= self.synced_flags.len() != synced_before;
 
         for (arm, &inc) in self.armed_actions.iter_mut().zip(&incoming.armed_actions) {
             let next = arm.join(inc);
@@ -690,10 +1146,10 @@ fn run_dataflow_verification(
     func: &MirFunction,
     errors: &mut Vec<VerifyError>,
 ) {
-    // Map tracked local -> list of DropFlag locals tracking it.
+    // One result slot can have both a join flag and an ARC drop flag.
     let mut tracked_to_flags: BTreeMap<LocalId, Vec<LocalId>> = BTreeMap::new();
     for (idx, decl) in func.locals.iter().enumerate() {
-        if let LocalKind::DropFlag { tracked } = decl.kind {
+        if let Some(tracked) = decl.kind.tracked_slot() {
             tracked_to_flags
                 .entry(tracked)
                 .or_default()
@@ -701,57 +1157,74 @@ fn run_dataflow_verification(
         }
     }
 
-    let mut entry_states: Vec<Option<BlockState>> = vec![None; func.blocks.len()];
-    entry_states[BlockId::ENTRY.index()] = Some(BlockState::entry(func));
-
-    let mut worklist = VecDeque::new();
-    worklist.push_back(BlockId::ENTRY);
-
-    // Phase 1: Fixed-point iteration (without recording diagnostics).
-    while let Some(bb) = worklist.pop_front() {
-        let Some(mut state) = entry_states[bb.index()].clone() else {
+    let mut flow = Dataflow::new(func);
+    while let Some(bb) = flow.worklist.pop_front() {
+        flow.queued[bb.index()] = false;
+        let Some(mut state) = flow.entries[bb.index()].clone() else {
             continue;
         };
-        let block = &func.blocks[bb.index()];
-        let mut dummy_errors = Vec::new();
-        let outgoing = transfer_block(
+        transfer_block(
             module,
             func,
-            block,
-            &tracked_to_flags,
-            &mut state,
-            &mut dummy_errors,
-            false,
-        );
-        for (succ, succ_state) in outgoing {
-            match &mut entry_states[succ.index()] {
-                None => {
-                    entry_states[succ.index()] = Some(succ_state);
-                    worklist.push_back(succ);
-                }
-                Some(existing) => {
-                    if existing.join_from(&succ_state) {
-                        worklist.push_back(succ);
-                    }
-                }
-            }
-        }
-    }
-
-    // Phase 2: Final deterministic diagnostic pass over all reachable blocks.
-    for (idx, block) in func.blocks.iter().enumerate() {
-        let Some(mut state) = entry_states[idx].clone() else {
-            continue;
-        };
-        let _ = transfer_block(
-            module,
-            func,
-            block,
+            &func.blocks[bb.index()],
             &tracked_to_flags,
             &mut state,
             errors,
-            true,
+            Some(&mut flow),
         );
+    }
+
+    // Report in source block order, even when loops needed repeated visits.
+    // The fixed point is final. Consume each input and skip all edge updates.
+    for (block, entry) in func.blocks.iter().zip(flow.entries) {
+        if let Some(mut state) = entry {
+            transfer_block(
+                module,
+                func,
+                block,
+                &tracked_to_flags,
+                &mut state,
+                errors,
+                None,
+            );
+        }
+    }
+}
+
+/// Each pending block reads the latest merged input when popped. A second
+/// change while it is queued needs no additional visit.
+struct Dataflow {
+    entries: Vec<Option<BlockState>>,
+    queued: Vec<bool>,
+    worklist: VecDeque<BlockId>,
+}
+
+impl Dataflow {
+    fn new(func: &MirFunction) -> Self {
+        let mut entries = vec![None; func.blocks.len()];
+        let mut queued = vec![false; func.blocks.len()];
+        entries[BlockId::ENTRY.index()] = Some(BlockState::entry(func));
+        queued[BlockId::ENTRY.index()] = true;
+        Self {
+            entries,
+            queued,
+            worklist: VecDeque::from([BlockId::ENTRY]),
+        }
+    }
+
+    fn propagate(&mut self, target: BlockId, state: &BlockState) {
+        let idx = target.index();
+        let changed = match &mut self.entries[idx] {
+            Some(entry) => entry.join_from(state),
+            slot @ None => {
+                *slot = Some(state.clone());
+                true
+            }
+        };
+        if changed && !self.queued[idx] {
+            self.queued[idx] = true;
+            self.worklist.push_back(target);
+        }
     }
 }
 
@@ -762,16 +1235,17 @@ fn transfer_block(
     tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
     state: &mut BlockState,
     errors: &mut Vec<VerifyError>,
-    emit_errors: bool,
-) -> Vec<(BlockId, BlockState)> {
-    // Intra-block replacement-order tracking:
+    flow: Option<&mut Dataflow>,
+) {
+    let emit_errors = flow.is_none();
+    // Only diagnostic replay needs the order of writes and releases.
     // 1. Direct `RcDec(P)` followed by `Assign(P, ...)` in the same block without an
     //    intervening write to `P` (or `StorageDead`) is a release-before-install bug!
     let mut rc_dec_places_in_block: BTreeMap<Place, (usize, Span)> = BTreeMap::new();
     // 2. Partial field writes to a base place `B` (e.g. `B.f0 = ...`): if `RcDec`
     //    releases a claim displaced from `B` (or a sibling field of `B`) before
     //    a subsequent write `B.f1 = ...`, flag interleaved replacement!
-    let mut partial_writes_before_rc_dec: Vec<(Place, usize, Span)> = Vec::new();
+    let mut partial_writes_before_rc_dec: Vec<(Place, usize)> = Vec::new();
     let mut rc_dec_displaced_parents: Vec<(Place, usize, Span)> = Vec::new();
     let mut recent_rc_inc_places: BTreeSet<Place> = BTreeSet::new();
 
@@ -794,7 +1268,7 @@ fn transfer_block(
     }
 
     let Some(term) = &block.terminator else {
-        return Vec::new();
+        return;
     };
 
     transfer_terminator(
@@ -805,8 +1279,8 @@ fn transfer_block(
         tracked_to_flags,
         state,
         errors,
-        emit_errors,
-    )
+        flow,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -819,7 +1293,7 @@ fn transfer_statement(
     tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
     state: &mut BlockState,
     rc_dec_places_in_block: &mut BTreeMap<Place, (usize, Span)>,
-    partial_writes_before_rc_dec: &mut Vec<(Place, usize, Span)>,
+    partial_writes_before_rc_dec: &mut Vec<(Place, usize)>,
     rc_dec_displaced_parents: &mut Vec<(Place, usize, Span)>,
     recent_rc_inc_places: &mut BTreeSet<Place>,
     errors: &mut Vec<VerifyError>,
@@ -829,7 +1303,6 @@ fn transfer_statement(
         StatementKind::Assign { dest, value } => {
             // 1. Check all operand reads in RHS before updating destination.
             check_rvalue_reads(
-                module,
                 func,
                 bb,
                 s_idx,
@@ -848,7 +1321,7 @@ fn transfer_statement(
                 && let Rvalue::Use(Operand::Move(src) | Operand::Copy(src)) = value
             {
                 let was_fresh_copy = matches!(value, Rvalue::Use(Operand::Copy(_)))
-                    && recent_rc_inc_places.remove(src);
+                    && (src.is_array_element() || recent_rc_inc_places.remove(src));
                 let src_needs_arc = module
                     .place_ty(func, src)
                     .is_some_and(|ty| ty.needs_arc(module));
@@ -864,11 +1337,11 @@ fn transfer_statement(
             recent_rc_inc_places.clear();
 
             // Apply moves in RHS operands.
-            apply_rvalue_moves(module, func, value, tracked_to_flags, state);
+            apply_rvalue_moves(func, value, tracked_to_flags, state);
 
             // 2. Check base local of projected destination (must be initialized!).
             if !dest.is_local() {
-                check_place_base_initialized(
+                check_place_read(
                     func,
                     bb,
                     Some(s_idx),
@@ -880,11 +1353,8 @@ fn transfer_statement(
                 );
             }
 
-            // 3. Check replacement ordering violations on this write!
-            // (a) Direct release-before-install: `RcDec(dest)` ran earlier in this block
-            //     and now `dest` is overwritten!
-            if let Some(&(dec_idx, dec_span)) = rc_dec_places_in_block.get(dest) {
-                if emit_errors {
+            if emit_errors {
+                if let Some((dec_idx, dec_span)) = rc_dec_places_in_block.remove(dest) {
                     errors.push(VerifyError {
                         function: func.symbol.clone(),
                         block: bb,
@@ -899,42 +1369,39 @@ fn transfer_statement(
                         ),
                     });
                 }
-                rc_dec_places_in_block.remove(dest);
-            }
 
-            // (b) Interleaved field writes around `RcDec`:
-            // If a prior `RcDec` released a claim whose parent/root overlaps `dest`'s parent,
-            // AND we had already written a sibling field of that same parent before the `RcDec`,
-            // then `RcDec` ran BETWEEN field writes of a single replacement!
-            if let Some(dest_parent) = dest.parent() {
-                for (dec_origin, dec_idx, dec_span) in rc_dec_displaced_parents.iter() {
-                    let shares_parent = dec_origin == &dest_parent
-                        || dec_origin.parent().as_ref() == Some(&dest_parent)
-                        || dest_parent.is_prefix_of(dec_origin);
-                    let had_sibling_write =
-                        partial_writes_before_rc_dec.iter().any(|(w, w_idx, _)| {
-                            *w_idx < *dec_idx
-                                && w != dest
-                                && w.parent().as_ref() == Some(&dest_parent)
-                        });
-                    if shares_parent && had_sibling_write && emit_errors {
-                        errors.push(VerifyError {
-                            function: func.symbol.clone(),
-                            block: bb,
-                            stmt_index: Some(*dec_idx),
-                            kind: VerifyErrorKind::DisplacedRcDecBeforeWriteComplete {
-                                place: dest_parent.clone(),
-                            },
-                            span: *dec_span,
-                            message: format!(
-                                "displaced `RcDec` for `{}` ran between field writes of `{}`",
-                                format_place(dec_origin),
-                                format_place(&dest_parent)
-                            ),
-                        });
+                // A release between two sibling writes splits one replacement.
+                if let Some(parent) = dest.parent() {
+                    for (origin, dec_idx, dec_span) in rc_dec_displaced_parents.iter() {
+                        if !parent.is_prefix_of(origin) {
+                            continue;
+                        }
+                        let had_sibling_write =
+                            partial_writes_before_rc_dec.iter().any(|(w, idx)| {
+                                *idx < *dec_idx
+                                    && w != dest
+                                    && w.projections.len() == dest.projections.len()
+                                    && parent.is_prefix_of(w)
+                            });
+                        if had_sibling_write {
+                            errors.push(VerifyError {
+                                function: func.symbol.clone(),
+                                block: bb,
+                                stmt_index: Some(*dec_idx),
+                                kind: VerifyErrorKind::DisplacedRcDecBeforeWriteComplete {
+                                    place: parent.clone(),
+                                },
+                                span: *dec_span,
+                                message: format!(
+                                    "displaced `RcDec` for `{}` ran between field writes of `{}`",
+                                    format_place(origin),
+                                    format_place(&parent)
+                                ),
+                            });
+                        }
                     }
+                    partial_writes_before_rc_dec.push((dest.clone(), s_idx));
                 }
-                partial_writes_before_rc_dec.push((dest.clone(), s_idx, stmt.span));
             }
 
             // 4. Clear any pending displaced claims whose source place is now overwritten by `dest`.
@@ -963,44 +1430,25 @@ fn transfer_statement(
             // 5. Update destination local initialization state & drop-flag sync.
             if dest.is_local() {
                 let local = dest.local;
-                state.slots[local.index()] = SlotState::Init;
-
-                // Update drop flags tracking `local`.
-                if let Some(flags) = tracked_to_flags.get(&local) {
-                    for &f in flags {
-                        state.synced_flags.remove(&f);
-                        state.pending_flag_false.remove(&f);
-                        state.pre_cleared_flags.remove(&f);
-                        state.pending_flag_true.insert(f);
-                    }
-                }
-
-                // If `local` itself is a `DropFlag`, check synchronization!
+                state.overwrite(local, SlotState::Init, tracked_to_flags);
                 if let Some(decl) = func.local_decl(local)
-                    && let LocalKind::DropFlag { tracked } = decl.kind
+                    && let Some(tracked) = decl.kind.tracked_slot()
                     && let Rvalue::Use(Operand::Const(crate::ir::MirConst::Bool(val))) = value
                 {
                     let tracked_state = state.slots[tracked.index()];
-                    if *val && tracked_state == SlotState::Init {
-                        state.pending_flag_true.remove(&local);
-                        state.pre_cleared_flags.remove(&local);
-                        state.synced_flags.insert(local);
-                    } else if !*val && !tracked_state.is_live() {
-                        state.pending_flag_false.remove(&local);
-                        state.pre_cleared_flags.remove(&local);
+                    let join = matches!(decl.kind, LocalKind::JoinFlag { .. });
+                    if (*val && tracked_state == SlotState::Init)
+                        || (!*val && (join || !tracked_state.is_live()))
+                    {
                         state.synced_flags.insert(local);
                     } else if !*val && tracked_state == SlotState::Init {
-                        state.synced_flags.remove(&local);
                         state.pre_cleared_flags.insert(local);
-                    } else {
-                        state.synced_flags.remove(&local);
-                        state.pre_cleared_flags.remove(&local);
                     }
                 }
             }
         }
         StatementKind::WeakStore { dest, value } => {
-            check_place_base_initialized(
+            check_place_read(
                 func,
                 bb,
                 Some(s_idx),
@@ -1020,10 +1468,10 @@ fn transfer_statement(
                 errors,
                 emit_errors,
             );
-            apply_operand_move(module, func, value, tracked_to_flags, state);
+            apply_operand_move(func, value, tracked_to_flags, state);
         }
         StatementKind::WeakClear(place) => {
-            check_place_base_initialized(
+            check_place_read(
                 func,
                 bb,
                 Some(s_idx),
@@ -1071,27 +1519,26 @@ fn transfer_statement(
             // then releasing it now violates replacement ordering!
             if place.is_local()
                 && let Some(origin_places) = state.displaced_from.remove(&place.local)
+                && emit_errors
             {
                 for origin in origin_places {
                     if !origin.is_local() {
                         // Projected place `origin` has not been overwritten yet!
-                        if emit_errors {
-                            errors.push(VerifyError {
-                                function: func.symbol.clone(),
-                                block: bb,
-                                stmt_index: Some(s_idx),
-                                kind: VerifyErrorKind::DisplacedRcDecBeforeWriteComplete {
-                                    place: origin.clone(),
-                                },
-                                span: stmt.span,
-                                message: format!(
-                                    "displaced `RcDec({})` (from `{}`) ran before `{}` was overwritten",
-                                    format_place(place),
-                                    format_place(&origin),
-                                    format_place(&origin)
-                                ),
-                            });
-                        }
+                        errors.push(VerifyError {
+                            function: func.symbol.clone(),
+                            block: bb,
+                            stmt_index: Some(s_idx),
+                            kind: VerifyErrorKind::DisplacedRcDecBeforeWriteComplete {
+                                place: origin.clone(),
+                            },
+                            span: stmt.span,
+                            message: format!(
+                                "displaced `RcDec({})` (from `{}`) ran before `{}` was overwritten",
+                                format_place(place),
+                                format_place(&origin),
+                                format_place(&origin)
+                            ),
+                        });
                         rc_dec_displaced_parents.push((origin, s_idx, stmt.span));
                     } else {
                         // Whole local `origin` was moved into `place` and released; if `origin`
@@ -1099,7 +1546,7 @@ fn transfer_statement(
                         rc_dec_places_in_block.insert(origin, (s_idx, stmt.span));
                     }
                 }
-            } else if !place.is_local() {
+            } else if emit_errors && !place.is_local() {
                 // Direct `RcDec` of a projected field (e.g. `screen.state.token`):
                 // record it so if `place` is subsequently overwritten in this block, we reject it!
                 rc_dec_places_in_block.insert(place.clone(), (s_idx, stmt.span));
@@ -1108,15 +1555,7 @@ fn transfer_statement(
 
             // Releasing a whole local releases its owned claim.
             if place.is_local() {
-                let local = place.local;
-                state.slots[local.index()] = SlotState::Uninit;
-                if let Some(flags) = tracked_to_flags.get(&local) {
-                    for &f in flags {
-                        state.synced_flags.remove(&f);
-                        state.pending_flag_true.remove(&f);
-                        state.pending_flag_false.insert(f);
-                    }
-                }
+                state.overwrite(place.local, SlotState::Uninit, tracked_to_flags);
             }
 
             // A cyclic `RcDec` can repopulate the local collector's suspect list!
@@ -1191,7 +1630,7 @@ fn transfer_statement(
                     ),
                 });
             }
-            state.slots[local.index()] = SlotState::Uninit;
+            state.overwrite(*local, SlotState::Uninit, tracked_to_flags);
             rc_dec_places_in_block.remove(&Place::local(*local));
         }
         StatementKind::StorageDead(local) => {
@@ -1211,7 +1650,7 @@ fn transfer_statement(
                     ),
                 });
             }
-            state.slots[local.index()] = SlotState::Uninit;
+            state.overwrite(*local, SlotState::Uninit, tracked_to_flags);
             state.displaced_from.remove(local);
             rc_dec_places_in_block.remove(&Place::local(*local));
         }
@@ -1246,10 +1685,15 @@ fn transfer_terminator(
     tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
     state: &mut BlockState,
     errors: &mut Vec<VerifyError>,
-    emit_errors: bool,
-) -> Vec<(BlockId, BlockState)> {
+    flow: Option<&mut Dataflow>,
+) {
+    let emit_errors = flow.is_none();
     match &term.kind {
-        TerminatorKind::Goto(target) => vec![(*target, state.clone())],
+        TerminatorKind::Goto(target) => {
+            if let Some(flow) = flow {
+                flow.propagate(*target, state);
+            }
+        }
         TerminatorKind::SwitchInt {
             discr,
             targets,
@@ -1257,48 +1701,50 @@ fn transfer_terminator(
         } => {
             check_operand_read(func, bb, None, term.span, discr, state, errors, emit_errors);
 
-            // Check if `discr` is a synchronized `DropFlag` local for path-sensitive refinement!
-            let refined_tracked = discr.place().and_then(|p| {
-                if !p.is_local() {
+            let Some(flow) = flow else { return };
+            // A fresh join may still replace an owned result from a prior
+            // iteration. Only the drop flag can rule out that old claim.
+            let tracked = discr.place().and_then(|p| {
+                if !p.is_local() || !state.synced_flags.contains(&p.local) {
                     return None;
                 }
-                if !state.synced_flags.contains(&p.local) {
-                    return None;
-                }
-                match func.local_decl(p.local)?.kind {
-                    LocalKind::DropFlag { tracked } => Some(tracked),
-                    _ => None,
-                }
+                let kind = func.local_decl(p.local)?.kind;
+                let index = kind.tracked_slot()?.index();
+                let on_false = match kind {
+                    LocalKind::DropFlag { .. } => SlotState::Uninit,
+                    _ => state.slots[index],
+                };
+                Some((index, on_false))
             });
 
-            apply_operand_move(module, func, discr, tracked_to_flags, state);
-
-            let mut outgoing = Vec::with_capacity(targets.len() + 1);
+            apply_operand_move(func, discr, tracked_to_flags, state);
+            let refinement = tracked.map(|(idx, on_false)| (idx, state.slots[idx], on_false));
             let mut has_true_arm = false;
             let mut has_false_arm = false;
             for &(val, target) in targets {
-                let mut edge_state = state.clone();
-                if let Some(tracked) = refined_tracked {
-                    if val == 1 {
-                        has_true_arm = true;
-                        edge_state.slots[tracked.index()] = SlotState::Init;
-                    } else if val == 0 {
-                        has_false_arm = true;
-                        edge_state.slots[tracked.index()] = SlotState::Uninit;
-                    }
+                if let Some((idx, old, on_false)) = refinement {
+                    state.slots[idx] = match val {
+                        1 => {
+                            has_true_arm = true;
+                            SlotState::Init
+                        }
+                        0 => {
+                            has_false_arm = true;
+                            on_false
+                        }
+                        _ => old,
+                    };
                 }
-                outgoing.push((target, edge_state));
+                flow.propagate(target, state);
             }
-            let mut otherwise_state = state.clone();
-            if let Some(tracked) = refined_tracked {
-                if has_true_arm && !has_false_arm {
-                    otherwise_state.slots[tracked.index()] = SlotState::Uninit;
-                } else if has_false_arm && !has_true_arm {
-                    otherwise_state.slots[tracked.index()] = SlotState::Init;
-                }
+            if let Some((idx, old, on_false)) = refinement {
+                state.slots[idx] = match (has_true_arm, has_false_arm) {
+                    (true, false) => on_false,
+                    (false, true) => SlotState::Init,
+                    _ => old,
+                };
             }
-            outgoing.push((*otherwise, otherwise_state));
-            outgoing
+            flow.propagate(*otherwise, state);
         }
         TerminatorKind::Return => {
             check_exit_invariants(
@@ -1312,12 +1758,11 @@ fn transfer_terminator(
                 errors,
                 emit_errors,
             );
-            Vec::new()
         }
         TerminatorKind::PropagateError { error } => {
             let moved_error_local = if let Some(op) = error {
                 check_operand_read(func, bb, None, term.span, op, state, errors, emit_errors);
-                apply_operand_move(module, func, op, tracked_to_flags, state);
+                apply_operand_move(func, op, tracked_to_flags, state);
                 op.place().and_then(|p| p.is_local().then_some(p.local))
             } else {
                 None
@@ -1333,7 +1778,6 @@ fn transfer_terminator(
                 errors,
                 emit_errors,
             );
-            Vec::new()
         }
         TerminatorKind::PropagateCancel => {
             check_exit_invariants(
@@ -1347,9 +1791,8 @@ fn transfer_terminator(
                 errors,
                 emit_errors,
             );
-            Vec::new()
         }
-        TerminatorKind::Trap { .. } | TerminatorKind::Unreachable => Vec::new(),
+        TerminatorKind::Trap { .. } | TerminatorKind::Unreachable => {}
         TerminatorKind::Call {
             callee,
             args,
@@ -1358,21 +1801,17 @@ fn transfer_terminator(
             err,
             cancel,
             commits_grant,
+            handoff,
         } => {
             // Check closure/fnptr callee place if indirect.
             if let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee {
                 check_place_read(func, bb, None, term.span, cp, state, errors, emit_errors);
             }
 
-            // A parking/cancellable call while a committed grant is unarmed violates grant safety!
-            let call_may_park = cancel.is_some()
-                || callee
-                    .runtime_name()
-                    .and_then(symbols::lookup_runtime_symbol)
-                    .is_some_and(|sym| sym.may_park);
-            if call_may_park
+            // A runtime call may park even if it has no cancellation edge.
+            if emit_errors
                 && let Some(grant_block) = state.pending_grant
-                && emit_errors
+                && (cancel.is_some() || callee.may_block_or_suspend())
             {
                 errors.push(VerifyError {
                     function: func.symbol.clone(),
@@ -1399,6 +1838,7 @@ fn transfer_terminator(
                 term.span,
                 callee,
                 args,
+                handoff.as_deref(),
                 state,
                 errors,
                 emit_errors,
@@ -1406,7 +1846,7 @@ fn transfer_terminator(
 
             // Apply consumed argument moves (ownership transfers on entry across ALL edges!).
             for arg in args {
-                apply_operand_move(module, func, arg, tracked_to_flags, state);
+                apply_operand_move(func, arg, tracked_to_flags, state);
             }
 
             // Track runtime scope lifecycle (`rt_scope_begin` / `rt_scope_drain`).
@@ -1435,7 +1875,7 @@ fn transfer_terminator(
             if let Some(dest_place) = dest
                 && !dest_place.is_local()
             {
-                check_place_base_initialized(
+                check_place_read(
                     func,
                     bb,
                     None,
@@ -1447,45 +1887,33 @@ fn transfer_terminator(
                 );
             }
 
-            let mut outgoing = Vec::new();
+            let Some(flow) = flow else { return };
 
             // `ok` edge: initializes `dest`, registers scope if `rt_scope_begin`, sets pending grant if `commits_grant`.
-            let mut ok_state = state.clone();
+            // Failure edges still need the state after argument consumption.
+            // Single-successor calls can update this block's scratch in place.
+            let failure = (err.is_some() || cancel.is_some()).then(|| state.clone());
             if let Some(dest_place) = dest {
                 if dest_place.is_local() {
-                    ok_state.slots[dest_place.local.index()] = SlotState::Init;
-                    if let Some(flags) = tracked_to_flags.get(&dest_place.local) {
-                        for &f in flags {
-                            ok_state.synced_flags.remove(&f);
-                            ok_state.pending_flag_false.remove(&f);
-                            ok_state.pending_flag_true.insert(f);
-                        }
-                    }
+                    state.overwrite(dest_place.local, SlotState::Init, tracked_to_flags);
                     if runtime_name == Some(symbols::RT_SCOPE_BEGIN) {
-                        ok_state.active_scopes.insert(dest_place.local);
+                        state.active_scopes.insert(dest_place.local);
                     }
                 }
-                for places in ok_state.displaced_from.values_mut() {
+                for places in state.displaced_from.values_mut() {
                     places.retain(|p| !dest_place.is_prefix_of(p));
                 }
-                ok_state
-                    .displaced_from
-                    .retain(|_, places| !places.is_empty());
+                state.displaced_from.retain(|_, places| !places.is_empty());
             }
             if *commits_grant {
-                ok_state.pending_grant = Some(bb);
+                state.pending_grant = Some(bb);
             }
-            outgoing.push((*ok, ok_state));
-
-            // `err` and `cancel` edges: `dest` is NOT initialized!
-            if let Some(err_bb) = err {
-                outgoing.push((*err_bb, state.clone()));
+            flow.propagate(*ok, state);
+            if let Some(failure) = failure {
+                for target in err.iter().chain(cancel) {
+                    flow.propagate(*target, &failure);
+                }
             }
-            if let Some(cancel_bb) = cancel {
-                outgoing.push((*cancel_bb, state.clone()));
-            }
-
-            outgoing
         }
     }
 }
@@ -1498,103 +1926,55 @@ fn check_handoff_barriers(
     span: Span,
     callee: &MirCallee,
     args: &[Operand],
+    meta: Option<&crate::ir::HandoffMeta>,
     state: &BlockState,
     errors: &mut Vec<VerifyError>,
     emit_errors: bool,
 ) {
-    let meta = func.handoff_sites.get(&bb);
-    let is_pub = meta.is_some() || callee.is_cross_task_publication();
-    if !is_pub || !emit_errors {
+    if !emit_errors {
         return;
     }
-
-    if let Some(meta) = meta {
-        for h_arg in &meta.args {
-            // Check that every transferred alias is already released/moved before the send.
-            for &alias in &h_arg.aliases {
-                if state.slots[alias.index()].is_live() {
-                    errors.push(VerifyError {
-                        function: func.symbol.clone(),
-                        block: bb,
-                        stmt_index: None,
-                        kind: VerifyErrorKind::LiveAliasAtHandoff { alias },
-                        span,
-                        message: format!(
-                            "transferred alias `{alias}` is still live at cross-task handoff (must be `RcDec` + `StorageDead` before `FlushSuspects`)"
-                        ),
-                    });
-                }
-            }
-
-            let arg_reaches_cycle = args
-                .get(h_arg.arg_index)
-                .and_then(|op| operand_ty(module, func, op))
-                .is_some_and(|ty| ty.reaches_cycle(module));
-
-            if arg_reaches_cycle || h_arg.relies_on_drain {
-                match state.flush_state {
-                    FlushState::Clean => {}
-                    FlushState::NotFlushed => {
-                        errors.push(VerifyError {
-                            function: func.symbol.clone(),
-                            block: bb,
-                            stmt_index: None,
-                            kind: VerifyErrorKind::MissingFlushSuspects {
-                                arg_index: h_arg.arg_index,
-                            },
-                            span,
-                            message: format!(
-                                "cross-task publication of argument #{} requires `FlushSuspects` before handoff",
-                                h_arg.arg_index
-                            ),
-                        });
-                    }
-                    FlushState::DirtyAfterFlush => {
-                        errors.push(VerifyError {
-                            function: func.symbol.clone(),
-                            block: bb,
-                            stmt_index: None,
-                            kind: VerifyErrorKind::EffectAfterFlushSuspects,
-                            span,
-                            message: "candidate-producing `RcDec` or `PollCheck` intervened after `FlushSuspects` before cross-task handoff".to_owned(),
-                        });
-                    }
-                }
+    let mut report = |kind, message| {
+        errors.push(VerifyError {
+            function: func.symbol.clone(),
+            block: bb,
+            stmt_index: None,
+            kind,
+            span,
+            message,
+        });
+    };
+    let outgoing = callee.handoff_args(module, func, args, meta);
+    for arg in outgoing.iter() {
+        for &alias in &arg.aliases {
+            if state.slots[alias.index()].is_live() {
+                report(
+                    VerifyErrorKind::LiveAliasAtHandoff { alias },
+                    format!(
+                        "transferred alias `{alias}` is still live at cross-task handoff (must be `RcDec` + `StorageDead` before `FlushSuspects`)"
+                    ),
+                );
             }
         }
-    } else {
-        // Fallback for publication calls without explicit `handoff_sites` metadata:
-        // inspect all arguments for `reaches_cycle`.
-        for (idx, arg) in args.iter().enumerate() {
-            let arg_reaches_cycle =
-                operand_ty(module, func, arg).is_some_and(|ty| ty.reaches_cycle(module));
-            if arg_reaches_cycle {
-                match state.flush_state {
-                    FlushState::Clean => {}
-                    FlushState::NotFlushed => {
-                        errors.push(VerifyError {
-                            function: func.symbol.clone(),
-                            block: bb,
-                            stmt_index: None,
-                            kind: VerifyErrorKind::MissingFlushSuspects { arg_index: idx },
-                            span,
-                            message: format!(
-                                "cross-task publication of cyclic-reaching argument #{idx} requires `FlushSuspects`"
-                            ),
-                        });
-                    }
-                    FlushState::DirtyAfterFlush => {
-                        errors.push(VerifyError {
-                            function: func.symbol.clone(),
-                            block: bb,
-                            stmt_index: None,
-                            kind: VerifyErrorKind::EffectAfterFlushSuspects,
-                            span,
-                            message: "candidate-producing `RcDec` or `PollCheck` intervened after `FlushSuspects` before cross-task handoff".to_owned(),
-                        });
-                    }
-                }
-            }
+        let index = arg.arg_index;
+        let needs_flush = arg.relies_on_drain
+            || args
+                .get(index)
+                .and_then(|op| module.operand_ty(func, op))
+                .is_some_and(|ty| ty.reaches_cycle(module));
+        if !needs_flush {
+            continue;
+        }
+        match state.flush_state {
+            FlushState::NotFlushed => report(
+                VerifyErrorKind::MissingFlushSuspects { arg_index: index },
+                format!("cross-task publication of argument #{index} requires `FlushSuspects` before handoff"),
+            ),
+            FlushState::DirtyAfterFlush => report(
+                VerifyErrorKind::EffectAfterFlushSuspects,
+                "candidate-producing `RcDec` or `PollCheck` intervened after `FlushSuspects` before cross-task handoff".into(),
+            ),
+            FlushState::Clean => {}
         }
     }
 }
@@ -1648,7 +2028,7 @@ fn check_exit_invariants(
         if is_normal_return && local == LocalId::RETURN_PLACE {
             continue;
         }
-        if moved_error_local == Some(local) {
+        if moved_error_local == Some(local) || func.borrowed_params.contains(&local) {
             continue;
         }
         if !decl.is_weak && decl.ty.needs_arc(module) && state.slots[idx].is_live() {
@@ -1708,7 +2088,6 @@ fn check_exit_invariants(
 
 #[allow(clippy::too_many_arguments)]
 fn check_rvalue_reads(
-    module: &MirModule,
     func: &MirFunction,
     bb: BlockId,
     s_idx: usize,
@@ -1718,26 +2097,18 @@ fn check_rvalue_reads(
     errors: &mut Vec<VerifyError>,
     emit_errors: bool,
 ) {
-    let _ = module;
-    rv.for_each_operand(|op| {
-        check_operand_read(func, bb, Some(s_idx), span, op, state, errors, emit_errors);
+    rv.for_each_place(|p| {
+        check_place_read(func, bb, Some(s_idx), span, p, state, errors, emit_errors);
     });
-    match rv {
-        Rvalue::Discriminant(p) | Rvalue::IsUnique(p) | Rvalue::WeakLoad(p) => {
-            check_place_read(func, bb, Some(s_idx), span, p, state, errors, emit_errors);
-        }
-        _ => {}
-    }
 }
 
 fn apply_rvalue_moves(
-    module: &MirModule,
     func: &MirFunction,
     rv: &Rvalue,
     tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
     state: &mut BlockState,
 ) {
-    rv.for_each_operand(|op| apply_operand_move(module, func, op, tracked_to_flags, state));
+    rv.for_each_operand(|op| apply_operand_move(func, op, tracked_to_flags, state));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1767,7 +2138,16 @@ fn check_place_read(
     errors: &mut Vec<VerifyError>,
     emit_errors: bool,
 ) {
-    check_place_base_initialized(func, bb, stmt_idx, span, place, state, errors, emit_errors);
+    check_local_initialized(
+        func,
+        bb,
+        stmt_idx,
+        span,
+        place.local,
+        state,
+        errors,
+        emit_errors,
+    );
     for proj in &place.projections {
         if let Projection::Index(idx_local) = proj {
             check_local_initialized(
@@ -1782,29 +2162,6 @@ fn check_place_read(
             );
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_place_base_initialized(
-    func: &MirFunction,
-    bb: BlockId,
-    stmt_idx: Option<usize>,
-    span: Span,
-    place: &Place,
-    state: &BlockState,
-    errors: &mut Vec<VerifyError>,
-    emit_errors: bool,
-) {
-    check_local_initialized(
-        func,
-        bb,
-        stmt_idx,
-        span,
-        place.local,
-        state,
-        errors,
-        emit_errors,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1852,7 +2209,6 @@ fn check_local_initialized(
 }
 
 fn apply_operand_move(
-    module: &MirModule,
     func: &MirFunction,
     op: &Operand,
     tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
@@ -1868,31 +2224,17 @@ fn apply_operand_move(
             if let Some(flags) = tracked_to_flags.get(&local) {
                 for &f in flags {
                     if state.pre_cleared_flags.remove(&f) {
-                        state.pending_flag_true.remove(&f);
-                        state.pending_flag_false.remove(&f);
                         state.synced_flags.insert(f);
                     } else {
                         state.synced_flags.remove(&f);
-                        state.pending_flag_true.remove(&f);
-                        state.pending_flag_false.insert(f);
                     }
                 }
             }
         }
-        // If `local` was holding a displaced claim and was moved somewhere else,
-        // keep tracking only if still relevant; moving out clears its own slot.
-        let _ = module;
     }
 }
 
 fn local_needs_arc(module: &MirModule, func: &MirFunction, local: LocalId) -> bool {
     func.local_decl(local)
         .is_some_and(|d| !d.is_weak && d.ty.needs_arc(module))
-}
-
-fn operand_ty(module: &MirModule, func: &MirFunction, op: &Operand) -> Option<crate::ir::MirType> {
-    match op {
-        Operand::Const(c) => Some(c.ty()),
-        Operand::Copy(p) | Operand::Move(p) => module.place_ty(func, p),
-    }
 }

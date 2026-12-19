@@ -12,8 +12,8 @@ use finch_sema::collect::{FuncSig, ParamSig, SemaContext, StructInfo};
 use finch_sema::hir::HirCondition;
 use finch_sema::{
     CallTarget, DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirFunction, HirLocal, HirModule,
-    HirPattern, HirPatternKind, HirStmt, HirStmtKind, LocalId, ModuleId, Ty, TypeFacts, Vis,
-    WellKnown,
+    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind, LocalId, ModuleId, Ty, TypeFacts,
+    Vis, WellKnown,
 };
 use finch_syntax::ast;
 
@@ -21,8 +21,8 @@ use crate::position::span_to_range;
 use crate::protocol::{Location, Range};
 use crate::workspace::AnalysisSnapshot;
 
-/// Exact 35 reserved alphabetic Finch keywords (`crates/finch-syntax/src/lexer/token.rs`).
-pub const FINCH_KEYWORDS: [&str; 35] = [
+/// Finch keyword completions, including contextual `actor` and `move`.
+pub const FINCH_KEYWORDS: [&str; 36] = [
     "import",
     "pub",
     "func",
@@ -30,6 +30,7 @@ pub const FINCH_KEYWORDS: [&str; 35] = [
     "init",
     "struct",
     "class",
+    "actor",
     "enum",
     "case",
     "trait",
@@ -54,54 +55,14 @@ pub const FINCH_KEYWORDS: [&str; 35] = [
     "self",
     "Self",
     "any",
-    "sending",
+    "move",
     "true",
     "false",
     "nil",
 ];
 
-/// Standard library module names importable with `import <name>`.
-pub const STDLIB_MODULES: [&str; 39] = [
-    "io",
-    "tasks",
-    "sync",
-    "streams",
-    "time",
-    "math",
-    "strings",
-    "collections",
-    "codec",
-    "json",
-    "toml",
-    "asn1",
-    "encoding",
-    "bytes",
-    "mem",
-    "iter",
-    "bignum",
-    "datetime",
-    "log",
-    "trace",
-    "fs",
-    "tempfile",
-    "watch",
-    "hash",
-    "crypto",
-    "compress",
-    "regex",
-    "sqlite",
-    "http",
-    "redis",
-    "postgres",
-    "sql",
-    "mysql",
-    "tls",
-    "process",
-    "uri",
-    "cli",
-    "fmt",
-    "term",
-];
+/// Use exactly the modules recognized by the resolver, including new libraries.
+pub use finch_sema::module_loader::STDLIB_MODULES;
 
 /// Converts a [`Span`] inside `snap` into an LSP [`Location`], if the span belongs
 /// to a real registered source file.
@@ -109,7 +70,7 @@ pub fn span_to_location(snap: &AnalysisSnapshot, span: Span) -> Option<Location>
     if span.is_dummy() {
         return None;
     }
-    let file = snap.sema.source_map.get(span.file)?;
+    let file = snap.source_map.get(span.file)?;
     let uri = snap.uri_for_file(span.file)?;
     Some(Location {
         uri: uri.to_string(),
@@ -162,7 +123,7 @@ pub const fn is_ident_continue(b: u8) -> bool {
 }
 
 /// Formats a single [`ParamSig`] in Finch surface syntax (with external label,
-/// internal name, `sending`, type, and default marker).
+/// internal name, type, and default marker).
 pub fn format_param_sig(ctx: &SemaContext, p: &ParamSig) -> String {
     let label_part = match &p.ext_label {
         Some(lbl) if lbl == &p.int_name => p.int_name.clone(),
@@ -170,14 +131,13 @@ pub fn format_param_sig(ctx: &SemaContext, p: &ParamSig) -> String {
         None => format!("_ {}", p.int_name),
     };
     let ty_str = ctx.display_ty(&p.ty);
-    let sending_prefix = if p.is_sending { "sending " } else { "" };
     let variadic_suffix = if p.is_variadic { "..." } else { "" };
     let default_suffix = if p.default_expr.is_some() || p.default_const.is_some() {
         " = ..."
     } else {
         ""
     };
-    format!("{label_part}: {sending_prefix}{ty_str}{variadic_suffix}{default_suffix}")
+    format!("{label_part}: {ty_str}{variadic_suffix}{default_suffix}")
 }
 
 /// Formats a complete function/method/initializer signature from [`FuncSig`].
@@ -232,9 +192,6 @@ pub fn format_func_sig(ctx: &SemaContext, sig: &FuncSig) -> String {
         && !matches!(sig.ret_ty, Ty::Void)
     {
         out.push_str(" -> ");
-        if sig.ret_sending {
-            out.push_str("sending ");
-        }
         out.push_str(&ctx.display_ty(&sig.ret_ty));
     } else if matches!(sig.kind, FuncKind::Init | FuncKind::SynthesizedInit)
         && let Some(owner) = &sig.owner_ty
@@ -244,6 +201,54 @@ pub fn format_func_sig(ctx: &SemaContext, sig: &FuncSig) -> String {
     }
 
     out
+}
+
+/// Finds the checked declaration, including inferred parameter ownership.
+fn checked_function(snap: &AnalysisSnapshot, def_id: DefId) -> Option<&HirFunction> {
+    let module_id = snap.ctx.defs.get(&def_id)?.module_id;
+    let module = snap.hir_modules.get(&module_id)?;
+    iter_module_functions(module)
+        .into_iter()
+        .find(|f| f.def_id == def_id)
+}
+
+/// Keep inferred ownership out of the declared type. Show callers the
+/// argument spelling and the source operation that makes a handoff necessary.
+fn move_requirement(snap: &AnalysisSnapshot, param: &HirParam) -> Option<String> {
+    if !param.is_sending {
+        return None;
+    }
+    let name = &param.int_name;
+    let label = param
+        .ext_label
+        .as_ref()
+        .map(|s| format!("{s}: "))
+        .unwrap_or_default();
+    let mut hint = format!("When passing a local for `{name}`, write `{label}move {name}`.");
+    if let Some(origin) = param.move_origin.filter(|s| !s.is_dummy())
+        && let Some(file) = snap.source_map.get(origin.file)
+    {
+        let line = file.line_index(origin.start);
+        let filename = file
+            .name()
+            .rsplit('/')
+            .next()
+            .unwrap_or(file.name())
+            .replace('`', "");
+        hint.push_str(&format!(
+            " Ownership is required at `{filename}:{}`",
+            line + 1
+        ));
+        if let Some(text) = file.line_text(line).map(str::trim)
+            && !text.is_empty()
+            && text.len() <= 140
+            && !text.contains('`')
+        {
+            hint.push_str(&format!(" by `{text}`"));
+        }
+        hint.push('.');
+    }
+    Some(hint)
 }
 
 /// Formats a synthesized struct `copy(...)` signature for `st`.
@@ -340,6 +345,23 @@ pub fn format_markdown_hover(signature: &str, doc: Option<&str>, extra: Option<&
 /// Returns a brief built-in doc string for well-known prelude/stdlib declarations.
 pub fn well_known_doc(wk: WellKnown) -> Option<&'static str> {
     match wk {
+        WellKnown::Sequence => Some("A source that supplies a cursor with `iter()`."),
+        WellKnown::SequenceIterMethod => Some(
+            "Opens a new position on a collection. Calling `iter()` on a cursor returns the same position without advancing it.",
+        ),
+        WellKnown::Iterable => {
+            Some("A source that can be traversed by `for` or opened inside `withCursor`.")
+        }
+        WellKnown::IterableCursorMethod => {
+            Some("Opens a cursor whose workers belong to the supplied scope.")
+        }
+        WellKnown::IterableWithCursorMethod => {
+            Some("Runs a closure with a cursor and drains any traversal workers before returning.")
+        }
+        WellKnown::Cursor => Some("A task-local position. Aliases advance the same cursor."),
+        WellKnown::CursorNextMethod => {
+            Some("Advances by one item and returns `nil` after exhaustion.")
+        }
         WellKnown::Print => Some("Writes a formatted value followed by a newline to stdout."),
         WellKnown::Assert => Some("Checks a debug assertion condition; traps if false."),
         WellKnown::Precondition => {
@@ -400,6 +422,16 @@ pub fn builtin_properties_for_ty(
                 "utf8".to_string(),
                 "Utf8View".to_string(),
                 "UTF-8 byte view of the string.",
+            ),
+            (
+                "utf16".to_string(),
+                "Utf16View".to_string(),
+                "UTF-16 code units. Supplementary scalars occupy two units.",
+            ),
+            (
+                "utf32".to_string(),
+                "Utf32View".to_string(),
+                "UTF-32 code units, one per Unicode scalar.",
             ),
             (
                 "scalars".to_string(),
@@ -487,9 +519,7 @@ pub fn builtin_properties_for_ty(
                 "Returns `true` if the IEEE-754 sign bit is set (including `-0.0`).",
             ),
         ],
-        Ty::Opaque { def, .. }
-            if *def == WellKnown::Utf8View.def_id() || *def == WellKnown::ScalarView.def_id() =>
-        {
+        Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => {
             vec![
                 (
                     "count".to_string(),
@@ -505,6 +535,89 @@ pub fn builtin_properties_for_ty(
         }
         _ => Vec::new(),
     }
+}
+
+/// Offer iteration operations from the receiver's actual trait bounds.
+/// In particular a scoped stream can open a cursor but cannot use `iter()`.
+pub fn iteration_methods<'a>(
+    snap: &'a AnalysisSnapshot,
+    ty: &Ty,
+    file: Option<FileId>,
+    pos: BytePos,
+) -> Vec<&'a FuncSig> {
+    if ty.is_error() {
+        return Vec::new();
+    }
+    let env = file
+        .and_then(|id| find_enclosing_function(snap, id, pos))
+        .map(|f| finch_sema::assoc::WhereEnv::for_function(&snap.ctx, f))
+        .unwrap_or_default();
+    [
+        (WellKnown::Sequence, WellKnown::SequenceIterMethod),
+        (WellKnown::Cursor, WellKnown::CursorNextMethod),
+        (WellKnown::Iterable, WellKnown::IterableCursorMethod),
+        (WellKnown::Iterable, WellKnown::IterableWithCursorMethod),
+    ]
+    .into_iter()
+    .filter_map(|(required, method)| {
+        let sig = snap.ctx.funcs.get(&method.def_id())?;
+        finch_sema::traits::satisfies_trait(&snap.ctx, ty, required.def_id(), &env).then_some(sig)
+    })
+    .collect()
+}
+
+/// A ranges extension is a public function called with an implicit source.
+/// Keep the real DefId and source span for docs and navigation, while hiding
+/// that source in the editor's call signature.
+pub fn range_methods(
+    snap: &AnalysisSnapshot,
+    module: ModuleId,
+    ty: &Ty,
+    file: Option<FileId>,
+    pos: BytePos,
+    in_test: bool,
+) -> Vec<FuncSig> {
+    if ty.is_error() {
+        return Vec::new();
+    }
+    let env = file
+        .and_then(|id| find_enclosing_function(snap, id, pos))
+        .map(|f| finch_sema::assoc::WhereEnv::for_function(&snap.ctx, f))
+        .unwrap_or_default();
+    finch_sema::ranges::extensions(&snap.ctx, &env, module, ty, in_test)
+        .filter_map(|(name, id)| {
+            let mut sig = snap.ctx.funcs.get(&id)?.clone();
+            let (source, rest) = sig.params.split_first()?;
+            let mut bindings = std::collections::HashMap::new();
+            let mut bind = |formal: &Ty, actual: &Ty| {
+                if let Ty::Param { id, .. } = formal {
+                    bindings.insert(*id, actual.clone());
+                }
+            };
+            match (&source.ty, ty) {
+                (Ty::Array(a), Ty::Array(b)) => bind(a, b),
+                (Ty::Opaque { args: a, .. }, Ty::Opaque { args: b, .. }) => {
+                    for (a, b) in a.iter().zip(b) {
+                        bind(a, b);
+                    }
+                }
+                (formal, actual) => bind(formal, actual),
+            }
+            let specialize = |ty: &Ty| env.normalize(&snap.ctx, &ty.substitute(&bindings, None));
+            sig.name = name.into();
+            sig.params = rest.to_vec();
+            sig.generics.retain(|p| !bindings.contains_key(&p.id));
+            for param in &mut sig.params {
+                param.ty = specialize(&param.ty);
+            }
+            sig.ret_ty = specialize(&sig.ret_ty);
+            sig.callable_key = finch_sema::CallableKey::new(
+                name,
+                sig.params.iter().map(|p| p.ext_label.clone()).collect(),
+            );
+            Some(sig)
+        })
+        .collect()
 }
 
 /// Maps a semantic [`Ty`] to its key in `SemaContext::builtin_methods`, if any.
@@ -549,7 +662,7 @@ pub fn find_enclosing_function(
     offset: BytePos,
 ) -> Option<&HirFunction> {
     let mut best: Option<&HirFunction> = None;
-    for hir_mod in snap.sema.package.modules.values() {
+    for hir_mod in snap.hir_modules.values() {
         for f in iter_module_functions(hir_mod) {
             if f.span.file == file_id && span_contains_inclusive(f.span, offset) {
                 match best {
@@ -688,7 +801,9 @@ fn visit_expr_for_pos<'a>(
     scope_locals: &mut Vec<&'a HirLocal>,
     best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
 ) {
-    if expr.span.file == file_id && span_contains_inclusive(expr.span, offset) {
+    let on_move = matches!(expr.kind, HirExprKind::Move { marker, .. }
+        if marker.file == file_id && span_contains_inclusive(marker, offset));
+    if on_move || (expr.span.file == file_id && span_contains_inclusive(expr.span, offset)) {
         let replace = match best {
             None => true,
             Some((prev, _)) => expr.span.len() <= prev.span.len(),
@@ -701,7 +816,7 @@ fn visit_expr_for_pos<'a>(
     match &expr.kind {
         HirExprKind::InterpolatedString(parts) => {
             for part in parts {
-                if let finch_sema::hir::HirStringPart::Expr(e) = part {
+                for e in part.expressions() {
                     visit_expr_for_pos(e, file_id, offset, scope_locals, best);
                 }
             }
@@ -714,8 +829,6 @@ fn visit_expr_for_pos<'a>(
         | HirExprKind::FieldAccess { receiver: rec, .. }
         | HirExprKind::ComputedPropAccess { receiver: rec, .. }
         | HirExprKind::TupleIndex { receiver: rec, .. }
-        | HirExprKind::OptionalChainField { receiver: rec, .. }
-        | HirExprKind::OptionalChainTupleIndex { receiver: rec, .. }
         | HirExprKind::Propagate(rec)
         | HirExprKind::ForceUnwrap(rec)
         | HirExprKind::BoxExistential { inner: rec, .. }
@@ -759,12 +872,6 @@ fn visit_expr_for_pos<'a>(
                 visit_expr_for_pos(a, file_id, offset, scope_locals, best);
             }
         }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            visit_expr_for_pos(receiver, file_id, offset, scope_locals, best);
-            for a in args {
-                visit_expr_for_pos(a, file_id, offset, scope_locals, best);
-            }
-        }
         HirExprKind::Closure { locals, body, .. } => {
             let prev_len = scope_locals.len();
             scope_locals.extend(locals.iter());
@@ -802,6 +909,7 @@ fn visit_expr_for_pos<'a>(
         | HirExprKind::NilLit
         | HirExprKind::StringLit(_)
         | HirExprKind::Local(_)
+        | HirExprKind::Move { .. }
         | HirExprKind::ModuleLet(_)
         | HirExprKind::FuncRef { receiver: None, .. }
         | HirExprKind::EnumUnit { .. }
@@ -943,12 +1051,6 @@ fn find_closure_local_in_expr(
                 }
             }
             None
-        }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            find_closure_local_in_expr(receiver, file_id, offset).or_else(|| {
-                args.iter()
-                    .find_map(|a| find_closure_local_in_expr(a, file_id, offset))
-            })
         }
         HirExprKind::Block(b) => find_closure_local_in_block(b, file_id, offset),
         HirExprKind::If {
@@ -1165,13 +1267,34 @@ fn find_innermost_pattern(
     }
 }
 
+/// Test-only names are available in the test's body, including when an
+/// incomplete expression left the current HIR without a resolved call.
+pub fn in_test_body(snap: &AnalysisSnapshot, file: FileId, offset: BytePos) -> bool {
+    snap.ast_files.get(&file).is_some_and(|ast| {
+        ast.decls.iter().any(|decl| {
+            matches!(&decl.kind,
+            ast::DeclKind::Func(func) if func.is_test && func.body.as_ref()
+                .is_some_and(|body| span_contains_inclusive(body.span, offset)))
+        })
+    })
+}
+
 /// Resolves a nominal type/trait/alias name visible from `module_id` in `ctx`.
-pub fn resolve_visible_type(ctx: &SemaContext, module_id: ModuleId, name: &str) -> Option<DefId> {
+pub fn resolve_visible_type(
+    ctx: &SemaContext,
+    module_id: ModuleId,
+    name: &str,
+    in_test: bool,
+) -> Option<DefId> {
     if let Some(scope) = ctx.modules.get(&module_id) {
         if let Some(&def_id) = scope.types.get(name) {
             return Some(def_id);
         }
-        for &imp in &scope.imports {
+        for &imp in scope
+            .imports
+            .iter()
+            .chain(scope.test_imports.iter().filter(|_| in_test))
+        {
             if let Some(imp_scope) = ctx.modules.get(&imp)
                 && let Some(&def_id) = imp_scope.types.get(name)
             {
@@ -1196,8 +1319,9 @@ pub fn resolve_qualified_def(
     module_id: ModuleId,
     qualifier: &str,
     member: &str,
+    in_test: bool,
 ) -> Option<DefId> {
-    let target_mod = resolve_module_qualifier(ctx, module_id, qualifier)?;
+    let target_mod = resolve_module_qualifier(ctx, module_id, qualifier, in_test)?;
     let target_scope = ctx.modules.get(&target_mod)?;
     if let Some(&def_id) = target_scope.types.get(member) {
         return Some(def_id);
@@ -1216,13 +1340,14 @@ pub fn resolve_module_qualifier(
     ctx: &SemaContext,
     module_id: ModuleId,
     qualifier: &str,
+    in_test: bool,
 ) -> Option<ModuleId> {
-    if let Some(scope) = ctx.modules.get(&module_id)
-        && let Some(&mid) = scope.imported_names.get(qualifier)
-    {
-        return Some(mid);
-    }
-    ctx.module_by_name.get(qualifier).copied()
+    let scope = ctx.modules.get(&module_id)?;
+    scope
+        .imported_names
+        .get(qualifier)
+        .or_else(|| scope.test_imported_names.get(qualifier).filter(|_| in_test))
+        .copied()
 }
 
 /// Ensures `selection` is strictly inside `outer`, clamping safely to maintain the
@@ -1257,7 +1382,10 @@ pub fn call_target_def(target: &CallTarget) -> Option<DefId> {
         }
         CallTarget::ClassInit { class_def, .. } => Some(*class_def),
         CallTarget::EnumVariant { enum_def, .. } => Some(*enum_def),
-        CallTarget::Indirect | CallTarget::ExternalFfi { .. } | CallTarget::Error => None,
+        CallTarget::NumericConversion(_)
+        | CallTarget::Indirect
+        | CallTarget::ExternalFfi { .. }
+        | CallTarget::Error => None,
     }
 }
 
@@ -1376,4 +1504,19 @@ pub fn ast_name_span_for_decl(snap: &AnalysisSnapshot, decl_span: Span) -> Optio
 /// Helper to check whether a declaration is publicly visible or defined in `from_module`.
 pub fn is_visible_from(vis: Vis, def_module: ModuleId, from_module: ModuleId) -> bool {
     vis.is_pub() || def_module == from_module
+}
+
+/// Render the same caller labels in hovers, completions and parameter hints.
+fn case_parameters(ctx: &SemaContext, case: &finch_sema::hir::HirEnumCase) -> Vec<String> {
+    case.payload
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| {
+            let ty = ctx.display_ty(ty);
+            match case.labels.get(i).and_then(Option::as_deref) {
+                Some(name) => format!("{name}: {ty}"),
+                None => ty,
+            }
+        })
+        .collect()
 }

@@ -69,6 +69,10 @@ pub struct ExternalFuncSummary {
     pub is_audited_exit_safe: bool,
     #[serde(default)]
     pub callback_summaries: Vec<ParamSummary>,
+    /// Cross-module aliasing, retention and task-transfer effects. Absent
+    /// for foreign declarations with no Finch body.
+    #[serde(default)]
+    pub ownership_summary: Option<crate::OwnershipSummary>,
     #[serde(default)]
     pub exit_summary: Option<ExitEffectSummary>,
 }
@@ -143,9 +147,20 @@ impl PackageInput {
     }
 }
 
+/// Only a test graph checks inline tests in the selected package. Upstream
+/// packages and embedded standard modules always use their production graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportGraph {
+    Production,
+    Tests,
+}
+
 /// Parsed module before semantic collection.
 #[derive(Debug, Clone)]
 pub struct LoadedModule {
+    /// Set only for embedded toolchain files or a standalone module whose
+    /// sources belong to one directory in the toolchain manifest.
+    pub trusted_toolchain: Vec<ModuleId>,
     pub id: ModuleId,
     pub package_id: PackageId,
     pub package_name: String,
@@ -153,8 +168,12 @@ pub struct LoadedModule {
     pub files: Vec<SourceFile>,
     /// Direct import edges `(imported_module_name, import_span)`.
     pub raw_imports: Vec<(String, Span)>,
+    /// Source locations for diagnostics, including in production builds.
+    pub raw_test_imports: Vec<(String, Span)>,
     /// Resolved `ModuleId` imports (including stdlib and external modules).
     pub resolved_imports: Vec<ModuleId>,
+    /// Test edges are never merged into the production import table.
+    pub resolved_test_imports: Vec<ModuleId>,
 }
 
 /// All parsed modules and source map ready for semantic collection.
@@ -178,6 +197,8 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("sync", ModuleId::STD_SYNC),
     ("streams", ModuleId::STD_STREAMS),
     ("json", ModuleId::STD_JSON),
+    ("path", ModuleId::STD_PATH),
+    ("shlex", ModuleId::STD_SHLEX),
     ("io", ModuleId::STD_IO),
     ("time", ModuleId::STD_TIME),
     ("math", ModuleId::STD_MATH),
@@ -190,6 +211,13 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("bytes", ModuleId::STD_BYTES),
     ("mem", ModuleId::STD_MEM),
     ("iter", ModuleId::STD_ITER),
+    ("ranges", ModuleId::STD_RANGES),
+    ("endian", ModuleId::STD_ENDIAN),
+    ("random", ModuleId::STD_RANDOM),
+    ("archive", ModuleId::STD_ARCHIVE),
+    ("tar", ModuleId::STD_TAR),
+    ("zip", ModuleId::STD_ZIP),
+    ("uuid", ModuleId::STD_UUID),
     ("bignum", ModuleId::STD_BIGNUM),
     ("datetime", ModuleId::STD_DATETIME),
     ("log", ModuleId::STD_LOG),
@@ -213,6 +241,9 @@ pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
     ("cli", ModuleId::STD_CLI),
     ("fmt", ModuleId::STD_FMT),
     ("term", ModuleId::STD_TERM),
+    ("bits", ModuleId::STD_BITS),
+    ("ip", ModuleId::STD_IP),
+    ("dns", ModuleId::STD_DNS),
 ];
 
 /// Maps well-known standard library module names to reserved [`ModuleId`]s.
@@ -222,6 +253,8 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "sync" => Some(ModuleId::STD_SYNC),
         "streams" => Some(ModuleId::STD_STREAMS),
         "json" => Some(ModuleId::STD_JSON),
+        "path" => Some(ModuleId::STD_PATH),
+        "shlex" => Some(ModuleId::STD_SHLEX),
         "io" => Some(ModuleId::STD_IO),
         "time" => Some(ModuleId::STD_TIME),
         "math" => Some(ModuleId::STD_MATH),
@@ -234,6 +267,13 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "bytes" => Some(ModuleId::STD_BYTES),
         "mem" => Some(ModuleId::STD_MEM),
         "iter" => Some(ModuleId::STD_ITER),
+        "ranges" => Some(ModuleId::STD_RANGES),
+        "endian" => Some(ModuleId::STD_ENDIAN),
+        "random" => Some(ModuleId::STD_RANDOM),
+        "archive" => Some(ModuleId::STD_ARCHIVE),
+        "tar" => Some(ModuleId::STD_TAR),
+        "zip" => Some(ModuleId::STD_ZIP),
+        "uuid" => Some(ModuleId::STD_UUID),
         "bignum" => Some(ModuleId::STD_BIGNUM),
         "datetime" => Some(ModuleId::STD_DATETIME),
         "log" => Some(ModuleId::STD_LOG),
@@ -257,6 +297,9 @@ pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
         "cli" => Some(ModuleId::STD_CLI),
         "fmt" => Some(ModuleId::STD_FMT),
         "term" => Some(ModuleId::STD_TERM),
+        "bits" => Some(ModuleId::STD_BITS),
+        "ip" => Some(ModuleId::STD_IP),
+        "dns" => Some(ModuleId::STD_DNS),
         _ => None,
     }
 }
@@ -278,6 +321,14 @@ pub fn embedded_stdlib_sources(
         "stdlib/streams/streams.finch",
         include_str!("../../../stdlib/streams/streams.finch"),
     )];
+    const PATH_FILES: &[(&str, &str)] = &[(
+        "stdlib/path/path.finch",
+        include_str!("../../../stdlib/path/path.finch"),
+    )];
+    const SHLEX_FILES: &[(&str, &str)] = &[(
+        "stdlib/shlex/shlex.finch",
+        include_str!("../../../stdlib/shlex/shlex.finch"),
+    )];
     const IO_FILES: &[(&str, &str)] = &[
         (
             "stdlib/io/io.finch",
@@ -290,6 +341,10 @@ pub fn embedded_stdlib_sources(
         (
             "stdlib/io/transport.finch",
             include_str!("../../../stdlib/io/transport.finch"),
+        ),
+        (
+            "stdlib/io/network.finch",
+            include_str!("../../../stdlib/io/network.finch"),
         ),
     ];
     const TIME_FILES: &[(&str, &str)] = &[(
@@ -349,6 +404,34 @@ pub fn embedded_stdlib_sources(
     const ITER_FILES: &[(&str, &str)] = &[(
         "stdlib/iter/iter.finch",
         include_str!("../../../stdlib/iter/iter.finch"),
+    )];
+    const RANGES_FILES: &[(&str, &str)] = &[(
+        "stdlib/ranges/ranges.finch",
+        include_str!("../../../stdlib/ranges/ranges.finch"),
+    )];
+    const ARCHIVE_FILES: &[(&str, &str)] = &[(
+        "stdlib/archive/archive.finch",
+        include_str!("../../../stdlib/archive/archive.finch"),
+    )];
+    const TAR_FILES: &[(&str, &str)] = &[(
+        "stdlib/tar/tar.finch",
+        include_str!("../../../stdlib/tar/tar.finch"),
+    )];
+    const ZIP_FILES: &[(&str, &str)] = &[(
+        "stdlib/zip/zip.finch",
+        include_str!("../../../stdlib/zip/zip.finch"),
+    )];
+    const UUID_FILES: &[(&str, &str)] = &[(
+        "stdlib/uuid/uuid.finch",
+        include_str!("../../../stdlib/uuid/uuid.finch"),
+    )];
+    const RANDOM_FILES: &[(&str, &str)] = &[(
+        "stdlib/random/random.finch",
+        include_str!("../../../stdlib/random/random.finch"),
+    )];
+    const ENDIAN_FILES: &[(&str, &str)] = &[(
+        "stdlib/endian/endian.finch",
+        include_str!("../../../stdlib/endian/endian.finch"),
     )];
     const BIGNUM_FILES: &[(&str, &str)] = &[(
         "stdlib/bignum/bignum.finch",
@@ -438,6 +521,18 @@ pub fn embedded_stdlib_sources(
         "stdlib/fmt/fmt.finch",
         include_str!("../../../stdlib/fmt/fmt.finch"),
     )];
+    const IP_FILES: &[(&str, &str)] = &[(
+        "stdlib/ip/ip.finch",
+        include_str!("../../../stdlib/ip/ip.finch"),
+    )];
+    const DNS_FILES: &[(&str, &str)] = &[(
+        "stdlib/dns/dns.finch",
+        include_str!("../../../stdlib/dns/dns.finch"),
+    )];
+    const BITS_FILES: &[(&str, &str)] = &[(
+        "stdlib/bits/bits.finch",
+        include_str!("../../../stdlib/bits/bits.finch"),
+    )];
     const TERM_FILES: &[(&str, &str)] = &[(
         "stdlib/term/term.finch",
         include_str!("../../../stdlib/term/term.finch"),
@@ -447,6 +542,8 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
         ModuleId::STD_SYNC => Some(("sync", SYNC_FILES)),
         ModuleId::STD_STREAMS => Some(("streams", STREAMS_FILES)),
+        ModuleId::STD_PATH => Some(("path", PATH_FILES)),
+        ModuleId::STD_SHLEX => Some(("shlex", SHLEX_FILES)),
         ModuleId::STD_IO => Some(("io", IO_FILES)),
         ModuleId::STD_TIME => Some(("time", TIME_FILES)),
         ModuleId::STD_MATH => Some(("math", MATH_FILES)),
@@ -459,6 +556,13 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_BYTES => Some(("bytes", BYTES_FILES)),
         ModuleId::STD_MEM => Some(("mem", MEM_FILES)),
         ModuleId::STD_ITER => Some(("iter", ITER_FILES)),
+        ModuleId::STD_RANGES => Some(("ranges", RANGES_FILES)),
+        ModuleId::STD_ENDIAN => Some(("endian", ENDIAN_FILES)),
+        ModuleId::STD_RANDOM => Some(("random", RANDOM_FILES)),
+        ModuleId::STD_ARCHIVE => Some(("archive", ARCHIVE_FILES)),
+        ModuleId::STD_TAR => Some(("tar", TAR_FILES)),
+        ModuleId::STD_ZIP => Some(("zip", ZIP_FILES)),
+        ModuleId::STD_UUID => Some(("uuid", UUID_FILES)),
         ModuleId::STD_BIGNUM => Some(("bignum", BIGNUM_FILES)),
         ModuleId::STD_DATETIME => Some(("datetime", DATETIME_FILES)),
         ModuleId::STD_LOG => Some(("log", LOG_FILES)),
@@ -482,8 +586,68 @@ pub fn embedded_stdlib_sources(
         ModuleId::STD_CLI => Some(("cli", CLI_FILES)),
         ModuleId::STD_FMT => Some(("fmt", FMT_FILES)),
         ModuleId::STD_TERM => Some(("term", TERM_FILES)),
+        ModuleId::STD_BITS => Some(("bits", BITS_FILES)),
+        ModuleId::STD_IP => Some(("ip", IP_FILES)),
+        ModuleId::STD_DNS => Some(("dns", DNS_FILES)),
         _ => None,
     }
+}
+
+/// Resolve only canonical files named by the toolchain's embedded manifest.
+/// Editors also use this to group files in logical modules that share a
+/// directory, for example math and collections under stdlib/core.
+pub fn toolchain_manifest_member(path: &Path) -> Option<(ModuleId, &'static str)> {
+    let (owner, _, contents) = toolchain_entry(&path.canonicalize().ok()?)?;
+    Some((owner, contents))
+}
+
+fn toolchain_entry(file: &Path) -> Option<(ModuleId, &'static str, &'static str)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .ok()?;
+    let relative = file.strip_prefix(&root).ok()?;
+    STDLIB_MODULES.iter().find_map(|&(_, id)| {
+        let (_, entries) = embedded_stdlib_sources(id)?;
+        entries.iter().find_map(|&(source, contents)| {
+            (Path::new(source) == relative).then_some((id, source, contents))
+        })
+    })
+}
+
+#[derive(Default)]
+struct ToolchainSources {
+    owners: Vec<ModuleId>,
+    paths: HashSet<&'static str>,
+}
+
+/// A directory check may combine several genuine manifest entries in
+/// stdlib/core. Reject the whole group on the first unrecognized file,
+/// mismatched contents or directory change. Only editors can supply
+/// unsaved text. Register each owner once, in manifest order.
+fn trusted_toolchain_source(files: &[(String, String)], editor: bool) -> Option<ToolchainSources> {
+    let mut owners = HashSet::new();
+    let mut paths = HashSet::new();
+    let mut directory = None;
+    for (name, text) in files {
+        let file = Path::new(name).canonicalize().ok()?;
+        let (member, source, embedded) = toolchain_entry(&file)?;
+        if !editor && embedded != text && fs::read_to_string(&file).as_ref().ok() != Some(text) {
+            return None;
+        }
+        let parent = file.parent()?;
+        if directory.as_deref().is_some_and(|dir| dir != parent) {
+            return None;
+        }
+        directory = Some(parent.to_path_buf());
+        owners.insert(member);
+        paths.insert(source);
+    }
+    let owners = STDLIB_MODULES
+        .iter()
+        .filter_map(|&(_, id)| owners.remove(&id).then_some(id))
+        .collect();
+    Some(ToolchainSources { owners, paths })
 }
 
 /// Loads all `.finch` files from a directory tree into a [`PackageInput`],
@@ -561,6 +725,37 @@ pub fn load_package(
     target: TargetEnv<'_>,
     bag: &mut DiagnosticBag,
 ) -> LoadedPackage {
+    load_package_for(input, target, ImportGraph::Tests, bag)
+}
+
+/// Loads production dependencies, plus the selected package's inline tests
+/// when requested. Discard inactive edges before lookup or cycle checking.
+pub fn load_package_for(
+    input: &PackageInput,
+    target: TargetEnv<'_>,
+    graph: ImportGraph,
+    bag: &mut DiagnosticBag,
+) -> LoadedPackage {
+    load_package_input(input, target, graph, false, bag)
+}
+
+/// Load unsaved editor buffers. Match toolchain members before resolving
+/// imports so an overlay and its embedded copy cannot both declare a trait.
+pub fn load_editor_package(
+    input: &PackageInput,
+    target: TargetEnv<'_>,
+    bag: &mut DiagnosticBag,
+) -> LoadedPackage {
+    load_package_input(input, target, ImportGraph::Tests, true, bag)
+}
+
+fn load_package_input(
+    input: &PackageInput,
+    target: TargetEnv<'_>,
+    graph: ImportGraph,
+    editor: bool,
+    bag: &mut DiagnosticBag,
+) -> LoadedPackage {
     let mut source_map = SourceMap::new();
     let mut modules: BTreeMap<ModuleId, LoadedModule> = BTreeMap::new();
     let mut module_by_name: HashMap<String, ModuleId> = HashMap::new();
@@ -594,15 +789,10 @@ pub fn load_package(
         external_modules.insert(mid, ext.clone());
     }
 
-    // Track exact source texts supplied directly by the caller so self-testing
-    // `stdlib/**/*.finch` (e.g. `finchc test stdlib/io/io.finch` or checking
-    // `stdlib/io` directly) never injects a duplicate copy of the same file.
-    let mut input_sources: HashSet<&str> = HashSet::new();
-    for mod_in in &input.modules {
-        for (_, src) in &mod_in.files {
-            input_sources.insert(src.as_str());
-        }
-    }
+    // A standalone toolchain edit replaces the corresponding embedded file
+    // by canonical manifest path, even when the compiler binary predates it.
+    // Multi-module packages still need complete embedded dependencies.
+    let mut standalone_paths = HashSet::new();
 
     // Parse all Finch source modules.
     let mut root_module = ModuleId::new(next_mod);
@@ -625,11 +815,13 @@ pub fn load_package(
 
         let mut parsed_files = Vec::with_capacity(mod_in.files.len());
         let mut raw_imports = Vec::new();
+        let mut raw_test_imports = Vec::new();
+        let include_tests = graph == ImportGraph::Tests && pkg_id == PackageId::ROOT;
 
         for (file_name, source) in &mod_in.files {
             let file_id: FileId = source_map.add_file(file_name.clone(), source.clone());
-            let sf = parse_with_target(file_id, source, target, bag);
-            for decl in &sf.decls {
+            let mut sf = parse_with_target(file_id, source, target, bag);
+            sf.decls.retain(|decl| {
                 if let DeclKind::Import(imp) = &decl.kind {
                     let imported = imp
                         .path
@@ -638,13 +830,31 @@ pub fn load_package(
                         .map(|s| s.name.as_str())
                         .collect::<Vec<_>>()
                         .join(".");
+                    if imp.is_test {
+                        raw_test_imports.push((imported, imp.span));
+                        return include_tests;
+                    }
                     raw_imports.push((imported, imp.span));
                 }
-            }
+                include_tests || !matches!(&decl.kind, DeclKind::Func(f) if f.is_test)
+            });
             parsed_files.push(sf);
         }
 
-        let prev_id = module_by_name.insert(mod_in.name.clone(), mid);
+        let toolchain = trusted_toolchain_source(&mod_in.files, editor).unwrap_or_default();
+        if input.modules.len() == 1 {
+            standalone_paths = toolchain.paths;
+        }
+        // A bare toolchain directory can have the same name as the native
+        // module it extends (e.g. io.File). Keep that import bound to the
+        // predeclared module. Ordinary user modules retain self-import errors.
+        let native_owner = input.modules.len() == 1
+            && stdlib_module_id(&mod_in.name).is_some_and(|id| toolchain.owners.contains(&id));
+        let prev_id = if native_owner {
+            module_by_name.get(&mod_in.name).copied()
+        } else {
+            module_by_name.insert(mod_in.name.clone(), mid)
+        };
         if !user_module_names.insert(mod_in.name.clone())
             || (prev_id.is_some() && stdlib_module_id(&mod_in.name).is_none())
         {
@@ -657,12 +867,15 @@ pub fn load_package(
             mid,
             LoadedModule {
                 id: mid,
+                trusted_toolchain: toolchain.owners,
                 package_id: pkg_id,
                 package_name: pkg_name,
                 name: mod_in.name.clone(),
                 files: parsed_files,
                 raw_imports,
+                raw_test_imports,
                 resolved_imports: Vec::new(),
+                resolved_test_imports: Vec::new(),
             },
         );
     }
@@ -671,7 +884,14 @@ pub fn load_package(
     let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
-        for (imp_name, span) in &loaded.raw_imports {
+        let include_tests = graph == ImportGraph::Tests && loaded.package_id == PackageId::ROOT;
+        let ordinary = loaded.raw_imports.iter().map(|edge| (edge, false));
+        let tests = loaded
+            .raw_test_imports
+            .iter()
+            .filter(|_| include_tests)
+            .map(|edge| (edge, true));
+        for ((imp_name, span), test_only) in ordinary.chain(tests) {
             if let Some(&target_id) = module_by_name.get(imp_name) {
                 if target_id == loaded.id {
                     bag.emit(
@@ -680,7 +900,11 @@ pub fn load_package(
                             .with_primary_label(*span, "self-import is not allowed"),
                     );
                 } else if seen.insert(target_id) {
-                    loaded.resolved_imports.push(target_id);
+                    if test_only {
+                        loaded.resolved_test_imports.push(target_id);
+                    } else {
+                        loaded.resolved_imports.push(target_id);
+                    }
                     if embedded_stdlib_sources(target_id).is_some() {
                         pending_std.push(target_id);
                     }
@@ -705,18 +929,10 @@ pub fn load_package(
             continue;
         };
 
-        // Skip duplicating an embedded stdlib file only during single-module
-        // self-checking/testing (e.g. `finchc test stdlib/io/io.finch` or
-        // `check_directory("stdlib/io")`). In multi-module packages (such as
-        // opening the `stdlib/` workspace in `finch-lsp`), sibling modules like
-        // `stdlib.crypto` import `encoding` (`ModuleId::STD_ENCODING`), which
-        // still needs its embedded sources populated even though
-        // `stdlib.encoding` is also loaded as a user module.
-        let skip_duplicate_self_files = input.modules.len() == 1;
         let files_to_load: Vec<(&'static str, &'static str)> = embedded_files
             .iter()
             .copied()
-            .filter(|(_, src)| !skip_duplicate_self_files || !input_sources.contains(*src))
+            .filter(|(path, _)| !standalone_paths.contains(*path))
             .collect();
         if files_to_load.is_empty() {
             continue;
@@ -728,10 +944,12 @@ pub fn load_package(
         for (virt_path, src) in files_to_load {
             let file_id: FileId = source_map.add_file(virt_path.to_string(), src.to_string());
             let mut sf = parse_with_target(file_id, src, target, bag);
-            // Strip `@Test` functions from embedded stdlib modules so `finch test`
-            // on user packages never runs stdlib's internal test suite.
-            sf.decls
-                .retain(|decl| !matches!(&decl.kind, DeclKind::Func(f) if f.is_test));
+            // A client never imports the standard library's private test graph.
+            sf.decls.retain(|decl| match &decl.kind {
+                DeclKind::Func(f) => !f.is_test,
+                DeclKind::Import(imp) => !imp.is_test,
+                _ => true,
+            });
             for decl in &sf.decls {
                 if let DeclKind::Import(imp) = &decl.kind {
                     let imported = imp
@@ -776,12 +994,15 @@ pub fn load_package(
             std_mid,
             LoadedModule {
                 id: std_mid,
+                trusted_toolchain: vec![std_mid],
                 package_id: PackageId::STD,
                 package_name: "std".to_string(),
                 name: mod_name.to_string(),
                 files: parsed_files,
                 raw_imports,
+                raw_test_imports: Vec::new(),
                 resolved_imports,
+                resolved_test_imports: Vec::new(),
             },
         );
     }
@@ -826,7 +1047,7 @@ fn check_acyclic_imports(
         state.insert(u, 1);
         stack.push(u);
         if let Some(m) = modules.get(&u) {
-            for &v in &m.resolved_imports {
+            for &v in m.resolved_imports.iter().chain(&m.resolved_test_imports) {
                 if v == u {
                     continue;
                 }
@@ -836,6 +1057,7 @@ fn check_acyclic_imports(
                 let span = m
                     .raw_imports
                     .iter()
+                    .chain(&m.raw_test_imports)
                     .find(|(name, _)| name == &target_mod.name)
                     .map(|(_, sp)| *sp)
                     .unwrap_or(Span::DUMMY);

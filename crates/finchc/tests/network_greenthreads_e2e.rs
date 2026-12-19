@@ -14,46 +14,12 @@
 //! deterministic stdout.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn find_or_build_runtime_lib() -> PathBuf {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-    if let Some(target_profile_dir) = bin.parent() {
-        let candidate = target_profile_dir.join("libfinch_rt.a");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    let root = workspace_root();
-    let debug_lib = root.join("target/debug/libfinch_rt.a");
-    if debug_lib.is_file() {
-        return debug_lib;
-    }
-    let status = Command::new("cargo")
-        .args(["build", "-p", "finch-rt"])
-        .current_dir(&root)
-        .status()
-        .expect("failed to build finch-rt staticlib");
-    assert!(status.success(), "cargo build -p finch-rt failed");
-    assert!(
-        debug_lib.is_file(),
-        "expected libfinch_rt.a at {}",
-        debug_lib.display()
-    );
-    debug_lib
-}
+pub mod common;
+use common::{runtime_lib, workspace_root};
 
 /// Compiles `examples/<example_name>.finch` with `finchc build`, copies ONLY
 /// the standalone executable into a fresh empty `TempDir`, drops the build
@@ -62,7 +28,7 @@ fn find_or_build_runtime_lib() -> PathBuf {
 /// code 0, empty stderr, and `expected_lines` on every iteration.
 fn build_and_verify_isolated_runs(example_name: &str, iterations: usize, expected_lines: &[&str]) {
     let root = workspace_root();
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let src_path = root.join("examples").join(format!("{example_name}.finch"));
     assert!(
         src_path.is_file(),

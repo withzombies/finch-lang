@@ -30,10 +30,12 @@ pub enum DeclKind {
     Error,
 }
 
-/// Module import declaration (`import scores`, `import a.b`).
+/// Module import declaration (`import scores`, `@Test import a.b`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportDecl {
     pub id: NodeId,
+    /// Only the bodies of inline tests in this module may use this edge.
+    pub is_test: bool,
     pub path: Path,
     pub span: Span,
 }
@@ -72,6 +74,15 @@ impl Param {
     }
 }
 
+/// One source row in `@Test(arguments: [...])`. Its name is stable across
+/// filtering and its argument expressions retain their original spans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCase {
+    pub name: String,
+    pub arguments: Vec<Expr>,
+    pub span: Span,
+}
+
 /// Function or method declaration (free function, inherent method, or trait requirement/default).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncDecl {
@@ -79,6 +90,7 @@ pub struct FuncDecl {
     pub doc: Option<String>,
     pub is_test: bool,
     pub test_attr_span: Option<Span>,
+    pub test_cases: Vec<TestCase>,
     pub vis: Visibility,
     pub is_static: bool,
     pub name: Ident,
@@ -144,12 +156,14 @@ pub struct StructDecl {
     pub span: Span,
 }
 
-/// Reference-counted identity `class` declaration (no inheritance).
+/// Reference-counted identity declaration (`class` or `actor`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDecl {
     pub id: NodeId,
     pub doc: Option<String>,
     pub vis: Visibility,
+    /// Actors isolate their stored state behind a shareable handle.
+    pub is_actor: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub synthesized_traits: Vec<Path>,
@@ -165,6 +179,7 @@ pub struct EnumCaseDecl {
     pub id: NodeId,
     pub doc: Option<String>,
     pub name: Ident,
+    pub labels: Vec<Option<Ident>>,
     pub payload: Vec<TypeExpr>,
     pub span: Span,
 }

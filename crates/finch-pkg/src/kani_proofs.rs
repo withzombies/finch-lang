@@ -131,6 +131,7 @@ fn make_pkg(name: &str, deps: &[&str], dev_deps: &[&str]) -> PackageInfo {
         version: "0.1.0".to_string(),
         manifest_dir: PathBuf::from(format!("/ws/{name}")),
         manifest_path: PathBuf::from(format!("/ws/{name}/finch.toml")),
+        manifest_source: String::new(),
         target_override: None,
         is_workspace_member: true,
         targets: PackageTargets::default(),

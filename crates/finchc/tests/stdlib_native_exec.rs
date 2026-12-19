@@ -3,8 +3,7 @@
 //! Verifies:
 //! 1. Compiling and natively executing `add(19, 23)` -> `42` as a standalone
 //!    Mach-O / ELF binary linked against `libfinch_rt.a`.
-//! 2. Compiling and natively executing every `.finch` test suite under `stdlib/`
-//!    (all 10 files) via `finchc test`.
+//! 2. Compiling and executing each logical `stdlib/` module with `finchc test`.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,65 +13,16 @@
 )]
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn find_or_build_runtime_lib() -> PathBuf {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-    if let Some(target_profile_dir) = bin.parent() {
-        let candidate = target_profile_dir.join("libfinch_rt.a");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    let root = workspace_root();
-    let debug_lib = root.join("target/debug/libfinch_rt.a");
-    if debug_lib.is_file() {
-        return debug_lib;
-    }
-    let status = Command::new("cargo")
-        .args(["build", "-p", "finch-rt"])
-        .current_dir(&root)
-        .status()
-        .expect("failed to build finch-rt staticlib");
-    assert!(status.success(), "cargo build -p finch-rt failed");
-    assert!(
-        debug_lib.is_file(),
-        "expected libfinch_rt.a at {}",
-        debug_lib.display()
-    );
-    debug_lib
-}
-
-fn collect_finch_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .expect("read stdlib dir")
-        .map(|e| e.expect("dir entry").path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            collect_finch_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("finch") {
-            out.push(path);
-        }
-    }
-}
+pub mod common;
+use common::{runtime_lib, workspace_root};
 
 #[test]
 fn build_and_execute_standalone_add_42() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let src_path = tmp.path().join("add42.finch");
     let bin_path = tmp.path().join("add42");
@@ -125,18 +75,19 @@ func main() {
 
 #[test]
 fn all_stdlib_finch_suites_execute_natively_and_pass() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let root = workspace_root();
-    let stdlib_dir = root.join("stdlib");
-    let mut files = Vec::new();
-    collect_finch_files(&stdlib_dir, &mut files);
-    assert!(
-        files.len() >= 10,
-        "expected at least 10 stdlib .finch files, found {}",
-        files.len()
-    );
-
-    for file in &files {
+    // Type-check coverage verifies the manifest includes each source exactly
+    // once. One entry loads all its siblings, including every test fixture.
+    for &(_, owner) in finch_sema::module_loader::STDLIB_MODULES {
+        let Some((_, files)) = finch_sema::module_loader::embedded_stdlib_sources(owner) else {
+            continue;
+        };
+        let file = root.join(files.first().expect("module entry").0);
+        let expected = files
+            .iter()
+            .map(|(_, text)| text.lines().filter(|line| line.trim() == "@Test").count())
+            .sum::<usize>();
         let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
             .args([
                 "test",
@@ -157,15 +108,18 @@ fn all_stdlib_finch_suites_execute_natively_and_pass() {
             out.status
         );
         assert!(
-            stdout.contains("tests passed:"),
-            "expected `tests passed:` summary for {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            stdout
+                .split_once("tests passed:")
+                .and_then(|(_, count)| count.trim().parse::<usize>().ok())
+                == Some(expected),
+            "expected {expected} tests to pass for {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
             file.display()
         );
     }
 }
 
 fn build_and_run_finch_source(name: &str, src: &str) -> String {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
     let src_path = tmp.path().join(format!("{name}.finch"));
     let bin_path = tmp.path().join(name);
@@ -575,7 +529,7 @@ func main() {
 
 #[test]
 fn native_rust_ffi_opaque_handle_method_dispatch() {
-    let rt_lib = find_or_build_runtime_lib();
+    let rt_lib = runtime_lib();
     let tmp = TempDir::new().expect("tempdir");
 
     // 1. Create a tiny Rust crate exporting an opaque handle `Counter` with `new`, `add(&mut self, i64)`, and `get(&self)`.

@@ -3,13 +3,14 @@
 
 use finch_abi::{OBJ_HEADER_SIZE, OUTCOME_HEADER_SIZE, SupportedTarget};
 use finch_codegen::{
-    CodegenOptions, EntryMode, FuncAbiMode, LayoutCache, OptLevel, StorageRepr, build_isa,
-    compile_module, compute_func_abi, validate_os_arch, validate_target_triple,
+    CodegenError, CodegenOptions, CompiledObject, EntryMode, FuncAbiMode, LayoutCache, OptLevel,
+    StorageRepr, build_isa, compile_module, compute_func_abi, validate_os_arch,
+    validate_target_triple,
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirModule, MirType, Operand,
-    Rvalue,
+    ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule,
+    MirType, Operand, Place, Rvalue,
 };
 
 #[test]
@@ -68,10 +69,14 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
     b.ret(Span::DUMMY);
     m.add_function(b.finish());
 
-    // Test ISA + object emission for all supported targets enabled on this host architecture
-    // (on arm64 hosts: both Mach-O macOS arm64 and ELF Linux arm64; on x86_64 hosts: Linux x86-64).
-    let host = SupportedTarget::host().unwrap();
-    let targets: &[SupportedTarget] = match host {
+    #[cfg(feature = "cross-compile")]
+    let targets: &[SupportedTarget] = &[
+        SupportedTarget::MacOsArm64,
+        SupportedTarget::LinuxArm64,
+        SupportedTarget::LinuxX86_64,
+    ];
+    #[cfg(not(feature = "cross-compile"))]
+    let targets: &[SupportedTarget] = match SupportedTarget::host().unwrap() {
         SupportedTarget::MacOsArm64 | SupportedTarget::LinuxArm64 => {
             &[SupportedTarget::MacOsArm64, SupportedTarget::LinuxArm64]
         }
@@ -263,4 +268,178 @@ fn calling_convention_selects_direct_vs_three_exit_cleanly() {
     assert_eq!(abi2.signature.returns.len(), 1); // CallStatus u8
     assert_eq!(abi2.outcome_payload_size, 8);
     assert!(abi2.outcome_total_size >= OUTCOME_HEADER_SIZE + 8);
+}
+
+#[test]
+fn builtin_codegen_rejects_stale_forged_and_incompatible_calls() {
+    use finch_abi::builtins::BuiltinId;
+
+    let emit = |callee, arg: MirType, result| {
+        let mut module = MirModule::new("typed_builtins");
+        let mut b = MirBuilder::new_function(
+            FuncId::new(0),
+            "call",
+            vec![(Some("x".into()), arg, Span::DUMMY)],
+            result,
+            Span::DUMMY,
+        );
+        b.func_mut().is_cancellable = false;
+        let after = b.new_block();
+        b.call(
+            callee,
+            vec![Operand::copy_local(LocalId::new(1))],
+            Some(Place::local(LocalId::RETURN_PLACE)),
+            after,
+            None,
+            None,
+            false,
+            Span::DUMMY,
+        );
+        b.switch_to_block(after);
+        b.ret(Span::DUMMY);
+        module.add_function(b.finish());
+        let opts = CodegenOptions::for_target(SupportedTarget::host().unwrap())
+            .with_entry_mode(EntryMode::Library);
+        compile_module(&module, &opts)
+    };
+    let sqrt = MirCallee::Builtin(BuiltinId::rt_math_sqrt);
+    emit(sqrt.clone(), MirType::Float64, MirType::Float64).unwrap();
+    assert!(emit(sqrt.clone(), MirType::i64(), MirType::Float64).is_err());
+    assert!(emit(sqrt, MirType::Float64, MirType::i64()).is_err());
+    for callee in [
+        MirCallee::foreign("rt_math_sqrt"),
+        MirCallee::runtime("rt_math_sqrt"),
+        MirCallee::runtime("rt_batt_math_unary"),
+        MirCallee::runtime("unknown_runtime_operation"),
+        MirCallee::Builtin(BuiltinId::rt_math_pow),
+    ] {
+        assert!(emit(callee, MirType::Float64, MirType::Float64).is_err());
+    }
+}
+
+fn emit_imports(
+    calls: impl IntoIterator<Item = (MirCallee, Vec<Operand>)>,
+) -> Result<CompiledObject, CodegenError> {
+    let mut module = MirModule::new("imports");
+    let span = Span::from_offsets(finch_diagnostics::FileId::new(1), 12, 18);
+    let mut b = MirBuilder::new_function(FuncId::new(0), "caller", vec![], MirType::i64(), span);
+    for (callee, args) in calls {
+        let next = b.new_block();
+        b.call(
+            callee,
+            args,
+            Some(Place::local(LocalId::RETURN_PLACE)),
+            next,
+            None,
+            None,
+            false,
+            span,
+        );
+        b.switch_to_block(next);
+    }
+    b.ret(span);
+    module.add_function(b.finish());
+    let options = CodegenOptions::host()?
+        .with_entry_mode(EntryMode::Library)
+        .with_capture_clif(true);
+    compile_module(&module, &options)
+}
+
+#[test]
+fn fixed_signatures_reject_missing_and_extra_abi_arguments_at_the_call() {
+    use finch_abi::symbols::RT_TEST_CASE_INDEX;
+    for callee in [
+        MirCallee::runtime(RT_TEST_CASE_INDEX),
+        MirCallee::foreign(RT_TEST_CASE_INDEX),
+    ] {
+        let valid = (callee.clone(), vec![Operand::const_i64(4)]);
+        for args in [vec![], vec![Operand::const_i64(4), Operand::const_i64(5)]] {
+            let count = args.len();
+            let error = emit_imports([valid.clone(), (callee.clone(), args)])
+                .expect_err("every call must match the imported signature");
+            let CodegenError::InvalidMir {
+                function,
+                message,
+                span,
+            } = error
+            else {
+                panic!("unexpected error: {error}");
+            };
+            assert_eq!(function, "caller");
+            assert_eq!(span.range(), 12..18);
+            assert!(message.contains(RT_TEST_CASE_INDEX), "{message}");
+            assert!(message.contains(&format!("found {count}")), "{message}");
+        }
+    }
+}
+
+#[test]
+fn repeated_imports_keep_the_first_declaration_order() {
+    use finch_abi::symbols::RT_TEST_CASE_INDEX;
+    let runtime = (
+        MirCallee::runtime(RT_TEST_CASE_INDEX),
+        vec![Operand::const_i64(1)],
+    );
+    let foreign = (MirCallee::foreign("read_port"), vec![]);
+    let ir = emit_imports([runtime.clone(), foreign.clone(), runtime, foreign])
+        .unwrap()
+        .clif_ir
+        .unwrap();
+    let imports: Vec<_> = ir
+        .lines()
+        .filter_map(|line| {
+            let (decl, name) = line.split_once(" ; ")?;
+            [RT_TEST_CASE_INDEX, "read_port"].contains(&name).then(|| {
+                let number = decl
+                    .split_once("u0:")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                (name, number.parse::<u32>().unwrap())
+            })
+        })
+        .collect();
+    assert_eq!(imports.len(), 2, "{ir}");
+    assert_eq!(imports[0].0, RT_TEST_CASE_INDEX);
+    assert_eq!(imports[1].0, "read_port");
+    assert!(imports[0].1 < imports[1].1);
+}
+
+#[test]
+fn foreign_signatures_must_agree_at_every_call() {
+    let symbol = MirCallee::foreign("read_port");
+    let call = (symbol.clone(), vec![Operand::const_i64(1)]);
+    emit_imports([call.clone(), call.clone()]).expect("consistent foreign imports");
+    // A second call used to inherit the first signature, causing the generic
+    // ABI adapter to pad this missing argument with a zero.
+    let error = emit_imports([call, (symbol, vec![])]).expect_err("missing foreign argument");
+    assert!(
+        matches!(error, CodegenError::Module(msg) if msg.contains("read_port") && msg.contains("incompatible"))
+    );
+}
+
+#[test]
+fn cached_imports_do_not_grant_runtime_or_builtin_authority() {
+    use finch_abi::builtins::BuiltinId;
+    let name = "read_port";
+    let error = emit_imports([
+        (MirCallee::foreign(name), vec![]),
+        (MirCallee::runtime(name), vec![]),
+    ])
+    .expect_err("foreign name cannot become a runtime call");
+    assert!(
+        error
+            .to_string()
+            .contains("unknown runtime operation read_port")
+    );
+
+    let key = BuiltinId::rt_task_key;
+    let symbol = key.declaration().symbol;
+    for forged in [MirCallee::runtime(symbol), MirCallee::foreign(symbol)] {
+        let error = emit_imports([(MirCallee::Builtin(key), vec![]), (forged, vec![])])
+            .expect_err("a builtin declaration does not authorize calls by name");
+        assert!(error.to_string().contains("requires a trusted declaration"));
+    }
 }

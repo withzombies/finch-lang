@@ -34,7 +34,6 @@ const FINCH_KEYWORDS: &[&str] = &[
     "return",
     "self",
     "Self",
-    "sending",
     "static",
     "struct",
     "trait",
@@ -548,7 +547,7 @@ labels = { "find_by_id" = ["byID"], "find_by_name" = ["byName"] }
         assert!(!is_finch_keyword("scoped"));
         assert!(is_finch_keyword("guard"));
         assert!(is_finch_keyword("match"));
-        assert!(is_finch_keyword("sending"));
+        assert!(!is_finch_keyword("sending"));
         let _ = SupportedTarget::MacOsArm64;
     }
 }

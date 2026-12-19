@@ -269,10 +269,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 runtime_lib: args.runtime_lib,
             };
             let opts = TestRunOptions {
+                workers: args.workers,
                 lib_only: args.lib,
                 specific_integration_test: args.test,
                 name_filter: args.filter,
             };
+            let ws = ws.with_dev_dependencies(&selected)?;
             let summary = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
             if summary.all_passed() { Ok(0) } else { Ok(1) }
         }
@@ -338,6 +340,8 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
         }
         Command::Tree(args) => {
             let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
+            let selected = ws.select_packages(args.package.as_deref(), false)?;
+            let ws = ws.with_dev_dependencies(&selected)?;
             let rendered = render_workspace_tree(&ws, args.package.as_deref())?;
             print!("{rendered}");
             Ok(0)

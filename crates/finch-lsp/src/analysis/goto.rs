@@ -14,9 +14,9 @@ use finch_syntax::ast::{self, DeclKind, ImplItem, TypeExpr, TypeKind};
 
 use crate::analysis::{
     ast_name_span_for_decl, find_enclosing_function, find_innermost_expr, find_local_at_span,
-    find_pattern_at_offset, ident_at_offset, iter_module_functions, resolve_call_target_def,
-    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type, span_contains_inclusive,
-    span_to_location,
+    find_pattern_at_offset, ident_at_offset, in_test_body, iter_module_functions,
+    resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
+    span_contains_inclusive, span_to_location,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{DocumentHighlight, DocumentHighlightKind, Location, Position};
@@ -50,7 +50,7 @@ pub fn resolve_symbol_at_position(
     pos: Position,
 ) -> Option<(SymbolTarget, Span)> {
     let file_id = snap.file_id_for_uri(uri)?;
-    let file = snap.sema.source_map.get(file_id)?;
+    let file = snap.source_map.get(file_id)?;
     let offset = utf16_to_byte_pos(file, pos);
     resolve_symbol_at(snap, file_id, offset)
 }
@@ -61,7 +61,7 @@ pub fn resolve_symbol_at(
     file_id: FileId,
     offset: BytePos,
 ) -> Option<(SymbolTarget, Span)> {
-    let file = snap.sema.source_map.get(file_id)?;
+    let file = snap.source_map.get(file_id)?;
     let mod_id = snap
         .module_for_file(file_id)
         .unwrap_or(snap.ctx.root_module);
@@ -151,7 +151,7 @@ pub fn resolve_symbol_at(
     }
 
     // 3. Check module `let` initializer expressions.
-    if let Some(hir_mod) = snap.sema.package.modules.get(&mod_id) {
+    if let Some(hir_mod) = snap.hir_modules.get(&mod_id) {
         for ml in &hir_mod.module_lets {
             if ml.span.file == file_id
                 && span_contains_inclusive(ml.span, offset)
@@ -170,12 +170,14 @@ pub fn resolve_symbol_at(
 
     // 5. Fallback: resolve identifier at cursor against visible module defs / imports / prelude.
     let (ident, id_span) = ident_at_offset(file, offset)?;
+    let in_test = in_test_body(snap, file_id, offset);
     // Check if preceded by `qualifier.`
     if let Some(qualifier) = preceding_qualifier(file.source(), id_span.start.to_usize()) {
-        if let Some(def_id) = resolve_qualified_def(&snap.ctx, mod_id, &qualifier, &ident) {
+        if let Some(def_id) = resolve_qualified_def(&snap.ctx, mod_id, &qualifier, &ident, in_test)
+        {
             return Some((SymbolTarget::Def(def_id), id_span));
         }
-        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &qualifier) {
+        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &qualifier, in_test) {
             if let Some(enum_info) = snap.ctx.enums.get(&type_def)
                 && let Some(case) = enum_info.cases.iter().find(|c| c.name == ident)
             {
@@ -198,7 +200,7 @@ pub fn resolve_symbol_at(
         }
     }
 
-    if let Some(def_id) = resolve_visible_type(&snap.ctx, mod_id, &ident) {
+    if let Some(def_id) = resolve_visible_type(&snap.ctx, mod_id, &ident, in_test) {
         return Some((SymbolTarget::Def(def_id), id_span));
     }
     if let Some(scope) = snap.ctx.modules.get(&mod_id) {
@@ -217,7 +219,7 @@ pub fn resolve_symbol_at(
     {
         return Some((SymbolTarget::Def(def_id), id_span));
     }
-    if let Some(target_mod) = resolve_module_qualifier(&snap.ctx, mod_id, &ident) {
+    if let Some(target_mod) = resolve_module_qualifier(&snap.ctx, mod_id, &ident, in_test) {
         return Some((SymbolTarget::Module(target_mod), id_span));
     }
 
@@ -323,7 +325,7 @@ pub fn document_highlights(
     let Some(file_id) = snap.file_id_for_uri(uri) else {
         return Vec::new();
     };
-    let Some(file) = snap.sema.source_map.get(file_id) else {
+    let Some(file) = snap.source_map.get(file_id) else {
         return Vec::new();
     };
     let Some((target, _)) = resolve_symbol_at_position(snap, uri, pos) else {
@@ -513,7 +515,8 @@ fn resolve_on_ast_decl_name(
                         .map(|s| s.name.as_str())
                         .collect::<Vec<_>>()
                         .join(".");
-                    if let Some(target_mod) = resolve_module_qualifier(&snap.ctx, mod_id, &mod_name)
+                    if let Some(target_mod) =
+                        resolve_module_qualifier(&snap.ctx, mod_id, &mod_name, imp.is_test)
                     {
                         return Some((SymbolTarget::Module(target_mod), imp.path.span));
                     }
@@ -533,7 +536,10 @@ fn resolve_in_hir_expr(
     offset: BytePos,
 ) -> Option<(SymbolTarget, Span)> {
     match &expr.kind {
-        HirExprKind::Local(local_id) => Some((
+        HirExprKind::Local(local_id)
+        | HirExprKind::Move {
+            local: local_id, ..
+        } => Some((
             SymbolTarget::Local {
                 func_def: func.def_id,
                 local_id: *local_id,
@@ -543,12 +549,6 @@ fn resolve_in_hir_expr(
         HirExprKind::ModuleLet(def_id) => Some((SymbolTarget::Def(*def_id), expr.span)),
         HirExprKind::FuncRef { def_id, .. } => Some((SymbolTarget::Def(*def_id), expr.span)),
         HirExprKind::FieldAccess {
-            receiver,
-            field_index,
-            field_name,
-            ..
-        }
-        | HirExprKind::OptionalChainField {
             receiver,
             field_index,
             field_name,
@@ -595,7 +595,7 @@ fn resolve_in_hir_expr(
                 expr.span,
             ))
         }
-        HirExprKind::Call { target, .. } | HirExprKind::OptionalChainCall { target, .. } => {
+        HirExprKind::Call { target, .. } => {
             let span = ident_at_offset(file, offset)
                 .map(|(_, s)| s)
                 .unwrap_or(expr.span);
@@ -674,9 +674,12 @@ fn resolve_in_hir_expr(
                         let cur_mod = snap
                             .module_for_file(file.id())
                             .unwrap_or(snap.ctx.root_module);
-                        if let Some(target_mod) =
-                            resolve_module_qualifier(&snap.ctx, cur_mod, &ident)
-                        {
+                        if let Some(target_mod) = resolve_module_qualifier(
+                            &snap.ctx,
+                            cur_mod,
+                            &ident,
+                            in_test_body(snap, file.id(), offset),
+                        ) {
                             return Some((SymbolTarget::Module(target_mod), id_span));
                         }
                     }
@@ -946,13 +949,22 @@ fn resolve_in_type_expr(
             }
             match segments.as_slice() {
                 [single] if span_contains_inclusive(single.name.span, offset) => {
-                    let def_id = resolve_visible_type(&snap.ctx, mod_id, &single.name.name)?;
+                    let def_id = resolve_visible_type(
+                        &snap.ctx,
+                        mod_id,
+                        &single.name.name,
+                        in_test_body(snap, single.name.span.file, single.name.span.start),
+                    )?;
                     Some((SymbolTarget::Def(def_id), single.name.span))
                 }
                 [qual, member] => {
                     if span_contains_inclusive(qual.name.span, offset)
-                        && let Some(target_mod) =
-                            resolve_module_qualifier(&snap.ctx, mod_id, &qual.name.name)
+                        && let Some(target_mod) = resolve_module_qualifier(
+                            &snap.ctx,
+                            mod_id,
+                            &qual.name.name,
+                            in_test_body(snap, qual.name.span.file, qual.name.span.start),
+                        )
                     {
                         return Some((SymbolTarget::Module(target_mod), qual.name.span));
                     }
@@ -962,6 +974,7 @@ fn resolve_in_type_expr(
                             mod_id,
                             &qual.name.name,
                             &member.name.name,
+                            in_test_body(snap, member.name.span.file, member.name.span.start),
                         )?;
                         return Some((SymbolTarget::Def(def_id), member.name.span));
                     }
@@ -970,7 +983,7 @@ fn resolve_in_type_expr(
                 _ => None,
             }
         }
-        TypeKind::Optional(inner) | TypeKind::Array(inner) | TypeKind::Sending(inner) => {
+        TypeKind::Optional(inner) | TypeKind::Array(inner) => {
             resolve_in_type_expr(snap, mod_id, inner, offset)
         }
         TypeKind::Dict { key, value } => resolve_in_type_expr(snap, mod_id, key, offset)
@@ -1000,16 +1013,32 @@ fn resolve_ast_path(
     }
     match path.segments.as_slice() {
         [single] => {
-            let def_id = resolve_visible_type(&snap.ctx, mod_id, &single.name)?;
+            let def_id = resolve_visible_type(
+                &snap.ctx,
+                mod_id,
+                &single.name,
+                in_test_body(snap, single.span.file, single.span.start),
+            )?;
             Some((SymbolTarget::Def(def_id), single.span))
         }
         [qual, member] => {
             if span_contains_inclusive(qual.span, offset)
-                && let Some(target_mod) = resolve_module_qualifier(&snap.ctx, mod_id, &qual.name)
+                && let Some(target_mod) = resolve_module_qualifier(
+                    &snap.ctx,
+                    mod_id,
+                    &qual.name,
+                    in_test_body(snap, qual.span.file, qual.span.start),
+                )
             {
                 return Some((SymbolTarget::Module(target_mod), qual.span));
             }
-            let def_id = resolve_qualified_def(&snap.ctx, mod_id, &qual.name, &member.name)?;
+            let def_id = resolve_qualified_def(
+                &snap.ctx,
+                mod_id,
+                &qual.name,
+                &member.name,
+                in_test_body(snap, member.span.file, member.span.start),
+            )?;
             Some((SymbolTarget::Def(def_id), member.span))
         }
         _ => None,
@@ -1052,7 +1081,7 @@ fn find_local_decl_in_package(
     func_def: DefId,
     local_id: LocalId,
 ) -> Option<&finch_sema::HirLocal> {
-    for hir_mod in snap.sema.package.modules.values() {
+    for hir_mod in snap.hir_modules.values() {
         for f in iter_module_functions(hir_mod) {
             if f.def_id == func_def {
                 if let Some(l) = f.locals.iter().find(|l| l.id == local_id) {
@@ -1201,7 +1230,7 @@ fn collect_target_occurrences(
                 local_name,
                 include_declaration,
             };
-            for hir_mod in snap.sema.package.modules.values() {
+            for hir_mod in snap.hir_modules.values() {
                 for f in iter_module_functions(hir_mod) {
                     if f.def_id == *func_def
                         && let Some(body) = &f.body
@@ -1213,7 +1242,7 @@ fn collect_target_occurrences(
         }
         SymbolTarget::Def(def_id) => {
             // 1. Collect all HIR usages across all modules.
-            for hir_mod in snap.sema.package.modules.values() {
+            for hir_mod in snap.hir_modules.values() {
                 for f in iter_module_functions(hir_mod) {
                     if let Some(body) = &f.body {
                         collect_def_refs_in_block(snap, body, *def_id, &mut out);
@@ -1236,7 +1265,7 @@ fn collect_target_occurrences(
             field_index,
             field_name,
         } => {
-            for hir_mod in snap.sema.package.modules.values() {
+            for hir_mod in snap.hir_modules.values() {
                 for f in iter_module_functions(hir_mod) {
                     if let Some(body) = &f.body {
                         collect_field_refs_in_block(
@@ -1266,7 +1295,7 @@ fn collect_target_occurrences(
             tag,
             case_name,
         } => {
-            for hir_mod in snap.sema.package.modules.values() {
+            for hir_mod in snap.hir_modules.values() {
                 for f in iter_module_functions(hir_mod) {
                     if let Some(body) = &f.body {
                         collect_enum_case_refs_in_block(
@@ -1295,7 +1324,9 @@ fn collect_target_occurrences(
                             .map(|s| s.name.as_str())
                             .collect::<Vec<_>>()
                             .join(".");
-                        if resolve_module_qualifier(&snap.ctx, mod_id, &name) == Some(*target_mod) {
+                        if resolve_module_qualifier(&snap.ctx, mod_id, &name, imp.is_test)
+                            == Some(*target_mod)
+                        {
                             out.push((imp.path.span, DocumentHighlightKind::Read));
                         }
                     }
@@ -1488,7 +1519,7 @@ fn find_local_write_span_in_assign_lhs(
     if stmt_span.is_dummy() || local_name.is_empty() {
         return None;
     }
-    let file = snap.sema.source_map.get(stmt_span.file)?;
+    let file = snap.source_map.get(stmt_span.file)?;
     let src = file.source();
     let start = stmt_span.start.to_usize();
     let end = if !value_span.is_dummy() && value_span.file == stmt_span.file {
@@ -1527,7 +1558,7 @@ fn collect_local_write_spans_in_tuple_lhs(
     if stmt_span.is_dummy() || local_name.is_empty() {
         return;
     }
-    let Some(file) = snap.sema.source_map.get(stmt_span.file) else {
+    let Some(file) = snap.source_map.get(stmt_span.file) else {
         return;
     };
     let src = file.source();
@@ -1633,12 +1664,12 @@ fn collect_local_refs_in_expr(
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match &expr.kind {
-        HirExprKind::Local(id) if *id == ctx.local_id => {
+        HirExprKind::Local(id) | HirExprKind::Move { local: id, .. } if *id == ctx.local_id => {
             out.push((expr.span, DocumentHighlightKind::Read));
         }
         HirExprKind::InterpolatedString(parts) => {
             for p in parts {
-                if let finch_sema::hir::HirStringPart::Expr(e) = p {
+                for e in p.expressions() {
                     collect_local_refs_in_expr(ctx, e, out);
                 }
             }
@@ -1651,8 +1682,6 @@ fn collect_local_refs_in_expr(
         | HirExprKind::FieldAccess { receiver: rec, .. }
         | HirExprKind::ComputedPropAccess { receiver: rec, .. }
         | HirExprKind::TupleIndex { receiver: rec, .. }
-        | HirExprKind::OptionalChainField { receiver: rec, .. }
-        | HirExprKind::OptionalChainTupleIndex { receiver: rec, .. }
         | HirExprKind::Propagate(rec)
         | HirExprKind::ForceUnwrap(rec)
         | HirExprKind::BoxExistential { inner: rec, .. }
@@ -1692,12 +1721,6 @@ fn collect_local_refs_in_expr(
             if let Some(r) = receiver {
                 collect_local_refs_in_expr(ctx, r, out);
             }
-            for a in args {
-                collect_local_refs_in_expr(ctx, a, out);
-            }
-        }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            collect_local_refs_in_expr(ctx, receiver, out);
             for a in args {
                 collect_local_refs_in_expr(ctx, a, out);
             }
@@ -1813,7 +1836,9 @@ fn collect_def_refs_in_expr(
                 collect_def_refs_in_expr(snap, r, target_def, out);
             }
         }
-        HirExprKind::ComputedPropAccess { receiver, prop_def } => {
+        HirExprKind::ComputedPropAccess {
+            receiver, prop_def, ..
+        } => {
             if *prop_def == target_def {
                 out.push((
                     narrow_member_span(snap, expr.span, &snap.ctx.def_name(*prop_def)),
@@ -1843,25 +1868,9 @@ fn collect_def_refs_in_expr(
                 collect_def_refs_in_expr(snap, a, target_def, out);
             }
         }
-        HirExprKind::OptionalChainCall {
-            receiver,
-            target,
-            args,
-            ..
-        } => {
-            if resolve_call_target_def(&snap.ctx, target) == Some(target_def) {
-                let name = snap.ctx.def_name(target_def);
-                let hit_span = narrow_call_name_span(snap, expr.span, Some(receiver), &name);
-                out.push((hit_span, DocumentHighlightKind::Read));
-            }
-            collect_def_refs_in_expr(snap, receiver, target_def, out);
-            for a in args {
-                collect_def_refs_in_expr(snap, a, target_def, out);
-            }
-        }
         HirExprKind::InterpolatedString(parts) => {
             for p in parts {
-                if let finch_sema::hir::HirStringPart::Expr(e) = p {
+                for e in p.expressions() {
                     collect_def_refs_in_expr(snap, e, target_def, out);
                 }
             }
@@ -1869,8 +1878,6 @@ fn collect_def_refs_in_expr(
         HirExprKind::Unary { operand: rec, .. }
         | HirExprKind::FieldAccess { receiver: rec, .. }
         | HirExprKind::TupleIndex { receiver: rec, .. }
-        | HirExprKind::OptionalChainField { receiver: rec, .. }
-        | HirExprKind::OptionalChainTupleIndex { receiver: rec, .. }
         | HirExprKind::Propagate(rec)
         | HirExprKind::ForceUnwrap(rec)
         | HirExprKind::BoxExistential { inner: rec, .. }
@@ -2039,8 +2046,12 @@ fn collect_type_expr_refs(
         TypeKind::Path { segments } => {
             match segments.as_slice() {
                 [single]
-                    if resolve_visible_type(&snap.ctx, mod_id, &single.name.name)
-                        == Some(target_def) =>
+                    if resolve_visible_type(
+                        &snap.ctx,
+                        mod_id,
+                        &single.name.name,
+                        in_test_body(snap, single.name.span.file, single.name.span.start),
+                    ) == Some(target_def) =>
                 {
                     out.push((single.name.span, DocumentHighlightKind::Read));
                 }
@@ -2050,6 +2061,7 @@ fn collect_type_expr_refs(
                         mod_id,
                         &qual.name.name,
                         &member.name.name,
+                        in_test_body(snap, member.name.span.file, member.name.span.start),
                     ) == Some(target_def) =>
                 {
                     out.push((member.name.span, DocumentHighlightKind::Read));
@@ -2062,7 +2074,7 @@ fn collect_type_expr_refs(
                 }
             }
         }
-        TypeKind::Optional(inner) | TypeKind::Array(inner) | TypeKind::Sending(inner) => {
+        TypeKind::Optional(inner) | TypeKind::Array(inner) => {
             collect_type_expr_refs(snap, mod_id, inner, target_def, out);
         }
         TypeKind::Dict { key, value } => {
@@ -2097,12 +2109,24 @@ fn collect_path_ref(
     out: &mut Vec<(Span, DocumentHighlightKind)>,
 ) {
     match path.segments.as_slice() {
-        [single] if resolve_visible_type(&snap.ctx, mod_id, &single.name) == Some(target_def) => {
+        [single]
+            if resolve_visible_type(
+                &snap.ctx,
+                mod_id,
+                &single.name,
+                in_test_body(snap, single.span.file, single.span.start),
+            ) == Some(target_def) =>
+        {
             out.push((single.span, DocumentHighlightKind::Read));
         }
         [qual, member]
-            if resolve_qualified_def(&snap.ctx, mod_id, &qual.name, &member.name)
-                == Some(target_def) =>
+            if resolve_qualified_def(
+                &snap.ctx,
+                mod_id,
+                &qual.name,
+                &member.name,
+                in_test_body(snap, member.span.file, member.span.start),
+            ) == Some(target_def) =>
         {
             out.push((member.span, DocumentHighlightKind::Read));
         }
@@ -2204,11 +2228,6 @@ fn collect_field_refs_in_expr(
             receiver,
             field_index: fi,
             ..
-        }
-        | HirExprKind::OptionalChainField {
-            receiver,
-            field_index: fi,
-            ..
         } => {
             if receiver.ty.nominal_def() == Some(owner_def) && *fi == field_index {
                 out.push((
@@ -2240,12 +2259,6 @@ fn collect_field_refs_in_expr(
             if let Some(r) = receiver {
                 collect_field_refs_in_expr(snap, r, owner_def, field_index, field_name, out);
             }
-            for a in args {
-                collect_field_refs_in_expr(snap, a, owner_def, field_index, field_name, out);
-            }
-        }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            collect_field_refs_in_expr(snap, receiver, owner_def, field_index, field_name, out);
             for a in args {
                 collect_field_refs_in_expr(snap, a, owner_def, field_index, field_name, out);
             }
@@ -2471,7 +2484,7 @@ fn narrow_member_span(snap: &AnalysisSnapshot, full: Span, member_name: &str) ->
     if member_name.is_empty() {
         return full;
     }
-    let Some(snippet) = snap.sema.source_map.snippet(full) else {
+    let Some(snippet) = snap.source_map.snippet(full) else {
         return full;
     };
     if let Some(rel) = snippet.rfind(member_name) {
@@ -2498,7 +2511,7 @@ fn narrow_call_name_span(
         .map(|r| r.span.end.0)
         .unwrap_or(call_span.start.0);
     let head_span = Span::from_offsets(call_span.file, search_start, call_span.end.0);
-    if let Some(snippet) = snap.sema.source_map.snippet(head_span)
+    if let Some(snippet) = snap.source_map.snippet(head_span)
         && let Some(rel) = snippet.find(name)
     {
         let start = search_start.saturating_add(rel as u32);
@@ -2511,7 +2524,7 @@ fn narrow_call_name_span(
 }
 
 fn find_arg_label_span(snap: &AnalysisSnapshot, call_span: Span, field_name: &str) -> Option<Span> {
-    let snippet = snap.sema.source_map.snippet(call_span)?;
+    let snippet = snap.source_map.snippet(call_span)?;
     let needle = format!("{field_name}:");
     let rel = snippet.find(&needle)?;
     let start = call_span.start.0.saturating_add(rel as u32);

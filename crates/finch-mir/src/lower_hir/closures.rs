@@ -40,70 +40,45 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         // 2. Evaluate capture operands and collect capture field types & box metadata.
         let mut cap_operands = Vec::with_capacity(captures.len());
         let mut cap_mir_tys = Vec::with_capacity(captures.len());
-        let mut cap_bindings_meta: Vec<(SemaLocalId, bool, Ty, MirType)> =
-            Vec::with_capacity(captures.len());
+        let mut cap_bindings_meta = Vec::with_capacity(captures.len());
 
         for cap in captures {
             let resolved_ty = self.resolve_ty(&cap.ty);
-            let inner_mty = self.ctx.lower_ty(&resolved_ty);
-
-            match cap.mode {
-                CaptureMode::SharedMutableBox => {
-                    let binding = self.ensure_local(cap.local, cap.span);
-                    match binding {
-                        LocalBinding::MutableBox {
-                            box_local,
-                            box_class,
-                            ..
-                        } => {
-                            cap_operands.push(Operand::copy_local(box_local));
-                            cap_mir_tys.push(MirType::Class(box_class));
-                            cap_bindings_meta.push((cap.local, true, resolved_ty, inner_mty));
-                        }
-                        LocalBinding::CapturedField {
-                            env_local,
-                            field_idx,
-                            is_boxed: true,
-                            ..
-                        } => {
-                            let box_tmp = self.load_captured_box(env_local, field_idx, cap.span);
-                            let box_ty = self.b.func().locals[box_tmp.index()].ty.clone();
-                            cap_operands.push(Operand::move_local(box_tmp));
-                            cap_mir_tys.push(box_ty);
-                            cap_bindings_meta.push((cap.local, true, resolved_ty, inner_mty));
-                        }
-                        _ => {
-                            // Snapshot fallback if outer local wasn't boxed.
-                            let op = self.read_local(cap.local, cap.span);
-                            cap_operands.push(op);
-                            cap_mir_tys.push(inner_mty.clone());
-                            cap_bindings_meta.push((cap.local, false, resolved_ty, inner_mty));
-                        }
+            let (operand, boxed) = match cap.mode {
+                CaptureMode::SharedMutableBox => match self.ensure_local(cap.local, cap.span) {
+                    LocalBinding::MutableBox { box_local, .. } => {
+                        (Operand::copy_local(box_local), true)
                     }
-                }
+                    LocalBinding::CapturedField {
+                        env_local,
+                        field_idx,
+                        is_boxed: true,
+                    } => {
+                        let slot = self.load_captured_box(env_local, field_idx, cap.span);
+                        (Operand::move_local(slot), true)
+                    }
+                    _ => (self.read_local(cap.local, cap.span), false),
+                },
                 CaptureMode::LazyParLetJoin { par_local } => {
-                    let op = self.read_local(par_local, cap.span);
-                    cap_operands.push(op);
-                    cap_mir_tys.push(inner_mty.clone());
-                    cap_bindings_meta.push((cap.local, false, resolved_ty, inner_mty));
+                    (self.read_local(par_local, cap.span), false)
                 }
                 CaptureMode::ConsumingSend => {
-                    let binding = self.ensure_local(cap.local, cap.span);
-                    let op = match binding {
+                    let op = match self.ensure_local(cap.local, cap.span) {
                         LocalBinding::Direct(lid) => Operand::move_local(lid),
                         _ => self.read_local(cap.local, cap.span),
                     };
-                    cap_operands.push(op);
-                    cap_mir_tys.push(inner_mty.clone());
-                    cap_bindings_meta.push((cap.local, false, resolved_ty, inner_mty));
+                    (op, false)
                 }
-                CaptureMode::ByValueSnapshot => {
-                    let op = self.read_local(cap.local, cap.span);
-                    cap_operands.push(op);
-                    cap_mir_tys.push(inner_mty.clone());
-                    cap_bindings_meta.push((cap.local, false, resolved_ty, inner_mty));
-                }
-            }
+                CaptureMode::ByValueSnapshot => (self.read_local(cap.local, cap.span), false),
+            };
+            let ty = self.ctx.lower_ty(&resolved_ty);
+            cap_mir_tys.push(if boxed {
+                MirType::Class(self.ctx.ensure_mutable_box_class(ty))
+            } else {
+                ty
+            });
+            cap_operands.push(operand);
+            cap_bindings_meta.push((cap.local, boxed, resolved_ty));
         }
 
         // 3. Build closure MIR function signature: `(_env, params...) -> ret`.
@@ -151,16 +126,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             super::fn_lower::mark_shared_mutable_captures_in_block(body, &mut cfl.hir_locals_meta);
 
             let env_local = LocalId::new(1);
-            for (idx, (sema_lid, is_boxed, rty, inner_mty)) in
-                cap_bindings_meta.into_iter().enumerate()
-            {
+            for (idx, (sema_lid, is_boxed, rty)) in cap_bindings_meta.into_iter().enumerate() {
                 cfl.locals.insert(
                     sema_lid,
                     LocalBinding::CapturedField {
                         env_local,
                         field_idx: idx,
                         is_boxed,
-                        inner_ty: inner_mty,
                     },
                 );
                 cfl.local_tys.insert(sema_lid, rty);
@@ -168,42 +140,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             for (i, hp) in params.iter().enumerate() {
                 let mir_param = LocalId::new((i + 2) as u32);
-                let needs_box = cfl
-                    .hir_locals_meta
-                    .get(&hp.local_id)
-                    .is_some_and(|m| m.needs_mutable_box);
-                if needs_box {
-                    let mty = cfl.b.func().locals[mir_param.index()].ty.clone();
-                    let box_class = cfl.ctx.ensure_mutable_box_class(mty.clone());
-                    let box_local = cfl.b.new_local(
-                        MirType::Class(box_class),
-                        false,
-                        Some(hp.int_name.clone()),
-                        hp.span,
-                    );
-                    cfl.b.assign(
-                        box_local,
-                        Rvalue::AllocClass {
-                            class_id: box_class,
-                            fields: vec![Operand::copy_local(mir_param)],
-                        },
-                        hp.span,
-                    );
-                    cfl.locals.insert(
-                        hp.local_id,
-                        LocalBinding::MutableBox {
-                            box_local,
-                            box_class,
-                            inner_ty: mty,
-                        },
-                    );
-                } else {
-                    cfl.locals
-                        .insert(hp.local_id, LocalBinding::Direct(mir_param));
-                }
+                cfl.bind_parameter(hp, mir_param);
             }
 
-            let tail = cfl.lower_block_value(body);
+            let tail = cfl.lower_block_contents(body);
             if cfl.is_live() {
                 cfl.emit_return(tail, body.span);
             }
@@ -238,65 +178,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let closure_mty = self.lower_ty(expr_ty);
 
         if let Some(rec_expr) = receiver {
-            // Bound method value (`obj.method`): capture receiver in a 1-field closure env!
+            // The adapter is shared. Each closure still captures its own receiver.
             let rec_op = self.lower_expr(rec_expr);
             let rec_ty = self.resolve_ty(&rec_expr.ty);
             let rec_mty = self.ctx.lower_ty(&rec_ty);
-            let target_fid =
-                self.ctx
-                    .request_function(def_id, Some(rec_ty.clone()), resolved_targs);
-            let target_fn = self.ctx.module.functions[target_fid.index()].clone();
-
-            let env_cid = self.ctx.ensure_closure_env_class(&[rec_mty]);
-            let mut wrap_params = vec![(Some("_env".into()), MirType::Class(env_cid), span)];
-            for &p in target_fn.params.iter().skip(1) {
-                let d = &target_fn.locals[p.index()];
-                wrap_params.push((d.name.clone(), d.ty.clone(), d.span));
-            }
-            let wrap_sym = format!(
-                "{}$bound_{}",
-                target_fn.symbol,
-                self.ctx.fresh_synthetic_id()
-            );
-            let wrap_fid =
-                self.ctx
-                    .reserve_func(wrap_sym, wrap_params, target_fn.return_ty.clone(), span);
-            let mut wb = MirBuilder::new(self.ctx.module.functions[wrap_fid.index()].clone());
-            wb.func_mut().is_cancellable = true;
-            let mut call_args = vec![Operand::Copy(Place::local(LocalId::new(1)).class_field(0))];
-            for &p in wb.func().params.iter().skip(1) {
-                call_args.push(Operand::copy_local(p));
-            }
-            let bb_ok = wb.new_block();
-            let bb_cancel = wb.new_block();
-            let dest = if wb.func().return_ty.is_void() {
-                None
-            } else {
-                Some(Place::local(LocalId::RETURN_PLACE))
-            };
-            wb.call(
-                crate::ir::MirCallee::Direct(target_fid),
-                call_args,
-                dest,
-                bb_ok,
-                None,
-                Some(bb_cancel),
-                false,
-                span,
-            );
-            wb.switch_to_block(bb_ok);
-            if wb.func().return_ty.is_void() {
-                wb.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::const_void()),
-                    span,
-                );
-            }
-            wb.ret(span);
-            wb.switch_to_block(bb_cancel);
-            wb.propagate_cancel(span);
-            self.ctx.module.functions[wrap_fid.index()] = wb.finish();
-
+            let target = self
+                .ctx
+                .request_function(def_id, Some(rec_ty), resolved_targs);
+            let wrap_fid = self
+                .ctx
+                .request_func_ref_wrapper(target, Some(rec_mty), span);
             let dest = self.b.new_temp(closure_mty, Some("bound_fn".into()), span);
             self.b.assign(
                 dest,
@@ -435,9 +326,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // Unbound free function or static method reference.
-        let wrap_fid = self
-            .ctx
-            .request_func_ref_wrapper(def_id, None, resolved_targs);
+        let target = self.ctx.request_function(def_id, None, resolved_targs);
+        let wrap_fid = self.ctx.request_func_ref_wrapper(target, None, span);
         let dest = self.b.new_temp(closure_mty, Some("fn_ref".into()), span);
         self.b.assign(
             dest,

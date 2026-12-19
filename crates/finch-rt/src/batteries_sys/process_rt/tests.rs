@@ -1,0 +1,217 @@
+//! Real children exercise launch, pipe pressure, cleanup and scheduling.
+//! No shell is used for direct invocation tests.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::owner::{Job, Mode};
+use super::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+fn stage(program: &str, args: &[&str]) -> ParsedStageSpec {
+    ParsedStageSpec {
+        stderr_mode: STDERR_MODE_PIPED,
+        program: program.to_owned(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: None,
+        clear_env: false,
+        env_set: Vec::new(),
+        env_remove: Vec::new(),
+    }
+}
+
+fn script(text: &str) -> ParsedStageSpec {
+    stage("/bin/sh", &["-c", text])
+}
+
+fn spec(first: ParsedStageSpec) -> ParsedProcessSpec {
+    ParsedProcessSpec {
+        timeout_ms: 8000,
+        max_output_bytes: 8 * 1024 * 1024,
+        stdin_mode: STDIN_MODE_NULL,
+        stdin_bytes: Vec::new(),
+        stdout_mode: STDOUT_MODE_PIPED,
+        stages: vec![first],
+    }
+}
+
+fn single(wire: &[u8]) -> (&[u8], &[u8]) {
+    let mut r = WireReader::new(wire);
+    assert_eq!(r.read_u8().unwrap(), 1);
+    assert_eq!(r.read_u32_be().unwrap(), 1);
+    assert_eq!(r.read_u32_be().unwrap(), 0);
+    assert_eq!(r.read_u8().unwrap(), 0);
+    assert_eq!(r.read_u32_be().unwrap(), 0);
+    let stderr = r.read_len_prefixed_bytes().unwrap();
+    let stdout = r.read_len_prefixed_bytes().unwrap();
+    assert_eq!(r.remaining(), 0);
+    (stdout, stderr)
+}
+
+fn reaped(pid: u32) {
+    use rustix::process::{Pid, WaitOptions, waitpid};
+    assert!(pid > 0);
+    let status = waitpid(Pid::from_raw(pid as i32), WaitOptions::NOHANG);
+    assert!(
+        matches!(status, Err(rustix::io::Errno::CHILD)),
+        "{status:?}"
+    );
+}
+
+#[test]
+fn launch_uses_child_directory_absolute_search_and_no_shell_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool with spaces");
+    fs::write(&tool, b"#!/bin/sh\nprintf '%s' \"$1\"").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let word = "a b; $(literal) && x";
+    let mut cmd = stage("tool with spaces", &[word]);
+    cmd.clear_env = true;
+    cmd.cwd = Some(dir.path().to_str().unwrap().to_owned());
+    let run = |cmd: &ParsedStageSpec| os_impl::run_spec(spec(cmd.clone()));
+    assert!(matches!(
+        run(&cmd),
+        Err(Fault::Launch(0, PROC_ERR_NOT_FOUND, _))
+    ));
+    for relative in [".", ":/bin", "../missing:."] {
+        cmd.env_set = vec![("PATH".into(), relative.to_owned())];
+        assert!(matches!(
+            run(&cmd),
+            Err(Fault::Launch(0, PROC_ERR_PERMISSION_DENIED, _))
+        ));
+    }
+    cmd.env_set = vec![("PATH".into(), cmd.cwd.clone().unwrap())];
+    assert_eq!(single(&run(&cmd).unwrap()).0, word.as_bytes());
+    cmd.env_set.clear();
+    cmd.program = "./tool with spaces".to_owned();
+    assert_eq!(single(&run(&cmd).unwrap()).0, word.as_bytes());
+    // An executable text file with no interpreter must fail to start.
+    fs::write(&tool, b"printf unexpected > implicit-shell").unwrap();
+    assert!(matches!(run(&cmd), Err(Fault::Launch(0, _, _))));
+    assert!(!dir.path().join("implicit-shell").exists());
+}
+
+#[test]
+fn finite_input_large_duplex_output_and_split_scalar() {
+    // Both streams fill before the child starts reading its input.
+    let mut job = spec(script(
+        "dd if=/dev/zero bs=16384 count=32 2>/dev/null\ndd if=/dev/zero bs=16384 count=32 >&2 2>/dev/null\ncat",
+    ));
+    job.stdin_mode = STDIN_MODE_PIPED;
+    job.stdin_bytes = vec![17; 2 * 1024 * 1024];
+    let wire = os_impl::run_spec(job).unwrap();
+    let (out, err) = single(&wire);
+    assert_eq!(err.len(), 512 * 1024);
+    assert_eq!(out.len(), 512 * 1024 + 2 * 1024 * 1024);
+    assert!(out[512 * 1024..].iter().all(|b| *b == 17));
+
+    let start = os_impl::spawn_spec(spec(script("printf '\\360\\237\\220\\246'"))).unwrap();
+    let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+    let mut bytes = Vec::new();
+    for _ in 0..4 {
+        let one = os_impl::read_stdout(id, 1).unwrap();
+        assert_eq!(one.len(), 3);
+        bytes.push(one[2]);
+    }
+    assert_eq!(bytes, "🐦".as_bytes());
+    assert_eq!(os_impl::read_stdout(id, 1).unwrap(), [1, 0]);
+    os_impl::finish_child(id).unwrap();
+}
+
+#[test]
+fn completed_input_is_acknowledged_even_after_the_child_quits() {
+    for _ in 0..10 {
+        let mut run = spec(stage("head", &["-n", "1"]));
+        run.stdin_mode = STDIN_MODE_INTERACTIVE;
+        let start = os_impl::spawn_spec(run).unwrap();
+        let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+        os_impl::write_stdin(id, b"hello\n").unwrap();
+        assert_eq!(&os_impl::read_stdout_line(id).unwrap()[2..], b"hello");
+        os_impl::wait(id).unwrap();
+        os_impl::finish_child(id).unwrap();
+    }
+}
+
+#[test]
+fn drain_grace_ends_an_inherited_pipe_but_waits_for_slow_callbacks() {
+    let spec_with_descendant = spec(script("sleep 1 &\nexit 0"));
+    assert!(matches!(
+        os_impl::run_spec(spec_with_descendant),
+        Err(Fault::Incomplete)
+    ));
+    let start = os_impl::stream_spec(spec(script(
+        "dd if=/dev/zero bs=16384 count=96 2>/dev/null",
+    )))
+    .unwrap();
+    let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+    std::thread::sleep(Duration::from_millis(350));
+    let mut total = 0;
+    loop {
+        let chunk = os_impl::next_chunk(id).unwrap();
+        if chunk[1] == 0 {
+            break;
+        }
+        total += chunk.len() - 2;
+    }
+    assert_eq!(total, 96 * 16384);
+    os_impl::finish_child(id).unwrap();
+}
+
+#[test]
+fn timeout_stops_upstream_after_fast_last_stage_and_collects_once() {
+    let mut spec = spec(stage("sleep", &["10"]));
+    spec.stages.push(stage("true", &[]));
+    spec.timeout_ms = 200;
+    let job = Job::begin(spec, Mode::Capture).unwrap();
+    let pid = job.pid();
+    assert!(matches!(job.collect(), Err(Fault::Timeout(200))));
+    reaped(pid);
+}
+
+#[test]
+fn one_permit_full_streams_cancel_and_reap_without_blocking_other_tasks() {
+    use crate::sched::sysmon::RuntimeConfig;
+    use crate::sched::task::TaskTerminal;
+    use crate::sched::worker::{Runtime, WorkerForeignGuard};
+
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 2,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = runtime.spawn(move || {
+        let _guard = WorkerForeignGuard::enter();
+        let data = "x".repeat(2048);
+        let job = Job::begin(spec(script(&format!(
+            "trap '' TERM\nwhile :; do printf %s {data}; printf %s {data} >&2; done"
+        ))),Mode::Stream).unwrap();
+        let shared = job.shared.clone();
+        let pid = job.pid();
+        let monitor = std::thread::spawn(move || job.monitor());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if shared.lock().queued == [4,4] { break; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shared.lock().queued,[4,4]);
+        tx.send(pid).unwrap();
+        monitor.join().unwrap();
+        let state = shared.lock();
+        assert!(matches!(&state.done, Some(Err(Fault::System(_, message))) if message == "task cancelled"));
+        assert_eq!(state.events.len(),8);
+        assert!(state.events.iter().all(|(_,chunk)| chunk.len() <= owner::CHUNK));
+    }).unwrap();
+    let pid = rx.recv_timeout(Duration::from_secs(6)).unwrap();
+    let (progress, ack) = mpsc::channel();
+    let peer = runtime.spawn(move || progress.send(()).unwrap()).unwrap();
+    let advanced = ack.recv_timeout(Duration::from_secs(3));
+    runtime.cancel(&reader, 0);
+    assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(peer.join_blocking(), TaskTerminal::Completed);
+    reaped(pid);
+    assert!(advanced.is_ok());
+    runtime.shutdown();
+}

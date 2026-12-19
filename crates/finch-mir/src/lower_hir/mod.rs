@@ -4,31 +4,49 @@
 //! the canonical MIR optimization and ownership pipeline (`cursor_sroa` ->
 //! `arc_elaborate` -> `handoff`), and verifies every function with `verify_module`.
 
+mod actors;
+mod assignment;
 pub(crate) mod builtins;
 pub(crate) mod closures;
 pub(crate) mod codecs;
+mod derived;
+mod equality;
 pub(crate) mod expr;
 pub(crate) mod fn_lower;
+mod formatting;
+mod iteration;
+mod keys;
 pub(crate) mod monomorphize;
+mod numeric;
 pub(crate) mod pattern;
+mod records;
+mod search;
 pub(crate) mod stmt;
+mod text;
 pub(crate) mod types;
+mod witness;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
-use finch_diagnostics::{DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_sema::{
     DefId, HirClass, HirConformance, HirEnum, HirFunction, HirImpl, HirModuleLet, HirStruct,
-    HirTrait, Ty, TypedPackage, WellKnown,
+    HirTrait, Ty, TypeParamId, TypedPackage,
 };
 
 use crate::ir::{
     ClassId, EnumId, FuncId, MirFunction, MirModule, MirType, OpaqueId, StructId, WitnessTableId,
 };
-use crate::passes::{run_arc_elaboration, run_cursor_sroa, run_handoff_lowering};
-use crate::verify::verify_module;
+use crate::passes::run_module_passes;
 
 use monomorphize::{MonoKey, PendingMono};
+
+/// The generated test binary accepts zero for unmanaged execution, 1..=N
+/// for individual cases, and N+1..=2N for serial runs starting at a case.
+/// Reuse the bounded runtime selector so a suite only needs linking once.
+pub fn serial_test_selector(count: usize, first: usize) -> usize {
+    count + first + 1
+}
 
 /// Configuration flags controlling HIR-to-MIR lowering and optimization passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +82,9 @@ pub(crate) struct LowerCtx<'pkg> {
     pub classes: HashMap<DefId, &'pkg HirClass>,
     pub enums: HashMap<DefId, &'pkg HirEnum>,
     pub traits: HashMap<DefId, &'pkg HirTrait>,
-    pub impls: Vec<&'pkg HirImpl>,
     pub functions: HashMap<DefId, &'pkg HirFunction>,
+    conformances_by_trait: HashMap<DefId, Vec<&'pkg HirConformance>>,
     pub func_owner_impl: HashMap<DefId, &'pkg HirImpl>,
-    pub computed_props: HashMap<DefId, (&'pkg finch_sema::hir::HirComputedProp, DefId, bool)>,
     pub module_lets: HashMap<DefId, &'pkg HirModuleLet>,
 
     // Type monomorphization caches
@@ -79,6 +96,7 @@ pub(crate) struct LowerCtx<'pkg> {
     pub string_view_struct: Option<StructId>,
     pub range_cursor_class: HashMap<bool, ClassId>,
     pub array_cursor_class: HashMap<MirType, ClassId>,
+    pub snapshot_cursor_class: HashMap<Ty, ClassId>,
     pub mutable_box_class: HashMap<MirType, ClassId>,
     pub mutex_box_class: HashMap<MirType, ClassId>,
     pub hasher_class: Option<ClassId>,
@@ -90,52 +108,62 @@ pub(crate) struct LowerCtx<'pkg> {
     // Function & witness table monomorphization caches
     pub mono_funcs: HashMap<MonoKey, FuncId>,
     pub worklist: VecDeque<PendingMono>,
-    pub witness_cache: HashMap<(DefId, Ty), WitnessTableId>,
+    pending_keys: VecDeque<(MirType, Ty)>,
+    pub witness_cache: HashMap<(Vec<DefId>, Ty), WitnessTableId>,
     pub next_synthetic_id: u32,
 }
 
 impl<'pkg> LowerCtx<'pkg> {
+    /// Records an internal MIR lowering diagnostic instead of panicking on an unexpected HIR shape.
+    pub(crate) fn emit_internal_error(&mut self, message: impl Into<String>, span: Span) {
+        let msg = message.into();
+        let mut diag =
+            Diagnostic::error(format!("internal MIR lowering error: {msg}")).with_code("E9001");
+        if !span.is_dummy() {
+            diag = diag.with_primary_label(span, msg);
+        }
+        self.diagnostics.emit(diag);
+    }
+
     pub fn new(package: &'pkg TypedPackage, options: LowerOptions) -> Self {
         let mut structs = HashMap::new();
         let mut classes = HashMap::new();
-        let mut enums = HashMap::new();
+        let mut enums: HashMap<_, _> = package
+            .prelude_enums
+            .iter()
+            .map(|decl| (decl.def_id, decl))
+            .collect();
         let mut traits = HashMap::new();
-        let mut impls = Vec::new();
         let mut functions = HashMap::new();
         let mut func_owner_impl = HashMap::new();
-        let mut computed_props = HashMap::new();
         let mut module_lets = HashMap::new();
+        let mut conformances_by_trait = HashMap::new();
+        for conf in &package.conformances {
+            conformances_by_trait
+                .entry(conf.trait_def)
+                .or_insert_with(Vec::new)
+                .push(conf);
+        }
 
         for hmod in package.modules.values() {
             for s in &hmod.structs {
                 structs.insert(s.def_id, s);
-                for p in &s.computed_props {
-                    computed_props.insert(p.def_id, (p, s.def_id, false));
-                }
             }
             for c in &hmod.classes {
                 classes.insert(c.def_id, c);
-                for p in &c.computed_props {
-                    computed_props.insert(p.def_id, (p, c.def_id, true));
-                }
             }
             for e in &hmod.enums {
                 enums.insert(e.def_id, e);
             }
             for t in &hmod.traits {
                 traits.insert(t.def_id, t);
-                for m in &t.methods {
-                    functions.insert(m.def_id, m);
-                }
             }
             for imp in &hmod.impls {
-                impls.push(imp);
                 for m in &imp.methods {
-                    functions.insert(m.def_id, m);
                     func_owner_impl.insert(m.def_id, imp);
                 }
             }
-            for f in &hmod.functions {
+            for f in hmod.callables() {
                 functions.insert(f.def_id, f);
             }
             for ml in &hmod.module_lets {
@@ -152,10 +180,9 @@ impl<'pkg> LowerCtx<'pkg> {
             classes,
             enums,
             traits,
-            impls,
             functions,
+            conformances_by_trait,
             func_owner_impl,
-            computed_props,
             module_lets,
             struct_cache: HashMap::new(),
             enum_cache: HashMap::new(),
@@ -165,6 +192,7 @@ impl<'pkg> LowerCtx<'pkg> {
             string_view_struct: None,
             range_cursor_class: HashMap::new(),
             array_cursor_class: HashMap::new(),
+            snapshot_cursor_class: HashMap::new(),
             mutable_box_class: HashMap::new(),
             mutex_box_class: HashMap::new(),
             hasher_class: None,
@@ -174,6 +202,7 @@ impl<'pkg> LowerCtx<'pkg> {
             closure_env_class: HashMap::new(),
             mono_funcs: HashMap::new(),
             worklist: VecDeque::new(),
+            pending_keys: VecDeque::new(),
             witness_cache: HashMap::new(),
             next_synthetic_id: 0,
         }
@@ -200,58 +229,37 @@ impl<'pkg> LowerCtx<'pkg> {
         self.module.add_function(f)
     }
 
-    /// Looks up a matching conformance for `(concrete_ty, trait_def)`.
-    pub fn find_conformance(
+    fn conformances_for(
+        &self,
+        trait_def: DefId,
+    ) -> impl Iterator<Item = &'pkg HirConformance> + '_ {
+        self.conformances_by_trait
+            .get(&trait_def)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    fn implementation(&self, conf: &HirConformance, requirement: DefId) -> Option<DefId> {
+        let key = self
+            .functions
+            .get(&requirement)
+            .map(|method| &method.callable_key)
+            .or_else(|| self.package.prelude_requirements.get(&requirement))?;
+        conf.method_impls.get(key).copied()
+    }
+
+    /// Sema rejects overlaps. Reuse its structural matcher so repeated
+    /// parameters agree and projections can use the same substitution.
+    fn find_conformance(
         &self,
         concrete_ty: &Ty,
         trait_def: DefId,
-    ) -> Option<&'pkg HirConformance> {
-        // Exact match first.
-        if let Some(c) = self
-            .package
-            .conformances
-            .iter()
-            .find(|c| c.trait_def == trait_def && c.target_ty == *concrete_ty)
-        {
-            return Some(c);
-        }
-        // Generic nominal match (same nominal DefId or built-in container shape).
-        for c in &self.package.conformances {
-            if c.trait_def != trait_def {
-                continue;
-            }
-            if types::ty_matches_pattern(&c.target_ty, concrete_ty) {
-                return Some(c);
-            }
-        }
-        None
-    }
-
-    /// Finds the `Drop.drop` method `DefId` for a nominal class `DefId`, if any.
-    pub fn find_drop_method(&self, class_def: DefId) -> Option<(&'pkg HirConformance, DefId)> {
-        let drop_trait = WellKnown::Drop.def_id();
-        for c in &self.package.conformances {
-            if c.trait_def == drop_trait
-                && c.target_ty.nominal_def() == Some(class_def)
-                && let Some(&mdef) = c.method_impls.values().next()
-            {
-                return Some((c, mdef));
-            }
-        }
-        for imp in &self.impls {
-            if imp.trait_def == Some(drop_trait)
-                && imp.target_ty.nominal_def() == Some(class_def)
-                && let Some(m) = imp.methods.first()
-            {
-                // Fallback synthetic lookup without conformance.
-                if let Some(c) = self.package.conformances.iter().find(|c| {
-                    c.trait_def == drop_trait && c.target_ty.nominal_def() == Some(class_def)
-                }) {
-                    return Some((c, m.def_id));
-                }
-            }
-        }
-        None
+    ) -> Option<(&'pkg HirConformance, HashMap<TypeParamId, Ty>)> {
+        self.conformances_for(trait_def).find_map(|conf| {
+            finch_sema::traits::match_conformance_head(&conf.target_ty, concrete_ty)
+                .map(|subst| (conf, subst))
+        })
     }
 
     /// Sanitizes a type or symbol name into a deterministic linker-friendly identifier fragment.
@@ -269,55 +277,46 @@ impl<'pkg> LowerCtx<'pkg> {
     }
 }
 
+/// The final, verified output of lowering. Read access preserves the guarantee.
+/// Taking the module out to edit it discards the guarantee.
+#[derive(Debug)]
+pub struct VerifiedModule(MirModule);
+
+impl VerifiedModule {
+    pub fn as_module(&self) -> &MirModule {
+        &self.0
+    }
+
+    pub fn into_module(self) -> MirModule {
+        self.0
+    }
+}
+
 /// Lowers a type-checked [`TypedPackage`] into a verified [`MirModule`].
 pub fn lower_typed_package(
     package: &TypedPackage,
     options: &LowerOptions,
-) -> Result<MirModule, DiagnosticBag> {
+) -> Result<VerifiedModule, DiagnosticBag> {
     let mut ctx = LowerCtx::new(package, *options);
 
     // 1. Enqueue roots (main or @Test harness) and all reachable functions/methods/witnesses.
     ctx.lower_roots();
     ctx.drain_worklist();
+    while let Some((mir_ty, ty)) = ctx.pending_keys.pop_front() {
+        ctx.lower_key_callbacks(mir_ty, &ty);
+        ctx.drain_worklist();
+    }
 
     if ctx.diagnostics.has_errors() {
         return Err(ctx.diagnostics);
     }
 
-    // 2. Run canonical MIR passes on every lowered function (`cursor_sroa` -> `arc_elaborate` -> `handoff`).
-    let fn_count = ctx.module.functions.len();
-    for idx in 0..fn_count {
-        let mut func = std::mem::replace(
-            &mut ctx.module.functions[idx],
-            MirFunction::new(
-                FuncId::new(idx as u32),
-                "",
-                Vec::new(),
-                MirType::Void,
-                Span::DUMMY,
-            ),
-        );
-        if options.optimize {
-            let _ = run_cursor_sroa(&ctx.module, &mut func);
-        }
-        let _ = run_arc_elaboration(&ctx.module, &mut func);
-        let _ = run_handoff_lowering(&ctx.module, &mut func);
-        ctx.module.functions[idx] = func;
-    }
-
-    // 3. Formally verify the entire MIR module before handing off to codegen.
-    if let Err(errors) = verify_module(&ctx.module) {
+    ctx.disambiguate_symbols();
+    if let Err(errors) = run_module_passes(&mut ctx.module, options.optimize) {
         for err in errors {
             ctx.diagnostics.emit(err.to_diagnostic());
         }
         return Err(ctx.diagnostics);
     }
-
-    if ctx.diagnostics.has_errors() {
-        return Err(ctx.diagnostics);
-    }
-
-    // Keep deterministic ordering of any extra state; return verified MirModule.
-    let _ = BTreeMap::<(), ()>::new();
-    Ok(ctx.module)
+    Ok(VerifiedModule(ctx.module))
 }

@@ -19,10 +19,10 @@ pub func zeroizeValue<Z: Zeroize>(_ target: Z) {
 
 /// Compares two byte slices in constant time with respect to byte contents.
 ///
-/// Backed by `rt_batt_mem_ct_eq` (branchless XOR with `core::hint::black_box`)
+/// Backed by `rt_mem_ct_eq` (branchless XOR with `core::hint::black_box`)
 /// so secret comparison never short-circuits on the first differing byte.
 pub func constantTimeEq(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-    __rt_mem_ct_eq(a, b) != 0
+    rt_mem_ct_eq(a, b) != 0
 }
 
 /// Branchlessly selects `whenTrue` when `condition` is `true`, otherwise `whenFalse`.
@@ -111,13 +111,13 @@ impl SecretBytes {
     }
 
     /// Overwrites every stored byte with `0` (volatile-scrubbing the backing
-    /// buffer in place via `rt_batt_mem_wipe_handle` when uniquely owned) and
+    /// buffer in place via `rt_mem_wipe_handle` when uniquely owned) and
     /// marks the buffer as wiped.
     pub func wipe() {
         let count = self.raw.count
         let prev = self.raw
         self.raw = []
-        let _ = __rt_mem_wipe_handle(prev)
+        let _ = rt_mem_wipe_handle(prev)
         self.raw = makeZeroBytes(count)
         self.wiped = true
     }
@@ -178,7 +178,7 @@ pub class RingBuffer<T> {
     let mask: Int
 }
 
-impl < T > RingBuffer<T> {
+impl<T> RingBuffer<T> {
     /// Returns the power-of-two slot capacity of the ring buffer.
     pub func capacity() -> Int {
         self.mask + 1
@@ -319,7 +319,7 @@ pub class RingBufferCursor<T> {
     var index: Int
 }
 
-impl < T > Cursor for RingBufferCursor<T> {
+impl<T> Cursor for RingBufferCursor<T> {
     func next() -> T? {
         if self.index >= self.items.count {
             return nil
@@ -330,9 +330,8 @@ impl < T > Cursor for RingBufferCursor<T> {
     }
 }
 
-impl < T > Iterable for RingBuffer<T> {
-    func cursor(in scope: Scope) -> RingBufferCursor<T> {
-        let _ = scope
+impl<T> Sequence for RingBuffer<T> {
+    func iter() -> RingBufferCursor<T> {
         var snapshot: [T] = []
         var i = 0
         while i < self.size {
@@ -383,7 +382,7 @@ func makeZeroBytes(_ count: Int) -> [UInt8] {
 
 func scrubBytes(_ buffer: [UInt8]) -> [UInt8] {
     let count = buffer.count
-    let wiped = __rt_mem_wipe_handle(buffer)
+    let wiped = rt_mem_wipe_handle(buffer)
     if wiped != 0 {
         return buffer
     }
@@ -507,7 +506,7 @@ pub class Slab<T> {
     var liveCount: Int
 }
 
-impl < T > Slab<T> {
+impl<T> Slab<T> {
     /// Returns the number of live occupied entries in the slab.
     pub func count() -> Int {
         self.liveCount
@@ -645,10 +644,7 @@ func formatScaledTwoDecimals(_ totalBytes: Int, unit: Int, suffix: String) -> St
     if hundredths >= 100 {
         return "\(whole + 1) \(suffix)"
     }
-    if hundredths < 10 {
-        return "\(whole).0\(hundredths) \(suffix)"
-    }
-    return "\(whole).\(hundredths) \(suffix)"
+    return f"{whole}.{hundredths:02d} {suffix}"
 }
 
 impl ByteSize {

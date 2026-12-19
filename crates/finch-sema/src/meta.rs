@@ -7,7 +7,7 @@
 //! 2. [`MetaTypeEntry`]: public structs/classes/enums/aliases, fields, cases, synthesized
 //!    memberwise `init`/`copy` visibility, `Send` & cycle reachability facts.
 //! 3. [`MetaFuncEntry`] / [`MetaConformanceEntry`]: ordered-label signatures, inferred
-//!    callback summaries, exit-safety summaries, associated-type bindings, and witness slots.
+//!    callback and ownership summaries, exit safety, associated types and witness slots.
 //! 4. [`MetaTemplateEntry`]: generic & trait-default body templates and content fingerprints
 //!    for downstream monomorphization & invalidation.
 
@@ -20,15 +20,17 @@ use crate::hir::{
     ConstValue, ExitEffectSummary, HirGenericParam, HirModule, HirWherePredicate, ParamSummary,
     TypeFacts, TypedPackage, Vis,
 };
-use crate::ids::{CallableKey, ModuleId};
+use crate::ids::{CallableKey, DefId, ModuleId};
 use crate::module_loader::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
     ExternalTypeSummary,
 };
 use crate::ty::Ty;
 
-/// Current `.meta` binary/JSON schema format version.
-pub const META_FORMAT_VERSION: u32 = 1;
+/// Version 3 extends the function fingerprint with ownership effects,
+/// including references a method stores through its receiver. Recompile
+/// older modules rather than relying on a missing retention summary.
+pub const META_FORMAT_VERSION: u32 = 3;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -71,6 +73,7 @@ pub struct MetaEnumCaseEntry {
 pub enum MetaTypeKind {
     Struct,
     Class,
+    Actor,
     Enum,
     TypeAlias,
 }
@@ -78,6 +81,7 @@ pub enum MetaTypeKind {
 /// Section 2: Public type definition, layout/visibility metadata, and `Send`/cycle facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaTypeEntry {
+    pub source_def_id: DefId,
     pub name: String,
     pub kind: MetaTypeKind,
     pub generics: Vec<HirGenericParam>,
@@ -114,6 +118,10 @@ pub struct MetaFuncEntry {
     pub ret_ty: Ty,
     pub ret_sending: bool,
     pub callback_summaries: Vec<ParamSummary>,
+    /// Cross-module aliasing, retention and task-transfer effects. Absent
+    /// for foreign declarations with no Finch body.
+    #[serde(default)]
+    pub ownership_summary: Option<crate::OwnershipSummary>,
     pub exit_summary: ExitEffectSummary,
     pub symbol: String,
 }
@@ -211,6 +219,7 @@ impl ModuleSummary {
                 .as_ref()
                 .is_some_and(|ops| ops.vis.is_pub());
             types.push(MetaTypeEntry {
+                source_def_id: s.def_id,
                 name: s.name.clone(),
                 kind: MetaTypeKind::Struct,
                 generics: s.generics.clone(),
@@ -239,8 +248,13 @@ impl ModuleSummary {
                 continue;
             }
             types.push(MetaTypeEntry {
+                source_def_id: c.def_id,
                 name: c.name.clone(),
-                kind: MetaTypeKind::Class,
+                kind: if c.is_actor {
+                    MetaTypeKind::Actor
+                } else {
+                    MetaTypeKind::Class
+                },
                 generics: c.generics.clone(),
                 fields: c
                     .fields
@@ -267,6 +281,7 @@ impl ModuleSummary {
                 continue;
             }
             types.push(MetaTypeEntry {
+                source_def_id: e.def_id,
                 name: e.name.clone(),
                 kind: MetaTypeKind::Enum,
                 generics: e.generics.clone(),
@@ -291,6 +306,7 @@ impl ModuleSummary {
                 continue;
             }
             types.push(MetaTypeEntry {
+                source_def_id: ta.def_id,
                 name: ta.name.clone(),
                 kind: MetaTypeKind::TypeAlias,
                 generics: ta.generics.clone(),
@@ -340,7 +356,7 @@ impl ModuleSummary {
 
         let mut functions = Vec::new();
         for f in &hmod.functions {
-            if f.vis == Vis::Pub {
+            if f.vis == Vis::Pub && !f.is_test {
                 let entry = build_func_entry(pkg, hmod, None, f);
                 if !f.generics.is_empty() {
                     templates.push(MetaTemplateEntry {
@@ -423,7 +439,7 @@ impl ModuleSummary {
     }
 
     /// Computes a deterministic 64-bit FNV-1a fingerprint over all public interface
-    /// facts, callback summaries, exit summaries, `Send`/cycle facts, and templates.
+    /// facts, callback and ownership effects, exit summaries, `Send`/cycle facts and templates.
     pub fn recompute_fingerprint(&self) -> u64 {
         let mut cloned = self.clone();
         cloned.identity.fingerprint = 0;
@@ -436,7 +452,7 @@ impl ModuleSummary {
         serde_json::to_string_pretty(self).map_err(|e| MetaError::Serialization(e.to_string()))
     }
 
-    /// Deserializes a `.meta` summary from JSON and verifies its internal fingerprint.
+    /// Deserializes a `.meta` summary. Call [`Self::verify_compatibility`] before import.
     pub fn from_json(json: &str) -> Result<Self, MetaError> {
         let summary: Self =
             serde_json::from_str(json).map_err(|e| MetaError::Serialization(e.to_string()))?;
@@ -496,11 +512,11 @@ impl ModuleSummary {
             .iter()
             .map(|t| ExternalTypeSummary {
                 name: t.name.clone(),
-                is_class: t.kind == MetaTypeKind::Class,
+                is_class: matches!(t.kind, MetaTypeKind::Class | MetaTypeKind::Actor),
                 is_opaque: false,
                 generic_params: t.generics.iter().map(|g| g.name.clone()).collect(),
                 facts: t.facts.clone(),
-                source_def_id: None,
+                source_def_id: Some(t.source_def_id),
             })
             .collect();
         let traits = self
@@ -547,6 +563,7 @@ fn meta_func_to_external(m: &MetaFuncEntry) -> ExternalFuncSummary {
         is_blocking: m.exit_summary.can_block,
         is_audited_exit_safe: m.exit_summary.audited_safe,
         callback_summaries: m.callback_summaries.clone(),
+        ownership_summary: m.ownership_summary.clone(),
         exit_summary: Some(m.exit_summary.clone()),
     }
 }
@@ -586,6 +603,7 @@ fn build_func_entry(
             .collect(),
         ret_ty: f.ret_ty.clone(),
         ret_sending: f.ret_sending,
+        ownership_summary: pkg.ownership_summaries.get(&f.def_id).cloned(),
         callback_summaries: pkg
             .callback_summaries
             .get(&f.def_id)

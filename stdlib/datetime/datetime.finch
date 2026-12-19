@@ -8,7 +8,9 @@
 /// wall-clock dates/times.
 
 import bytes
-import json
+import math
+import strings
+@Test import json
 import time
 
 // ---- Constants ----
@@ -24,110 +26,35 @@ let MAX_OFFSET_SECONDS: Int = 93599 // 25:59:59
 
 // ---- Internal Math & ASCII Helpers ----
 
-func divFloor(_ a: Int, _ b: Int) -> Int {
-    var q = a / b
-    let r = a % b
-    if r < 0 {
-        q -= 1
-    }
-    return q
+// Every calendar divisor is a fixed positive unit. Check that invariant
+// before extracting a result so a violated assumption stops the operation.
+func splitUnits(_ amount: Int, _ unit: Int) -> (Int, Int) {
+    let pair = math.divModFloor(amount, by: unit)
+    precondition(pair.isOk)
+    return pair.unwrapOr((0, 0))
 }
 
-func modFloor(_ a: Int, _ b: Int) -> Int {
-    var r = a % b
-    if r < 0 {
-        r += b
-    }
-    return r
+func unitRemainder(_ amount: Int, _ unit: Int) -> Int {
+    let remainder = math.modFloor(amount, by: unit)
+    precondition(remainder.isOk)
+    return remainder.unwrapOr(0)
 }
 
-func asciiTable() -> [String] {
-    [
-        "\0", "\u{01}", "\u{02}", "\u{03}", "\u{04}", "\u{05}", "\u{06}", "\u{07}",
-        "\u{08}", "\t", "\n", "\u{0B}", "\u{0C}", "\r", "\u{0E}", "\u{0F}",
-        "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}",
-        "\u{18}", "\u{19}", "\u{1A}", "\u{1B}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{1F}",
-        " ", "!", "\"", "#", "$", "%", "&", "'",
-        "(", ")", "*", "+", ",", "-", ".", "/",
-        "0", "1", "2", "3", "4", "5", "6", "7",
-        "8", "9", ":", ";", "<", "=", ">", "?",
-        "@", "A", "B", "C", "D", "E", "F", "G",
-        "H", "I", "J", "K", "L", "M", "N", "O",
-        "P", "Q", "R", "S", "T", "U", "V", "W",
-        "X", "Y", "Z", "[", "\\", "]", "^", "_",
-        "`", "a", "b", "c", "d", "e", "f", "g",
-        "h", "i", "j", "k", "l", "m", "n", "o",
-        "p", "q", "r", "s", "t", "u", "v", "w",
-        "x", "y", "z", "{", "|", "}", "~", "\u{7F}",
-    ]
-}
-
-func asciiBytesToString(_ raw: [UInt8]) -> String {
-    let table = asciiTable()
-    var parts: [String] = []
-    for b in raw {
-        let code = Int(b)
-        if code >= 0 && code < 128 {
-            parts = parts.appending(table[code])
-        } else {
-            parts = parts.appending("?")
-        }
-    }
-    return parts.join("")
-}
-
-func pad2(_ n: Int) -> String {
-    if n < 10 {
-        return "0\(n)"
-    }
-    return "\(n)"
-}
-
-func pad4(_ n: Int) -> String {
-    if n < 10 {
-        return "000\(n)"
-    }
-    if n < 100 {
-        return "00\(n)"
-    }
-    if n < 1000 {
-        return "0\(n)"
-    }
-    return "\(n)"
+func asciiBytesToString(_ bytes: [UInt8]) -> String {
+    // TZif abbreviations use one question mark per non-ASCII byte.
+    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
 }
 
 func formatYearIso(_ year: Int) -> String {
-    if year < 0 {
-        return "-" + pad4(-year)
-    }
-    return pad4(year)
+    if year < 0 { return f"{year:05d}" }
+    return f"{year:04d}"
 }
 
 func formatFractionalNanos(_ nanos: Int) -> String {
-    if nanos <= 0 {
-        return ""
-    }
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-    var vals: [Int] = []
-    var rem = nanos
-    var i = 0
-    while i < 9 {
-        vals = vals.appending(rem % 10)
-        rem = rem / 10
-        i += 1
-    }
-    // vals[0] is least significant digit, vals[8] is most significant
-    var lastNonZero = 0
-    while lastNonZero < 9 && vals[lastNonZero] == 0 {
-        lastNonZero += 1
-    }
-    var out: [String] = ["."]
-    var idx = 8
-    while idx >= lastNonZero {
-        out = out.appending(digits[vals[idx]])
-        idx -= 1
-    }
-    return out.join("")
+    if nanos <= 0 { return "" }
+    let digits = f"{nanos:09d}"
+    guard let last = digits.utf8.lastIndex(where: { byte in byte != 48 }) else { return "" }
+    return "." + digits.prefix(last + 1)
 }
 
 func parseExactDigits(_ raw: [UInt8], start: Int, count: Int) -> Int? {
@@ -200,8 +127,9 @@ func civilFromDays(_ daysSinceEpoch: Int) -> (Int, Int, Int) {
 }
 
 func epochSecondsToCivilParts(_ epochSecs: Int, nanos: Int) -> Result<CivilDateTime, DateTimeError> {
-    let days = divFloor(epochSecs, SECONDS_PER_DAY)
-    let secsOfDay = modFloor(epochSecs, SECONDS_PER_DAY)
+    let daysParts = splitUnits(epochSecs, SECONDS_PER_DAY)
+    let days = daysParts.0
+    let secsOfDay = daysParts.1
     let date = CivilDate.fromDaysSinceEpoch(days)?
     let hour = secsOfDay / SECONDS_PER_HOUR
     let minute = (secsOfDay % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
@@ -511,9 +439,9 @@ impl UtcOffset {
         let mm = (absSecs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
         let ss = absSecs % SECONDS_PER_MINUTE
         if ss != 0 {
-            return "\(sign)\(pad2(hh)):\(pad2(mm)):\(pad2(ss))"
+            return f"{sign}{hh:02d}:{mm:02d}:{ss:02d}"
         }
-        return "\(sign)\(pad2(hh)):\(pad2(mm))"
+        return f"{sign}{hh:02d}:{mm:02d}"
     }
 }
 
@@ -573,7 +501,7 @@ impl Decode for CivilDate {
 
 func isoWeeksInYear(_ year: Int) -> Int {
     let jan1Days = daysFromCivil(year: year, month: 1, day: 1)
-    let isoDow = modFloor(jan1Days + 3, 7) + 1 // 1=Mon..7=Sun
+    let isoDow = unitRemainder(jan1Days + 3, 7) + 1 // 1=Mon..7=Sun
     if isoDow == 4 || (isoDow == 3 && CivilDate.isLeapYear(year: year)) {
         return 53
     }
@@ -583,7 +511,7 @@ func isoWeeksInYear(_ year: Int) -> Int {
 impl CivilDate {
     /// Returns `true` if `year` is a leap year in the proleptic Gregorian calendar.
     pub static func isLeapYear(year: Int) -> Bool {
-        (modFloor(year, 4) == 0 && modFloor(year, 100) != 0) || modFloor(year, 400) == 0
+        (unitRemainder(year, 4) == 0 && unitRemainder(year, 100) != 0) || unitRemainder(year, 400) == 0
     }
 
     /// Returns the number of days in `month` (`1...12`) of `year`, or `0` if `month` is out of range.
@@ -657,12 +585,12 @@ impl CivilDate {
 
     /// Formats this date as ISO 8601 `"YYYY-MM-DD"`.
     pub func formatIso() -> String {
-        "\(formatYearIso(self.year))-\(pad2(self.month))-\(pad2(self.day))"
+        f"{formatYearIso(self.year)}-{self.month:02d}-{self.day:02d}"
     }
 
     /// Returns the day of the week for this date.
     pub func weekday() -> Weekday {
-        let iso = modFloor(self.daysSinceEpoch() + 3, 7) + 1
+        let iso = unitRemainder(self.daysSinceEpoch() + 3, 7) + 1
         if iso == 1 { return .monday }
         if iso == 2 { return .tuesday }
         if iso == 3 { return .wednesday }
@@ -720,8 +648,9 @@ impl CivilDate {
         guard let totalMonths = baseMonths.checkedAdd(months) else {
             return .err(.outOfRange("month addition overflow"))
         }
-        let newYear = divFloor(totalMonths, 12)
-        let newMonth = modFloor(totalMonths, 12) + 1
+        let newYearParts = splitUnits(totalMonths, 12)
+        let newYear = newYearParts.0
+        let newMonth = newYearParts.1 + 1
         if newYear < MIN_CIVIL_YEAR || newYear > MAX_CIVIL_YEAR {
             return .err(.outOfRange("year \(newYear) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
         }
@@ -920,7 +849,7 @@ impl CivilTime {
 
     /// Formats this time as ISO 8601 `"HH:MM:SS"` (with trimmed fractional seconds when non-zero).
     pub func formatIso() -> String {
-        "\(pad2(self.hour)):\(pad2(self.minute)):\(pad2(self.second))\(formatFractionalNanos(self.nanosecond))"
+        f"{self.hour:02d}:{self.minute:02d}:{self.second:02d}{formatFractionalNanos(self.nanosecond)}"
     }
 }
 
@@ -1128,8 +1057,9 @@ func spanClockToSecondsAndNanos(_ span: Span) -> Result<(Int, Int), DateTimeErro
     guard let s2 = s1.checkedAdd(span.seconds) else {
         return .err(.outOfRange("span clock seconds overflow"))
     }
-    let nsCarry = divFloor(span.nanoseconds, NANOS_PER_SEC)
-    let nsRem = modFloor(span.nanoseconds, NANOS_PER_SEC)
+    let nsCarryParts = splitUnits(span.nanoseconds, NANOS_PER_SEC)
+    let nsCarry = nsCarryParts.0
+    let nsRem = nsCarryParts.1
     guard let totalSecs = s2.checkedAdd(nsCarry) else {
         return .err(.outOfRange("span clock seconds overflow"))
     }
@@ -1277,16 +1207,18 @@ impl CivilDateTime {
         }
         let clockDelta = spanClockToSecondsAndNanos(span)?
         let totalNanosRaw = self.time.nanosecond + clockDelta.1
-        let nanoCarry = divFloor(totalNanosRaw, NANOS_PER_SEC)
-        let finalNanos = modFloor(totalNanosRaw, NANOS_PER_SEC)
+        let nanoCarryParts = splitUnits(totalNanosRaw, NANOS_PER_SEC)
+        let nanoCarry = nanoCarryParts.0
+        let finalNanos = nanoCarryParts.1
         guard let secDeltaWithCarry = clockDelta.0.checkedAdd(nanoCarry) else {
             return .err(.outOfRange("clock span seconds overflow"))
         }
         guard let totalSecFromMidnight = self.time.secondsSinceMidnight().checkedAdd(secDeltaWithCarry) else {
             return .err(.outOfRange("clock span seconds overflow"))
         }
-        let dayCarry = divFloor(totalSecFromMidnight, SECONDS_PER_DAY)
-        let remSec = modFloor(totalSecFromMidnight, SECONDS_PER_DAY)
+        let dayCarryParts = splitUnits(totalSecFromMidnight, SECONDS_PER_DAY)
+        let dayCarry = dayCarryParts.0
+        let remSec = dayCarryParts.1
         let finalDate = curDate.addingDays(dayCarry)?
         let h = remSec / SECONDS_PER_HOUR
         let m = (remSec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
@@ -1408,7 +1340,7 @@ impl Instant {
 
     /// Reads the current physical UTC instant from the system clock.
     pub static func now() -> Instant {
-        let raw = __rt_datetime_now_utc()
+        let raw = rt_datetime_now_utc()
         if raw.count < 12 {
             return Instant.unixEpoch()
         }
@@ -1435,16 +1367,18 @@ impl Instant {
     /// Constructs a normalized `Instant` from signed milliseconds since the Unix epoch
     /// (e.g., `-1500` becomes `epochSeconds = -2, nanosecond = 500_000_000`).
     pub static func fromEpochMillis(_ millis: Int) -> Instant {
-        let secs = divFloor(millis, 1000)
-        let remMillis = modFloor(millis, 1000)
+        let secsParts = splitUnits(millis, 1000)
+        let secs = secsParts.0
+        let remMillis = secsParts.1
         return Instant(epochSeconds: secs, nanosecond: remMillis * NANOS_PER_MILLI)
     }
 
     /// Constructs a normalized `Instant` from signed `seconds` and `nanos`, carrying overflow
     /// nanoseconds into `epochSeconds` with checked arithmetic.
     pub static func fromEpochNanos(seconds: Int, nanos: Int) -> Result<Instant, DateTimeError> {
-        let carry = divFloor(nanos, NANOS_PER_SEC)
-        let remNanos = modFloor(nanos, NANOS_PER_SEC)
+        let carryParts = splitUnits(nanos, NANOS_PER_SEC)
+        let carry = carryParts.0
+        let remNanos = carryParts.1
         guard let normSecs = seconds.checkedAdd(carry) else {
             return .err(.outOfRange("epoch seconds overflow"))
         }
@@ -1499,8 +1433,9 @@ impl Instant {
 
     /// Adds signed `nanos` to this `Instant` with overflow checking.
     pub func addNanos(_ nanos: Int) -> Result<Instant, DateTimeError> {
-        let carry = divFloor(nanos, NANOS_PER_SEC)
-        let rem = modFloor(nanos, NANOS_PER_SEC)
+        let carryParts = splitUnits(nanos, NANOS_PER_SEC)
+        let carry = carryParts.0
+        let rem = carryParts.1
         guard let s = self.epochSeconds.checkedAdd(carry) else {
             return .err(.outOfRange("adding nanoseconds overflows Instant"))
         }
@@ -1816,9 +1751,9 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
 
 func posixDstLocalEpochSeconds(year: Int, date: PosixDstDate) -> Int {
     let firstDays = daysFromCivil(year: year, month: date.month, day: 1)
-    let isoDow = modFloor(firstDays + 3, 7) + 1 // 1=Mon..7=Sun
+    let isoDow = unitRemainder(firstDays + 3, 7) + 1 // 1=Mon..7=Sun
     let firstPosixDow = isoDow % 7 // 0=Sun..6=Sat
-    let firstMatchDay = 1 + modFloor(date.weekday - firstPosixDow, 7)
+    let firstMatchDay = 1 + unitRemainder(date.weekday - firstPosixDow, 7)
     var day = firstMatchDay + (date.week - 1) * 7
     let maxDay = CivilDate.daysInMonth(year: year, month: date.month)
     while day > maxDay {
@@ -1832,7 +1767,9 @@ func evalPosixRule(_ rule: PosixTzRule, utcSeconds: Int) -> TzInfo {
     if !rule.hasDst {
         return TzInfo(utOffset: rule.stdOffset, isDst: false, abbrev: rule.stdAbbrev)
     }
-    let approxDays = divFloor(utcSeconds + rule.stdOffset, SECONDS_PER_DAY)
+    let quotient = math.divFloor(utcSeconds + rule.stdOffset, by: SECONDS_PER_DAY)
+    precondition(quotient.isOk)
+    let approxDays = quotient.unwrapOr(0)
     let year = civilFromDays(approxDays).0
     let startUtc = posixDstLocalEpochSeconds(year: year, date: rule.dstStart) - rule.stdOffset
     let endUtc = posixDstLocalEpochSeconds(year: year, date: rule.dstEnd) - rule.dstOffset
@@ -2081,7 +2018,7 @@ impl TimeZone {
         if name.isEmpty {
             return .err(.unknownTimeZone(name))
         }
-        let wire = __rt_datetime_tz_info(1, name)
+        let wire = rt_datetime_read_tzif(name)
         if wire.isEmpty || Int(wire[0]) != 1 {
             return .err(.unknownTimeZone(name))
         }
@@ -2091,7 +2028,7 @@ impl TimeZone {
 
     /// Detects and loads the host system's local IANA time zone, falling back to `TimeZone.utc()`.
     pub static func system() -> TimeZone {
-        let wire = __rt_datetime_tz_info(0, "")
+        let wire = rt_datetime_system_tz()
         if wire.count <= 1 || Int(wire[0]) != 1 {
             return TimeZone.utc()
         }
@@ -3320,9 +3257,12 @@ func hashableSetAndMapDeduplication() {
     #expect(setI.contains(i3))
 
     let d1 = CivilDate.parseIso("2026-12-17").unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
-    let d2 = CivilDate.of(year: 2026, month: 12, day: 17).unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
-    let d3 = CivilDate.of(year: 2027, month: 1, day: 1).unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
-    let d4 = CivilDate.of(year: 2026, month: 12, day: 18).unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d2 = CivilDate.of(year: 2026, month: 12, day: 17)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d3 = CivilDate.of(year: 2027, month: 1, day: 1)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d4 = CivilDate.of(year: 2026, month: 12, day: 18)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
     #expect(d1 == d2 && d1 != d4 && d1 != d3)
     let setD = Set.from([d1, d2, d3])
     #expect(setD.count == 2)
@@ -3378,7 +3318,11 @@ func weekdayDisplayNavigationAndFromIsoNumber() {
 
 @Test
 func spanFluentBuilderAndNegation() {
-    let s = Span.days(2).withHours(3).withMinutes(4).withSeconds(5).withNanoseconds(6)
+    let s = Span.days(2)
+        .withHours(3)
+        .withMinutes(4)
+        .withSeconds(5)
+        .withNanoseconds(6)
     #expect(s.days == 2 && s.hours == 3 && s.minutes == 4 && s.seconds == 5 && s.nanoseconds == 6)
     #expect(Span.days(2).withHours(3) == Span.days(2).adding(Span.hours(3)))
     #expect(!s.isZero())
@@ -3402,5 +3346,22 @@ func dateTimeErrorDisplayMessagesAreDescriptive() {
     for e in errs {
         #expect(!e.description().isEmpty)
         #expect(!e.debugDescription().isEmpty)
+    }
+}
+
+@Test
+func calendarArithmeticBeforeEpochAndJanuary() {
+    #expect(Instant.fromEpochSeconds(-1).toRfc3339() == "1969-12-31T23:59:59Z")
+    #expect(Instant.fromEpochSeconds(1).toRfc3339() == "1970-01-01T00:00:01Z")
+    match Instant.fromEpochNanos(seconds: 0, nanos: -1) {
+        case let .ok(t) => #expect(t.epochSeconds == -1 && t.nanosecond == 999_999_999)
+        case .err(_) => #expect(false)
+    }
+    match CivilDate.of(year: 0, month: 1, day: 1) {
+        case let .ok(january) => {
+            #expect(january.addingMonths(-1) == CivilDate.of(year: -1, month: 12, day: 1))
+            #expect(january.addingMonths(1) == CivilDate.of(year: 0, month: 2, day: 1))
+        }
+        case .err(_) => #expect(false)
     }
 }

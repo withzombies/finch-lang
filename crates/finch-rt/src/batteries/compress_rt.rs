@@ -1,7 +1,8 @@
 //! Rust-backed `compress` C-ABI primitives for Finch (`finch-rt`):
-//! - `rt_batt_compress` (`0=gzip`, `1=zlib`, `2=deflate`, `level: 0..=9`)
-//! - `rt_batt_decompress` (`0=gzip`, `1=zlib`, `2=deflate`, enforcing `max_out` against zip bombs)
+//! - `rt_compress` (`0=gzip`, `1=zlib`, `2=deflate`, `level: 0..=9`)
+//! - `rt_decompress` (`0=gzip`, `1=zlib`, `2=deflate`, enforcing `max_out` against zip bombs)
 
+use crate::batteries::input::buffer_export;
 use std::io::{Read, Write};
 
 use finch_abi::ObjHeader;
@@ -10,28 +11,23 @@ use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 
 use crate::batteries::wire::{
-    ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, exceeds_max_out, read_bytes_obj,
-    validate_compress_alg, validate_compress_level, validate_decompress_max_out, wire_err, wire_ok,
+    ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, exceeds_max_out, validate_compress_alg,
+    validate_compress_level, validate_decompress_max_out, wire_err, wire_ok,
 };
 
-/// Compresses `input` bytes using:
-/// - `alg == 0`: gzip
-/// - `alg == 1`: zlib
-/// - `alg == 2`: raw deflate
-///
-/// with compression `level` in `0..=9`.
-///
-/// Wire response (`[UInt8]`): `[1, ..compressed]` or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `input` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_compress_param_and_limit_guards
-pub unsafe extern "C" fn rt_batt_compress(
-    alg: i64,
-    level: i64,
-    input: *const ObjHeader,
-) -> *mut ObjHeader {
+buffer_export! {
+    /// Compresses `input` bytes using:
+    /// - `alg == 0`: gzip
+    /// - `alg == 1`: zlib
+    /// - `alg == 2`: raw deflate
+    ///
+    /// with compression `level` in `0..=9`.
+    ///
+    /// Wire response (`[UInt8]`): `[1, ..compressed]` or `[0, err_code, ..utf8_msg]`.
+    fn rt_compress(alg: i64, level: i64, input: bytes) -> *mut ObjHeader => compress;
+}
+
+fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
     let alg_id = match validate_compress_alg(alg) {
         Ok(id) => id,
         Err((code, msg)) => return wire_err(code, msg),
@@ -40,9 +36,6 @@ pub unsafe extern "C" fn rt_batt_compress(
         Ok(l) => l,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `input` is null or a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let bytes = unsafe { read_bytes_obj(input) };
     let comp = Compression::new(level_u32);
 
     let compressed = match alg_id {
@@ -88,24 +81,19 @@ fn read_bounded<R: Read>(
     Ok(out)
 }
 
-/// Decompresses `input` bytes using:
-/// - `alg == 0`: gzip
-/// - `alg == 1`: zlib
-/// - `alg == 2`: raw deflate
-///
-/// Enforces `max_out` strictly via `.take(max_out + 1)` to protect against zip bombs.
-///
-/// Wire response (`[UInt8]`): `[1, ..decompressed]` or `[0, err_code, ..utf8_msg]`.
-///
-/// # Safety
-/// `input` must be null or a valid live Finch `[UInt8]` / `String` `BufferHeader`.
-#[unsafe(no_mangle)]
-// KANI: proof_batteries_compress_param_and_limit_guards
-pub unsafe extern "C" fn rt_batt_decompress(
-    alg: i64,
-    max_out: i64,
-    input: *const ObjHeader,
-) -> *mut ObjHeader {
+buffer_export! {
+    /// Decompresses `input` bytes using:
+    /// - `alg == 0`: gzip
+    /// - `alg == 1`: zlib
+    /// - `alg == 2`: raw deflate
+    ///
+    /// Enforces `max_out` strictly via `.take(max_out + 1)` to protect against zip bombs.
+    ///
+    /// Wire response (`[UInt8]`): `[1, ..decompressed]` or `[0, err_code, ..utf8_msg]`.
+    fn rt_decompress(alg: i64, max_out: i64, input: bytes) -> *mut ObjHeader => decompress;
+}
+
+fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
     let alg_id = match validate_compress_alg(alg) {
         Ok(id) => id,
         Err((code, msg)) => return wire_err(code, msg),
@@ -114,9 +102,6 @@ pub unsafe extern "C" fn rt_batt_decompress(
         Ok(pair) => pair,
         Err((code, msg)) => return wire_err(code, msg),
     };
-    // SAFETY: Caller guarantees `input` is null or a live `BufferHeader`.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    let bytes = unsafe { read_bytes_obj(input) };
 
     let res = match alg_id {
         0 => read_bounded(GzDecoder::new(bytes), limit, take_limit),

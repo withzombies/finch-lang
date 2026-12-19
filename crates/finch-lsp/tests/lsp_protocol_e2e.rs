@@ -98,8 +98,8 @@ fn e2e_initialize_diagnostics_e0411_and_non_exhaustive_then_fix_clears() {
     let uri = path_to_file_uri(&main_path);
 
     // Program with THREE real `finch-sema` errors:
-    // 1. E0410 `sending` use-after-transfer (with relatedInformation pointing to transfer site!)
-    // 2. E0411 overlapping `sending` alias arguments in one call
+    // 1. E0410 `move` use-after-transfer (with relatedInformation pointing to transfer site!)
+    // 2. E0411 overlapping `move` alias arguments in one call
     // 3. E0311 non-exhaustive `match` on enum `Color`
     let broken_src = r#"class Box {
     pub var value: Int
@@ -111,25 +111,25 @@ enum Color {
     case blue
 }
 
-func consume(_ b: sending Box) -> Int {
+func consume(_ b: Box) -> Int {
     return b.value
 }
 
-func consumePair(_ a: sending Box, _ b: Box) -> Int {
+func consumePair(_ a: Box, _ b: Box) -> Int {
     return a.value + b.value
 }
 
-func testSending() -> Int {
+func testMove() -> Int {
     let first = Box(value: 10)
     let alias = first
-    let n = consume(first)
+    let n = consume(move first)
     return n + alias.value
 }
 
 func testOverlap() -> Int {
     let b = Box(value: 1)
     let alias = b
-    return consumePair(b, alias)
+    return consumePair(move b, alias)
 }
 
 func describe(_ c: Color) -> Int {
@@ -151,23 +151,23 @@ enum Color {
     case blue
 }
 
-func consume(_ b: sending Box) -> Int {
+func consume(_ b: Box) -> Int {
     return b.value
 }
 
-func consumePair(_ a: sending Box, _ b: Box) -> Int {
+func consumePair(_ a: Box, _ b: Box) -> Int {
     return a.value + b.value
 }
 
-func testSending() -> Int {
+func testMove() -> Int {
     let first = Box(value: 10)
-    return consume(first)
+    return consume(move first)
 }
 
 func testOverlap() -> Int {
     let a = Box(value: 1)
     let b = Box(value: 2)
-    return consumePair(a, b)
+    return consumePair(move a, b)
 }
 
 func describe(_ c: Color) -> Int {
@@ -227,7 +227,7 @@ func describe(_ c: Color) -> Int {
     assert_eq!(caps["workspaceSymbolProvider"], json!(true));
     assert_eq!(
         caps["completionProvider"]["triggerCharacters"],
-        json!(["."])
+        json!([".", ":"])
     );
     assert_eq!(
         caps["signatureHelpProvider"]["triggerCharacters"],
@@ -255,7 +255,7 @@ func describe(_ c: Color) -> Int {
         .iter()
         .find(|d| d.code.as_deref() == Some("E0410"))
         .unwrap_or_else(|| {
-            panic!("expected E0410 use-after-sending diagnostic, got: {first_diags:#?}")
+            panic!("expected E0410 use-after-move diagnostic, got: {first_diags:#?}")
         });
     assert!(
         e0410
@@ -268,7 +268,7 @@ func describe(_ c: Color) -> Int {
         first_diags
             .iter()
             .any(|d| d.code.as_deref() == Some("E0411")),
-        "expected E0411 overlapping sending alias diagnostic, got: {first_diags:#?}"
+        "expected E0411 overlapping move alias diagnostic, got: {first_diags:#?}"
     );
     assert!(
         first_diags
@@ -911,7 +911,7 @@ func main() {
         "missing .ready: {dot_labels:?}"
     );
 
-    // 14: Identifier completion -> locals (`trip`, `items`), prelude (`print`, `scoped`, `withScope`), stdlib modules (`io`, `sync`, `json`), keywords (`sending`, `par`)
+    // 14: Identifier completion -> locals (`trip`, `items`), prelude (`print`, `scoped`, `withScope`), stdlib modules (`io`, `sync`, `json`), keywords (`move`, `par`)
     let id_comp: CompletionList =
         serde_json::from_value(find_response(&frames, 14)["result"].clone()).unwrap();
     let id_labels: Vec<&str> = id_comp.items.iter().map(|i| i.label.as_str()).collect();
@@ -929,7 +929,7 @@ func main() {
     );
     assert!(id_labels.contains(&"io"), "missing stdlib module io");
     assert!(id_labels.contains(&"sync"), "missing stdlib module sync");
-    assert!(id_labels.contains(&"sending"), "missing keyword sending");
+    assert!(id_labels.contains(&"move"), "missing keyword move");
     assert!(id_labels.contains(&"par"), "missing keyword par");
 
     // 20: SignatureHelp for `transfer(from: "a", to: "b", ` -> activeParameter == 2!

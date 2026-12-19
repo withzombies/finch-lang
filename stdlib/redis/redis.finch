@@ -7,8 +7,10 @@
 /// Everything that crosses green threads (`RedisStream`, `RedisDialer`,
 /// `RedisPool`, `KvEngine`, `MemoryHub`) is data-only and therefore `Send`.
 
+import endian
 import io
-import json
+import ip
+import strings
 import sync
 import tasks
 
@@ -46,6 +48,7 @@ impl Display for RedisError {
 func ioToRedis(_ error: IOError) -> RedisError {
     return match error {
         case .closed => .closed
+        case .limitExceeded => .connection("byte limit exceeded")
         case .notFound => .connection("not found")
         case .unsupported => .connection("unsupported operation")
         case let .other(m) => .connection(m)
@@ -242,13 +245,29 @@ func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> 
         case .nullValue => if resp3 { .ok("_\r\n") } else { .ok("$-1\r\n") }
         case let .array(items) => respSequence("*", items, version)
         case let .boolean(b) => if resp3 {
-            if b { .ok("#t\r\n") } else { .ok("#f\r\n") }
+            if b {
+                .ok("#t\r\n")
+            } else {
+                .ok("#f\r\n")
+            }
         } else {
-            if b { .ok(":1\r\n") } else { .ok(":0\r\n") }
+            if b {
+                .ok(":1\r\n")
+            } else {
+                .ok(":0\r\n")
+            }
         }
-        case let .double(d) => if resp3 { .ok("," + formatDouble(d) + "\r\n") } else { .ok(respBulk(formatDouble(d))) }
+        case let .double(d) => if resp3 {
+            .ok("," + formatDouble(d) + "\r\n")
+        } else {
+            .ok(respBulk(formatDouble(d)))
+        }
         case let .bigNumber(s) => if isBigNumberText(s) {
-            if resp3 { .ok("(" + s + "\r\n") } else { .ok(respBulk(s)) }
+            if resp3 {
+                .ok("(" + s + "\r\n")
+            } else {
+                .ok(respBulk(s))
+            }
         } else {
             .err(.protocolError("big number must be an optionally signed decimal integer"))
         }
@@ -260,8 +279,16 @@ func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> 
             .ok(respBulk(text))
         }
         case let .map(entries) => respMap(entries, version)
-        case let .set(items) => if resp3 { respSequence("~", items, version) } else { respSequence("*", items, version) }
-        case let .push(items) => if resp3 { respSequence(">", items, version) } else { respSequence("*", items, version) }
+        case let .set(items) => if resp3 {
+            respSequence("~", items, version)
+        } else {
+            respSequence("*", items, version)
+        }
+        case let .push(items) => if resp3 {
+            respSequence(">", items, version)
+        } else {
+            respSequence("*", items, version)
+        }
     }
 }
 
@@ -303,16 +330,6 @@ func isBigNumberText(_ text: String) -> Bool {
 
 // ---- Doubles ----
 
-func pow10Int(_ n: Int) -> Int {
-    var out = 1
-    var i = 0
-    while i < n {
-        out = out * 10
-        i += 1
-    }
-    return out
-}
-
 func pow10Float(_ n: Int) -> Float64 {
     var out: Float64 = 1.0
     var i = 0
@@ -323,72 +340,16 @@ func pow10Float(_ n: Int) -> Float64 {
     return out
 }
 
-func digitCount(_ n: Int) -> Int {
-    var count = 1
-    var v = n
-    while v >= 10 {
-        v = v / 10
-        count += 1
-    }
-    return count
-}
-
-func fixedDigits(_ x: Float64, _ fracDigits: Int) -> String {
-    var whole = Int(x)
-    let scale = pow10Int(fracDigits)
-    var frac = Int((x - Float64(whole)) * Float64(scale) + 0.5)
-    if frac >= scale {
-        whole += 1
-        frac -= scale
-    }
-    if frac <= 0 || fracDigits == 0 {
-        return "\(whole)"
-    }
-    var digits = "\(frac)"
-    while digits.utf8.count < fracDigits {
-        digits = "0" + digits
-    }
-    while digits.hasSuffix("0") {
-        digits = digits.slice(utf8: 0..<(digits.utf8.count - 1)) ?? digits
-    }
-    return "\(whole)." + digits
-}
-
 /// Formats a double the way RESP3 expects: `1.5`, `3`, `-0.25`, `1.25e20`, `inf`, `-inf`, `nan`.
 pub func formatDouble(_ value: Float64) -> String {
-    if value != value {
-        return "nan"
+    if value == 0.0 { return "0" }
+    let text = f"{value:.15g}"
+    // RESP3 omits the positive sign and leading zeros in an exponent.
+    if let scientific = strings.splitOnce(text, separator: "e") {
+        let exponent = strings.parseInt(scientific.1).unwrapOr(0)
+        return f"{scientific.0}e{exponent}"
     }
-    if value > 1.7976931348623157e308 {
-        return "inf"
-    }
-    if value < -1.7976931348623157e308 {
-        return "-inf"
-    }
-    if value == 0.0 {
-        return "0"
-    }
-    var sign = ""
-    var x = value
-    if x < 0.0 {
-        sign = "-"
-        x = -x
-    }
-    if x >= 1.0e15 || x < 0.0001 {
-        var exponent = 0
-        var m = x
-        while m >= 10.0 {
-            m = m / 10.0
-            exponent += 1
-        }
-        while m < 1.0 {
-            m = m * 10.0
-            exponent -= 1
-        }
-        return sign + fixedDigits(m, 14) + "e\(exponent)"
-    }
-    let whole = Int(x)
-    return sign + fixedDigits(x, 15 - digitCount(whole))
+    return text
 }
 
 /// Parses RESP3 double text (`1.5`, `-2e3`, `inf`, `-inf`, `nan`).
@@ -503,50 +464,6 @@ func isDigitByte(_ b: UInt8) -> Bool {
     return c >= 48 && c <= 57
 }
 
-func asciiChar(_ code: Int) -> String {
-    let table = "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func hexDigit(_ nibble: Int) -> String {
-    let digits = "0123456789ABCDEF"
-    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
-}
-
-func hex4(_ code: Int) -> String {
-    hexDigit((code >> 12) & 15) + hexDigit((code >> 8) & 15) + hexDigit((code >> 4) & 15) + hexDigit(code & 15)
-}
-
-func scalarViaEscape(_ cp: Int) -> String? {
-    if cp <= 65535 {
-        let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(jsonLit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(jsonLit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
-func scalarText(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    return scalarViaEscape(cp)
-}
-
 func decodeUtf8(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
     if start < 0 || end < start || end > bytes.count {
         return nil
@@ -558,23 +475,14 @@ func decodeUtf8(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
 }
 
 func asciiText(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
-    var parts: [String] = []
-    var i = start
-    while i < end {
-        let c = Int(bytes[i])
-        if c >= 128 {
-            return nil
-        }
-        parts = parts.appending(asciiChar(c))
-        i += 1
-    }
-    return .some(parts.join(""))
+    guard start >= 0 && start <= end && end <= bytes.count else { return nil }
+    return strings.decode(bytes.slice(start..<end), as: .ascii).ok()
 }
 
 /// Decodes strict UTF-8 bytes into a `String` (rejects overlong forms, surrogates,
 /// truncated sequences and scalars above U+10FFFF).
 pub func utf8String(_ bytes: [UInt8]) -> String? {
-    decodeUtf8(bytes, 0, bytes.count)
+    String.fromUtf8(bytes)
 }
 
 func parseIntBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Int? {
@@ -804,7 +712,11 @@ pub func parseResp(_ buf: [UInt8], from start: Int) -> RespParse {
             while !stack.isEmpty {
                 let top = stack[stack.count - 1]
                 stack = stack.removingLast()
-                let nextItems = if top.kind == 124 { top.items } else { top.items.appending(completed) }
+                let nextItems = if top.kind == 124 {
+                    top.items
+                } else {
+                    top.items.appending(completed)
+                }
                 if top.remaining > 1 {
                     stack = stack.appending(AggregateFrame(kind: top.kind, remaining: top.remaining - 1, items: nextItems))
                     break
@@ -829,24 +741,13 @@ pub func parseResp(_ buf: [UInt8], from start: Int) -> RespParse {
 }
 
 func findLineEnd(_ buf: [UInt8], _ start: Int) -> LineScan {
-    var i = start
-    while i < buf.count {
-        let b = Int(buf[i])
-        if b == 13 {
-            if i + 1 >= buf.count {
-                return .incomplete
-            }
-            if Int(buf[i + 1]) == 10 {
-                return .found(i)
-            }
-            return .invalid("CR not followed by LF")
-        }
-        if b == 10 {
-            return .invalid("bare LF inside a RESP line")
-        }
-        i += 1
+    guard let i = buf.firstIndex(where: { b in b == 13 || b == 10 }, in: start..<buf.count) else {
+        return .incomplete
     }
-    return .incomplete
+    if buf[i] == 10 { return .invalid("bare LF inside a RESP line") }
+    if i + 1 >= buf.count { return .incomplete }
+    if buf[i + 1] == 10 { return .found(i) }
+    return .invalid("CR not followed by LF")
 }
 
 func pairEntries(_ flat: [RespValue]) -> [RespEntry] {
@@ -907,7 +808,7 @@ impl RedisTransport for TcpTransport {
 }
 
 /// One direction of an in-memory duplex pipe.
-pub struct MemoryPipe {
+pub class MemoryPipe {
     let buf: Mutex<[UInt8]>
     let closed: Atomic<Int>
 }
@@ -930,6 +831,9 @@ impl RedisTransport for MemoryTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         let limit = if maxBytes < 1 { 1 } else { maxBytes }
         while true {
+            // The peer may write and close between these two observations.
+            // Only an empty drain after seeing close is terminal.
+            let closed = self.inbox.closed.read() > 0
             let got: [UInt8] = self.inbox.buf.withLock { items in
                 if items.count <= limit {
                     let empty: [UInt8] = []
@@ -940,7 +844,7 @@ impl RedisTransport for MemoryTransport {
             if !got.isEmpty {
                 return .ok(got)
             }
-            if self.inbox.closed.read() > 0 {
+            if closed {
                 return .err(.closed)
             }
             tasks.yieldNow()
@@ -949,10 +853,15 @@ impl RedisTransport for MemoryTransport {
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if self.outbox.closed.read() > 0 {
+        let accepted = self.outbox.buf.withLock { items in
+            if self.outbox.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(contentsOf: bytes), true)
+        }
+        if !accepted {
             return .err(.closed)
         }
-        _ = self.outbox.buf.update { items in items.appending(contentsOf: bytes) }
         return .ok(())
     }
 
@@ -981,7 +890,7 @@ pub func memoryStreamPair() -> (RedisStream, RedisStream) {
 
 /// A buffered RESP stream over any `Send` transport. `Send`, so it can be parked in
 /// a pool's idle list, but it should be driven by one task at a time.
-pub struct RedisStream {
+pub class RedisStream {
     let transport: any RedisTransport & Send
     let rbuf: Mutex<[UInt8]>
 }
@@ -1106,7 +1015,7 @@ struct PendingDial {
 
 /// An in-memory "network" for tests: `RedisDialer.memory(hub)` connects to it and a
 /// server green thread calls `accept()`.
-pub struct MemoryHub {
+pub class MemoryHub {
     let pending: Mutex<[PendingDial]>
     let dialed: Mutex<[String]>
     let closed: Atomic<Int>
@@ -1122,12 +1031,17 @@ impl MemoryHub {
 
     /// Opens a client stream to `address`, queueing the server end for `accept()`.
     pub func connect(_ address: String) -> Result<RedisStream, RedisError> {
-        if self.closed.read() > 0 {
-            return .err(.connection("memory hub is closed"))
-        }
         let pair = memoryTransportPair()
         let server = PendingDial(address: address, transport: pair.1)
-        _ = self.pending.update { items in items.appending(server) }
+        let accepted = self.pending.withLock { items in
+            if self.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(server), true)
+        }
+        if !accepted {
+            return .err(.connection("memory hub is closed"))
+        }
         _ = self.dialed.update { items in items.appending(address) }
         let client: any RedisTransport & Send = pair.0
         return .ok(RedisStream.wrap(client))
@@ -1136,6 +1050,7 @@ impl MemoryHub {
     /// Waits for the next client connection; fails with `.closed` once the hub is closed.
     pub func accept() -> Result<RedisStream, RedisError> {
         while true {
+            let closed = self.closed.read() > 0
             let next: PendingDial? = self.pending.withLock { items in
                 if items.isEmpty {
                     let none: PendingDial? = nil
@@ -1147,7 +1062,7 @@ impl MemoryHub {
                 let server: any RedisTransport & Send = dial.transport
                 return .ok(RedisStream.wrap(server))
             }
-            if self.closed.read() > 0 {
+            if closed {
                 return .err(.closed)
             }
             tasks.yieldNow()
@@ -1241,7 +1156,11 @@ impl RedisDialer {
         let stream = self.dialBase(proxyAddress(self.hops[0]))?
         var i = 0
         while i < self.hops.count {
-            let next = if i + 1 < self.hops.count { proxyAddress(self.hops[i + 1]) } else { address }
+            let next = if i + 1 < self.hops.count {
+                proxyAddress(self.hops[i + 1])
+            } else {
+                address
+            }
             let step = match self.hops[i] {
                 case .socks5(_) => socks5Connect(stream, next)
                 case .httpConnect(_) => httpConnectTunnel(stream, next)
@@ -1261,56 +1180,7 @@ impl RedisDialer {
 
 /// Splits `host:port` (or `[v6]:port`) into its parts.
 pub func splitHostPort(_ address: String) -> Result<(String, Int), RedisError> {
-    let b = address.utf8.toArray()
-    var colon = -1
-    var i = 0
-    while i < b.count {
-        if Int(b[i]) == 58 {
-            colon = i
-        }
-        i += 1
-    }
-    if colon <= 0 || colon + 1 >= b.count {
-        return .err(.connection("address must be host:port: " + address))
-    }
-    var host = address.slice(utf8: 0..<colon) ?? ""
-    if host.hasPrefix("[") && host.hasSuffix("]") {
-        host = host.slice(utf8: 1..<(host.utf8.count - 1)) ?? ""
-    }
-    guard let port = parseIntBytes(b, colon + 1, b.count) else {
-        return .err(.connection("invalid port in " + address))
-    }
-    if port < 1 || port > 65535 || host.isEmpty {
-        return .err(.connection("invalid host or port in " + address))
-    }
-    return .ok((host, port))
-}
-
-func parseIPv4(_ host: String) -> [UInt8]? {
-    let parts = host.split(separator: ".")
-    if parts.count != 4 {
-        return nil
-    }
-    var out: [UInt8] = []
-    for part in parts {
-        let pb = part.utf8.toArray()
-        if pb.isEmpty || pb.count > 3 {
-            return nil
-        }
-        for c in pb {
-            if !isDigitByte(c) {
-                return nil
-            }
-        }
-        guard let n = parseIntBytes(pb, 0, pb.count) else {
-            return nil
-        }
-        if n > 255 {
-            return nil
-        }
-        out = out.appending(UInt8(n))
-    }
-    return .some(out)
+    io.splitHostPort(address).mapError { _ in RedisError.connection("invalid endpoint '\(address)'") }
 }
 
 func socksReplyText(_ code: Int) -> String {
@@ -1341,28 +1211,12 @@ func socksReplyText(_ code: Int) -> String {
     return "reply code \(code)"
 }
 
-/// Builds the RFC 1928 CONNECT request for `target` (IPv4 or domain ATYP).
+/// Builds an RFC 1928 CONNECT request for an IPv4 literal, IPv6 literal or domain name.
 pub func socks5ConnectRequest(_ target: String) -> Result<[UInt8], RedisError> {
     let hp = splitHostPort(target)?
-    let host = hp.0
-    let port = hp.1
-    var req: [UInt8] = [5, 1, 0]
-    match parseIPv4(host) {
-        case let .some(octets) => {
-            req = req.appending(1).appending(contentsOf: octets)
-        }
-        case nil => {
-            if host.contains(":") {
-                return .err(.connection("socks5: IPv6 targets are not supported"))
-            }
-            let name = host.utf8.toArray()
-            if name.count > 255 {
-                return .err(.connection("socks5: domain name longer than 255 bytes"))
-            }
-            req = req.appending(3).appending(UInt8(name.count)).appending(contentsOf: name)
-        }
+    return io.socks5ConnectRequest(host: hp.0, port: hp.1).mapError { _ in
+        RedisError.connection("invalid SOCKS5 endpoint '\(target)'")
     }
-    return .ok(req.appending(UInt8(port >> 8)).appending(UInt8(port & 255)))
 }
 
 func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
@@ -1402,10 +1256,11 @@ func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, Redi
 }
 
 func httpConnectTunnel(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
+    let _ = splitHostPort(target)?
     let request = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
     stream.writeAll(request.utf8.toArray())?
     let head = stream.readUntil([13, 10, 13, 10], limit: 16384)?
-    guard let text = decodeUtf8(head, 0, head.count) else {
+    guard let text = String.fromUtf8(head) else {
         return .err(.protocolError("http proxy: response head is not UTF-8"))
     }
     let lines = text.split(separator: "\r\n")
@@ -1530,7 +1385,11 @@ func runCommand(_ stream: RedisStream, _ args: [String]) -> Result<RespValue, Re
 
 func expectOkReply(_ value: RespValue, _ what: String) -> Result<Void, RedisError> {
     return match value {
-        case let .simpleString(s) => if s == "OK" { .ok(()) } else { .err(.typeMismatch(what + " replied " + s)) }
+        case let .simpleString(s) => if s == "OK" {
+            .ok(())
+        } else {
+            .err(.typeMismatch(what + " replied " + s))
+        }
         case _ => .err(.typeMismatch(what + " expected +OK, got " + value.description()))
     }
 }
@@ -1779,7 +1638,7 @@ enum KvEntry {
 
 /// Mutex-backed Redis command engine with a logical clock for expirations. `Send`;
 /// shared by `InMemoryKvStore` and `serveRedisSession`.
-pub struct KvEngine {
+pub class KvEngine {
     let data: Mutex<[String: KvEntry]>
     let clock: Atomic<Int>
 }
@@ -2105,7 +1964,11 @@ func applyKv(
             }
             var i = 2
             while i < argc {
-                items = if name == "lpush" { items.inserting(args[i], at: 0) } else { items.appending(args[i]) }
+                items = if name == "lpush" {
+                    items.inserting(args[i], at: 0)
+                } else {
+                    items.appending(args[i])
+                }
                 i += 1
             }
             return (data.inserting(.list(items), forKey: key), .integer(items.count))
@@ -2119,7 +1982,11 @@ func applyKv(
             }
             let popped = if name == "lpop" { items[0] } else { items[items.count - 1] }
             let rest = if name == "lpop" { items.removingFirst() } else { items.removingLast() }
-            let next = if rest.isEmpty { data.removing(key) } else { data.inserting(.list(rest), forKey: key) }
+            let next = if rest.isEmpty {
+                data.removing(key)
+            } else {
+                data.inserting(.list(rest), forKey: key)
+            }
             return (next, .bulkString(popped))
         }
         if argc != 4 {
@@ -2274,7 +2141,7 @@ impl KvStore for RedisConn {
 /// A bounded, `Send` connection pool. A `Semaphore` caps concurrent checkouts,
 /// healthy links return to the idle list, and links that failed with connection or
 /// protocol errors are closed and evicted.
-pub struct RedisPool {
+pub class RedisPool {
     let address: String
     let options: RedisOptions
     let dialer: RedisDialer
@@ -2562,7 +2429,7 @@ pub func _placeholder() -> Bool {
 
 // ---- Test helpers ----
 
-struct CountingTransport {
+class CountingTransport {
     let inner: any RedisTransport & Send
     let writes: Atomic<Int>
     let bytesWritten: Atomic<Int>
@@ -2677,22 +2544,34 @@ func parseSocks5Target(_ stream: RedisStream) -> Result<String, RedisError> {
     }
     let atyp = Int(head[3])
     var host = ""
-    if atyp == 1 {
-        let octets = stream.readExact(4)?
-        host = "\(Int(octets[0])).\(Int(octets[1])).\(Int(octets[2])).\(Int(octets[3]))"
+    if atyp == 1 || atyp == 4 {
+        let octets = stream.readExact(if atyp == 1 { 4 } else { 16 })?
+        guard case let .ok(address) = ip.IpAddress.fromBytes(octets) else {
+            return .err(.protocolError("socks5 proxy: invalid IP address"))
+        }
+        host = address.description()
     } else if atyp == 3 {
         let lenBytes = stream.readExact(1)?
         let nameBytes = stream.readExact(Int(lenBytes[0]))?
-        guard let decoded = utf8String(nameBytes) else {
+        guard let decoded = String.fromUtf8(nameBytes) else {
             return .err(.protocolError("socks5 proxy: non-utf8 domain"))
         }
         host = decoded
+        if host.contains("%") || host.contains(":") {
+            return .err(.protocolError("socks5 proxy: invalid domain"))
+        }
     } else {
         return .err(.protocolError("socks5 proxy: unsupported ATYP \(atyp)"))
     }
     let portBytes = stream.readExact(2)?
-    let port = (Int(portBytes[0]) << 8) | Int(portBytes[1])
-    return .ok(host + ":\(port)")
+    guard let value = endian.readU16(portBytes, at: 0, order: .big) else {
+        return .err(.protocolError("socks5 proxy: truncated port"))
+    }
+    let port = Int(value)
+    guard case let .ok(endpoint) = io.HostPort.of(host, port: port) else {
+        return .err(.protocolError("socks5 proxy: invalid endpoint"))
+    }
+    return .ok(endpoint.format())
 }
 
 func serveSocks5Session(
@@ -2756,7 +2635,7 @@ func serveHttpConnectSession(
         client.close()
         return
     }
-    guard let text = utf8String(head) else {
+    guard let text = String.fromUtf8(head) else {
         client.close()
         return
     }
@@ -3154,6 +3033,9 @@ func testDoubleFormatAndParseRoundTrip() {
     #expect(formatDouble(1.5) == "1.5")
     #expect(formatDouble(-0.25) == "-0.25")
     #expect(formatDouble(42.0) == "42")
+    #expect(formatDouble(-0.0) == "0")
+    #expect(formatDouble(1.25e20) == "1.25e20")
+    #expect(formatDouble(1.25e-7) == "1.25e-7")
     #expect(parseDouble("1.5") == .some(1.5))
     #expect(parseDouble("-2.5e3") == .some(-2500.0))
     #expect(parseDouble("1.25e-2") == .some(0.0125))
@@ -3172,6 +3054,34 @@ func testDoubleFormatAndParseRoundTrip() {
         case let .some(v) => #expect(v > 1.2e20 && v < 1.3e20)
         case nil => #expect(false)
     }
+}
+
+@Test
+func testMemoryTransportDrainsFinalBytesBeforeClose() {
+    let drained = Atomic(0)
+    for _ in 0..<64 {
+        let pair = memoryTransportPair()
+        let reader = pair.0
+        let writer = pair.1
+        withScope { scope in
+            scope.spawn {
+                if reader.readSome(2) == .ok([1, 2]) &&
+                    reader.readSome(4) == .ok([3, 4]) &&
+                    reader.readSome(1) == .err(.closed) {
+                        _ = drained.add(1)
+                    }
+            }
+            #expect(writer.writeAll([1, 2, 3, 4]).isOk)
+            writer.close()
+        }
+    }
+    #expect(drained.read() == 64)
+    let hub = MemoryHub.create()
+    #expect(hub.connect("first").isOk)
+    hub.close()
+    #expect(hub.accept().isOk)
+    #expect(hub.accept().isErr)
+    #expect(hub.connect("late").isErr)
 }
 
 @Test
@@ -3330,9 +3240,13 @@ func testLoopbackAuthAndSelectIsolation() {
             }
 
             // DB 0 with RESP2 AUTH
-            let db0Opts = RedisOptions.resp2().withPassword("s3cr3t").withDatabase(0)
+            let db0Opts = RedisOptions.resp2()
+                .withPassword("s3cr3t")
+                .withDatabase(0)
             // DB 1 with RESP3 HELLO 3 AUTH + SELECT 1
-            let db1Opts = RedisOptions.resp3().withPassword("s3cr3t").withDatabase(1)
+            let db1Opts = RedisOptions.resp3()
+                .withPassword("s3cr3t")
+                .withDatabase(1)
             match RedisConn.connect(addr, options: db0Opts, dialer: RedisDialer.tcp()) {
                 case let .ok(c0) => {
                     #expect(c0.set("shared", value: "from-db0").isOk)
@@ -3367,14 +3281,9 @@ func testLoopbackAuthAndSelectIsolation() {
 func testPipeline10CommandsSingleRoundTrip() {
     let engine = KvEngine.create()
     let pair = memoryTransportPair()
-    let writes = Atomic(0)
-    let bytesWritten = Atomic(0)
     let clientInner: any RedisTransport & Send = pair.0
-    let counted: any RedisTransport & Send = CountingTransport(
-        inner: clientInner,
-        writes: writes,
-        bytesWritten: bytesWritten
-    )
+    let transport = CountingTransport(inner: clientInner, writes: Atomic(0), bytesWritten: Atomic(0))
+    let counted: any RedisTransport & Send = transport
     let serverTransport: any RedisTransport & Send = pair.1
     let clientStream = RedisStream.wrap(counted)
     let serverStream = RedisStream.wrap(serverTransport)
@@ -3399,7 +3308,8 @@ func testPipeline10CommandsSingleRoundTrip() {
         match conn.pipeline(batch) {
             case let .ok(replies) => {
                 // Exactly ONE transport write for all 10 commands!
-                #expect(writes.read() == 1)
+                #expect(transport.writes.read() == 1)
+                #expect(transport.bytesWritten.read() > 0)
                 #expect(replies.count == 10)
                 #expect(replies[0] == .simpleString("PONG"))
                 #expect(replies[1] == .simpleString("OK"))
@@ -3613,7 +3523,10 @@ func testSocks5ConnectRequestEncoding() {
     #expect(socks5ConnectRequest("noport").isErr)
     #expect(socks5ConnectRequest("127.0.0.1:0").isErr)
     #expect(socks5ConnectRequest("127.0.0.1:70000").isErr)
-    #expect(socks5ConnectRequest("[::1]:6379").isErr)
+    #expect(socks5ConnectRequest("[::1]:6379") == .ok([5, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 24, 235]))
+    for bad in ["[fe80::1%en0]:6379", "::1:6379", "999.0.0.1:6379", "[not:ip]:6379"] {
+        #expect(socks5ConnectRequest(bad).isErr)
+    }
 }
 
 @Test
@@ -3731,6 +3644,11 @@ func testSocks5ProxiedRedisPoolMemoryHubDomainAndHighPort() {
             #expect(seenTargets.read() == ["redis.internal:63790"])
             #expect(redisHub.dialedAddresses() == ["redis.internal:63790"])
             pool.close()
+            let v6 = RedisPool.create("[2001:db8::f]:63790", options: RedisOptions(), dialer: dialer, maxConnections: 1)
+            #expect(v6.get("domain") == .ok(.some("worked")))
+            #expect(seenTargets.read() == ["redis.internal:63790", "[2001:db8::f]:63790"])
+            #expect(redisHub.dialedAddresses() == seenTargets.read())
+            v6.close()
         } onExit: {
             proxyHub.close()
             redisHub.close()

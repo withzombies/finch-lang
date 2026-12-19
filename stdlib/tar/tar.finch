@@ -1,0 +1,378 @@
+/// Sequential POSIX ustar archives. Names are UTF-8. The reader visits only
+/// regular files and directories and checks skipped entries as it advances.
+import archive
+import bytes
+import io
+import strings
+
+func isZero(_ block: [UInt8]) -> Bool {
+    for byte in block {
+        if byte != 0 { return false }
+    }
+    return true
+}
+
+func zeroBytes(_ count: Int) -> [UInt8] {
+    var block: [UInt8] = []
+    while block.count < count { block = block.appending(0) }
+    return block
+}
+
+func padding(_ size: Int) -> Int {
+    (512 - size % 512) % 512
+}
+
+func checksum(_ header: [UInt8]) -> Int {
+    var sum = 0
+    for i in 0..<512 {
+        if i >= 148 && i < 156 {
+            sum += 32
+        } else {
+            sum += Int(header[i])
+        }
+    }
+    return sum
+}
+
+/// Ustar stores at most twelve octal digits, always within a 64-bit Int.
+func octal(_ field: [UInt8], _ entry: String) -> Result<Int, ArchiveError> {
+    var value = 0
+    var seen = false
+    var terminated = false
+    for b in field {
+        if b == 0 || b == 32 {
+            if seen || b == 0 { terminated = true }
+        } else {
+            guard b >= 48 && b <= 55 && !terminated else {
+                return .err(ArchiveError(entry: entry, issue: .malformed("octal number")))
+            }
+            value = value * 8 + Int(b) - 48
+            seen = true
+        }
+    }
+    if !seen { return .err(ArchiveError(entry: entry, issue: .malformed("empty number"))) }
+    return .ok(value)
+}
+
+func fieldText(_ field: [UInt8], _ label: String) -> Result<String, ArchiveError> {
+    let end = field.firstIndex(of: 0) ?? field.count
+    guard isZero(field.slice(end..<field.count)) else {
+        return .err(ArchiveError(entry: label, issue: .malformed("bytes after end of name")))
+    }
+    guard let text = String.fromUtf8(field.prefix(end)) else {
+        return .err(ArchiveError(entry: label, issue: .malformed("non-UTF-8 name")))
+    }
+    return .ok(text)
+}
+
+func parseHeader(_ block: [UInt8], _ label: String, _ index: archive.Index) -> Result<Entry, ArchiveError> {
+    let leaf = fieldText(block.slice(0..<100), label)?
+    guard !leaf.isEmpty else { return .err(ArchiveError(entry: label, issue: .invalidName)) }
+    let prefix = fieldText(block.slice(345..<500), leaf)?
+    let path = if prefix.isEmpty { leaf } else { prefix + "/" + leaf }
+    let stored = octal(block.slice(148..<156), path)?
+    if checksum(block) != stored { return .err(ArchiveError(entry: path, issue: .checksum)) }
+    let magic = block.slice(257..<265)
+    guard magic == [117, 115, 116, 97, 114, 0, 48, 48] else {
+        return .err(ArchiveError(entry: path, issue: .unsupported("requires POSIX ustar")))
+    }
+    let tag = block[156]
+    guard (tag == 0 || tag == 48 || tag == 53) && isZero(block.slice(157..<257)) else {
+        return .err(ArchiveError(entry: path, issue: .unsupported("tar type \(tag)")))
+    }
+    let kind: Kind = if tag == 53 { .directory } else { .file }
+    let size = octal(block.slice(124..<136), path)?
+    return index.accept(path, kind: kind, size: size)
+}
+
+pub class TarReader<R: io.ByteReader> {
+    let source: R
+    let index: archive.Index
+    var name: String = "tar"
+    var number: Int = 0
+    var remaining: Int = 0
+    var skip: Int = 0
+    var ended: Bool = false
+    var busy: Bool = false
+    var error: ArchiveError? = nil
+}
+
+pub func reader<R: io.ByteReader>(_ source: R) -> TarReader<R> {
+    reader(source, limits: Limits())
+}
+
+pub func reader<R: io.ByteReader>(_ source: R, limits: Limits) -> TarReader<R> {
+    TarReader(source: source, index: archive.Index.new(limits))
+}
+
+impl<R: io.ByteReader> TarReader<R> {
+    func chunk(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if self.remaining == 0 { return .ok([]) }
+        let count = if self.remaining > maxBytes { maxBytes } else { self.remaining }
+        let data = archive.readChunk(self.source, count: count, entry: self.name)?
+        self.remaining -= data.count
+        return .ok(data)
+    }
+
+    func advance() -> Result<Entry?, ArchiveError> {
+        if self.ended { return .ok(nil) }
+        while self.remaining > 0 { let _ = self.chunk(65536)? }
+        let tail = archive.readExact(self.source, count: self.skip, entry: self.name)?
+        if !isZero(tail) {
+            return .err(ArchiveError(entry: self.name, issue: .malformed("nonzero tar padding")))
+        }
+        self.number += 1
+        let label = "tar header \(self.number)"
+        let block = archive.readExact(self.source, count: 512, entry: label)?
+        if isZero(block) {
+            let end = archive.readExact(self.source, count: 512, entry: "tar terminator")?
+            if !isZero(end) {
+                return .err(ArchiveError(entry: "tar terminator", issue: .malformed("expected second zero block")))
+            }
+            self.ended = true
+            return .ok(nil)
+        }
+        let entry = parseHeader(block, label, self.index)?
+        self.name = entry.name
+        self.remaining = entry.size
+        self.skip = padding(entry.size)
+        return .ok(.some(entry))
+    }
+}
+
+impl<R: io.ByteReader> ArchiveReader for TarReader<R> {
+    func next() -> Result<Entry?, ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
+        self.busy = true
+        let result = self.advance()
+        self.busy = false
+        self.error = result.err()
+        return result
+    }
+
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
+        guard maxBytes > 0 else { return .err(ArchiveError(entry: self.name, issue: .malformed("read size"))) }
+        self.busy = true
+        let result = self.chunk(maxBytes)
+        self.busy = false
+        self.error = result.err()
+        return result
+    }
+}
+
+func number(_ value: Int, digits: Int) -> [UInt8] {
+    let code = strings.formatInt(value, radix: 8)
+    return strings.padLeft(code, toLength: digits, with: "0").utf8
+        .toArray()
+        .appending(0)
+}
+
+func nameFields(_ entry: Entry) -> Result<([UInt8], [UInt8]), ArchiveError> {
+    let path = entry.name.utf8.toArray()
+    if path.count <= 100 { return .ok((path, [])) }
+    let end = if path.count > 156 { 156 } else { path.count }
+    if let slash = path.lastIndex(of: 47, in: 0..<end) {
+        let leaf = path.slice((slash + 1)..<path.count)
+        if leaf.count <= 100 { return .ok((leaf, path.prefix(slash))) }
+    }
+    return .err(ArchiveError(entry: entry.name, issue: .limit("ustar name fields")))
+}
+
+func encodeHeader(_ entry: Entry) -> Result<[UInt8], ArchiveError> {
+    guard entry.size <= 8589934591 else {
+        return .err(ArchiveError(entry: entry.name, issue: .limit("ustar file size")))
+    }
+    let (name, prefix) = nameFields(entry)?
+    let header = bytes.ByteWriter.empty()
+    header.writeBytes(name)
+    header.writeBytes(zeroBytes(100 - name.count))
+    header.writeBytes(number(if entry.kind == .file { 420 } else { 493 }, digits: 7))
+    header.writeBytes(number(0, digits: 7))
+    header.writeBytes(number(0, digits: 7))
+    header.writeBytes(number(entry.size, digits: 11))
+    header.writeBytes(number(0, digits: 11))
+    header.writeBytes(zeroBytes(8))
+    header.writeU8(if entry.kind == .directory { 53 } else { 48 })
+    header.writeBytes(zeroBytes(100))
+    header.writeBytes([117, 115, 116, 97, 114, 0, 48, 48])
+    header.writeBytes(zeroBytes(64))
+    header.writeBytes(number(0, digits: 7))
+    header.writeBytes(number(0, digits: 7))
+    header.writeBytes(prefix)
+    header.writeBytes(zeroBytes(167 - prefix.count))
+    let block = header.toBytes()
+    let sum = number(checksum(block), digits: 6)
+    return .ok(block.prefix(148).appending(contentsOf: sum).appending(32).appending(contentsOf: block.slice(156..<512)))
+}
+
+pub class TarWriter<W: io.ByteWriter> {
+    let output: W
+    let index: archive.Index
+    var closed: Bool = false
+}
+
+pub func writer<W: io.ByteWriter>(_ output: W) -> TarWriter<W> {
+    writer(output, limits: Limits())
+}
+
+pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> TarWriter<W> {
+    TarWriter(output: output, index: archive.Index.new(limits))
+}
+
+impl<W: io.ByteWriter> TarWriter<W> {
+    /// A failed write may leave a prefix in the sink. Only finish completes the archive.
+    func append<R: io.ByteReader>(_ path: String, kind: Kind, size: Int, from source: R) -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: path, issue: .closed)) }
+        self.closed = true
+        let entry = self.index.accept(path, kind: kind, size: size)?
+        let header = encodeHeader(entry)?
+        archive.write(self.output, header, entry: path)?
+        var remaining = size
+        while remaining > 0 {
+            let chunk = archive.readChunk(source, count: remaining, entry: path)?
+            archive.write(self.output, chunk, entry: path)?
+            remaining -= chunk.count
+        }
+        if padding(size) > 0 { archive.write(self.output, zeroBytes(padding(size)), entry: path)? }
+        self.closed = false
+        return .ok(())
+    }
+
+    pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
+        self.append(name, kind: .directory, size: 0, from: bytes.ByteReader.fromBytes([]))
+    }
+
+    pub func addFile(_ name: String, data: [UInt8]) -> Result<Void, ArchiveError> {
+        self.addFile(name, size: data.count, from: bytes.ByteReader.fromBytes(data))
+    }
+
+    /// Consume exactly size bytes, leaving any following bytes in the source.
+    pub func addFile<R: io.ByteReader>(_ name: String, size: Int, from source: R) -> Result<Void, ArchiveError> {
+        self.append(name, kind: .file, size: size, from: source)
+    }
+
+    pub func finish() -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: "tar", issue: .closed)) }
+        self.closed = true
+        return archive.write(self.output, zeroBytes(1024), entry: "tar terminator")
+    }
+}
+
+@Test import fs
+
+class ShortSource {
+    let data: [UInt8]
+    var position: Int = 0
+}
+
+impl io.ByteReader for ShortSource {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let step = if maxBytes < 7 { maxBytes } else { 7 }
+        let start = self.position
+        let end = if start + step > self.data.count { self.data.count } else { start + step }
+        self.position = end
+        return .ok(self.data.slice(start..<end))
+    }
+}
+
+func sample() -> Result<[UInt8], ArchiveError> {
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    out.addDirectory("docs/")?
+    out.addFile("docs/π", size: 9, from: ShortSource(data: "123456789!".utf8.toArray()))?
+    out.addFile("empty", data: [])?
+    out.finish()?
+    return .ok(buffer.toBytes())
+}
+
+@Test
+func sequentialShortReadsCanSkipAnUnreadBody() {
+    let data = sample().unwrapOr([])
+    #expect(data.count == 3072)
+    let input = reader(ShortSource(data: data))
+    #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs", kind: .directory, size: 0)))
+    #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs/π", kind: .file, size: 9)))
+    #expect(input.read(2).unwrapOr([]) == [49, 50])
+    #expect(input.next().unwrapOr(nil) == .some(Entry(name: "empty", kind: .file, size: 0)))
+    #expect(input.read(8).unwrapOr([1]) == [])
+    #expect(input.next().err() == nil)
+    #expect(input.next().unwrapOr(nil) == nil)
+    match MemFs.empty().openRoot("/") {
+        case .err(_) => #expect(false)
+        case let .ok(root) => {
+            #expect(archive.extract(reader(ShortSource(data: data)), to: root, directory: "out").err() == nil)
+            #expect(root.readString("out/docs/π").unwrapOr("") == "123456789")
+        }
+    }
+}
+
+@Test
+func rejectCorruptionAndMissingEndBlocksBeforePublication() {
+    let data = sample().unwrapOr([])
+    guard data.count == 3072 else {
+        #expect(false)
+        return
+    }
+    let bad = data.prefix(100)
+        .appending(0)
+        .appending(contentsOf: data.dropFirst(101))
+    let source = reader(bytes.ByteReader.fromBytes(bad))
+    #expect(source.next().err() == .some(ArchiveError(entry: "docs", issue: .checksum)))
+    #expect(source.read(1).err() == .some(ArchiveError(entry: "docs", issue: .checksum)))
+    let nonzero = data.prefix(1033)
+        .appending(1)
+        .appending(contentsOf: data.dropFirst(1034))
+    match MemFs.empty().openRoot("/") {
+        case .err(_) => #expect(false)
+        case let .ok(root) => {
+            for damaged in [data.prefix(511), data.prefix(1030), data.prefix(2560), nonzero] {
+                let input = reader(bytes.ByteReader.fromBytes(damaged))
+                #expect(archive.extract(input, to: root, directory: "out").err() != nil)
+                #expect(root.readString("out/docs/π").err() != nil)
+            }
+        }
+    }
+}
+
+@Test
+func rejectLinksDuplicatesAndShortWrites() {
+    let header = sample().unwrapOr([]).prefix(512)
+    guard header.count == 512 else {
+        #expect(false)
+        return
+    }
+    let link = header.prefix(156)
+        .appending(50)
+        .appending(contentsOf: header.dropFirst(157))
+    let sum = number(checksum(link), digits: 6)
+    let patched = link.prefix(148)
+        .appending(contentsOf: sum)
+        .appending(contentsOf: link.dropFirst(155))
+    let input = reader(bytes.ByteReader.fromBytes(patched))
+    #expect(input.next().err() == .some(ArchiveError(entry: "docs", issue: .unsupported("tar type 50"))))
+    let duplicate = reader(bytes.ByteReader.fromBytes(header.appending(contentsOf: header)))
+    #expect(duplicate.next().err() == nil)
+    #expect(duplicate.next().err() == .some(ArchiveError(entry: "docs", issue: .duplicate)))
+    let truncated = writer(bytes.ByteWriter.empty())
+    #expect(truncated.addFile("partial", size: 2, from: ShortSource(data: [1])).err() == .some(ArchiveError(entry: "partial", issue: .truncated)))
+    #expect(truncated.finish().err() != nil)
+}
+
+@Test
+func splitLongNamesAtAnActualComponentBoundary() {
+    let name = strings.repeatString("ä", count: 70) + "/test"
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    #expect(out.addFile(name, data: [1, 2]).err() == nil)
+    #expect(out.finish().err() == nil)
+    #expect(out.finish().err() == .some(ArchiveError(entry: "tar", issue: .closed)))
+    let short = reader(bytes.ByteReader.fromBytes(buffer.toBytes()), limits: Limits(maxEntryBytes: 1))
+    #expect(short.next().err() == .some(ArchiveError(entry: name, issue: .limit("expanded entry bytes"))))
+    let input = reader(bytes.ByteReader.fromBytes(buffer.toBytes()))
+    #expect(input.next().unwrapOr(nil) == .some(Entry(name: name, kind: .file, size: 2)))
+    let tooLong = strings.repeatString("a", count: 101)
+    #expect(writer(bytes.ByteWriter.empty()).addFile(tooLong, data: []).err() != nil)
+}

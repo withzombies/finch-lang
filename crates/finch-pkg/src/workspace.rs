@@ -3,7 +3,7 @@
 //! `tests/*.finch`), diamond deduplication, cycle detection, and topological sorting.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +79,8 @@ pub struct PackageInfo {
     pub version: String,
     pub manifest_dir: PathBuf,
     pub manifest_path: PathBuf,
+    /// Source used to resolve this package in the current workspace snapshot.
+    pub manifest_source: String,
     pub target_override: Option<String>,
     pub is_workspace_member: bool,
     pub targets: PackageTargets,
@@ -348,20 +350,20 @@ impl Workspace {
             .parent()
             .map(canonicalize_best_effort)
             .unwrap_or_else(|| canonicalize_best_effort(cwd));
-        let manifest = RawManifest::from_path(&manifest_path)?;
+        let (manifest, manifest_source) = RawManifest::read_with_source(&manifest_path)?;
 
         // Check if this manifest IS a workspace root, or is enclosed by an ancestor workspace.
         let (ws_root_opt, ws_manifest_opt) = if manifest.workspace.is_some() {
             (Some(manifest_dir.clone()), Some(manifest.clone()))
-        } else if let Some((anc_dir, anc_manifest)) = find_enclosing_workspace(&manifest_dir)? {
-            // Only attach to ancestor workspace if `manifest_dir` is one of its declared members
-            // (or equals the ancestor root).
-            let is_member = anc_dir == manifest_dir
-                || anc_manifest.workspace.as_ref().is_some_and(|ws| {
-                    ws.members
-                        .iter()
-                        .any(|m| canonicalize_best_effort(&anc_dir.join(m)) == manifest_dir)
-                });
+        } else if let Some(parent) = manifest_dir.parent()
+            && let Some((anc_dir, anc_manifest)) = find_enclosing_workspace(parent)?
+        {
+            // Only attach to an ancestor that explicitly lists this package.
+            let is_member = anc_manifest.workspace.as_ref().is_some_and(|ws| {
+                ws.members
+                    .iter()
+                    .any(|m| canonicalize_best_effort(&anc_dir.join(m)) == manifest_dir)
+            });
             if is_member {
                 (Some(anc_dir), Some(anc_manifest))
             } else {
@@ -392,13 +394,14 @@ impl Workspace {
             }
         }
 
+        let is_package = manifest.package.is_some();
         let mut loader = GraphLoader {
+            discovered: Some((manifest_path, manifest, manifest_source)),
             workspace_root: ws_root_opt.clone(),
             workspace_deps: &workspace_deps,
             packages: BTreeMap::new(),
             dir_to_name: BTreeMap::new(),
             visiting_stack: Vec::new(),
-            loaded_dirs: BTreeSet::new(),
         };
 
         let mut members = Vec::new();
@@ -442,7 +445,7 @@ impl Workspace {
             let _ = compute_topo_order(&packages, member, false)?;
         }
 
-        let current_package = if manifest.package.is_some() {
+        let current_package = if is_package {
             dir_to_name.get(&manifest_dir).cloned()
         } else {
             None
@@ -463,6 +466,50 @@ impl Workspace {
             dir_to_name,
             target,
         })
+    }
+
+    /// Extend only the selected packages with their direct test dependencies.
+    /// A dependency's private tests and dev dependencies are never transitive.
+    pub fn with_dev_dependencies(mut self, selected: &[String]) -> Result<Self, WorkspaceError> {
+        let mut loader = GraphLoader {
+            discovered: None,
+            workspace_root: self.workspace_root.clone(),
+            workspace_deps: &self.workspace_deps,
+            packages: self.packages,
+            dir_to_name: self.dir_to_name,
+            visiting_stack: Vec::new(),
+        };
+        for name in selected {
+            let pkg = loader
+                .packages
+                .get(name)
+                .ok_or_else(|| WorkspaceError::UnknownPackage {
+                    name: name.clone(),
+                    available: self.members.clone(),
+                })?;
+            let directory = pkg.manifest_dir.clone();
+            let manifest = RawManifest::parse_str(&pkg.manifest_path, &pkg.manifest_source)?;
+            let mut resolved = BTreeMap::new();
+            for (alias, spec) in manifest.dev_dependencies {
+                let dir = loader.resolve_dep_path(name, &directory, &alias, &spec)?;
+                let package_name = loader.load_package_recursive(&dir, false)?;
+                resolved.insert(
+                    alias.clone(),
+                    ResolvedDepEdge {
+                        alias,
+                        dir,
+                        package_name,
+                    },
+                );
+            }
+            if let Some(info) = loader.packages.get_mut(name) {
+                info.dev_dependencies = resolved;
+            }
+            compute_topo_order(&loader.packages, name, true)?;
+        }
+        self.packages = loader.packages;
+        self.dir_to_name = loader.dir_to_name;
+        Ok(self)
     }
 
     /// Looks up a package by name.
@@ -618,12 +665,13 @@ fn select_package_bin<'a>(
 }
 
 struct GraphLoader<'a> {
+    /// Reuse the manifest opened for workspace discovery when we visit its package.
+    discovered: Option<(PathBuf, RawManifest, String)>,
     workspace_root: Option<PathBuf>,
     workspace_deps: &'a BTreeMap<String, PathBuf>,
     packages: BTreeMap<String, PackageInfo>,
     dir_to_name: BTreeMap<PathBuf, String>,
     visiting_stack: Vec<(PathBuf, String)>,
-    loaded_dirs: BTreeSet<PathBuf>,
 }
 
 impl<'a> GraphLoader<'a> {
@@ -641,7 +689,13 @@ impl<'a> GraphLoader<'a> {
         }
 
         let manifest_path = canonical.join(MANIFEST_FILE_NAME);
-        let raw = RawManifest::from_path(&manifest_path)?;
+        let (raw, manifest_source) = match self
+            .discovered
+            .take_if(|(path, _, _)| *path == manifest_path)
+        {
+            Some((_, manifest, source)) => (manifest, source),
+            None => RawManifest::read_with_source(&manifest_path)?,
+        };
         let pkg_sec = raw
             .package
             .ok_or_else(|| WorkspaceError::MemberMissingPackage {
@@ -688,20 +742,6 @@ impl<'a> GraphLoader<'a> {
             );
         }
 
-        let mut resolved_dev_deps = BTreeMap::new();
-        for (alias, spec) in &raw.dev_dependencies {
-            let dep_dir = self.resolve_dep_path(&pkg_sec.name, &canonical, alias, spec)?;
-            let dep_pkg_name = self.load_package_recursive(&dep_dir, false)?;
-            resolved_dev_deps.insert(
-                alias.clone(),
-                ResolvedDepEdge {
-                    alias: alias.clone(),
-                    dir: dep_dir,
-                    package_name: dep_pkg_name,
-                },
-            );
-        }
-
         self.visiting_stack.pop();
 
         let targets = discover_package_targets(&canonical, &pkg_sec.name)?;
@@ -710,15 +750,15 @@ impl<'a> GraphLoader<'a> {
             version: pkg_sec.version,
             manifest_dir: canonical.clone(),
             manifest_path,
+            manifest_source,
             target_override: pkg_sec.target,
             is_workspace_member,
             targets,
             dependencies: resolved_deps,
-            dev_dependencies: resolved_dev_deps,
+            dev_dependencies: BTreeMap::new(),
             rust_deps: raw.rust,
         };
 
-        self.loaded_dirs.insert(canonical.clone());
         self.dir_to_name.insert(canonical, pkg_sec.name.clone());
         self.packages.insert(pkg_sec.name.clone(), info);
 

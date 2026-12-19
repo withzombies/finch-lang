@@ -8,7 +8,9 @@
     clippy::unreachable
 )]
 
-use finch_mir::{LowerOptions, MirModule, format_module, lower_typed_package, verify_module};
+use finch_mir::{
+    HandoffMode, LowerOptions, MirModule, format_module, lower_typed_package, verify_module,
+};
 use finch_sema::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ModuleInput, PackageInput,
     SemaConfig, Ty, check_package, check_source,
@@ -26,7 +28,8 @@ fn lower_with_opts(source: &str, opts: LowerOptions) -> (MirModule, String) {
         sema.diagnostics.diagnostics()
     );
     let module = lower_typed_package(&sema.package, &opts)
-        .unwrap_or_else(|bag| panic!("HIR -> MIR lowering failed:\n{:?}", bag.diagnostics()));
+        .unwrap_or_else(|bag| panic!("HIR -> MIR lowering failed:\n{:?}", bag.diagnostics()))
+        .into_module();
     verify_module(&module).unwrap_or_else(|errs| {
         panic!(
             "MIR verification failed:\n{errs:#?}\n\nMIR:\n{}",
@@ -62,6 +65,26 @@ func main() {
     assert!(
         dump.contains("rt_print_i64"),
         "expected rt_print_i64:\n{dump}"
+    );
+}
+
+#[test]
+fn result_entry_reports_an_error_and_releases_the_returned_payload_on_both_paths() {
+    let (_, dump) = lower_ok(
+        r#"
+func main() -> Result<String, String> { .err("no file") }
+"#,
+    );
+    let (_, entry) = dump.split_once("fn finch_main(").expect("entry adapter");
+    assert!(entry.contains("Discriminant("), "{entry}");
+    assert!(entry.contains("runtime::rt_term_write("), "{entry}");
+    // The same owned enum local is live on success and on failure.
+    let (before, _) = entry.split_once(" = call ").expect("main call");
+    let dest = before.lines().last().expect("call destination").trim();
+    assert_eq!(
+        entry.matches(&format!("RcDec({dest},")).count(),
+        2,
+        "{entry}"
     );
 }
 
@@ -289,6 +312,109 @@ func main() {
         dump.contains("label"),
         "expected impl method `label`:\n{dump}"
     );
+}
+
+#[test]
+fn concrete_trait_calls_keep_the_checked_witness() {
+    let mut sema = check_source(
+        "witness_index.finch",
+        r#"
+trait Tag { func tag() -> Int }
+struct A {}
+struct B {}
+impl Tag for A { func tag() -> Int { 1 } }
+impl Tag for B { func tag() -> Int { 2 } }
+func main() {
+    let n = A().tag()
+    print(n)
+}
+"#,
+    );
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    lower_typed_package(&sema.package, &LowerOptions::default()).unwrap();
+    // Corrupt the stored witness after sema. A new search by method name
+    // would silently recover A.tag and miss the inconsistent package.
+    let module = sema
+        .package
+        .modules
+        .get_mut(&sema.package.root_module)
+        .unwrap();
+    let stmt = &mut module.functions[0].body.as_mut().unwrap().stmts[0];
+    let finch_sema::HirStmtKind::Let {
+        init: Some(init), ..
+    } = &mut stmt.kind
+    else {
+        panic!("expected a let binding")
+    };
+    let finch_sema::HirExprKind::Call {
+        target:
+            finch_sema::CallTarget::TraitConformance {
+                conformance,
+                trait_def,
+                ..
+            },
+        ..
+    } = &mut init.kind
+    else {
+        panic!("expected a checked concrete method call")
+    };
+    let other = sema
+        .package
+        .conformances
+        .iter()
+        .find(|c| c.trait_def == *trait_def && c.id != *conformance)
+        .expect("two implementations");
+    *conformance = other.id;
+    let errors = lower_typed_package(&sema.package, &LowerOptions::default()).unwrap_err();
+    assert!(
+        errors
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("no witness for `A.tag`")),
+        "{:?}",
+        errors.diagnostics()
+    );
+}
+
+#[test]
+fn missing_static_trait_witness_cannot_call_a_requirement_or_another_overload() {
+    let mut sema = check_source(
+        "missing_witness.finch",
+        r#"
+trait Tag {
+    static func tag() -> Int
+    static func tag(other: Int) -> Int
+}
+struct Item { let n: Int }
+impl Tag for Item {
+    static func tag() -> Int { 7 }
+    static func tag(other: Int) -> Int { other }
+}
+func tagged<T: Tag>(_ x: T) -> Int { T.tag() }
+func main() { print(tagged(Item(n: 3))) }
+"#,
+    );
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    // Simulate a missing witness after checking. Neither a different label
+    // sequence nor a bodyless requirement can supply executable code.
+    for conf in &mut sema.package.conformances {
+        conf.method_impls.retain(|key, _| !key.labels.is_empty());
+    }
+    for remove_table in [false, true] {
+        if remove_table {
+            sema.package.conformances.clear();
+        }
+        let errors = lower_typed_package(&sema.package, &LowerOptions::default())
+            .expect_err("missing witness must fail lowering");
+        assert!(
+            errors
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains("no witness for `Item.tag`")),
+            "{:?}",
+            errors.diagnostics()
+        );
+    }
 }
 
 #[test]
@@ -619,10 +745,32 @@ func main() {
     print(bio)
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    use finch_mir::{Operand, Projection, Rvalue, StatementKind};
+    let (module, dump) = lower_ok(src);
+    let main = &module.functions[module.entry_fn.unwrap().index()];
+    let mut fields: Vec<_> = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|stmt| {
+            let StatementKind::Assign {
+                value: Rvalue::Use(Operand::Copy(src)),
+                ..
+            } = &stmt.kind
+            else {
+                return None;
+            };
+            match src.projections.as_slice() {
+                [Projection::Field(index)] => Some(*index),
+                _ => None,
+            }
+        })
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, [0, 1], "read each profile field once:\n{dump}");
     assert!(
-        dump.contains("opt_field"),
-        "expected optional chain field lowering:\n{dump}"
+        !dump.contains("Optional<Optional<String>>"),
+        "flatten the optional bio:\n{dump}"
     );
     assert!(
         dump.contains("coal_res"),
@@ -708,6 +856,8 @@ func main() {
 
 #[test]
 fn t20_func_ref_and_bound_method_values() {
+    use finch_mir::{Rvalue, StatementKind};
+
     let src = r#"
 func double(_ x: Int) -> Int {
     x * 2
@@ -723,6 +873,9 @@ impl Adder {
     }
 }
 
+actor Counter { let base: Int }
+impl Counter { func add(_ x: Int) -> Int { self.base + x } }
+
 func apply(_ f: (Int) -> Int, _ v: Int) -> Int {
     f(v)
 }
@@ -731,18 +884,40 @@ func main() {
     let f = double
     let a = Adder(base: 10)
     let g = a.add
-    print(apply(f, 5) + apply(g, 7))
+    let b = Adder(base: 20)
+    let h = b.add
+    let counter = Counter(base: 2)
+    let i = counter.add
+    let j = counter.add
+    precondition(apply(g, 1) + apply(h, 2) == 33)
+    precondition(apply(i, 2) + apply(j, 4) == apply(f, 5))
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    let (module, dump) = lower_ok(src);
     assert!(
         dump.contains("fnref_wrap"),
         "expected FuncRef wrapper:\n{dump}"
     );
-    assert!(
-        dump.contains("bound_"),
-        "expected bound method wrapper:\n{dump}"
-    );
+    let mut bound = Vec::new();
+    for block in module.functions.iter().flat_map(|f| &f.blocks) {
+        for stmt in &block.statements {
+            if let StatementKind::Assign {
+                value: Rvalue::AllocClosure { func, captures },
+                ..
+            } = &stmt.kind
+                && let [receiver] = captures.as_slice()
+            {
+                bound.push((*func, receiver.place(), stmt.span));
+            }
+        }
+    }
+    assert_eq!(bound.len(), 4, "{dump}");
+    assert_eq!(bound[0].0, bound[1].0, "same method needs one adapter");
+    assert_ne!(bound[0].1, bound[1].1, "the captures must stay distinct");
+    for &(func, _, site) in &bound[2..] {
+        assert_eq!(module.functions[func.index()].span, site);
+    }
+    assert_ne!(bound[2].2, bound[3].2, "keep both actor call sites");
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +987,63 @@ func main() {
 }
 
 #[test]
+fn utf8_cursor_reads_its_string_snapshot_without_materializing_an_array() {
+    let src = r#"
+func first<S: Iterable>(_ source: S) -> S.Item? {
+    for item in source { return .some(item) }
+    return nil
+}
+func main() {
+    let text = "café"
+    precondition(first(text.utf8) == .some(99))
+}
+"#;
+    for optimize in [false, true] {
+        let (_, dump) = lower_with_opts(
+            src,
+            LowerOptions {
+                optimize,
+                ..LowerOptions::default()
+            },
+        );
+        assert!(!dump.contains("rt_string_utf8_to_array"), "{dump}");
+        assert!(dump.contains("rt_string_byte_at"), "{dump}");
+        assert_eq!(dump.contains("AllocClass Utf8Cursor"), !optimize, "{dump}");
+    }
+}
+
+#[test]
+fn string_cursor_sroa_keeps_aliases_on_one_position_and_respects_escape() {
+    let (_, local) = lower_ok(
+        r#"
+func main() {
+    let text = "ab"
+    let a = text.iter()
+    let b = a.iter()
+    precondition(a.next() == .some("a"))
+    precondition(b.next() == .some("b"))
+}
+"#,
+    );
+    assert!(!local.contains("AllocClass StringCursor"), "{local}");
+    assert!(local.contains("rt_string_cluster_at"), "{local}");
+
+    let (_, escaped) = lower_ok(
+        r#"
+func read<C: Cursor>(_ cursor: C) -> C.Item? { cursor.next() }
+func main() {
+    let text = "ab"
+    let a = text.utf8.iter()
+    let b = a.iter()
+    precondition(read(b) == .some(97))
+    precondition(a.next() == .some(98))
+}
+"#,
+    );
+    assert!(escaped.contains("AllocClass Utf8Cursor"), "{escaped}");
+}
+
+#[test]
 fn t22_for_array_sroa_eliminates_cursor_alloc_and_preserves_snapshot_arc() {
     let src = r#"
 func sumArray(_ items: [Int]) -> Int {
@@ -859,6 +1091,92 @@ func main() {
 }
 
 #[test]
+fn recursive_associated_layout_cannot_be_lowered_as_void() {
+    let mut sema = check_source(
+        "recursive_projection.finch",
+        r#"
+trait Reader {
+    associatedtype Item
+    func read() -> Self.Item
+}
+struct Port { let value: String }
+impl Reader for Port { func read() -> String { self.value } }
+func relay<S: Reader>(_ source: S) -> S.Item { source.read() }
+func main() { print(relay(Port(value: "ok"))) }
+"#,
+    );
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    lower_typed_package(&sema.package, &LowerOptions::default()).expect("valid association");
+    // Simulate a broken conformance table after checking. The projection
+    // must stop at the cycle and the unresolved result must block codegen.
+    let conf = sema
+        .package
+        .conformances
+        .iter_mut()
+        .find(|c| c.assoc_bindings.contains_key("Item"))
+        .expect("Reader conformance");
+    conf.assoc_bindings.insert(
+        "Item".into(),
+        Ty::AssocProj {
+            base: Box::new(conf.target_ty.clone()),
+            trait_def: conf.trait_def,
+            assoc_name: "Item".into(),
+        },
+    );
+    let errors = lower_typed_package(&sema.package, &LowerOptions::default())
+        .expect_err("an unresolved associated type cannot be a result slot");
+    assert!(
+        errors
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("cannot determine layout")),
+        "{:?}",
+        errors.diagnostics()
+    );
+}
+
+#[test]
+fn implicit_cursor_requires_the_declared_in_label() {
+    let mut sema = check_source(
+        "cursor_label.finch",
+        r#"
+class Position { var n: Int = 0 }
+impl Cursor for Position { func next() -> Int? { nil } }
+struct Numbers { let count: Int }
+impl Iterable for Numbers {
+    func cursor(in scope: Scope) -> Position { Position() }
+}
+func main() { for n in Numbers(count: 0) { print(n) } }
+"#,
+    );
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    lower_typed_package(&sema.package, &LowerOptions::default()).expect("valid cursor(in:)");
+    // Keep the name, arity, and target function. Only the label is wrong.
+    let conf = sema
+        .package
+        .conformances
+        .iter_mut()
+        .find(|c| c.trait_def == finch_sema::WellKnown::Iterable.def_id())
+        .expect("Numbers is Iterable");
+    let key = finch_sema::CallableKey::new("cursor", vec![Some("in".into())]);
+    let method = conf.method_impls.remove(&key).expect("cursor(in:)");
+    conf.method_impls.insert(
+        finch_sema::CallableKey::new("cursor", vec![Some("from".into())]),
+        method,
+    );
+    let errors = lower_typed_package(&sema.package, &LowerOptions::default())
+        .expect_err("cursor(from:) cannot stand in for cursor(in:)");
+    assert!(
+        errors
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("missing `cursor` implementation")),
+        "{:?}",
+        errors.diagnostics()
+    );
+}
+
+#[test]
 fn t23_for_string_graphemes_and_custom_iterable_cursor() {
     let src = r#"
 class StepCursor {
@@ -902,7 +1220,7 @@ func main() {
 "#;
     let (_, dump) = lower_ok(src);
     assert!(
-        dump.contains("rt_string_cluster_count"),
+        dump.contains("rt_string_cluster_at"),
         "String for-loop must iterate grapheme clusters:\n{dump}"
     );
     assert!(
@@ -914,6 +1232,35 @@ func main() {
 // ---------------------------------------------------------------------------
 // 9. Concurrency: `par let`, `par let ...?`, `withScope`, `scoped`, indirect `scoped`
 // ---------------------------------------------------------------------------
+
+#[test]
+fn repeated_parallel_results_are_fresh_even_when_the_parent_reuses_its_binding() {
+    let src = r#"
+class Counter { var n: Int }
+func increment(_ c: Counter) -> Counter {
+    c.n += 1
+    return c
+}
+func main() {
+    var c = Counter(n: 0)
+    for _ in 0..<3 {
+        par let next = increment(move c)
+        c = next
+    }
+    print(c.n)
+}
+"#;
+    for optimize in [false, true] {
+        let (_, dump) = lower_with_opts(
+            src,
+            LowerOptions {
+                optimize,
+                ..LowerOptions::default()
+            },
+        );
+        assert!(dump.contains("joined("), "{dump}");
+    }
+}
 
 #[test]
 fn t24_par_let_plain_and_propagating_with_immediate_signal_err() {
@@ -967,6 +1314,54 @@ func main() {
 }
 
 #[test]
+fn par_let_captures_must_match_the_child_entry() {
+    use finch_mir::{MirConst, Operand, TerminatorKind};
+
+    let (module, _) = lower_ok(
+        r#"
+func plusOne(_ x: Int) -> Int { x + 1 }
+func compute(_ input: Int) -> Int {
+    par let result = plusOne(input)
+    return result
+}
+func main() { precondition(compute(41) == 42) }
+"#,
+    );
+    for (captures, reason) in [
+        (vec![], "capture count"),
+        (
+            vec![Operand::const_i64(1), Operand::const_i64(2)],
+            "capture count",
+        ),
+        (vec![Operand::const_bool(true)], "capture #0"),
+    ] {
+        let mut edited = module.clone();
+        let args = edited
+            .functions
+            .iter_mut()
+            .flat_map(|f| &mut f.blocks)
+            .find_map(|b| match &mut b.terminator.as_mut()?.kind {
+                TerminatorKind::Call { callee, args, .. }
+                    if callee.runtime_name() == Some(finch_abi::symbols::RT_SCOPE_SPAWN)
+                        && matches!(args.get(1), Some(Operand::Const(MirConst::FnPtr(_)))) =>
+                {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .expect("par let spawn");
+        assert_eq!(args.len(), 3);
+        args.truncate(2);
+        args.extend(captures);
+        let errors = verify_module(&edited).expect_err("invalid child capture list");
+        assert!(
+            errors.iter().any(|e| e.message.contains(reason)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn t25_with_scope_and_spawn_drains_children() {
     let src = r#"
 func main() {
@@ -999,6 +1394,112 @@ func main() {
     assert!(
         dump.contains("rt_scope_end"),
         "expected rt_scope_end:\n{dump}"
+    );
+}
+
+fn publication_modes(m: &MirModule) -> Vec<HandoffMode> {
+    m.functions
+        .iter()
+        .flat_map(|f| f.handoffs())
+        .flat_map(|(_, meta)| meta.args.iter().map(|arg| arg.mode))
+        .collect()
+}
+
+#[test]
+fn reusable_publication_arguments_keep_their_sender_claim() {
+    for source in [
+        r#"
+func main() {
+    withScope { scope in
+        let label = "hello"
+        let work: () -> Void = { print(label) }
+        scope.spawn(work)
+        scope.spawn(work)
+    }
+}
+"#,
+        r#"
+import sync
+class Counter { var value: Int }
+let counter = Service<Counter>()
+func main() {
+    let offset = 1
+    let read: (Counter) -> Int = { state in state.value + offset }
+    let _: Result<Int, ServiceError> = counter.call(read)
+    let _: Result<Int, ServiceError> = counter.call(read)
+}
+"#,
+        r#"
+func submit(_ queue: Channel<String>) -> Result<Void, SendError> {
+    let message = "hello"
+    queue.send(message)?
+    return queue.send(message)
+}
+"#,
+    ] {
+        let (m, dump) = lower_ok(source);
+        assert_eq!(publication_modes(&m), [HandoffMode::ShareCopy; 2], "{dump}");
+        assert_eq!(dump.matches("MakeShared(").count(), 2, "{dump}");
+    }
+}
+
+#[test]
+fn explicit_move_can_transfer_a_shareable_value() {
+    let (m, dump) = lower_ok(
+        r#"
+func submit(_ queue: Channel<String>, _ message: String) -> Result<Void, SendError> {
+    queue.send(message)?
+    return queue.send(move message)
+}
+"#,
+    );
+    assert_eq!(
+        publication_modes(&m),
+        [HandoffMode::ShareCopy, HandoffMode::Transfer],
+        "{dump}"
+    );
+}
+
+#[test]
+fn channel_ownership_still_requires_exclusive_private_state() {
+    let source = r#"
+class Job { var attempts: Int }
+func submit(_ queue: Channel<Job>, _ job: Job) -> Result<Void, SendError> {
+    return queue.send(move job)
+}
+"#;
+    let (m, dump) = lower_ok(source);
+    assert_eq!(publication_modes(&m), [HandoffMode::Transfer], "{dump}");
+    let invalid = check_source("no-move.finch", source.replace("move job", "job"));
+    assert!(
+        invalid
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|code| code.as_str() == "E0421"))
+    );
+}
+
+#[test]
+fn named_work_still_rejects_mutable_captures_at_a_task_boundary() {
+    let invalid = check_source(
+        "mutable.finch",
+        r#"
+func main() {
+    withScope { scope in
+        var total = 0
+        let work: () -> Void = { total += 1 }
+        scope.spawn(work)
+    }
+}
+"#,
+    );
+    assert!(
+        invalid
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|code| code.as_str() == "E0421"))
     );
 }
 
@@ -1195,8 +1696,8 @@ func main() {
 "#;
     let (_, dump) = lower_ok(src);
     assert!(
-        dump.contains("rt_atomic_new"),
-        "expected rt_atomic_new:\n{dump}"
+        dump.contains("rt_module_atomic") && !dump.contains("rt_atomic_new"),
+        "expected reuse of rt_module_atomic:\n{dump}"
     );
     assert!(
         dump.contains("rt_atomic_add"),
@@ -1264,6 +1765,99 @@ func main() {
 }
 
 #[test]
+fn indexed_collection_loops_poll_and_drain_active_children_on_cancellation() {
+    use finch_abi::symbols;
+    use finch_mir::TerminatorKind;
+
+    for (operation, expected_loops) in [
+        ("a.forEach { x in print(x) }", 1),
+        ("_ = a.map { x in x + x }", 1),
+        ("_ = a.filter { x in x == \"a\" }", 1),
+        ("_ = a.compactMap { x in keep(x) }", 1),
+        ("_ = a.flatMap { x in [x, x] }", 2),
+        ("_ = a.reduce(\"\") { acc, x in acc + x }", 1),
+        ("_ = a.enumerated()", 1),
+        ("_ = a.allSatisfy { x in x == \"a\" }", 1),
+        ("_ = a.contains(\"b\")", 1),
+        ("_ = a.contains(where: { x in x == \"b\" })", 1),
+        ("_ = a.appending(contentsOf: a)", 1),
+        ("_ = a.inserting(\"c\", at: 1)", 2),
+        ("_ = a.removing(at: 1)", 1),
+        ("_ = a.removingFirst()", 1),
+        ("_ = a.removingLast()", 1),
+        ("_ = a.reversed()", 1),
+        ("_ = a.sorted()", 2),
+        ("_ = a.sorted(by: { x, y in x < y })", 2),
+        ("_ = Set.from(a)", 1),
+        ("_ = [\"a\": 1].mapValues { x in x + 1 }", 1),
+        ("_ = [\"a\": 1].filter { k, v in v > 0 }", 1),
+        ("_ = streams.merge([a, a])", 1),
+    ] {
+        let source = format!(
+            r#"
+import streams
+func work() -> Int {{ 7 }}
+func keep(_ x: String) -> String? {{ .some(x) }}
+func main() {{
+    par let child = work()
+    let a = ["a", "b"]
+    {operation}
+    print(child)
+}}
+"#
+        );
+        for optimize in [false, true] {
+            let (module, dump) = lower_with_opts(
+                &source,
+                LowerOptions {
+                    optimize,
+                    debug_assertions: !optimize,
+                    test_mode: false,
+                },
+            );
+            let main = &module.functions[module.entry_fn.unwrap().index()];
+            let mut polls = 0;
+            for block in &main.blocks {
+                let TerminatorKind::Call { callee, cancel, .. } =
+                    &block.terminator.as_ref().unwrap().kind
+                else {
+                    continue;
+                };
+                if callee.runtime_name() != Some(symbols::RT_POLL_CHECK) {
+                    continue;
+                }
+                polls += 1;
+                // A poll cannot bypass the outstanding child. Follow the cancellation
+                // edge through any ARC cleanup blocks until it reaches the drain.
+                let mut pending = vec![cancel.expect("poll must handle cancellation")];
+                let mut visited = std::collections::HashSet::new();
+                let mut drains = false;
+                while let Some(id) = pending.pop() {
+                    if !visited.insert(id) {
+                        continue;
+                    }
+                    let term = &main.blocks[id.index()].terminator.as_ref().unwrap().kind;
+                    if matches!(term, TerminatorKind::Call { callee, .. }
+                        if callee.runtime_name() == Some(symbols::RT_SCOPE_DRAIN))
+                    {
+                        drains = true;
+                        continue;
+                    }
+                    let next = term.successors();
+                    assert!(
+                        !next.is_empty(),
+                        "exit before drain for {operation}:\n{dump}"
+                    );
+                    pending.extend(next);
+                }
+                assert!(drains, "missing drain for {operation}:\n{dump}");
+            }
+            assert_eq!(polls, expected_loops, "{operation}, optimize={optimize}");
+        }
+    }
+}
+
+#[test]
 fn t31_array_dict_set_operations_and_par_map() {
     let src = r#"
 func main() {
@@ -1323,6 +1917,70 @@ func main() {
 }
 
 #[test]
+fn cancelled_codec_calls_free_their_arena_before_propagating() {
+    use finch_mir::{MirCallee, TerminatorKind};
+
+    let source = r#"
+import json
+struct Point: Encode, Decode { let n: Int }
+func main() {
+    _ = json.encode(Point(n: 3))
+    let value: Result<Point, JsonError> = json.decode("{}")
+    _ = value
+}
+"#;
+    for optimize in [false, true] {
+        let (module, dump) = lower_with_opts(
+            source,
+            LowerOptions {
+                optimize,
+                ..LowerOptions::default()
+            },
+        );
+        let main = &module.functions[module.entry_fn.unwrap().index()];
+        let mut cleanups = Vec::new();
+        for block in &main.blocks {
+            let TerminatorKind::Call {
+                callee: MirCallee::Direct(_),
+                cancel,
+                ..
+            } = &block.terminator.as_ref().unwrap().kind
+            else {
+                continue;
+            };
+            // ARC may split the path into conditional releases. Follow all
+            // branches, remembering which arena (if any) each path released.
+            let mut pending = vec![(cancel.expect("codec cancellation edge"), None)];
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some((next, mut cleanup)) = pending.pop() {
+                if !seen.insert((next, cleanup)) {
+                    continue;
+                }
+                let term = &main.blocks[next.index()].terminator.as_ref().unwrap().kind;
+                match term {
+                    TerminatorKind::Goto(_) | TerminatorKind::SwitchInt { .. } => {}
+                    TerminatorKind::Call { callee, .. } => {
+                        let name = callee.runtime_name().expect("cancellation cleanup");
+                        assert!(cleanup.replace(name).is_none(), "double cleanup: {dump}");
+                    }
+                    TerminatorKind::PropagateCancel => {
+                        cleanups.push(cleanup.expect("codec arena leaked on cancellation"));
+                    }
+                    term => panic!("unexpected cancellation edge {term:?}: {dump}"),
+                }
+                pending.extend(term.successors().into_iter().map(|bb| (bb, cleanup)));
+            }
+        }
+        cleanups.sort_unstable();
+        assert_eq!(
+            cleanups,
+            ["rt_codec_dec_free", "rt_codec_enc_free"],
+            "{dump}"
+        );
+    }
+}
+
+#[test]
 fn t32_mutex_with_locks_and_semaphore() {
     let src = r#"
 import sync
@@ -1342,7 +2000,13 @@ func main() {
     print(v + old + reply + got)
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    let (m, dump) = lower_ok(src);
+    assert!(
+        m.opaques
+            .iter()
+            .any(|h| h.name == "Semaphore" && h.needs_arc),
+        "{dump}"
+    );
     assert!(
         dump.contains("rt_mutex_lock"),
         "expected rt_mutex_lock:\n{dump}"
@@ -1460,7 +2124,8 @@ func main() {
         sema.diagnostics.diagnostics()
     );
     let module = lower_typed_package(&sema.package, &LowerOptions::default())
-        .expect("multi-module lowering must succeed");
+        .expect("multi-module lowering must succeed")
+        .into_module();
     verify_module(&module).expect("multi-module MIR must verify");
     let dump = format_module(&module);
     assert!(
@@ -1515,6 +2180,7 @@ func main() {
                 is_blocking: false,
                 is_audited_exit_safe: true,
                 callback_summaries: Vec::new(),
+                ownership_summary: None,
                 exit_summary: None,
             }],
         }],
@@ -1527,7 +2193,8 @@ func main() {
         sema.diagnostics.diagnostics()
     );
     let module = lower_typed_package(&sema.package, &LowerOptions::default())
-        .expect("FFI lowering must succeed");
+        .expect("FFI lowering must succeed")
+        .into_module();
     verify_module(&module).expect("FFI MIR must verify");
     let dump = format_module(&module);
     assert!(
@@ -1546,6 +2213,9 @@ func main() {
 
 #[test]
 fn t36_service_serve_and_call_with_handoff() {
+    use finch_abi::symbols;
+    use finch_mir::{BasicBlock, Operand, StatementKind, TerminatorKind, VerifyErrorKind};
+
     let src = r#"
 import sync
 
@@ -1555,12 +2225,13 @@ class CounterState {
 
 let counter = Service<CounterState>()
 
-func initCounter() -> Result<CounterState, Never> {
-    .ok(CounterState(value: 10))
-}
-
 func runService(_ scope: Scope) -> Result<Void, StartupError<Never>> {
-    scope.serve(counter) { initCounter() }?
+    let seed = [10, 20]
+    let make: () -> Result<CounterState, Never> = {
+        .ok(CounterState(value: seed[0]))
+    }
+    scope.serve(counter, make)?
+    precondition(make().isOk)
     let reply: Result<Int, ServiceError> = counter.call { state in
         state.value
     }
@@ -1577,19 +2248,118 @@ func main() {
     }
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    let (mut m, dump) = lower_ok(src);
     assert!(
-        dump.contains("rt_service_new"),
-        "expected rt_service_new:\n{dump}"
+        m.opaques
+            .iter()
+            .any(|h| h.name.starts_with("Service") && h.needs_arc),
+        "{dump}"
     );
     assert!(
-        dump.contains("rt_service_serve"),
-        "expected rt_service_serve:\n{dump}"
+        dump.contains("rt_module_service") && !dump.contains("rt_service_new"),
+        "expected reuse of rt_module_service:\n{dump}"
     );
-    assert!(
-        dump.contains("rt_service_call"),
-        "expected rt_service_call:\n{dump}"
-    );
+
+    fn call<'a>(m: &'a mut MirModule, name: &str) -> &'a mut BasicBlock {
+        m.functions
+            .iter_mut()
+            .flat_map(|f| &mut f.blocks)
+            .find(|block| {
+                matches!(block.terminator.as_ref().map(|term| &term.kind),
+                Some(TerminatorKind::Call { callee, .. }) if callee.runtime_name() == Some(name))
+            })
+            .expect("service call")
+    }
+
+    // Startup borrows the scope and client, then shares a reusable factory.
+    // Requests transfer a fresh closure, whose environment must also be shared.
+    for (symbol, index, mode) in [
+        (symbols::RT_SERVICE_SERVE, 2, HandoffMode::ShareCopy),
+        (symbols::RT_SERVICE_CALL, 1, HandoffMode::Transfer),
+    ] {
+        let block = call(&mut m, symbol);
+        let TerminatorKind::Call {
+            handoff: Some(meta),
+            args,
+            ..
+        } = &block.terminator.as_ref().unwrap().kind
+        else {
+            panic!("missing handoff for {symbol}: {dump}");
+        };
+        assert_eq!(meta.args.len(), 1);
+        assert_eq!((meta.args[0].arg_index, meta.args[0].mode), (index, mode));
+        let payload = args[index].place().unwrap();
+        assert!(
+            matches!(block.statements.last().map(|s| &s.kind),
+            Some(StatementKind::MakeShared(place)) if place == payload),
+            "{dump}"
+        );
+    }
+
+    for (indices, reason) in [
+        (vec![], "missing handoff"),
+        (vec![1], "not a payload"),
+        (vec![2, 2], "duplicate handoff"),
+    ] {
+        let mut malformed = m.clone();
+        let block = call(&mut malformed, symbols::RT_SERVICE_SERVE);
+        let TerminatorKind::Call {
+            handoff: Some(site),
+            ..
+        } = &mut block.terminator.as_mut().unwrap().kind
+        else {
+            panic!("missing startup handoff");
+        };
+        let template = site.args[0].clone();
+        site.args = indices
+            .into_iter()
+            .map(|arg_index| finch_mir::HandoffArg {
+                arg_index,
+                ..template.clone()
+            })
+            .collect();
+        let errors = verify_module(&malformed).expect_err("invalid startup metadata");
+        assert!(
+            errors.iter().any(|e| e.message.contains(reason)),
+            "{errors:?}"
+        );
+    }
+
+    // Handwritten MIR can omit metadata. Both forms must demand the same
+    // barrier, and neither can quietly accept another argument.
+    for inferred in [false, true] {
+        let mut edited = m.clone();
+        let block = call(&mut edited, symbols::RT_SERVICE_SERVE);
+        let TerminatorKind::Call { args, handoff, .. } =
+            &mut block.terminator.as_mut().unwrap().kind
+        else {
+            panic!("expected startup call");
+        };
+        if inferred {
+            *handoff = None;
+        }
+        args.push(Operand::const_void());
+        let errors = verify_module(&edited).expect_err("extra startup argument");
+        assert!(
+            errors.iter().any(|e| e.message.contains("argument count")),
+            "{errors:?}"
+        );
+        let block = call(&mut edited, symbols::RT_SERVICE_SERVE);
+        if let TerminatorKind::Call { args, .. } = &mut block.terminator.as_mut().unwrap().kind {
+            args.pop();
+        }
+        block
+            .statements
+            .retain(|stmt| !matches!(stmt.kind, StatementKind::FlushSuspects));
+        let errors =
+            verify_module(&edited).expect_err("startup must flush before publishing the factory");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.kind == VerifyErrorKind::MissingFlushSuspects { arg_index: 2 }),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]
@@ -1622,11 +2392,46 @@ func main() {
     }
 }
 "#;
-    let (_, dump) = lower_ok(src);
+    use finch_mir::{BlockId, MirCallee, TerminatorKind};
+    let (module, dump) = lower_ok(src);
+    let main = &module.functions[module.entry_fn.unwrap().index()];
+    let term = |bb: BlockId| &main.blocks[bb.index()].terminator.as_ref().unwrap().kind;
+    let TerminatorKind::SwitchInt {
+        targets, otherwise, ..
+    } = term(BlockId::ENTRY)
+    else {
+        panic!("expected a presence check before either call:\n{dump}");
+    };
+    let calls_from = |start| {
+        let mut pending = vec![start];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut calls = Vec::new();
+        while let Some(bb) = pending.pop() {
+            if !seen.insert(bb) {
+                continue;
+            }
+            if let TerminatorKind::Call {
+                callee: MirCallee::Direct(id),
+                ..
+            } = term(bb)
+            {
+                calls.push(
+                    module.functions[id.index()]
+                        .symbol
+                        .split('$')
+                        .next()
+                        .unwrap(),
+                );
+            }
+            pending.extend(term(bb).successors());
+        }
+        calls
+    };
     assert!(
-        dump.contains("opt_call_res"),
-        "expected optional chain call:\n{dump}"
+        calls_from(*otherwise).is_empty(),
+        "nil must skip both calls:\n{dump}"
     );
+    assert_eq!(calls_from(targets[0].1), ["sideEffect", "greet"], "{dump}");
     assert!(
         dump.contains("logic"),
         "expected short-circuit &&/||:\n{dump}"
@@ -1728,188 +2533,181 @@ func main() {
 }
 
 #[test]
-fn t41_rt_batt_intrinsics_lower_to_exact_runtime_symbols() {
-    let cases: &[(&str, &str, &[&str])] = &[
-        (
-            "stdlib/crypto/crypto.finch",
-            r#"
+fn t41_private_declarations_are_lowered_by_id() {
+    let (_, dump) = lower_ok(
+        r#"
+import math
+import bignum
+func rt_math_sqrt(_ x: Int) -> Int { x + 1 }
+func __rt_math_unary(_ x: Int) -> Int { x * 2 }
 func main() {
-    let b: [UInt8] = []
-    let r1 = __rt_random_bytes(16)
-    let r2 = __rt_hash_hmac(0, b, b)
-    let r3 = __rt_hkdf_sha256(b, b, b, 32)
-    let r4 = __rt_aead_seal(0, b, b, b, b)
-    let r5 = __rt_aead_open(0, b, b, b, r4)
-    let r6 = __rt_ed25519_pubkey(b)
-    let r7 = __rt_ed25519_sign(b, b)
-    let v1 = __rt_ed25519_verify(r6, b, r7)
-    let r8 = __rt_x25519_pubkey(b)
-    let r9 = __rt_x25519_dh(b, r8)
-    let r10 = __rt_argon2id_hash(b, b, 1024, 1, 1)
-    let v2 = __rt_argon2id_verify(b, "phc")
-    let _ = (r1, r2, r3, r5, r9, r10, v1, v2)
+    print(rt_math_sqrt(__rt_math_unary(3)))
+    print(math.sqrt(16.0))
+    print(bignum.BigUInt.fromUInt64(255).toString())
 }
 "#,
-            &[
-                "runtime::rt_batt_crypto_random_bytes",
-                "runtime::rt_batt_hash_hmac",
-                "runtime::rt_batt_crypto_hkdf_sha256",
-                "runtime::rt_batt_crypto_aead_seal",
-                "runtime::rt_batt_crypto_aead_open",
-                "runtime::rt_batt_crypto_ed25519_pubkey",
-                "runtime::rt_batt_crypto_ed25519_sign",
-                "runtime::rt_batt_crypto_ed25519_verify",
-                "runtime::rt_batt_crypto_x25519_pubkey",
-                "runtime::rt_batt_crypto_x25519_dh",
-                "runtime::rt_batt_crypto_argon2id_hash",
-                "runtime::rt_batt_crypto_argon2id_verify",
-            ],
-        ),
-        (
-            "stdlib/hash/hash.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let d = __rt_hash_digest(0, b)
-    let m = __rt_hash_hmac(0, d, b)
-    let _ = m
+    );
+    assert!(dump.contains("runtime::rt_math_sqrt("), "{dump}");
+    assert!(dump.contains("runtime::rt_bignum_format_radix("), "{dump}");
+    assert!(dump.contains("__rt_math_unary"));
+    assert!(!dump.contains("runtime::__rt_math_unary("));
+    assert!(!dump.contains("runtime::rt_bignum_str_op("));
 }
-"#,
-            &["runtime::rt_batt_hash_digest", "runtime::rt_batt_hash_hmac"],
-        ),
-        (
-            "stdlib/compress/compress.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let c = __rt_compress(0, 6, b)
-    let u = __rt_decompress(0, 1024, c)
-    let _ = u
-}
-"#,
-            &["runtime::rt_batt_compress", "runtime::rt_batt_decompress"],
-        ),
-        (
-            "stdlib/regex/regex.finch",
-            r#"
-func main() {
-    let v = __rt_regex_validate("[a-z]+", 0)
-    let m = __rt_regex_is_match("[a-z]+", 0, "abc")
-    let fa = __rt_regex_find_all("[a-z]+", 0, "abc", 10)
-    let cap = __rt_regex_captures("([a-z]+)", 0, "abc")
-    let rep = __rt_regex_replace("[a-z]+", 0, "abc", "X", 0)
-    let sp = __rt_regex_split(",", 0, "a,b", 0)
-    let _ = (v, m, fa, cap, rep, sp)
-}
-"#,
-            &[
-                "runtime::rt_batt_regex_validate",
-                "runtime::rt_batt_regex_is_match",
-                "runtime::rt_batt_regex_find_all",
-                "runtime::rt_batt_regex_captures",
-                "runtime::rt_batt_regex_replace",
-                "runtime::rt_batt_regex_split",
-            ],
-        ),
-        (
-            "stdlib/fs/fs.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let r = __rt_fs_op(1, "/tmp/a", "", b, 0)
-    let _ = r
-}
-"#,
-            &["runtime::rt_batt_fs_op"],
-        ),
-        (
-            "stdlib/tempfile/tempfile.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let r = __rt_fs_op(14, "", "tmp-", b, 0)
-    let _ = r
-}
-"#,
-            &["runtime::rt_batt_fs_op"],
-        ),
-        (
-            "stdlib/watch/watch.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let r = __rt_watch_poll(b, 50)
-    let _ = r
-}
-"#,
-            &["runtime::rt_batt_watch_poll"],
-        ),
-        (
-            "stdlib/datetime/datetime.finch",
-            r#"
-func main() {
-    let now = __rt_datetime_now_utc()
-    let tz = __rt_datetime_tz_info(0, "UTC")
-    let _ = (now, tz)
-}
-"#,
-            &[
-                "runtime::rt_batt_datetime_now_utc",
-                "runtime::rt_batt_datetime_tz_info",
-            ],
-        ),
-        (
-            "stdlib/sqlite/sqlite.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let o = __rt_sqlite_open(":memory:", 2)
-    let q = __rt_sqlite_query(1, "SELECT 1", b)
-    let c = __rt_sqlite_close(1)
-    let _ = (o, q, c)
-}
-"#,
-            &[
-                "runtime::rt_batt_sqlite_open",
-                "runtime::rt_batt_sqlite_query",
-                "runtime::rt_batt_sqlite_close",
-            ],
-        ),
-        (
-            "stdlib/http/http.finch",
-            r#"
-func main() {
-    let b: [UInt8] = []
-    let r = __rt_http_exchange("GET", "http://127.0.0.1", b)
-    let _ = r
-}
-"#,
-            &["runtime::rt_batt_http_exchange"],
-        ),
-    ];
 
-    for &(file_name, src, expected_syms) in cases {
-        let sema = check_source(file_name, src);
-        assert!(
-            sema.is_ok(),
-            "sema failed for `{file_name}`:\n{:?}",
-            sema.diagnostics.diagnostics()
-        );
-        let module =
-            lower_typed_package(&sema.package, &LowerOptions::default()).unwrap_or_else(|bag| {
-                panic!(
-                    "MIR lowering failed for `{file_name}`: {:?}",
-                    bag.diagnostics()
-                )
-            });
-        verify_module(&module)
-            .unwrap_or_else(|errs| panic!("MIR verification failed for `{file_name}`: {errs:?}"));
-        let dump = format_module(&module);
-        for &sym in expected_syms {
-            assert!(
-                dump.contains(sym),
-                "expected `{sym}` in MIR for `{file_name}`:\n{dump}"
+#[test]
+fn while_true_exits_only_through_real_break_or_return() {
+    let _ = lower_ok(
+        r#"
+func next<T>(_ value: T?) -> Result<T?, String> { .ok(value) }
+func drain<T>(_ item: T?) -> Result<Int, String> {
+    var pending = item
+    var count = 0
+    while true {
+        guard let value = next(pending)? else { return .ok(count) }
+        let _ = value
+        count += 1
+        pending = nil
+    }
+}
+func main() {
+    let one: String? = .some("entry")
+    precondition(drain(one) == .ok(1))
+    var n = 0
+    while true {
+        n += 1
+        if n == 3 { break }
+    }
+    precondition(n == 3)
+}
+"#,
+    );
+}
+
+#[test]
+fn non_callable_builtin_cannot_silently_produce_a_default_value() {
+    let mut sema = check_source("broken.finch", "func main() { let answer = Int(42) }");
+    assert!(sema.is_ok());
+    let module = sema
+        .package
+        .modules
+        .get_mut(&sema.package.root_module)
+        .unwrap();
+    let stmt = &mut module.functions[0].body.as_mut().unwrap().stmts[0];
+    let finch_sema::HirStmtKind::Let {
+        init: Some(init), ..
+    } = &mut stmt.kind
+    else {
+        panic!("missing binding")
+    };
+    let finch_sema::HirExprKind::Call { target, .. } = &mut init.kind else {
+        panic!("missing call")
+    };
+    assert_eq!(
+        *target,
+        finch_sema::CallTarget::NumericConversion(finch_sema::NumericConversion::Checked)
+    );
+    *target = finch_sema::CallTarget::direct(finch_sema::WellKnown::Send.def_id(), vec![]);
+    let bag = lower_typed_package(&sema.package, &LowerOptions::default()).unwrap_err();
+    assert!(
+        bag.diagnostics().iter().any(|diag| {
+            diag.code.is_some_and(|c| c.as_str() == "E9001")
+                && diag.message.contains("no intrinsic lowering")
+                && !diag.labels.is_empty()
+        }),
+        "{bag:?}"
+    );
+}
+
+#[test]
+fn prelude_cases_and_payloads_come_from_the_checked_declarations() {
+    use finch_mir::MirType;
+    use finch_sema::WellKnown;
+
+    let source = r#"
+import sync
+import tasks
+func main() {
+    let gate = Semaphore(1)
+    let permit = gate.tryAcquire()
+    let deadline: TimeoutError<String> = .operation("load")
+    let stopped: CancellationError<Int> = .operation(17)
+    let field: Field<String> = .present("body")
+    let order: Ordering = .equal
+    precondition(permit == .granted && deadline != .expired && stopped != .cancelled)
+    precondition(field != .missing && order != .less)
+}
+"#;
+    let (module, _) = lower_ok(source);
+    let mut sema = check_source("test.finch", source);
+    let declarations = &mut sema.package.prelude_enums;
+    assert!(declarations.windows(2).all(|w| w[0].def_id < w[1].def_id));
+    for (def, payload) in [
+        (WellKnown::TimeoutError, Some(MirType::String)),
+        (WellKnown::CancellationError, Some(MirType::i64())),
+        (WellKnown::Field, Some(MirType::String)),
+        (WellKnown::Ordering, None),
+        (WellKnown::PermitAttempt, None),
+    ] {
+        let decl = declarations
+            .iter()
+            .find(|e| e.def_id == def.def_id())
+            .unwrap();
+        let layout = module
+            .enums
+            .iter()
+            .find(|e| e.name.split('<').next() == Some(&decl.name))
+            .unwrap_or_else(|| panic!("missing {} in {:?}", decl.name, module.enums));
+        assert_eq!(decl.cases.len(), layout.variants.len());
+        for (case, variant) in decl.cases.iter().zip(&layout.variants) {
+            assert_eq!(
+                (&case.name, case.tag, case.payload.len()),
+                (&variant.name, variant.tag, variant.fields.len())
             );
+            if !case.payload.is_empty() {
+                assert_eq!(variant.fields, payload.as_slice());
+            }
         }
     }
+    let permit = declarations
+        .iter_mut()
+        .find(|e| e.def_id == WellKnown::PermitAttempt.def_id())
+        .unwrap();
+    permit
+        .cases
+        .iter_mut()
+        .find(|c| c.name == "granted")
+        .unwrap()
+        .name = "unrecognized".to_owned();
+    let Err(bag) = lower_typed_package(&sema.package, &LowerOptions::default()) else {
+        panic!("missing tag should prevent code generation");
+    };
+    assert!(
+        bag.diagnostics()
+            .iter()
+            .any(|d| d.message.contains("missing required case")
+                && d.message.contains("granted")
+                && !d.labels.is_empty()),
+        "{:?}",
+        bag.diagnostics()
+    );
+}
+
+#[test]
+fn field_and_captured_appends_guard_the_saved_array() {
+    let (_, dump) = lower_ok(
+        r#"
+class Bag { var items: [Int] }
+func main() {
+    let bag = Bag(items: [])
+    bag.items = bag.items.appending(1)
+    var rows: [Int] = []
+    let add = { (n: Int) -> Void in rows = rows.appending(n) }
+    add(2)
+    var local = rows
+    local = local.appending(3)
+    precondition(local.count + rows.count + bag.items.count == 4)
+}
+"#,
+    );
+    assert_eq!(dump.matches("SameBuffer(").count(), 2, "{dump}");
 }

@@ -1,0 +1,362 @@
+/// Shared limits, entry metadata and transactional extraction for tar and ZIP.
+import fs
+import io
+
+pub enum Kind: Equatable, Debug {
+    case file
+    case directory
+}
+
+/// A UTF-8 path relative to the extraction root and the expanded size in bytes.
+pub struct Entry: Equatable, Debug {
+    pub let name: String
+    pub let kind: Kind
+    pub let size: Int
+}
+
+pub struct Limits: Equatable, Debug {
+    pub let maxEntries: Int = 10000
+    pub let maxEntryBytes: Int = 67108864
+    pub let maxTotalBytes: Int = 268435456
+    pub let maxStoredBytes: Int = 68157440
+    pub let maxNameBytes: Int = 4096
+    pub let maxTotalNameBytes: Int = 4194304
+    pub let maxDepth: Int = 64
+}
+
+pub enum Issue: Equatable, Debug {
+    case invalidName
+    case duplicate
+    case truncated
+    case checksum
+    case malformed(String)
+    case unsupported(String)
+    case limit(String)
+    case io
+    case file(FsError)
+    case closed
+}
+
+/// The name is a header or stream label until a valid entry name is available.
+pub struct ArchiveError: Equatable, Debug {
+    pub let entry: String
+    pub let issue: Issue
+}
+
+impl Display for ArchiveError {
+    func description() -> String {
+        let message = match self.issue {
+            case .invalidName => "unsafe archive path"
+            case .duplicate => "duplicate or conflicting destination"
+            case .truncated => "truncated data"
+            case .checksum => "checksum mismatch"
+            case let .malformed(reason) => "malformed archive: \(reason)"
+            case let .unsupported(reason) => "unsupported archive feature: \(reason)"
+            case let .limit(which) => "archive limit exceeded: \(which)"
+            case .io => "archive I/O failure"
+            case let .file(error) => error.description()
+            case .closed => "closed archive"
+        }
+        return "\(self.entry): \(message)"
+    }
+}
+
+/// Calling next skips any remaining data from the previous entry.
+/// Read until an empty chunk to verify all data in the current entry.
+pub trait ArchiveReader {
+    func next() -> Result<Entry?, ArchiveError>
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError>
+}
+
+enum Destination: Equatable {
+    case file
+    case directory
+    case implicitDirectory
+}
+
+/// Check path components and byte budgets once per entry, before reading its body.
+/// A directory may be named after a child created it implicitly.
+pub class Index {
+    let limits: Limits
+    var names: [String: Destination] = [:]
+    var count: Int = 0
+    var expanded: Int = 0
+    var nameBytes: Int = 0
+
+}
+
+impl Index {
+    pub static func new(_ limits: Limits) -> Index {
+        Index(limits: limits)
+    }
+
+    func takeNames() -> [String: Destination] {
+        let existing = self.names
+        self.names = [:]
+        return existing
+    }
+
+    pub func accept(_ name: String, kind: Kind, size: Int) -> Result<Entry, ArchiveError> {
+        let (entry, _) = self.plan(name, kind: kind, size: size)?
+        return .ok(entry)
+    }
+
+    func plan(_ name: String, kind: Kind, size: Int) -> Result<(Entry, [String]), ArchiveError> {
+        let limits = self.limits
+        guard self.count < limits.maxEntries else {
+            return .err(ArchiveError(entry: name, issue: .limit("entry count")))
+        }
+        guard size >= 0 && (kind == .file || size == 0) else {
+            return .err(ArchiveError(entry: name, issue: .malformed("entry size")))
+        }
+        guard size <= limits.maxEntryBytes else {
+            return .err(ArchiveError(entry: name, issue: .limit("expanded entry bytes")))
+        }
+        guard self.expanded <= limits.maxTotalBytes && size <= limits.maxTotalBytes - self.expanded else {
+            return .err(ArchiveError(entry: name, issue: .limit("total expanded bytes")))
+        }
+        let length = name.utf8.count
+        guard length <= limits.maxNameBytes && self.nameBytes <= limits.maxTotalNameBytes && length <= limits.maxTotalNameBytes - self.nameBytes else {
+            return .err(ArchiveError(entry: name, issue: .limit("name bytes")))
+        }
+        guard !name.isEmpty && !name.hasPrefix("/") && !name.contains("//") && !name.contains("\\") && !name.contains(":") && name.utf8.firstIndex(of: 0) == nil else {
+            return .err(ArchiveError(entry: name, issue: .invalidName))
+        }
+        var path = name
+        if name.hasSuffix("/") {
+            guard kind == .directory else {
+                return .err(ArchiveError(entry: name, issue: .invalidName))
+            }
+            path = name.slice(utf8: 0..<(length - 1)) ?? ""
+        }
+        let parts = path.split(separator: "/")
+        guard parts.count <= limits.maxDepth else {
+            return .err(ArchiveError(entry: name, issue: .limit("directory depth")))
+        }
+        var parent = ""
+        var missing: [String] = []
+        for part in parts {
+            guard !part.isEmpty && part != "." && part != ".." && part.utf8.count <= 255 else {
+                return .err(ArchiveError(entry: name, issue: .invalidName))
+            }
+            if parent.isEmpty {
+                parent = part
+            } else {
+                if let current = self.names[parent] {
+                    if current == .file {
+                        return .err(ArchiveError(entry: name, issue: .duplicate))
+                    }
+                } else {
+                    missing = missing.appending(parent)
+                }
+                parent = parent + "/" + part
+            }
+        }
+        if let current = self.names[path] {
+            guard current == .implicitDirectory && kind == .directory else {
+                return .err(ArchiveError(entry: name, issue: .duplicate))
+            }
+        }
+        let freshDirectory = kind == .directory && self.names[path] == nil
+        var names = self.takeNames()
+        for dir in missing { names = names.inserting(.implicitDirectory, forKey: dir) }
+        let value: Destination = if kind == .file { .file } else { .directory }
+        self.names = names.inserting(value, forKey: path)
+        self.count += 1
+        self.expanded += size
+        self.nameBytes += length
+        if freshDirectory { missing = missing.appending(path) }
+        return .ok((Entry(name: path, kind: kind, size: size), missing))
+    }
+}
+
+/// Read up to 64 KiB without accepting early EOF or overlong reads.
+pub func readChunk<R: ByteReader>(_ source: R, count: Int, entry: String) -> Result<[UInt8], ArchiveError> {
+    guard count > 0 else {
+        return .err(ArchiveError(entry: entry, issue: .malformed("read size")))
+    }
+    let request = if count > 65536 { 65536 } else { count }
+    let chunk = source.read(request).mapError { _ in ArchiveError(entry: entry, issue: .io) }?
+    if chunk.isEmpty { return .err(ArchiveError(entry: entry, issue: .truncated)) }
+    guard chunk.count <= request else {
+        return .err(ArchiveError(entry: entry, issue: .malformed("oversized read")))
+    }
+    return .ok(chunk)
+}
+
+pub func readExact<R: ByteReader>(_ source: R, count: Int, entry: String) -> Result<[UInt8], ArchiveError> {
+    guard count >= 0 else { return .err(ArchiveError(entry: entry, issue: .malformed("read size"))) }
+    var data: [UInt8] = []
+    while data.count < count {
+        let chunk = readChunk(source, count: count - data.count, entry: entry)?
+        data = data.appending(contentsOf: chunk)
+    }
+    return .ok(data)
+}
+
+pub func write<W: ByteWriter>(_ output: W, _ data: [UInt8], entry: String) -> Result<Void, ArchiveError> {
+    output.writeAll(data).mapError { _ in ArchiveError(entry: entry, issue: .io) }
+}
+
+func copyEntry<A: ArchiveReader>(_ input: A, _ entry: Entry, _ file: PendingFile) -> Result<Void, ArchiveError> {
+    var remaining = entry.size
+    while remaining > 0 {
+        let request = if remaining > 65536 { 65536 } else { remaining }
+        let chunk = input.read(request)?
+        if chunk.isEmpty { return .err(ArchiveError(entry: entry.name, issue: .truncated)) }
+        guard chunk.count <= request else {
+            return .err(ArchiveError(entry: entry.name, issue: .malformed("oversized read")))
+        }
+        file.write(chunk).mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }?
+        remaining -= chunk.count
+    }
+    guard (input.read(1)?).isEmpty else {
+        return .err(ArchiveError(entry: entry.name, issue: .malformed("entry exceeds declared size")))
+    }
+    return .ok(())
+}
+
+func stageEntry<A: ArchiveReader>(_ input: A, _ entry: Entry, _ root: Root) -> Result<Void, ArchiveError> {
+    if entry.kind == .directory {
+        guard (input.read(1)?).isEmpty else {
+            return .err(ArchiveError(entry: entry.name, issue: .malformed("directory payload")))
+        }
+        return .ok(())
+    }
+    let file = root.stageFile(entry.name).mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }?
+    return scoped {
+        let result = copyEntry(input, entry, file)
+        if let error = result.err() {
+            let _ = file.discard()
+            return .err(error)
+        }
+        return file.finish().mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }
+    } onExit: {
+        file.abandon()
+    }
+}
+
+func stageAll<A: ArchiveReader>(_ input: A, _ root: Root, _ limits: Limits) -> Result<Void, ArchiveError> {
+    let index = Index.new(limits)
+    while true {
+        guard let raw = input.next()? else { break }
+        let (entry, directories) = index.plan(raw.name, kind: raw.kind, size: raw.size)?
+        // Exclusive creation also catches aliases under the destination
+        // filesystem's own case and Unicode normalization rules.
+        for directory in directories {
+            let pending = root.stageDirectory(directory).mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }?
+            pending.finish().mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }?
+        }
+        stageEntry(input, entry, root)?
+    }
+    return .ok(())
+}
+
+/// Consume the remaining entries into a new directory under root. Publication
+/// requires every body, checksum and archive terminator to pass validation.
+pub func extract<A: ArchiveReader>(
+    _ input: A, to root: Root, directory: String
+) -> Result<Void, ArchiveError> {
+    extract(input, to: root, directory: directory, limits: Limits())
+}
+
+pub func extract<A: ArchiveReader>(
+    _ input: A, to root: Root, directory: String, limits: Limits
+) -> Result<Void, ArchiveError> {
+    let stage = root.stageDirectory(directory).mapError { error in ArchiveError(entry: directory, issue: .file(error)) }?
+    return scoped {
+        let result = stageAll(input, stage.root(), limits)
+        if let error = result.err() {
+            let _ = stage.discard()
+            return .err(error)
+        }
+        return stage.finish().mapError { error in ArchiveError(entry: directory, issue: .file(error)) }
+    } onExit: {
+        stage.abandon()
+    }
+}
+
+func issue<T>(_ result: Result<T, ArchiveError>) -> Issue? {
+    match result {
+        case .ok(_) => nil
+        case let .err(error) => .some(error.issue)
+    }
+}
+
+@Test
+func rejectUnsafeDestinationsAndConflictingParents() {
+    let index = Index.new(Limits())
+    for name in ["", "/f", ".", "../f", "a/../f", "a/./f", "a//f", "file/", "C:/f", "a\\b"] {
+        #expect(issue(index.accept(name, kind: .file, size: 0)) == .some(.invalidName))
+    }
+    #expect(issue(index.accept("p/q", kind: .file, size: 1)) == nil)
+    #expect(issue(index.accept("p", kind: .file, size: 0)) == .some(.duplicate))
+    #expect(issue(index.accept("p/", kind: .directory, size: 0)) == nil)
+    #expect(issue(index.accept("p", kind: .directory, size: 0)) == .some(.duplicate))
+    #expect(issue(index.accept("p/q", kind: .file, size: 1)) == .some(.duplicate))
+    #expect(issue(index.accept("p/q/s", kind: .file, size: 0)) == .some(.duplicate))
+}
+
+@Test
+func independentBudgetsCountOnlyAcceptedEntries() {
+    let index = Index.new(Limits(maxEntries: 2, maxEntryBytes: 2, maxTotalBytes: 3, maxTotalNameBytes: 2, maxDepth: 1))
+    #expect(issue(index.accept("x", kind: .file, size: 3)) == .some(.limit("expanded entry bytes")))
+    #expect(issue(index.accept("abc", kind: .file, size: 2)) == .some(.limit("name bytes")))
+    #expect(issue(index.accept("x", kind: .file, size: 2)) == nil)
+    #expect(issue(index.accept("y", kind: .file, size: 2)) == .some(.limit("total expanded bytes")))
+    #expect(issue(index.accept("y", kind: .file, size: 1)) == nil)
+    #expect(issue(index.accept("z", kind: .file, size: 0)) == .some(.limit("entry count")))
+    let shallow = Index.new(Limits(maxDepth: 1))
+    #expect(issue(shallow.accept("one/two", kind: .file, size: 1)) == .some(.limit("directory depth")))
+}
+
+class TestArchive {
+    let second: Entry
+    var body: [UInt8]
+    var position: Int = 0
+}
+
+impl ArchiveReader for TestArchive {
+    func next() -> Result<Entry?, ArchiveError> {
+        self.position += 1
+        if self.position == 1 { return .ok(.some(Entry(name: "ok", kind: .file, size: 0))) }
+        if self.position == 2 { return .ok(.some(self.second)) }
+        return .ok(nil)
+    }
+
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if self.position != 2 { return .ok([]) }
+        let all = self.body
+        self.body = []
+        return .ok(all)
+    }
+}
+
+@Test
+func verifyActualBytesBeforePublishingAndLeaveNoPartialFiles() {
+    let memory = MemFs.empty()
+    match memory.openRoot("/") {
+        case .err(_) => #expect(false)
+        case let .ok(root) => {
+            let entry = Entry(name: "dir/bad", kind: .file, size: 1)
+            let short = TestArchive(second: entry, body: [])
+            #expect(extract(short, to: root, directory: "out").err() == .some(ArchiveError(entry: "dir/bad", issue: .truncated)))
+            let oversized = TestArchive(second: entry, body: [1, 2])
+            #expect(issue(extract(oversized, to: root, directory: "out")) == .some(.malformed("oversized read")))
+            let extra = TestArchive(second: entry.copy(size: 0), body: [1])
+            #expect(issue(extract(extra, to: root, directory: "out")) == .some(.malformed("entry exceeds declared size")))
+            let limit = TestArchive(second: entry, body: [1])
+            #expect(issue(extract(limit, to: root, directory: "out", limits: Limits(maxEntries: 1))) == .some(.limit("entry count")))
+            let escape = TestArchive(second: entry.copy(name: "../escape"), body: [1])
+            #expect(issue(extract(escape, to: root, directory: "out")) == .some(.invalidName))
+            #expect(!memory.exists("/out"))
+            #expect(!memory.exists("/escape"))
+            let valid = TestArchive(second: entry, body: [1])
+            #expect(issue(extract(valid, to: root, directory: "out")) == nil)
+            #expect(root.readBytes("out/dir/bad").unwrapOr([]) == [1])
+            let conflict = TestArchive(second: entry, body: [2])
+            #expect(issue(extract(conflict, to: root, directory: "out")) != nil)
+            #expect(root.readBytes("out/dir/bad").unwrapOr([]) == [1])
+        }
+    }
+}

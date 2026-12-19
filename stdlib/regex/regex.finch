@@ -7,7 +7,6 @@
 /// capture groups.
 
 import bytes
-import json
 
 // ---- Error & Options ----
 
@@ -161,84 +160,38 @@ pub func findFirstWith<P: TextPattern>(_ text: String, using pattern: P) -> Matc
 
 // ---- Internal UTF-8 & Wire Decoding Helpers ----
 
-func asciiChar(_ code: Int) -> String {
-    let table = "\0\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0B}\u{0C}\r\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? "?"
-}
-
-func hex4(_ n: Int) -> String {
-    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-    return digits[(n >> 12) & 0xF] + digits[(n >> 8) & 0xF] + digits[(n >> 4) & 0xF] + digits[n & 0xF]
-}
-
-func unicodeScalarToString(_ cp: Int) -> String {
-    if cp < 0 || cp > 1114111 {
-        return "?"
-    }
-    if cp >= 55296 && cp <= 57343 {
-        return "?"
-    }
-    if cp < 128 {
-        return asciiChar(cp)
-    }
-    if cp <= 65535 {
-        let lit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(lit)
-        return match decoded {
-            case let .ok(s) => s
-            case .err(_) => "?"
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let lit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(lit)
-    return match decoded {
-        case let .ok(s) => s
-        case .err(_) => "?"
-    }
-}
-
-func decodeUtf8Bytes(_ raw: [UInt8]) -> String {
-    String.fromUtf8Lossy(raw)
-}
-
-func resOk<T, E>(_ r: Result<T, E>) -> T? {
-    match r {
-        case let .ok(v) => .some(v)
-        case .err(_) => nil
-    }
-}
-
 func parseValidateWire(_ wire: [UInt8]) -> Result<(Int, [String?]), RegexError> {
     if wire.isEmpty {
         return .err(.invalidPattern("empty runtime response"))
     }
     if wire[0] != UInt8(1) {
-        let msg = if wire.count >= 2 { decodeUtf8Bytes(wire.slice(2..<wire.count)) } else { "invalid regex pattern" }
+        let msg = if wire.count >= 2 {
+            String.fromUtf8Lossy(wire.slice(2..<wire.count))
+        } else {
+            "invalid regex pattern"
+        }
         return .err(.invalidPattern(msg))
     }
     let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
-    guard let groupCountU32 = resOk(reader.readU32BE()) else {
+    guard let groupCountU32 = reader.readU32BE().ok() else {
         return .err(.invalidPattern("malformed regex metadata"))
     }
     let groupCount = Int(groupCountU32)
     var names: [String?] = []
     var i = 0
     while i < groupCount {
-        guard let hasName = resOk(reader.readU8()) else {
+        guard let hasName = reader.readU8().ok() else {
             return .err(.invalidPattern("malformed regex group metadata"))
         }
-        guard let nameLenU16 = resOk(reader.readU16BE()) else {
+        guard let nameLenU16 = reader.readU16BE().ok() else {
             return .err(.invalidPattern("malformed regex group name length"))
         }
         let nameLen = Int(nameLenU16)
         if hasName == UInt8(1) {
-            guard let nameBytes = resOk(reader.readExact(nameLen)) else {
+            guard let nameBytes = reader.readExact(nameLen).ok() else {
                 return .err(.invalidPattern("truncated regex group name"))
             }
-            names = names.appending(.some(decodeUtf8Bytes(nameBytes)))
+            names = names.appending(.some(String.fromUtf8Lossy(nameBytes)))
         } else {
             names = names.appending(nil)
         }
@@ -269,7 +222,7 @@ impl Regex {
         options: RegexOptions
     ) -> Result<Regex, RegexError> {
         let bits = options.toFlagBits()
-        let wire = __rt_regex_validate(pattern, bits)
+        let wire = rt_regex_validate(pattern, bits)
         let meta = parseValidateWire(wire)?
         return .ok(Regex(pat: pattern, flagBits: bits, numGroups: meta.0, names: meta.1))
     }
@@ -292,22 +245,22 @@ impl Regex {
     /// Finds non-overlapping matches in `text` (`maxMatches == 0` returns all matches).
     pub func findAll(_ text: String, maxMatches: Int = 0) -> [Match] {
         let limit = if maxMatches < 0 { 0 } else { maxMatches }
-        let wire = __rt_regex_find_all(self.pat, self.flagBits, text, limit)
+        let wire = rt_regex_find_all(self.pat, self.flagBits, text, limit)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return []
         }
         let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
-        guard let countU32 = resOk(reader.readU32BE()) else {
+        guard let countU32 = reader.readU32BE().ok() else {
             return []
         }
         let count = Int(countU32)
         var out: [Match] = []
         var i = 0
         while i < count {
-            guard let startU64 = resOk(reader.readU64BE()) else {
+            guard let startU64 = reader.readU64BE().ok() else {
                 break
             }
-            guard let endU64 = resOk(reader.readU64BE()) else {
+            guard let endU64 = reader.readU64BE().ok() else {
                 break
             }
             let start = Int(startU64)
@@ -321,7 +274,7 @@ impl Regex {
 
     /// Finds the first match of this regex in `text` and returns all capture groups.
     pub func captures(_ text: String) -> Captures? {
-        let wire = __rt_regex_captures(self.pat, self.flagBits, text)
+        let wire = rt_regex_captures(self.pat, self.flagBits, text)
         if wire.count < 2 || wire[0] != UInt8(1) {
             return nil
         }
@@ -329,7 +282,7 @@ impl Regex {
             return nil
         }
         let reader = bytes.ByteReader.fromBytes(wire.slice(2..<wire.count))
-        guard let countU32 = resOk(reader.readU32BE()) else {
+        guard let countU32 = reader.readU32BE().ok() else {
             return nil
         }
         let count = Int(countU32)
@@ -337,16 +290,16 @@ impl Regex {
         var fullMatch = Match(start: 0, end: 0, text: "")
         var i = 0
         while i < count {
-            guard let present = resOk(reader.readU8()) else {
+            guard let present = reader.readU8().ok() else {
                 return nil
             }
-            guard let startU64 = resOk(reader.readU64BE()) else {
+            guard let startU64 = reader.readU64BE().ok() else {
                 return nil
             }
-            guard let endU64 = resOk(reader.readU64BE()) else {
+            guard let endU64 = reader.readU64BE().ok() else {
                 return nil
             }
-            guard let nameLenU16 = resOk(reader.readU16BE()) else {
+            guard let nameLenU16 = reader.readU16BE().ok() else {
                 return nil
             }
             let start = Int(startU64)
@@ -354,10 +307,10 @@ impl Regex {
             let nameLen = Int(nameLenU16)
             var gname: String? = nil
             if nameLen > 0 {
-                guard let nameBytes = resOk(reader.readExact(nameLen)) else {
+                guard let nameBytes = reader.readExact(nameLen).ok() else {
                     return nil
                 }
-                gname = .some(decodeUtf8Bytes(nameBytes))
+                gname = .some(String.fromUtf8Lossy(nameBytes))
             }
             if present == UInt8(1) {
                 let sliceText = text.slice(utf8: start..<end) ?? ""
@@ -376,44 +329,44 @@ impl Regex {
 
     /// Replaces the first match in `text` with `replacement` (supporting `$1`, `${name}`, `$$`).
     pub func replaceFirst(_ text: String, with replacement: String) -> String {
-        let wire = __rt_regex_replace(self.pat, self.flagBits, text, replacement, 1)
+        let wire = rt_regex_replace(self.pat, self.flagBits, text, replacement, 1)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return text
         }
-        return decodeUtf8Bytes(wire.slice(1..<wire.count))
+        return String.fromUtf8Lossy(wire.slice(1..<wire.count))
     }
 
     /// Replaces all non-overlapping matches in `text` with `replacement` (supporting `$1`, `${name}`, `$$`).
     pub func replaceAll(_ text: String, with replacement: String) -> String {
-        let wire = __rt_regex_replace(self.pat, self.flagBits, text, replacement, 0)
+        let wire = rt_regex_replace(self.pat, self.flagBits, text, replacement, 0)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return text
         }
-        return decodeUtf8Bytes(wire.slice(1..<wire.count))
+        return String.fromUtf8Lossy(wire.slice(1..<wire.count))
     }
 
     /// Splits `text` by matches of this regex (`limit == 0` returns all parts; `limit > 0` caps parts at `limit`).
     pub func split(_ text: String, limit: Int = 0) -> [String] {
         let maxParts = if limit < 0 { 0 } else { limit }
-        let wire = __rt_regex_split(self.pat, self.flagBits, text, maxParts)
+        let wire = rt_regex_split(self.pat, self.flagBits, text, maxParts)
         if wire.isEmpty || wire[0] != UInt8(1) {
             return [text]
         }
         let reader = bytes.ByteReader.fromBytes(wire.slice(1..<wire.count))
-        guard let countU32 = resOk(reader.readU32BE()) else {
+        guard let countU32 = reader.readU32BE().ok() else {
             return [text]
         }
         let count = Int(countU32)
         var out: [String] = []
         var i = 0
         while i < count {
-            guard let partLenU32 = resOk(reader.readU32BE()) else {
+            guard let partLenU32 = reader.readU32BE().ok() else {
                 break
             }
-            guard let partBytes = resOk(reader.readExact(Int(partLenU32))) else {
+            guard let partBytes = reader.readExact(Int(partLenU32)).ok() else {
                 break
             }
-            out = out.appending(decodeUtf8Bytes(partBytes))
+            out = out.appending(String.fromUtf8Lossy(partBytes))
             i += 1
         }
         return out
@@ -422,7 +375,7 @@ impl Regex {
 
 impl TextPattern for Regex {
     func isMatch(_ text: String) -> Bool {
-        __rt_regex_is_match(self.pat, self.flagBits, text) == 1
+        rt_regex_is_match(self.pat, self.flagBits, text) == 1
     }
 
     func findFirst(_ text: String) -> Match? {
@@ -451,13 +404,13 @@ pub func escape(_ literal: String) -> String {
         }
         out = out.appending(b)
     }
-    return decodeUtf8Bytes(out)
+    return String.fromUtf8Lossy(out)
 }
 
 // ---- Unit Tests (22 @Test cases) ----
 
 func mustCompile(_ pat: String) -> Regex {
-    guard let re = resOk(Regex.compile(pat)) else {
+    guard let re = Regex.compile(pat).ok() else {
         precondition(false)
         return Regex(pat: "", flagBits: 0, numGroups: 1, names: [nil])
     }

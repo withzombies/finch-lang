@@ -2,6 +2,7 @@
 
 pub mod booleans;
 pub mod control_flow;
+pub mod imports;
 pub mod loops;
 pub mod matches;
 pub mod mutability;
@@ -12,8 +13,8 @@ pub mod signatures;
 use std::collections::BTreeSet;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
-use finch_sema::hir::HirCondition;
-use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind};
+use finch_sema::visit;
+use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction, TypedPackage};
 use finch_syntax::ast::{self, Expr, ExprKind, IfCondition, Stmt, StmtKind};
 
 use crate::suppression::SuppressionMap;
@@ -41,6 +42,34 @@ impl<'a> LintContext<'a> {
             suppressions,
             only_files,
             diagnostics: DiagnosticBag::new(),
+        }
+    }
+
+    /// Apply a typed rule once per user-written function, method or getter.
+    fn for_each_body(
+        &mut self,
+        package: &TypedPackage,
+        mut check: impl FnMut(&HirFunction, &HirBlock, &mut Self),
+    ) {
+        for func in package
+            .modules
+            .values()
+            .flat_map(|module| module.callables())
+        {
+            if matches!(
+                func.kind,
+                FuncKind::SynthesizedInit
+                    | FuncKind::SynthesizedCopy
+                    | FuncKind::SynthesizedTraitMethod
+                    | FuncKind::TraitRequirement
+            ) {
+                continue;
+            }
+            if let Some(body) = &func.body
+                && self.should_lint_file(func.span.file)
+            {
+                check(func, body, self);
+            }
         }
     }
 
@@ -122,184 +151,18 @@ pub fn unwrap_grouped(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// Visits every `HirExpr` inside a `HirBlock` in pre-order (including inside nested blocks and closures).
-pub fn walk_hir_block<F>(block: &HirBlock, f: &mut F)
-where
-    F: FnMut(&HirExpr),
-{
-    for stmt in &block.stmts {
-        walk_hir_stmt(stmt, f);
-    }
-    if let Some(tail) = &block.tail_expr {
-        walk_hir_expr(tail, f);
-    }
+pub fn walk_hir_block(block: &HirBlock, f: &mut impl FnMut(&HirExpr)) {
+    visit::visit_block(block, &mut |expr: &HirExpr| {
+        f(expr);
+        true
+    });
 }
 
-/// Visits every `HirExpr` inside a `HirStmt` in pre-order.
-pub fn walk_hir_stmt<F>(stmt: &HirStmt, f: &mut F)
-where
-    F: FnMut(&HirExpr),
-{
-    match &stmt.kind {
-        HirStmtKind::Let { init: Some(e), .. }
-        | HirStmtKind::Var { init: Some(e), .. }
-        | HirStmtKind::ParLet { init: e, .. }
-        | HirStmtKind::Return(Some(e))
-        | HirStmtKind::Expr(e) => walk_hir_expr(e, f),
-        HirStmtKind::Assign { value, .. } => {
-            walk_hir_expr(value, f);
-        }
-        HirStmtKind::Guard {
-            conditions,
-            else_body,
-        } => {
-            for c in conditions {
-                walk_hir_condition(c, f);
-            }
-            walk_hir_block(else_body, f);
-        }
-        HirStmtKind::While { conditions, body } => {
-            for c in conditions {
-                walk_hir_condition(c, f);
-            }
-            walk_hir_block(body, f);
-        }
-        HirStmtKind::For { iterable, body, .. } => {
-            walk_hir_expr(iterable, f);
-            walk_hir_block(body, f);
-        }
-        HirStmtKind::Let { init: None, .. }
-        | HirStmtKind::Var { init: None, .. }
-        | HirStmtKind::Return(None)
-        | HirStmtKind::Break
-        | HirStmtKind::Continue => {}
-    }
-}
-
-fn walk_hir_condition<F>(cond: &HirCondition, f: &mut F)
-where
-    F: FnMut(&HirExpr),
-{
-    match cond {
-        HirCondition::Expr(e)
-        | HirCondition::Let { value: e, .. }
-        | HirCondition::Case { value: e, .. } => walk_hir_expr(e, f),
-    }
-}
-
-/// Visits `expr` and all nested `HirExpr`s in pre-order.
-pub fn walk_hir_expr<F>(expr: &HirExpr, f: &mut F)
-where
-    F: FnMut(&HirExpr),
-{
-    f(expr);
-    match &expr.kind {
-        HirExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let finch_sema::hir::HirStringPart::Expr(e) = part {
-                    walk_hir_expr(e, f);
-                }
-            }
-        }
-        HirExprKind::FuncRef {
-            receiver: Some(r), ..
-        } => walk_hir_expr(r, f),
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            for e in elems {
-                walk_hir_expr(e, f);
-            }
-        }
-        HirExprKind::DictLit(entries) => {
-            for (k, v) in entries {
-                walk_hir_expr(k, f);
-                walk_hir_expr(v, f);
-            }
-        }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::FieldAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::ComputedPropAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::TupleIndex {
-            receiver: operand, ..
-        }
-        | HirExprKind::OptionalChainField {
-            receiver: operand, ..
-        }
-        | HirExprKind::OptionalChainTupleIndex {
-            receiver: operand, ..
-        }
-        | HirExprKind::Propagate(operand)
-        | HirExprKind::ForceUnwrap(operand)
-        | HirExprKind::BoxExistential { inner: operand, .. }
-        | HirExprKind::Expect { expr: operand, .. } => walk_hir_expr(operand, f),
-        HirExprKind::Binary { lhs, rhs, .. }
-        | HirExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-            ..
-        } => {
-            walk_hir_expr(lhs, f);
-            walk_hir_expr(rhs, f);
-        }
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            walk_hir_expr(receiver, f);
-            for a in args {
-                walk_hir_expr(a, f);
-            }
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            if let Some(c) = callee {
-                walk_hir_expr(c, f);
-            }
-            if let Some(r) = receiver {
-                walk_hir_expr(r, f);
-            }
-            for a in args {
-                walk_hir_expr(a, f);
-            }
-        }
-        HirExprKind::Closure { body, .. } | HirExprKind::Block(body) => walk_hir_block(body, f),
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                walk_hir_condition(c, f);
-            }
-            walk_hir_block(then_branch, f);
-            if let Some(eb) = else_branch {
-                walk_hir_expr(eb, f);
-            }
-        }
-        HirExprKind::Match { subject, arms } => {
-            walk_hir_expr(subject, f);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    walk_hir_expr(g, f);
-                }
-                walk_hir_expr(&arm.body, f);
-            }
-        }
-        HirExprKind::IntLit { .. }
-        | HirExprKind::FloatLit(_)
-        | HirExprKind::BoolLit(_)
-        | HirExprKind::NilLit
-        | HirExprKind::StringLit(_)
-        | HirExprKind::Local(_)
-        | HirExprKind::ModuleLet(_)
-        | HirExprKind::FuncRef { receiver: None, .. }
-        | HirExprKind::EnumUnit { .. }
-        | HirExprKind::Error => {}
-    }
+pub fn walk_hir_expr(root: &HirExpr, f: &mut impl FnMut(&HirExpr)) {
+    visit::visit_expr(root, &mut |expr: &HirExpr| {
+        f(expr);
+        true
+    });
 }
 
 /// Visits every `ast::Block` inside a slice of declarations.
@@ -488,7 +351,7 @@ where
         }
         ExprKind::InterpolatedString(parts) => {
             for p in parts {
-                if let ast::StringPart::Expr(e) = p {
+                for e in p.expressions() {
                     walk_ast_expr_blocks(e, f);
                 }
             }

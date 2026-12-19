@@ -13,12 +13,9 @@
     clippy::unreachable
 )]
 
-use finch_abi::{BufferHeader, EMPTY_OBJ_HANDLE, ObjHeader};
+use finch_abi::ObjHeader;
 
-use crate::collections::array::{
-    array_elem_ops_copy, rt_array_data_ptr, rt_array_len, rt_array_new, rt_array_push,
-};
-use crate::collections::string::{STRING_TYPE_ID, string_as_bytes};
+use crate::batteries::{input::Input, wire::alloc_u8_array_from_parts};
 
 /// Maximum number of elements/entries accepted in a single wire message
 /// to guard against malformed huge length prefixes.
@@ -35,6 +32,10 @@ pub const FS_ERR_IS_DIRECTORY: u8 = 3;
 pub const FS_ERR_ALREADY_EXISTS: u8 = 4;
 pub const FS_ERR_INVALID_INPUT: u8 = 5;
 pub const FS_ERR_OTHER: u8 = 6;
+pub const FS_ERR_NOT_DIRECTORY: u8 = 7;
+pub const FS_ERR_CROSS_DEVICE: u8 = 8;
+pub const FS_ERR_UNSUPPORTED: u8 = 9;
+pub const FS_ERR_SOURCE_CLEANUP: u8 = 10;
 
 /// Filesystem entry kinds.
 pub const FS_KIND_FILE: u8 = 1;
@@ -51,6 +52,7 @@ pub const WATCH_KIND_MODIFIED: u8 = 2;
 pub const WATCH_KIND_REMOVED: u8 = 3;
 pub const WATCH_KIND_RENAMED: u8 = 4;
 pub const WATCH_KIND_ATTRIB: u8 = 5;
+pub const WATCH_KIND_RESCAN: u8 = 6;
 
 /// SQLite value TLV tags.
 pub const SQL_TAG_NULL: u8 = 0;
@@ -223,32 +225,17 @@ pub fn encode_err_wire(err_code: u8, msg: &str) -> Vec<u8> {
 /// Allocates a new RC=1 Finch `[UInt8]` (`BufferHeader`, `elem_size = 1`)
 /// containing exact `bytes`. Returns `EMPTY_OBJ_HANDLE` (`null`) when empty.
 pub fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
-    if bytes.is_empty() {
-        return EMPTY_OBJ_HANDLE;
-    }
-    let ops = array_elem_ops_copy::<u8>();
-    // SAFETY: `&ops` points to a valid `ElemOps` for `u8` (`elem_size = 1`, `elem_align = 1`).
-    // KANI: proof_batt_sys_u8_array_and_string_handles
-    let mut arr = unsafe { rt_array_new(bytes.len(), &ops) };
-    for &b in bytes {
-        // SAFETY: `arr` is a freshly allocated uniquely owned `Array<u8>` handle
-        // with preallocated capacity `bytes.len()`; `&b` and `&ops` are valid.
-        // KANI: proof_batt_sys_u8_array_and_string_handles
-        arr = unsafe { rt_array_push(arr, core::ptr::addr_of!(b), &ops) };
-    }
-    arr.cast::<ObjHeader>()
+    alloc_u8_array_from_parts(&[], bytes)
 }
 
-/// Allocates an Ok `[UInt8]` wire response `[1u8, ...payload...]`.
+/// Allocates an Ok response with one prefix byte and the payload.
 pub fn alloc_ok_wire(payload: &[u8]) -> *mut ObjHeader {
-    let wire = encode_ok_wire(payload);
-    alloc_u8_array_handle(&wire)
+    alloc_u8_array_from_parts(&[WIRE_OK], payload)
 }
 
-/// Allocates an Err `[UInt8]` wire response `[0u8, err_code_u8, ...utf8_msg...]`.
+/// Allocates an Err response with the error code and UTF-8 message.
 pub fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
-    let wire = encode_err_wire(err_code, msg);
-    alloc_u8_array_handle(&wire)
+    alloc_u8_array_from_parts(&[WIRE_ERR, err_code], msg.as_bytes())
 }
 
 /// Reads raw bytes from a borrowed Finch `[UInt8]` or `String` `*const ObjHeader` handle.
@@ -259,38 +246,12 @@ pub fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
 /// # Safety
 /// If `handle` is non-null, it must point to a valid, live Finch `String` or
 /// `Array<UInt8>` `BufferHeader`.
+// SAFETY: The caller keeps the borrowed buffer live and immutable during the copy.
 // KANI: proof_batt_sys_u8_array_and_string_handles
 pub unsafe fn read_bytes_handle(handle: *const ObjHeader) -> Vec<u8> {
-    if handle.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: Caller guarantees non-null `handle` is a live Finch `ObjHeader`
-    // carrying a valid `'static` `TypeDesc`.
+    // SAFETY: The caller keeps the buffer live and immutable during the copy.
     // KANI: proof_batt_sys_u8_array_and_string_handles
-    let desc = unsafe { (*handle).desc() };
-    let bh = handle.cast::<BufferHeader>();
-    if desc.type_id == STRING_TYPE_ID {
-        // SAFETY: `type_id == STRING_TYPE_ID` confirms `bh` is a valid Finch `String` buffer.
-        // KANI: proof_batt_sys_u8_array_and_string_handles
-        let bytes = unsafe { string_as_bytes(bh) };
-        return bytes.to_vec();
-    }
-    // SAFETY: Caller guarantees non-String `handle` is a live `Array<UInt8>` `BufferHeader`.
-    // KANI: proof_batt_sys_u8_array_and_string_handles
-    let len = unsafe { rt_array_len(bh) };
-    if len == 0 {
-        return Vec::new();
-    }
-    // SAFETY: `bh` is a live `Array<UInt8>` with `len > 0`.
-    // KANI: proof_batt_sys_u8_array_and_string_handles
-    let ptr = unsafe { rt_array_data_ptr(bh) };
-    if ptr.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: `ptr` points to `len` initialized `u8` elements in `bh`.
-    // KANI: proof_batt_sys_u8_array_and_string_handles
-    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
-    slice.to_vec()
+    unsafe { Input::from_slot(&handle) }.bytes().to_vec()
 }
 
 /// Reads a borrowed Finch `String` (or UTF-8 `[UInt8]`) handle into a Rust `String`.
@@ -298,12 +259,12 @@ pub unsafe fn read_bytes_handle(handle: *const ObjHeader) -> Vec<u8> {
 /// # Safety
 /// If `handle` is non-null, it must point to a valid, live Finch `String` or
 /// `Array<UInt8>` `BufferHeader`.
+// SAFETY: The caller keeps the borrowed buffer live and immutable during the copy.
 // KANI: proof_batt_sys_u8_array_and_string_handles
 pub unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<String, &'static str> {
     // SAFETY: Forwarded from caller contract.
     // KANI: proof_batt_sys_u8_array_and_string_handles
-    let bytes = unsafe { read_bytes_handle(handle) };
-    String::from_utf8(bytes).map_err(|_| "invalid UTF-8 in string handle")
+    unsafe { Input::from_slot(&handle) }.owned_text()
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +273,13 @@ pub unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<String, &'s
 
 /// Maps a `std::io::ErrorKind` + optional raw OS errno into the wire `err_code_u8`.
 pub const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) -> u8 {
-    if let Some(code) = raw_os_error
-        && code == libc::EISDIR
-    {
-        return FS_ERR_IS_DIRECTORY;
+    match raw_os_error {
+        Some(libc::EISDIR) => return FS_ERR_IS_DIRECTORY,
+        Some(libc::ENOTDIR) => return FS_ERR_NOT_DIRECTORY,
+        Some(libc::EXDEV) => return FS_ERR_CROSS_DEVICE,
+        Some(libc::ELOOP) => return FS_ERR_INVALID_INPUT,
+        Some(libc::ENOSYS) => return FS_ERR_UNSUPPORTED,
+        _ => {}
     }
     match kind {
         std::io::ErrorKind::NotFound => FS_ERR_NOT_FOUND,
@@ -323,6 +287,9 @@ pub const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) 
         std::io::ErrorKind::IsADirectory => FS_ERR_IS_DIRECTORY,
         std::io::ErrorKind::AlreadyExists => FS_ERR_ALREADY_EXISTS,
         std::io::ErrorKind::InvalidInput => FS_ERR_INVALID_INPUT,
+        std::io::ErrorKind::NotADirectory => FS_ERR_NOT_DIRECTORY,
+        std::io::ErrorKind::CrossesDevices => FS_ERR_CROSS_DEVICE,
+        std::io::ErrorKind::Unsupported => FS_ERR_UNSUPPORTED,
         _ => FS_ERR_OTHER,
     }
 }
@@ -404,7 +371,7 @@ pub fn validate_non_empty_path(s: &str) -> Result<&str, &'static str> {
 // Pure Watch Wire Helpers
 // ---------------------------------------------------------------------------
 
-/// One watch event emitted by `rt_batt_watch_poll`.
+/// One watch event emitted by `rt_watch_poll`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchEventRecord {
     pub kind: u8,

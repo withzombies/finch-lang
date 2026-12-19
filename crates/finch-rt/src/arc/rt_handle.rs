@@ -9,9 +9,11 @@
 //! uniformly. Handles are allocated directly in `Shared(1)` mode because the
 //! runtime state they own is always reachable from several tasks.
 
+use std::sync::atomic::{AtomicPtr, Ordering};
+
 use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
 
-use crate::arc::header::alloc_obj_shared;
+use crate::arc::header::{alloc_obj_shared, rt_rc_dec_acyclic, rt_rc_inc};
 
 /// Total fixed allocation size of a boxed-payload runtime handle.
 pub(crate) const HANDLE_OBJ_SIZE: usize = OBJ_HEADER_SIZE + core::mem::size_of::<usize>();
@@ -89,6 +91,38 @@ pub(crate) fn new_handle<T>(desc: &'static TypeDesc, value: T) -> *mut ObjHeader
     // KANI: proof_rt_handle_payload_roundtrip
     unsafe { write_payload_word(obj.cast::<u8>().add(OBJ_HEADER_SIZE), raw) };
     obj
+}
+
+/// Publish the declaration's permanent claim and give each read its own pin.
+///
+/// # Safety
+/// `slot` starts null and is exclusively managed here until all readers exit.
+/// Every initializer for this slot must return one owned claim on a fresh
+/// shared, acyclic handle of the same type.
+// SAFETY: The compiler dedicates one zero-initialized slot to each declaration.
+// KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+pub(crate) unsafe fn module_handle(
+    slot: &AtomicPtr<ObjHeader>,
+    init: impl FnOnce() -> *mut ObjHeader,
+) -> *mut ObjHeader {
+    let mut stored = slot.load(Ordering::Acquire);
+    if stored.is_null() {
+        let candidate = init();
+        stored = match slot.compare_exchange(stored, candidate, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => candidate,
+            Err(winner) => {
+                // SAFETY: The failed exchange never published this sole claim.
+                // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+                unsafe { rt_rc_dec_acyclic(candidate) };
+                winner
+            }
+        };
+    }
+    // SAFETY: The slot holds a permanent claim on the published object.
+    // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+    unsafe { rt_rc_inc(stored) };
+    stored
 }
 
 /// Allocates a `Shared(1)` handle owning `value`, wrapped as an RAII claim.

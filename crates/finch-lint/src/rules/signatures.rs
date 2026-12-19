@@ -125,8 +125,8 @@ fn check_init(init: &InitDecl, ctx: &mut LintContext<'_>) {
     }
 }
 
-/// Searches `ty` (including wrappers such as `T?`, `Result<T, E>`, `[T]`, `[K: V]`,
-/// `sending T`) for the first tuple with `>= WIDE_TUPLE_THRESHOLD` elements.
+/// Searches `ty` (including wrappers such as `T?`, `Result<T, E>`, `[T]`, `[K: V]`)
+/// for the first tuple with `>= WIDE_TUPLE_THRESHOLD` elements.
 fn find_wide_tuple(ty: &TypeExpr) -> Option<(Span, usize)> {
     match &ty.kind {
         TypeKind::Tuple(elems) => {
@@ -140,9 +140,7 @@ fn find_wide_tuple(ty: &TypeExpr) -> Option<(Span, usize)> {
             }
             None
         }
-        TypeKind::Optional(inner) | TypeKind::Array(inner) | TypeKind::Sending(inner) => {
-            find_wide_tuple(inner)
-        }
+        TypeKind::Optional(inner) | TypeKind::Array(inner) => find_wide_tuple(inner),
         TypeKind::Dict { key, value } => find_wide_tuple(key).or_else(|| find_wide_tuple(value)),
         TypeKind::Path { segments } => {
             for seg in segments {

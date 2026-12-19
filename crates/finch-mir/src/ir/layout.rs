@@ -182,6 +182,10 @@ impl EnumDef {
 pub enum ClassKind {
     /// Ordinary user-defined reference-counted `class`.
     User,
+    /// Compiler-owned box containing the native lock and its protected value.
+    MutexStorage,
+    /// A reference with isolated state accessible only inside a turn.
+    Actor,
     /// Direct `Range<Int>` cursor (`fields`: `[index: Int, bound: Int]`, or `[index, bound, inclusive]`).
     RangeCursor {
         /// `true` for `ClosedRange` (`...`), `false` for half-open `Range` (`..<`).
@@ -192,6 +196,9 @@ pub enum ClassKind {
         /// Element type `T` yielded by the cursor.
         elem_ty: MirType,
     },
+    /// Grapheme or UTF-8 byte traversal over a retained string snapshot.
+    /// Both store a byte offset and a byte length.
+    StringCursor,
     /// Heap-allocated shared mutable closure capture environment.
     ClosureEnv,
     /// Shared lazy first-read `par let` join slot.
@@ -218,7 +225,7 @@ pub struct ClassDef {
     pub can_cycle: bool,
     /// `true` if instances of this class can transitively reach a strong cycle.
     pub reaches_cycle: bool,
-    /// `false` for ordinary Finch classes; `true` only for runtime-audited shareable handles.
+    /// True for actor handles and classes whose stored state is safe to share.
     pub is_send: bool,
     /// Compiler-recognized class specialization (e.g. `RangeCursor`, `ArrayCursor`).
     pub kind: ClassKind,
@@ -230,6 +237,9 @@ impl ClassDef {
     /// Computes [`TypeFlags`] for runtime `TypeDesc` emission.
     pub const fn type_flags(&self) -> TypeFlags {
         let mut bits = TypeFlags::IS_CLASS.bits();
+        if matches!(self.kind, ClassKind::Actor) {
+            bits |= TypeFlags::IS_ACTOR.bits() | TypeFlags::SHAREABLE.bits();
+        }
         if self.is_send {
             bits |= TypeFlags::SHAREABLE.bits();
         }
@@ -255,6 +265,8 @@ pub struct OpaqueDef {
     pub name: String,
     /// Whether this handle participates in ARC retain/release.
     pub needs_arc: bool,
+    /// Single-owner storage, independently of task shareability.
+    pub is_storage: bool,
     /// Whether this handle conforms to `Send`.
     pub is_send: bool,
     /// Whether this handle can directly participate in a strong cycle.
@@ -272,8 +284,8 @@ pub struct WitnessTableDef {
     pub id: WitnessTableId,
     /// Deterministic symbol name (e.g. `"witness$Point$Display"`).
     pub name: String,
-    /// Trait protocol implemented.
-    pub trait_id: TraitId,
+    /// Ordered trait bounds. Each contributes its methods in declaration order.
+    pub traits: Vec<TraitId>,
     /// Concrete boxed type implementing the trait.
     pub concrete_ty: MirType,
     /// Method function IDs ordered by trait method slot.

@@ -1,0 +1,305 @@
+//! Fingerprint the same snapshot that will be passed to semantic analysis.
+//! Reopening a file here can cache old machine code under the key for a new edit.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use finch_abi::{ABI_VERSION, SupportedTarget};
+use finch_codegen::LinkOptions;
+use finch_sema::PackageInput;
+
+use super::{BuildConfig, BuildError, COMPILER_VERSION, ResolvedRustBinding};
+use crate::workspace::{BinTarget, PackageInfo};
+
+pub(super) fn compute(
+    pkg: &PackageInfo,
+    bin: Option<&BinTarget>,
+    input: &PackageInput,
+    target: SupportedTarget,
+    config: &BuildConfig,
+    upstream: &BTreeMap<String, String>,
+    bindings: &[ResolvedRustBinding],
+) -> String {
+    let mut hash = Fingerprint::default();
+    hash.update_str("finch-build-v3-production");
+    hash.update_str(COMPILER_VERSION);
+    hash.update_u64(u64::from(ABI_VERSION));
+    hash.update_str(target.canonical_triple());
+    hash.update_str(config.profile_dir_name());
+    hash.update_str(&pkg.name);
+    hash.update_str(&pkg.version);
+    // Preserve native paths, even when two source labels display identically.
+    hash.update_bytes(pkg.manifest_path.as_os_str().as_encoded_bytes());
+    hash.update_str(&pkg.manifest_source);
+    if let Some(bin) = bin {
+        hash.update_str("binary");
+        hash.update_str(&bin.name);
+        hash.update_bytes(bin.path.as_os_str().as_encoded_bytes());
+    } else {
+        hash.update_str("library");
+    }
+
+    // Assembly orders directories and files deterministically. The dependency
+    // code is still lowered into the consumer, so its implementation matters.
+    hash.update_str(&input.root_module_name);
+    hash.update_u64(input.modules.len() as u64);
+    for module in &input.modules {
+        hash.update_str(
+            module
+                .package_name
+                .as_deref()
+                .unwrap_or(&input.package_name),
+        );
+        hash.update_str(&module.name);
+        hash.update_u64(module.files.len() as u64);
+        for (path, source) in &module.files {
+            hash.update_str(path);
+            hash.update_str(source);
+        }
+    }
+
+    hash.update_u64(upstream.len() as u64);
+    for (name, fingerprint) in upstream {
+        hash.update_str(name);
+        hash.update_str(fingerprint);
+    }
+    hash.update_u64(bindings.len() as u64);
+    for binding in bindings {
+        hash.update_str(&binding.package_name);
+        hash.update_u64(binding.binding.summary.fingerprint);
+    }
+    hash.finish_hex()
+}
+
+/// The source prefix lets a cold build defer resolving archives until after
+/// type checking. A warm build must match all native inputs in link order.
+pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, BuildError> {
+    let mut hash = Fingerprint::default();
+    if let Some(runtime) = &options.runtime_lib {
+        hash.update_bytes(runtime.as_os_str().as_encoded_bytes());
+        hash.runtime(runtime).map_err(|source| BuildError::Io {
+            action: "fingerprint runtime archive",
+            path: runtime.clone(),
+            source,
+        })?;
+    }
+    // Cargo may copy a fresh staticlib back to its output path even on a
+    // cache hit. The file identity can change while the program stays identical.
+    for archive in &options.extra_libs {
+        hash.update_bytes(archive.as_os_str().as_encoded_bytes());
+        hash.contents(archive).map_err(|source| BuildError::Io {
+            action: "fingerprint native archive",
+            path: archive.clone(),
+            source,
+        })?;
+    }
+    Ok(format!("{source_key} {}", hash.finish_hex()))
+}
+
+/// Length-prefix variable-sized fields so two different sequences of
+/// paths and file contents cannot encode the same input.
+#[derive(Default)]
+struct Fingerprint(blake3::Hasher);
+
+impl Fingerprint {
+    fn update_bytes(&mut self, bytes: &[u8]) {
+        self.update_u64(bytes.len() as u64);
+        self.0.update(bytes);
+    }
+
+    fn update_str(&mut self, s: &str) {
+        self.update_bytes(s.as_bytes());
+    }
+
+    fn update_u64(&mut self, value: u64) {
+        self.0.update(&value.to_le_bytes());
+    }
+
+    fn contents(&mut self, path: &Path) -> std::io::Result<()> {
+        let mut contents = blake3::Hasher::new();
+        contents.update_reader(std::fs::File::open(path)?)?;
+        self.update_bytes(contents.finalize().as_bytes());
+        Ok(())
+    }
+
+    // Debug runtimes can exceed 150 MiB. Track replacement by device and
+    // inode, and in-place edits by change time even when mtime is preserved.
+    #[cfg(unix)]
+    fn runtime(&mut self, path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.metadata()?;
+        self.update_u64(meta.dev());
+        self.update_u64(meta.ino());
+        self.update_u64(meta.len());
+        self.update_u64(meta.mtime() as u64);
+        self.update_u64(meta.mtime_nsec() as u64);
+        self.update_u64(meta.ctime() as u64);
+        self.update_u64(meta.ctime_nsec() as u64);
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn runtime(&mut self, path: &Path) -> std::io::Result<()> {
+        self.contents(path)
+    }
+
+    fn finish_hex(&self) -> String {
+        self.0.finalize().to_hex().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linker::{assemble_binary_package_input, assemble_library_package_input};
+    use crate::workspace::Workspace;
+    use finch_sema::ImportGraph;
+    use std::fs;
+    use tempfile::TempDir;
+
+    const MANIFEST: &str = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n";
+
+    fn write(root: &Path, path: &str, contents: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("parent directory")).expect("create fixture");
+        fs::write(path, contents).expect("write fixture");
+    }
+
+    fn snapshot(
+        root: &Path,
+        bin_name: Option<&str>,
+    ) -> (PackageInfo, Option<BinTarget>, PackageInput) {
+        let ws = Workspace::discover(root, None, None).expect("load package");
+        let pkg = ws.package("sample").expect("sample");
+        let bin = bin_name.map(|name| {
+            pkg.targets
+                .bins
+                .iter()
+                .find(|bin| bin.name == name)
+                .expect("binary")
+        });
+        let mut cache = BTreeMap::new();
+        let (input, _) = match bin {
+            Some(bin) => {
+                assemble_binary_package_input(&ws, pkg, bin, &mut cache, ImportGraph::Production)
+            }
+            None => assemble_library_package_input(&ws, pkg, &mut cache, ImportGraph::Production),
+        }
+        .expect("assemble");
+        (pkg.clone(), bin.cloned(), input)
+    }
+
+    fn key((pkg, bin, input): &(PackageInfo, Option<BinTarget>, PackageInput)) -> String {
+        let config = BuildConfig {
+            release: false,
+            verbose: false,
+            runtime_lib: None,
+        };
+        compute(
+            pkg,
+            bin.as_ref(),
+            input,
+            SupportedTarget::MacOsArm64,
+            &config,
+            &BTreeMap::new(),
+            &[],
+        )
+    }
+
+    #[test]
+    fn fingerprint_follows_the_loaded_source_and_manifest_even_after_an_edit() {
+        let dir = TempDir::new().expect("project");
+        let root = dir.path();
+        write(root, "finch.toml", MANIFEST);
+        write(root, "src/main.finch", "func main() { print(answer()) }");
+        write(root, "src/util.finch", "func answer() -> Int { 1 }");
+        let first = snapshot(root, Some("sample"));
+        let before = key(&first);
+        assert_eq!(before, key(&snapshot(root, Some("sample"))));
+
+        write(root, "src/util.finch", "func answer() -> Int { 2 }");
+        let after = key(&snapshot(root, Some("sample")));
+        assert_ne!(before, after);
+        write(root, "finch.toml", &format!("{MANIFEST}# edit\n"));
+        assert_ne!(after, key(&snapshot(root, Some("sample"))));
+        dir.close().expect("remove fixture");
+        assert_eq!(before, key(&first));
+    }
+
+    #[test]
+    fn library_and_binary_targets_only_track_their_own_assembled_inputs() {
+        let dir = TempDir::new().expect("project");
+        let root = dir.path();
+        write(root, "finch.toml", MANIFEST);
+        write(root, "src/lib.finch", "pub func answer() -> Int { 1 }");
+        write(root, "src/main.finch", "func main() {}");
+        write(root, "src/bin/other.finch", "func main() {}");
+        let lib = key(&snapshot(root, None));
+        let main = key(&snapshot(root, Some("sample")));
+        let other = key(&snapshot(root, Some("other")));
+        assert_ne!(other, main);
+
+        write(root, "src/bin/other.finch", "func main() { print(3) }");
+        assert_eq!(lib, key(&snapshot(root, None)));
+        assert_eq!(main, key(&snapshot(root, Some("sample"))));
+        assert_ne!(other, key(&snapshot(root, Some("other"))));
+        write(root, "src/lib.finch", "pub func answer() -> Int { 2 }");
+        assert_ne!(lib, key(&snapshot(root, None)));
+        assert_ne!(main, key(&snapshot(root, Some("sample"))));
+    }
+
+    #[test]
+    fn dependency_sources_and_aliases_are_part_of_the_compiled_snapshot() {
+        let dir = TempDir::new().expect("project");
+        let root = dir.path();
+        write(
+            root,
+            "finch.toml",
+            &format!("{MANIFEST}[dependencies]\ncalc = {{ path = 'dep' }}\n"),
+        );
+        write(root, "src/main.finch", "func main() {}");
+        write(
+            root,
+            "dep/finch.toml",
+            "[package]\nname = 'maths'\nversion = '0.1.0'\n",
+        );
+        write(root, "dep/src/lib.finch", "pub func answer() -> Int { 1 }");
+        let mut loaded = snapshot(root, Some("sample"));
+        let original = key(&loaded);
+        write(root, "dep/src/lib.finch", "pub func answer() -> Int { 2 }");
+        assert_ne!(original, key(&snapshot(root, Some("sample"))));
+        let dep = loaded
+            .2
+            .modules
+            .iter_mut()
+            .find(|m| m.name == "calc")
+            .expect("alias");
+        dep.name = "renamed".to_string();
+        assert_ne!(original, key(&loaded));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_roots_with_identical_display_names_have_distinct_keys() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let dir = TempDir::new().expect("workspace");
+        write(dir.path(), "finch.toml", MANIFEST);
+        write(dir.path(), "src/bin/extra.finch", "func main() {}");
+        // APFS rejects non-UTF-8 directory entries. Exercise the loaded
+        // native paths without asking the host filesystem to create them.
+        let load = |byte| {
+            let root = dir.path().join(OsString::from_vec(vec![byte]));
+            let (mut pkg, bin, mut input) = snapshot(dir.path(), Some("extra"));
+            let mut bin = bin.expect("extra");
+            pkg.manifest_path = root.join("finch.toml");
+            bin.path = root.join("src/bin/extra.finch");
+            input.modules[0].files[0].0 = bin.path.display().to_string();
+            (pkg, Some(bin), input)
+        };
+        let a = load(0xfe);
+        let b = load(0xff);
+        assert_eq!(a.2.modules[0].files, b.2.modules[0].files);
+        assert_ne!(key(&a), key(&b));
+    }
+}

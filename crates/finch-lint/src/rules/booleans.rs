@@ -5,9 +5,7 @@
 //!   on `Bool` operands.
 
 use finch_sema::hir::HirCondition;
-use finch_sema::{
-    FuncKind, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmtKind, Ty, TypedPackage,
-};
+use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmtKind, Ty, TypedPackage};
 use finch_syntax::ast::BinaryOp;
 
 use crate::LintCode;
@@ -18,57 +16,9 @@ pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0006) {
         return;
     }
-    for module in package.modules.values() {
-        for func in &module.functions {
-            check_function(func, ctx);
-        }
-        for imp in &module.impls {
-            if imp.is_synthesized {
-                continue;
-            }
-            for method in &imp.methods {
-                check_function(method, ctx);
-            }
-        }
-        for tr in &module.traits {
-            for method in &tr.methods {
-                check_function(method, ctx);
-            }
-        }
-        for s in &module.structs {
-            for prop in &s.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    walk_hir_block(&prop.body, &mut |e| check_expr(e, ctx));
-                }
-            }
-        }
-        for c in &module.classes {
-            for prop in &c.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    walk_hir_block(&prop.body, &mut |e| check_expr(e, ctx));
-                }
-            }
-        }
-    }
-}
-
-fn check_function(func: &HirFunction, ctx: &mut LintContext<'_>) {
-    if matches!(
-        func.kind,
-        FuncKind::SynthesizedInit
-            | FuncKind::SynthesizedCopy
-            | FuncKind::SynthesizedTraitMethod
-            | FuncKind::TraitRequirement
-    ) {
-        return;
-    }
-    let Some(body) = &func.body else {
-        return;
-    };
-    if !ctx.should_lint_file(func.span.file) {
-        return;
-    }
-    walk_hir_block(body, &mut |e| check_expr(e, ctx));
+    ctx.for_each_body(package, |_, body, ctx| {
+        walk_hir_block(body, &mut |e| check_expr(e, ctx))
+    });
 }
 
 fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {

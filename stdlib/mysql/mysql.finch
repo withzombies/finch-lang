@@ -10,6 +10,7 @@
 /// `$1, $2` -> `?` placeholder rewriting via `sql.bindPlaceholders`.
 
 import bytes
+import endian
 import hash
 import io
 import sql
@@ -108,9 +109,13 @@ impl MySqlConfig {
         )
     }
 
-    /// `"host:port"` target endpoint.
+    /// Pass the host without brackets. IPv6 needs brackets only in the
+    /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
-        "\(self.host):\(self.port)"
+        if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
+            return pair.format()
+        }
+        return "\(self.host):\(self.port)"
     }
 }
 
@@ -141,9 +146,7 @@ func sha1Digest(_ input: [UInt8]) -> [UInt8] {
     while (msg.count % 64) != 56 {
         msg = msg.appending(0)
     }
-    let lw = bytes.ByteWriter.empty()
-    lw.writeU64BE(bitLen)
-    msg = msg.appending(contentsOf: lw.toBytes())
+    msg = endian.appendU64(bitLen, to: msg, order: .big)
 
     var h0: UInt32 = 0x67452301
     var h1: UInt32 = 0xEFCDAB89
@@ -157,7 +160,10 @@ func sha1Digest(_ input: [UInt8]) -> [UInt8] {
         var j = 0
         while j < 16 {
             let p = offset + j * 4
-            let word = (UInt32(msg[p]) << UInt32(24)) | (UInt32(msg[p + 1]) << UInt32(16)) | (UInt32(msg[p + 2]) << UInt32(8)) | UInt32(msg[p + 3])
+            guard let word = endian.readU32(msg, at: p, order: .big) else {
+                precondition(false)
+                return []
+            }
             w = w.appending(word)
             j += 1
         }
@@ -295,7 +301,7 @@ func readLenEncBytes(_ r: bytes.ByteReader) -> Result<[UInt8], sql.SqlError> {
 
 func readNullTerm(_ r: bytes.ByteReader) -> Result<String, sql.SqlError> {
     let raw = r.readCStringBytes().mapError { _ in sql.SqlError.protocolError("unterminated mysql NUL string") }?
-    return .ok(sql.decodeUtf8Lossy(raw))
+    return .ok(String.fromUtf8Lossy(raw))
 }
 
 func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
@@ -342,10 +348,14 @@ func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {
     var msgStart = 3
     if body.count >= 9 && body[3] == 35 {
         // '#' followed by 5-byte SQLSTATE
-        state = sql.decodeUtf8Lossy(body.slice(4..<9))
+        state = String.fromUtf8Lossy(body.slice(4..<9))
         msgStart = 9
     }
-    let msg = if msgStart < body.count { sql.decodeUtf8Lossy(body.slice(msgStart..<body.count)) } else { "mysql error" }
+    let msg = if msgStart < body.count {
+        String.fromUtf8Lossy(body.slice(msgStart..<body.count))
+    } else {
+        "mysql error"
+    }
     return classifyMySqlErr(code, state, msg)
 }
 
@@ -417,7 +427,7 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
                 }
                 i += 1
             }
-            plugin = sql.decodeUtf8Lossy(rest.slice(0..<end))
+            plugin = String.fromUtf8Lossy(rest.slice(0..<end))
         }
     }
     let caps = capLo | (capHi << 16)
@@ -441,14 +451,14 @@ func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
     let _ = r.readU16LE() // charset
     let _ = r.readU32LE() // column length
     let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
-    return .ok(MySqlColDef(name: sql.decodeUtf8Lossy(nameBytes), colType: colType))
+    return .ok(MySqlColDef(name: String.fromUtf8Lossy(nameBytes), colType: colType))
 }
 
 func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
     if col.colType == MYSQL_TYPE_BLOB {
         return .ok(.blob(raw))
     }
-    let text = sql.decodeUtf8Lossy(raw)
+    let text = String.fromUtf8Lossy(raw)
     if col.colType == MYSQL_TYPE_TINY || col.colType == MYSQL_TYPE_SHORT || col.colType == MYSQL_TYPE_LONG || col.colType == MYSQL_TYPE_LONGLONG {
         match strings.parseInt(text) {
             case let .ok(n) => { return .ok(.int(n)) }
@@ -505,7 +515,7 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow,
             vals = vals.appending(.blob(raw))
         } else {
             let raw = readLenEncBytes(r)?
-            vals = vals.appending(.text(sql.decodeUtf8Lossy(raw)))
+            vals = vals.appending(.text(String.fromUtf8Lossy(raw)))
         }
         i += 1
     }
@@ -602,7 +612,7 @@ func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8]
 // ---- MySqlConn ----
 
 /// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`).
-pub struct MySqlConn {
+pub class MySqlConn {
     let stream: sql.WireStream
     pub let serverVersion: String
     pub let connectionId: Int
@@ -798,7 +808,7 @@ impl MySqlConn {
         if pkt.1.isEmpty {
             return .err(.protocolError("empty mysql ping reply"))
         }
-        if pkt.1 [0] == 255 {
+        if pkt.1[0] == 255 {
             return .err(parseErrPacket(pkt.1))
         }
         return .ok(())
@@ -858,7 +868,7 @@ impl MySqlConn {
             if rp.1.isEmpty {
                 return .err(.protocolError("empty text row packet"))
             }
-            if rp.1 [0] == 255 {
+            if rp.1[0] == 255 {
                 return .err(parseErrPacket(rp.1))
             }
             if isEofPacket(rp.1) {
@@ -907,10 +917,10 @@ impl MySqlConn {
         if prepPkt.1.isEmpty {
             return .err(.protocolError("empty COM_STMT_PREPARE reply"))
         }
-        if prepPkt.1 [0] == 255 {
+        if prepPkt.1[0] == 255 {
             return .err(parseErrPacket(prepPkt.1))
         }
-        if prepPkt.1 [0] != 0 || prepPkt.1.count < 12 {
+        if prepPkt.1[0] != 0 || prepPkt.1.count < 12 {
             return .err(.protocolError("invalid COM_STMT_PREPARE_OK packet"))
         }
         let pr = bytes.ByteReader.fromBytes(prepPkt.1)
@@ -992,7 +1002,7 @@ impl MySqlConn {
             if rp.1.isEmpty {
                 return .err(.protocolError("empty binary row packet"))
             }
-            if rp.1 [0] == 255 {
+            if rp.1[0] == 255 {
                 return .err(parseErrPacket(rp.1))
             }
             if isEofPacket(rp.1) {
@@ -1131,7 +1141,7 @@ struct MyMockAccount {
     let note: String?
 }
 
-struct MyMockState {
+class MyMockState {
     let accounts: Mutex<[MyMockAccount]>
     let nextId: Atomic<Int>
     let queriesServed: Atomic<Int>
@@ -1308,7 +1318,7 @@ func myParseExecuteParams(_ body: [UInt8], paramCount: Int) -> Result<[sql.SqlVa
             out = out.appending(.blob(raw))
         } else {
             let raw = readLenEncBytes(r)?
-            out = out.appending(.text(sql.decodeUtf8Lossy(raw)))
+            out = out.appending(.text(String.fromUtf8Lossy(raw)))
         }
         i += 1
     }
@@ -1365,7 +1375,8 @@ func serveMyStartupRes(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ s
         let r = bytes.ByteReader.fromBytes(pkt.1)
         let clientCaps = Int(r.readU32LE().mapError { _ in sql.SqlError.protocolError("caps") }?)
         if (clientCaps & CLIENT_SSL) != 0 && opts.allowSsl {
-            stream = sql.XorWireUpgrader(key: opts.sslKey).upgradeStream(stream, serverName: "mysql").mapError { e in sql.sqlErrorFromIO(e) }?
+            stream = sql.XorWireUpgrader(key: opts.sslKey)
+                .upgradeStream(stream, serverName: "mysql").mapError { e in sql.sqlErrorFromIO(e) }?
             _ = state.sslUpgrades.add(1)
             pkt = readPacket(stream)?
         }
@@ -1617,16 +1628,16 @@ func serveMyConnection(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ s
                 if pkt.1.isEmpty {
                     running = false
                 } else {
-                    let cmd = pkt.1 [0]
+                    let cmd = pkt.1[0]
                     if cmd == COM_QUIT {
                         running = false
                     } else if cmd == COM_PING {
                         let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
                     } else if cmd == COM_QUERY {
-                        let q = sql.decodeUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
+                        let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
                         myHandleTextQuery(stream, q, state)
                     } else if cmd == COM_STMT_PREPARE {
-                        let q = sql.decodeUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
+                        let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
                         if q.uppercased().contains("FORCE_SYNTAX") {
                             let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1064, state: "42000", msg: "You have an error in your SQL syntax"))
                         } else {
@@ -1717,7 +1728,7 @@ struct AccountRepo<DB: sql.SqlExecutor> {
     let db: DB
 }
 
-impl < DB: sql.SqlExecutor > AccountRepo<DB> {
+impl<DB: sql.SqlExecutor> AccountRepo<DB> {
     func findById(_ id: Int) -> Result<PortableAccount?, sql.SqlError> {
         sql.queryOptional(
             self.db,
@@ -1785,7 +1796,8 @@ func mysqlCachingSha2PasswordAuthAndPing() {
     let listener: sql.WireListener = .memory(net.listen("my:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "mysql-secret", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "mysql-secret", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "mysql-secret", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1811,7 +1823,8 @@ func mysqlCachingSha2RejectsWrongPassword() {
     let listener: sql.WireListener = .memory(net.listen("my:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "right", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "wrong", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "wrong", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1831,7 +1844,8 @@ func mysqlNativePasswordAndEmptyPasswordAuth() {
     let listener: sql.WireListener = .memory(net.listen("my-nat:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "mysql_native_password", password: "legacy-pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-nat", port: 3306, user: "u", password: "legacy-pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-nat", port: 3306, user: "u", password: "legacy-pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1847,7 +1861,8 @@ func mysqlNativePasswordAndEmptyPasswordAuth() {
 
     let listener2: sql.WireListener = .memory(net.listen("my-empty:3306"))
     let opts2 = MyServerOptions(authPlugin: "caching_sha2_password", password: "", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg2 = MySqlConfig.connect(host: "my-empty", port: 3306, user: "root", password: "", database: "").withDialer(sql.WireDialer.memory(net))
+    let cfg2 = MySqlConfig.connect(host: "my-empty", port: 3306, user: "root", password: "", database: "")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener2, opts: opts2, state: state, maxConns: 1)
@@ -1927,7 +1942,8 @@ func mysqlPreparedBinaryAllTypesAndNullBitmap() {
     let listener: sql.WireListener = .memory(net.listen("my-bin:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-bin", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-bin", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1968,7 +1984,8 @@ func mysqlPreparedBinaryRowMultipleColumnsAndNullNote() {
     let listener: sql.WireListener = .memory(net.listen("my-rows:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-rows", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-rows", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -2002,7 +2019,8 @@ func mysqlTextQueryProtocolAndInsertLastInsertId() {
     let listener: sql.WireListener = .memory(net.listen("my-txt:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-txt", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-txt", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -2032,7 +2050,8 @@ func mysqlErrorPacketsClassifyConstraintAndSyntax() {
     let listener: sql.WireListener = .memory(net.listen("my-err:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-err", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-err", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -2066,7 +2085,8 @@ func mysqlTransactionCommitAndRollbackWithRepeatedPlaceholders() {
     let listener: sql.WireListener = .memory(net.listen("my-tx:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-tx", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-tx", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -2087,17 +2107,23 @@ func mysqlTransactionCommitAndRollbackWithRepeatedPlaceholders() {
 
 @Test
 func mysqlPoolThroughLiveSocks5Proxy() {
+    mysqlCheckProxiedAddress("10.2.3.4", endpoint: "10.2.3.4:3306")
+    mysqlCheckProxiedAddress("2001:db8::7", endpoint: "[2001:db8::7]:3306")
+}
+
+func mysqlCheckProxiedAddress(_ host: String, endpoint: String) {
     let net = sql.MemoryNetwork.create()
-    let myListener: sql.WireListener = .memory(net.listen("10.2.3.4:3306"))
+    let myListener: sql.WireListener = .memory(net.listen(endpoint))
     let proxyListener: sql.WireListener = .memory(net.listen("socks:1080"))
     let direct = sql.WireDialer.memory(net)
     let viaSocks = sql.WireDialer.socks5(proxyAddr: "socks:1080", inner: direct)
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "spw", allowSsl: true, sslKey: 0x5C, requireFullAuth: false)
     let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x5C)
-    let cfg = MySqlConfig.connect(host: "10.2.3.4", port: 3306, user: "app", password: "spw", database: "app")
+    let cfg = MySqlConfig.connect(host: host, port: 3306, user: "app", password: "spw", database: "app")
         .withDialer(viaSocks)
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "10.2.3.4"))
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: host))
+    #expect(cfg.endpoint() == endpoint)
     withScope { scope in
         scope.spawn {
             runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
@@ -2122,7 +2148,8 @@ func mysqlPoolThroughLiveHttpConnectProxy() {
     let viaHttp = sql.WireDialer.httpConnect(proxyAddr: "httpproxy:3128", inner: direct)
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "hpw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "mysql.corp", port: 3306, user: "app", password: "hpw", database: "app").withDialer(viaHttp)
+    let cfg = MySqlConfig.connect(host: "mysql.corp", port: 3306, user: "app", password: "hpw", database: "app")
+        .withDialer(viaHttp)
     withScope { scope in
         scope.spawn {
             runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
@@ -2143,7 +2170,8 @@ func mysqlPool12ConcurrentGreenThreads() {
     let listener: sql.WireListener = .memory(net.listen("my-pool:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "poolpw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-pool", port: 3306, user: "w", password: "poolpw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-pool", port: 3306, user: "w", password: "poolpw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     let pool = MySqlPool.create(cfg, maxConnections: 4)
     let okCount = Atomic(0)
     withScope { scope in
@@ -2193,7 +2221,8 @@ func mysqlPoolEvictsBrokenConnectionAndRecovers() {
     let listener: sql.WireListener = .memory(net.listen("my-drop:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-drop", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-drop", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     let pool = MySqlPool.create(cfg, maxConnections: 1)
     withScope { scope in
         scope.spawn {
@@ -2242,7 +2271,8 @@ func mysqlCrossDatabaseAccountRepoPortabilityMockAndMySqlPool() {
     let listener: sql.WireListener = .memory(net.listen("my-port:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-port", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-port", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -2263,7 +2293,8 @@ func mysqlPositionalQuestionMarksWorkNatively() {
     let listener: sql.WireListener = .memory(net.listen("my-q:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let cfg = MySqlConfig.connect(host: "my-q", port: 3306, user: "u", password: "pw", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = MySqlConfig.connect(host: "my-q", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)

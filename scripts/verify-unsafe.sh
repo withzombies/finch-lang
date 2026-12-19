@@ -28,6 +28,10 @@ done
 
 echo "==> [2/5] AArch64 Assembly & Object Disassembly Verification"
 if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+    # Optimized register allocation can expose input overlap in the test itself.
+    cargo test --release -p finch-rt --lib \
+        sched::context_aarch64::tests::context_switch_preserves_all_callee_saved_gp_and_simd_registers_under_clobber \
+        -- --exact
     cargo build -p finch-rt
     LIB_RT="target/debug/libfinch_rt.a"
     if [[ ! -f "$LIB_RT" ]]; then
@@ -159,16 +163,35 @@ fi
 echo "==> [5/5] Kani bounded model-checking proofs"
 if cargo kani --version >/dev/null 2>&1; then
     cargo kani -p finch-abi --output-format terse
-    cargo kani -p finch-rt --no-default-features \
+    # Codec null-output proofs fail if they reach the string allocator.
+    # Enable their checked stubs to keep the OS free-hook registry out of CBMC.
+    cargo kani -p finch-rt --no-default-features -Z stubbing \
         --harness 'kani_proofs::arc::' \
         --harness 'kani_proofs::batteries_crypto_regex::' \
         --harness 'kani_proofs::batteries_sys::' \
         --harness 'kani_proofs::collections::' \
         --harness 'kani_proofs::codec_and_core_io::' \
         --harness 'kani_proofs::ffi_and_io::' \
+        --harness 'kani_proofs::formatting::' \
+        --harness 'kani_proofs::network::' \
+        --harness 'kani_proofs::text::' \
+        --harness proof_stream_cursor_lifecycle \
+        --harness proof_stream_merge_rotation \
+        --harness proof_mutex_committed_grant_mutual_exclusion_and_once_unlock \
         --harness 'kani_proofs::sched::' \
         --harness 'kani_proofs::scope_and_sync::' \
         --harness 'kani_proofs::uring::' \
+        --output-format terse
+    cargo kani -p finch-sema \
+        --harness proof_type_facts_send_reference_requires_isolation_or_immutable_storage \
+        --harness proof_type_facts_weak_edges_excluded_from_strong_cycles \
+        --harness proof_copy_requirements \
+        --harness proof_match_call_labels_variadic_tail_accepts_zero_one_many \
+        --harness proof_int_kind_width_signedness_bounds_invariants \
+        --output-format terse
+    cargo kani -p finch-mir \
+        --harness proof_cursor_result_slot_identity \
+        --harness proof_cursor_call_escape \
         --output-format terse
     cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
     cargo kani -p finch-bindgen \

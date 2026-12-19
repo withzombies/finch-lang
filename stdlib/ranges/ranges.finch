@@ -1,0 +1,314 @@
+/// Lazy sequence views. Each traversal allocates its own cursor state.
+import iter
+import streams
+
+/// A view reopens the captured source. A captured cursor keeps its position.
+pub struct View<T> {
+    let open: () -> iter.PullSource<T>
+}
+
+impl<T> Sequence for View<T> {
+    func iter() -> iter.PullSource<T> { self.open() }
+}
+
+/// A view that can start at either end without collecting its source.
+pub struct ReversibleView<T> {
+    let open: (Bool, Int) -> iter.PullSource<T>
+    let backward: Bool = false
+}
+
+impl<T> Sequence for ReversibleView<T> {
+    func iter() -> iter.PullSource<T> { self.open(self.backward, 1) }
+}
+
+impl<T> ReversibleView<T> {
+    pub func reversed() -> ReversibleView<T> {
+        self.copy(backward: !self.backward)
+    }
+
+    pub func stepBy(_ stride: Int) -> View<T> {
+        let make: () -> iter.PullSource<T> = { self.open(self.backward, stride) }
+        return View(open: make)
+    }
+}
+
+/// Make a lazy view over any sequence, including a running cursor.
+pub func view<S: Sequence>(_ source: S) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = { iter.pullCursor(source.iter()) }
+    return View(open: make)
+}
+
+func integers(_ lower: Int, _ upper: Int, _ closed: Bool, _ backward: Bool, _ stride: Int) -> iter.PullSource<Int> {
+    var done = stride <= 0 || lower > upper || (!closed && lower == upper)
+    let last = if done || closed { upper } else { upper - 1 }
+    var current = if backward { last } else { lower }
+    let next: () -> Int? = {
+        if done { return nil }
+        let result = current
+        // A negative wrapped distance exceeds Int.max, hence every positive stride fits.
+        let remaining = if backward { current &- lower } else { last &- current }
+        if remaining >= 0 && remaining < stride {
+            done = true
+        } else if backward {
+            current -= stride
+        } else {
+            current += stride
+        }
+        return .some(result)
+    }
+    return iter.pull(next)
+}
+
+/// Iterate a captured array by index without copying it to reverse direction.
+pub func arrayView<T>(_ source: [T]) -> ReversibleView<T> {
+    let make: (Bool, Int) -> iter.PullSource<T> = { backward, stride in
+        let indices = integers(0, source.count, false, backward, stride)
+        return iter.pullMap(indices) { index in source[index] }
+    }
+    return ReversibleView(open: make)
+}
+
+/// Keep constant-time stepping available on a half-open interval.
+pub func halfOpenView(_ source: Range<Int>) -> ReversibleView<Int> {
+    let make: (Bool, Int) -> iter.PullSource<Int> = { backward, stride in
+        integers(source.lowerBound, source.upperBound, false, backward, stride)
+    }
+    return ReversibleView(open: make)
+}
+
+/// A closed interval may end at the largest representable integer.
+pub func closedView(_ source: ClosedRange<Int>) -> ReversibleView<Int> {
+    let make: (Bool, Int) -> iter.PullSource<Int> = { backward, stride in
+        integers(source.lowerBound, source.upperBound, true, backward, stride)
+    }
+    return ReversibleView(open: make)
+}
+
+pub func reverseHalfOpen(_ source: Range<Int>) -> ReversibleView<Int> {
+    halfOpenView(source).reversed()
+}
+
+pub func reverseClosed(_ source: ClosedRange<Int>) -> ReversibleView<Int> {
+    closedView(source).reversed()
+}
+
+pub func map<S: Sequence, U>(_ source: S, _ transform: (S.Item) -> U) -> View<U> {
+    let make: () -> iter.PullSource<U> = {
+        iter.pullMap(iter.pullSequence(source), transform)
+    }
+    return View(open: make)
+}
+
+pub func filter<S: Sequence>(_ source: S, _ predicate: (S.Item) -> Bool) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullFilter(iter.pullSequence(source), predicate)
+    }
+    return View(open: make)
+}
+
+pub func compactMap<S: Sequence, U>(_ source: S, _ transform: (S.Item) -> U?) -> View<U> {
+    let make: () -> iter.PullSource<U> = {
+        iter.pullCompactMap(iter.pullSequence(source), transform)
+    }
+    return View(open: make)
+}
+
+pub func enumerated<S: Sequence>(_ source: S, start: Int = 0) -> View<(Int, S.Item)> {
+    let make: () -> iter.PullSource<(Int, S.Item)> = {
+        iter.pullEnumerate(iter.pullSequence(source), start: start)
+    }
+    return View(open: make)
+}
+
+pub func take<S: Sequence>(_ source: S, _ n: Int) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullTake(iter.pullSequence(source), count: n)
+    }
+    return View(open: make)
+}
+
+pub func drop<S: Sequence>(_ source: S, _ n: Int) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullDrop(iter.pullSequence(source), count: n)
+    }
+    return View(open: make)
+}
+
+pub func takeWhile<S: Sequence>(_ source: S, _ predicate: (S.Item) -> Bool) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullTakeWhile(iter.pullSequence(source), predicate)
+    }
+    return View(open: make)
+}
+
+pub func dropWhile<S: Sequence>(_ source: S, _ predicate: (S.Item) -> Bool) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullDropWhile(iter.pullSequence(source), predicate)
+    }
+    return View(open: make)
+}
+
+pub func stepBy<S: Sequence>(_ source: S, _ stride: Int) -> View<S.Item> {
+    let make: () -> iter.PullSource<S.Item> = {
+        iter.pullStepBy(iter.pullSequence(source), stride)
+    }
+    return View(open: make)
+}
+
+pub func chunked<S: Sequence>(_ source: S, size: Int) -> View<[S.Item]> {
+    let make: () -> iter.PullSource<[S.Item]> = {
+        iter.pullChunked(iter.pullSequence(source), size: size)
+    }
+    return View(open: make)
+}
+
+pub func windows<S: Sequence>(_ source: S, size: Int) -> View<[S.Item]> {
+    let make: () -> iter.PullSource<[S.Item]> = {
+        iter.pullWindows(iter.pullSequence(source), size: size)
+    }
+    return View(open: make)
+}
+
+pub func chain<S: Sequence, R: Sequence>(_ source: S, _ other: R) -> View<S.Item> where S.Item == R.Item {
+    let make: () -> iter.PullSource<S.Item> = {
+        let right: () -> iter.PullSource<S.Item> = { iter.pullSequence(other) }
+        return iter.pullChain(iter.pullSequence(source), right)
+    }
+    return View(open: make)
+}
+
+pub func zip<S: Sequence, R: Sequence>(_ source: S, _ other: R) -> View<(S.Item, R.Item)> {
+    let make: () -> iter.PullSource<(S.Item, R.Item)> = {
+        iter.pullZip(iter.pullSequence(source), iter.pullSequence(other))
+    }
+    return View(open: make)
+}
+
+pub func flatMap<S: Sequence, R: Sequence>(_ source: S, _ transform: (S.Item) -> R) -> View<R.Item> {
+    let make: () -> iter.PullSource<R.Item> = {
+        iter.pullFlatMap(iter.pullSequence(source), transform)
+    }
+    return View(open: make)
+}
+
+// Terminals use ordinary scoped iteration, including for early return.
+pub func first<S: Iterable>(_ source: S, where predicate: (S.Item) -> Bool) -> S.Item? {
+    for item in source {
+        if predicate(item) { return .some(item) }
+    }
+    return nil
+}
+
+pub func contains<S: Iterable>(_ source: S, _ value: S.Item) -> Bool where S.Item: Equatable {
+    for item in source {
+        if item == value { return true }
+    }
+    return false
+}
+
+pub func anyMatch<S: Iterable>(_ source: S, _ predicate: (S.Item) -> Bool) -> Bool {
+    for item in source {
+        if predicate(item) { return true }
+    }
+    return false
+}
+
+pub func all<S: Iterable>(_ source: S, _ predicate: (S.Item) -> Bool) -> Bool {
+    for item in source {
+        if !predicate(item) { return false }
+    }
+    return true
+}
+
+pub func reduce<S: Iterable, R>(_ source: S, _ initial: R, _ combine: (R, S.Item) -> R) -> R {
+    var total = initial
+    for item in source { total = combine(total, item) }
+    return total
+}
+
+pub func count<S: Iterable>(_ source: S) -> Int {
+    var total = 0
+    for item in source {
+        let _ = item
+        total += 1
+    }
+    return total
+}
+
+pub func toArray<S: Iterable>(_ source: S) -> [S.Item] {
+    var result: [S.Item] = []
+    for item in source { result = result.appending(item) }
+    return result
+}
+
+pub func sorted<S: Iterable>(_ source: S) -> [S.Item] where S.Item: Comparable {
+    toArray(source).sorted()
+}
+
+pub func join<S: Iterable>(_ source: S, _ separator: String = "") -> String where S.Item == String {
+    toArray(source).join(separator)
+}
+
+// Stream operations reuse the same pull kernels in the consuming scope.
+pub func stream<S: Iterable>(_ source: S) -> Stream<S.Item> {
+    iter.asStream(source)
+}
+
+pub func streamTake<T>(_ source: Stream<T>, _ n: Int) -> Stream<T> {
+    iter.streamTake(source, count: n)
+}
+
+pub func streamDrop<T>(_ source: Stream<T>, _ n: Int) -> Stream<T> {
+    iter.streamDrop(source, count: n)
+}
+
+pub func streamChain<T, S: Iterable>(_ source: Stream<T>, _ other: S) -> Stream<T> where S.Item == T {
+    streams.chain(source, stream(other))
+}
+
+pub func streamZip<T, S: Iterable>(_ source: Stream<T>, _ other: S) -> Stream<(T, S.Item)> {
+    streams.zip(source, stream(other))
+}
+
+@Test
+func resumeAfterTakeMatchesEveryEightItemPredicate() {
+    for bits in 0..<256 {
+        for limit in 0...8 {
+            let it = (0..<8).iter()
+            let matches = filter(it) { index in (bits & (1 << index)) != 0 }
+            let result = toArray(take(matches, limit))
+            var expected: [Int] = []
+            var index = 0
+            while index < 8 && expected.count < limit {
+                if (bits & (1 << index)) != 0 { expected = expected.appending(index) }
+                index += 1
+            }
+            #expect(result == expected)
+            if index < 8 {
+                #expect(it.next() == .some(index))
+            } else {
+                #expect(it.next() == nil)
+            }
+        }
+    }
+}
+
+@Test
+func openOnlyWhenDemanded() {
+    var opens = 0
+    let sequence = iter.lazyIterable {
+        opens += 1
+        return iter.pullFromArray([1, 2, 3])
+    }
+    #expect(toArray(take(sequence, 0)).isEmpty)
+    #expect(toArray(windows(sequence, size: 0)).isEmpty)
+    #expect(toArray(chunked(sequence, size: -1)).isEmpty)
+    #expect(toArray(stepBy(sequence, 0)).isEmpty)
+    #expect(streamTake(stream(sequence), 0).toArray().isEmpty)
+    #expect(toArray(take(chain([4, 5], sequence), 1)) == [4])
+    #expect(opens == 0)
+    #expect(toArray(take(sequence, 1)) == [1])
+    #expect(opens == 1)
+    #expect(toArray(take(sequence, 2)) == [1, 2])
+    #expect(opens == 2)
+}

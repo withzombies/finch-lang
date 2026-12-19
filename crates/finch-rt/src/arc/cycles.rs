@@ -299,7 +299,7 @@ pub(crate) unsafe fn is_traversable_gray_node(obj: *mut ObjHeader) -> bool {
     true
 }
 
-extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8) {
+pub(crate) extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8) {
     if child.is_null() {
         return;
     }
@@ -645,7 +645,7 @@ pub unsafe fn flush_suspects_current() -> usize {
 pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
-        unsafe { collect_cycles_current() }
+        (unsafe { collect_cycles_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
         unsafe { (*suspects).collect_once() }
@@ -665,7 +665,7 @@ pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> us
 pub unsafe extern "C" fn rt_flush_suspects(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
-        unsafe { flush_suspects_current() }
+        (unsafe { flush_suspects_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
         unsafe { (*suspects).flush_all() }

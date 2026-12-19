@@ -1,0 +1,79 @@
+import io
+import ip
+
+impl Socket {
+    /// Connect to a numeric endpoint. A destination must have a nonzero port.
+    pub static func connect(address: SocketAddress) -> Result<Socket, IOError> {
+        Socket.connect(address.description())
+    }
+
+    /// Inspect the numeric peer selected by a successful connection.
+    pub func peerAddress() -> Result<SocketAddress, IOError> {
+        let endpoint = self.peerEndpoint()?
+        return SocketAddress.parse(endpoint).mapError { _ in IOError.other("invalid peer endpoint") }
+    }
+}
+
+impl Listener {
+    /// Bind a numeric endpoint. Port zero asks the OS for an ephemeral port.
+    pub static func bind(address: SocketAddress) -> Result<Listener, IOError> {
+        Listener.bind(address.description())
+    }
+}
+
+@Test
+func socketAddressAndHostConnection() {
+    guard case let .ok(bind) = SocketAddress.parse("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(listener) = Listener.bind(address: bind) else {
+        #expect(false)
+        return
+    }
+    let port = listener.localPort()
+    guard case let .ok(client) = Socket.connect(host: "localhost", port: port, timeoutMs: 2000) else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(peer) = client.peerAddress() else {
+        #expect(false)
+        return
+    }
+    precondition(peer.address().isLoopback() && peer.port() == port)
+    guard case let .ok(first) = listener.accept() else {
+        #expect(false)
+        return
+    }
+    first.close()
+    client.close()
+    guard case let .ok(second) = Socket.connect(address: peer) else {
+        #expect(false)
+        return
+    }
+    guard case let .ok(accepted) = listener.accept() else {
+        #expect(false)
+        return
+    }
+    let alias = second
+    alias.close()
+    guard case .err(.closed) = second.peerAddress() else {
+        #expect(false)
+        return
+    }
+    second.close()
+    accepted.close()
+    listener.close()
+    guard case .err(_) = Socket.connect(address: bind) else {
+        #expect(false)
+        return
+    }
+    guard case .err(_) = Socket.connect(host: "300.1.1.1", port: port, timeoutMs: 100) else {
+        #expect(false)
+        return
+    }
+    guard case .err(_) = Socket.connect(host: "localhost", port: port, timeoutMs: 0) else {
+        #expect(false)
+        return
+    }
+}

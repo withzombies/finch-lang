@@ -1,5 +1,5 @@
-//! Native SQLite3 runtime (`rt_batt_sqlite_open`, `rt_batt_sqlite_close`,
-//! `rt_batt_sqlite_query`) linked directly against system `-lsqlite3`.
+//! Native SQLite3 runtime (`rt_sqlite_open`, `rt_sqlite_close`,
+//! `rt_sqlite_query`) linked directly against system `-lsqlite3`.
 
 #![deny(
     clippy::unwrap_used,
@@ -10,12 +10,14 @@
     clippy::unreachable
 )]
 
+use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+use crate::batteries_sys::wire_sys::encode_sql_result_wire;
 use crate::batteries_sys::wire_sys::{
     FS_ERR_INVALID_INPUT, FS_ERR_OTHER, SqlValue, alloc_err_wire, alloc_ok_wire,
-    alloc_u8_array_handle, encode_sql_result_wire, parse_sql_params_wire, read_bytes_handle,
-    read_string_handle, validate_no_nul,
+    alloc_u8_array_handle, parse_sql_params_wire, validate_no_nul,
 };
 
 /// SQLite open mode flags matching `<sqlite3.h>`.
@@ -113,6 +115,13 @@ pub fn sqlite_next_stmt_offset(
     }
 }
 
+/// A zero SQLite busy timeout means "do not wait". Preserve that stricter
+/// policy and otherwise use the earlier wait limit. None means time ran out.
+pub(crate) fn sqlite_busy_cap(local: i32, left_ms: i64) -> Option<i32> {
+    let cap = crate::scope::deadline::limit_millis(i64::from(local), Some(left_ms))?;
+    Some(if local > 0 { cap as i32 } else { 0 })
+}
+
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
     use std::collections::BTreeMap;
@@ -164,6 +173,13 @@ mod os_impl {
         ) -> c_int;
         fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_busy_timeout(db: *mut Sqlite3Db, millis: c_int) -> c_int;
+        fn sqlite3_progress_handler(
+            db: *mut Sqlite3Db,
+            interval: c_int,
+            callback: Option<extern "C" fn(*mut c_void) -> c_int>,
+            data: *mut c_void,
+        );
         fn sqlite3_bind_null(stmt: *mut Sqlite3Stmt, idx: c_int) -> c_int;
         fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, idx: c_int, val: i64) -> c_int;
         fn sqlite3_bind_double(stmt: *mut Sqlite3Stmt, idx: c_int, val: f64) -> c_int;
@@ -226,6 +242,126 @@ mod os_impl {
                     let _ = sqlite3_finalize(self.0);
                 }
                 self.0 = core::ptr::null_mut();
+            }
+        }
+    }
+
+    fn expired() -> (u8, String) {
+        (FS_ERR_OTHER, "SQLite request deadline expired".to_owned())
+    }
+
+    // SQLite invokes this synchronously on the calling thread. It only
+    // observes monotonic time, never calls SQLite or borrows task storage.
+    extern "C" fn check_progress(_: *mut c_void) -> c_int {
+        c_int::from(crate::scope::deadline::expired())
+    }
+
+    /// A statement can wait in preparation or execution. Scope every
+    /// temporary busy cap and VM progress hook to the connection mutex.
+    struct StatementBudget<'a> {
+        conn: &'a SqliteConn,
+        original: c_int,
+        installed: c_int,
+    }
+
+    impl<'a> StatementBudget<'a> {
+        fn install(conn: &'a SqliteConn, sql: &[u8]) -> Result<Option<Self>, (u8, String)> {
+            let Some(left) = crate::scope::deadline::remaining() else {
+                return Ok(None);
+            };
+            if left.is_zero() {
+                return Err(expired());
+            }
+            // Preserve explicitly requested changes to the connection's busy policy.
+            let setting = sql
+                .split(|&byte| byte == b';')
+                .next()
+                .unwrap_or_default()
+                .trim_ascii_start();
+            let config = setting
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"pragma"))
+                && setting
+                    .windows(12)
+                    .any(|s| s.eq_ignore_ascii_case(b"busy_timeout"));
+            let original = if config { 0 } else { Self::busy_timeout(conn)? };
+            // SAFETY: conn's mutex is held. The static callback takes no
+            // borrowed state, and Drop removes it before releasing the lock.
+            // KANI: proof_sqlite_wait_budget
+            unsafe {
+                sqlite3_progress_handler(
+                    conn.raw,
+                    1024,
+                    Some(check_progress),
+                    core::ptr::null_mut(),
+                )
+            };
+            let mut guard = Self {
+                conn,
+                original,
+                installed: original,
+            };
+            guard.refresh()?;
+            Ok(Some(guard))
+        }
+
+        fn busy_timeout(conn: &SqliteConn) -> Result<c_int, (u8, String)> {
+            let mut raw_stmt = core::ptr::null_mut();
+            // SAFETY: The connection is locked, the SQL literal is terminated,
+            // and raw_stmt is live writable storage. SQLite permits a null tail.
+            // KANI: proof_sqlite_wait_budget
+            let rc = unsafe {
+                sqlite3_prepare_v2(
+                    conn.raw,
+                    c"PRAGMA busy_timeout".as_ptr(),
+                    -1,
+                    &mut raw_stmt,
+                    core::ptr::null_mut(),
+                )
+            };
+            let statement = OwnedStmt(raw_stmt);
+            if rc != SQLITE_OK || raw_stmt.is_null() {
+                return Err((FS_ERR_OTHER, "cannot read SQLite busy policy".to_owned()));
+            }
+            // SAFETY: The statement is live and fully owned by this guard.
+            // KANI: proof_sqlite_wait_budget
+            if unsafe { sqlite3_step(statement.0) } != SQLITE_ROW {
+                return Err((FS_ERR_OTHER, "missing SQLite busy policy".to_owned()));
+            }
+            // SAFETY: PRAGMA busy_timeout produced one row with one integer column.
+            // KANI: proof_sqlite_wait_budget
+            let millis = unsafe { sqlite3_column_int64(statement.0, 0) };
+            Ok(millis.clamp(0, i64::from(c_int::MAX)) as c_int)
+        }
+
+        fn refresh(&mut self) -> Result<(), (u8, String)> {
+            let Some(left) = crate::scope::deadline::remaining_millis() else {
+                return Ok(());
+            };
+            let cap = sqlite_busy_cap(self.original, left).ok_or_else(expired)?;
+            if cap != self.installed {
+                // SAFETY: The same locked live connection remains owned by the guard.
+                // KANI: proof_sqlite_wait_budget
+                let rc = unsafe { sqlite3_busy_timeout(self.conn.raw, cap) };
+                if rc != SQLITE_OK {
+                    return Err((FS_ERR_OTHER, "cannot limit SQLite wait".to_owned()));
+                }
+                self.installed = cap;
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for StatementBudget<'_> {
+        fn drop(&mut self) {
+            // SAFETY: The connection is exclusively locked until after this
+            // guard is dropped. No callback outlives the request.
+            // KANI: proof_sqlite_wait_budget
+            unsafe {
+                sqlite3_progress_handler(self.conn.raw, 0, None, core::ptr::null_mut());
+                if self.installed != self.original {
+                    let _ = sqlite3_busy_timeout(self.conn.raw, self.original);
+                }
             }
         }
     }
@@ -406,9 +542,27 @@ mod os_impl {
             )
         })?;
 
-        let conn = conn_arc
-            .lock()
-            .map_err(|_| (FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()))?;
+        let conn = if let Some(deadline) = crate::scope::deadline::current() {
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(expired());
+                }
+                match conn_arc.try_lock() {
+                    Ok(conn) => break conn,
+                    Err(std::sync::TryLockError::Poisoned(_)) => {
+                        return Err((FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()));
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+                    }
+                }
+            }
+        } else {
+            conn_arc
+                .lock()
+                .map_err(|_| (FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()))?
+        };
         let db = conn.raw;
         if db.is_null() {
             return Err((
@@ -433,6 +587,7 @@ mod os_impl {
             if rem.iter().all(|b| b.is_ascii_whitespace()) {
                 break;
             }
+            let mut budget = StatementBudget::install(&conn, rem)?;
             let n_byte = c_int::try_from(rem.len()).map_err(|_| {
                 (
                     FS_ERR_INVALID_INPUT,
@@ -509,6 +664,9 @@ mod os_impl {
 
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
+                if let Some(guard) = &mut budget {
+                    guard.refresh()?;
+                }
                 // SAFETY: `stmt_guard.0` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let step_rc = unsafe { sqlite3_step(stmt_guard.0) };
@@ -634,23 +792,23 @@ mod os_impl {
     }
 }
 
-/// Opens a SQLite3 database connection with `SQLITE_OPEN_FULLMUTEX`.
-///
-/// `flags`: `0 = rw_create`, `1 = readonly`, `2 = in_memory`.
-/// Returns `[1u8, db_id_i64_be]` on success or `[0u8, err_code_u8, ...msg]` on error.
-///
-/// # Safety
-/// `path` must be null or a valid live Finch `String` / `[UInt8]` `ObjHeader` handle.
-#[unsafe(no_mangle)]
-// KANI: proof_batt_sys_sqlite_tlv_and_flags
-pub unsafe extern "C" fn rt_batt_sqlite_open(path: *const ObjHeader, flags: i64) -> *mut ObjHeader {
+buffer_export! {
+    /// Opens a SQLite3 database connection with `SQLITE_OPEN_FULLMUTEX`.
+    ///
+    /// `flags`: `0 = rw_create`, `1 = readonly`, `2 = in_memory`.
+    /// Returns `[1u8, db_id_i64_be]` on success or `[0u8, err_code_u8, ...msg]` on error.
+    fn rt_sqlite_open(path: input, flags: i64) -> *mut ObjHeader => sqlite_open;
+}
+
+fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
+    if crate::scope::deadline::expired() {
+        return alloc_err_wire(FS_ERR_OTHER, "SQLite request deadline expired");
+    }
     let open_flags = match map_sqlite_open_flags(flags) {
         Ok(f) => f,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
-    // SAFETY: Caller guarantees `path` is null or a valid live Finch String handle.
-    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-    let path_s = match unsafe { read_string_handle(path) } {
+    let path_s = match path.owned_text() {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
@@ -676,7 +834,7 @@ pub unsafe extern "C" fn rt_batt_sqlite_open(path: *const ObjHeader, flags: i64)
 /// Safe to invoke with any `i64`; caller owns the returned RC=1 handle.
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-pub unsafe extern "C" fn rt_batt_sqlite_close(db_id: i64) -> *mut ObjHeader {
+pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
     let result = {
         let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
         os_impl::close_db(db_id)
@@ -687,29 +845,27 @@ pub unsafe extern "C" fn rt_batt_sqlite_close(db_id: i64) -> *mut ObjHeader {
     }
 }
 
-/// Executes a parameterized SQLite3 query (or multi-statement batch when `param_count == 0`).
-///
-/// # Safety
-/// `sql` and `params_wire` must each be null or valid live Finch `String` / `[UInt8]` handles.
-#[unsafe(no_mangle)]
-// KANI: proof_batt_sys_sqlite_tlv_and_flags
-pub unsafe extern "C" fn rt_batt_sqlite_query(
-    db_id: i64,
-    sql: *const ObjHeader,
-    params_wire: *const ObjHeader,
-) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `sql` is null or a valid live Finch String handle.
-    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-    let sql_s = match unsafe { read_string_handle(sql) } {
+buffer_export! {
+    /// Executes a parameterized SQLite3 query (or multi-statement batch when `param_count == 0`).
+    fn rt_sqlite_query(
+        db_id: i64,
+        sql: input,
+        params_wire: input,
+    ) -> *mut ObjHeader => sqlite_query;
+}
+
+fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
+    if crate::scope::deadline::expired() {
+        return alloc_err_wire(FS_ERR_OTHER, "SQLite request deadline expired");
+    }
+    let sql_s = match sql.owned_text() {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
     if let Err(msg) = validate_no_nul(&sql_s) {
         return alloc_err_wire(FS_ERR_INVALID_INPUT, msg);
     }
-    // SAFETY: Caller guarantees `params_wire` is null or a valid live `[UInt8]` handle.
-    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-    let wire_bytes = unsafe { read_bytes_handle(params_wire) };
+    let wire_bytes = params_wire.bytes().to_vec();
     let params = match parse_sql_params_wire(&wire_bytes) {
         Ok(p) => p,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),

@@ -68,10 +68,26 @@ pub enum AssignOp {
     RemAssign, // %=
 }
 
+impl AssignOp {
+    /// The operation applied to the old value before a compound store.
+    pub const fn binary(self) -> Option<BinaryOp> {
+        match self {
+            Self::Assign => None,
+            Self::AddAssign => Some(BinaryOp::Add),
+            Self::SubAssign => Some(BinaryOp::Sub),
+            Self::MulAssign => Some(BinaryOp::Mul),
+            Self::DivAssign => Some(BinaryOp::Div),
+            Self::RemAssign => Some(BinaryOp::Rem),
+        }
+    }
+}
+
 /// Single argument in a function or method call (including trailing closures).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArg {
     pub label: Option<Ident>,
+    /// The caller's `move` marker. The value retains its own span for name lookup.
+    pub move_span: Option<Span>,
     pub value: Expr,
     pub is_trailing_closure: bool,
     pub span: Span,
@@ -100,11 +116,90 @@ pub struct ClosureParam {
     pub span: Span,
 }
 
-/// Segment of an interpolated string expression.
+/// A string segment. The same representation is used with typed expressions
+/// in HIR, so visitors cannot lose dynamic width and precision operands.
+pub type StringPart = Interpolation<Expr>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StringPart {
+pub enum Interpolation<E> {
     Literal(String),
-    Expr(Expr),
+    Expr(E),
+    Formatted(Box<FormatField<E>>),
+}
+
+impl<E> Interpolation<E> {
+    /// All subexpressions, in evaluation order.
+    pub fn expressions(&self) -> impl Iterator<Item = &E> {
+        match self {
+            Self::Literal(_) => [None, None, None],
+            Self::Expr(value) => [Some(value), None, None],
+            Self::Formatted(field) => [
+                Some(&field.value),
+                field.width.as_ref(),
+                field.precision.as_ref(),
+            ],
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    /// Mutable counterpart for capture and effect inference.
+    pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut E> {
+        match self {
+            Self::Literal(_) => [None, None, None],
+            Self::Expr(value) => [Some(value), None, None],
+            Self::Formatted(field) => [
+                Some(&mut field.value),
+                field.width.as_mut(),
+                field.precision.as_mut(),
+            ],
+        }
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// The source label includes whitespace up to the next suffix token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatField<E> {
+    pub span: Span,
+    pub value: E,
+    pub label: Option<(String, Span)>,
+    pub conversion: Option<(FormatConversion, Span)>,
+    pub spec: FormatSpec,
+    /// Both literal and dynamic dimensions are ordinary integer expressions.
+    pub width: Option<E>,
+    pub precision: Option<E>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatConversion {
+    Display,
+    Debug,
+}
+
+impl<E> FormatField<E> {
+    /// An unformatted label (`{expr=}`) requests Debug by default.
+    pub fn uses_debug(&self) -> bool {
+        match self.conversion {
+            Some((conversion, _)) => conversion == FormatConversion::Debug,
+            None => self.label.is_some() && self.spec.colon.is_none(),
+        }
+    }
+}
+
+/// Literal flags and their individual source locations.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FormatSpec {
+    pub colon: Option<Span>,
+    pub fill: Option<(String, Span)>,
+    pub align: Option<(char, Span)>,
+    pub sign: Option<(char, Span)>,
+    pub alternate: Option<Span>,
+    pub zero: Option<Span>,
+    pub group: Option<(char, Span)>,
+    pub decimal_point: Option<Span>,
+    pub kind: Option<(char, Span)>,
 }
 
 /// Single arm of a `match` expression: `case <pattern> [if <guard>] => <body>`.

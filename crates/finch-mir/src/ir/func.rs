@@ -1,12 +1,12 @@
 //! MIR function, local slot declarations, lexical scopes, basic blocks, and
 //! cross-task handoff site metadata.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
 
 use crate::ir::stmt::Statement;
-use crate::ir::term::Terminator;
+use crate::ir::term::{Terminator, TerminatorKind};
 use crate::ir::types::{BlockId, ExitActionId, FuncId, LocalId, MirType, ScopeId};
 
 /// Classification of a local slot inside a [`MirFunction`].
@@ -25,6 +25,18 @@ pub enum LocalKind {
         /// The ARC local whose initialization state this boolean flag tracks.
         tracked: LocalId,
     },
+    /// A lazy join has supplied the current iteration's result. A false flag
+    /// says nothing about ownership of a result from an earlier iteration.
+    JoinFlag { tracked: LocalId },
+}
+
+impl LocalKind {
+    pub(crate) fn tracked_slot(self) -> Option<LocalId> {
+        match self {
+            Self::DropFlag { tracked } | Self::JoinFlag { tracked } => Some(tracked),
+            _ => None,
+        }
+    }
 }
 
 /// Declaration metadata for one local slot (`_N`) in a [`MirFunction`].
@@ -113,11 +125,11 @@ pub struct ExitActionMeta {
 }
 
 /// How an outgoing argument crosses a task boundary at a publication site
-/// (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`;
+/// (`guide/src/isolation-and-sending.md#handing-ownership-to-a-child`;
 /// historical design archive: `book/handoff.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HandoffMode {
-    /// Exclusive ownership transfer (`sending T`): retires sender-side aliases,
+    /// Exclusive ownership transfer (`move`): retires sender-side aliases,
     /// flushes suspects if needed, and emits `MakeSharedLeaves` for aliased descendants.
     Transfer,
     /// Shared copy across tasks (`T: Send`): emits `MakeShared` before the call.
@@ -144,6 +156,25 @@ pub struct HandoffArg {
 pub struct HandoffMeta {
     /// Outgoing argument descriptors for this publication call.
     pub args: Vec<HandoffArg>,
+}
+
+impl HandoffMeta {
+    /// A single moved payload with no surviving sender-side aliases.
+    pub fn transfer(arg_index: usize) -> Self {
+        Self::single(arg_index, HandoffMode::Transfer)
+    }
+
+    /// A single outgoing payload with no aliases to retire.
+    pub(crate) fn single(arg_index: usize, mode: HandoffMode) -> Self {
+        Self {
+            args: vec![HandoffArg {
+                arg_index,
+                mode,
+                aliases: Vec::new(),
+                relies_on_drain: false,
+            }],
+        }
+    }
 }
 
 /// A single basic block in a [`MirFunction`] CFG.
@@ -188,6 +219,9 @@ pub struct MirFunction {
     pub symbol: String,
     /// Parameter local IDs (`_1..=N`).
     pub params: Vec<LocalId>,
+    /// Non-owning storage parameters (+0). The caller keeps their owner
+    /// alive through normal completion and both failure continuations.
+    pub borrowed_params: BTreeSet<LocalId>,
     /// Function return type (matches `locals[0].ty`).
     pub return_ty: MirType,
     /// Optional propagated error type (for functions using the 3-status `Err` path).
@@ -202,10 +236,11 @@ pub struct MirFunction {
     pub scopes: Vec<ScopeData>,
     /// Registered `scoped` `onExit` actions in this function.
     pub exit_actions: Vec<ExitActionMeta>,
+    /// Turn acquired at method entry. Release after dropping private locals
+    /// and before dropping the pinned receiver.
+    pub actor_guard: Option<ExitActionId>,
     /// CFG basic blocks (`bb0` is entry).
     pub blocks: Vec<BasicBlock>,
-    /// Cross-task handoff metadata keyed by the `Call` block ID.
-    pub handoff_sites: BTreeMap<BlockId, HandoffMeta>,
     /// Source span of the function declaration.
     pub span: Span,
 }
@@ -250,6 +285,7 @@ impl MirFunction {
             id,
             symbol: symbol.into(),
             params,
+            borrowed_params: BTreeSet::new(),
             return_ty,
             error_ty: None,
             is_cancellable: true,
@@ -257,10 +293,25 @@ impl MirFunction {
             locals,
             scopes: vec![root_scope],
             exit_actions: Vec::new(),
+            actor_guard: None,
             blocks: vec![BasicBlock::new(BlockId::ENTRY)],
-            handoff_sites: BTreeMap::new(),
             span,
         }
+    }
+
+    /// Explicit transfers and shared arguments in block order.
+    pub fn handoffs(&self) -> impl Iterator<Item = (BlockId, &HandoffMeta)> {
+        self.blocks.iter().filter_map(|block| {
+            if let TerminatorKind::Call {
+                handoff: Some(meta),
+                ..
+            } = &block.terminator.as_ref()?.kind
+            {
+                Some((block.id, meta.as_ref()))
+            } else {
+                None
+            }
+        })
     }
 
     /// Returns the declaration of `local`, if in bounds.

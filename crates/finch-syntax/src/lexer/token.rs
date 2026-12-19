@@ -4,7 +4,7 @@ use finch_diagnostics::Span;
 
 /// Reserved keywords in Finch.
 ///
-/// Identifiers such as `type`, `newtype`, `scoped`, `onExit`, `withScope`,
+/// Contextual `actor` and `move`, and identifiers such as `type`, `scoped`, `onExit`, `withScope`,
 /// `async`, `await`, `try`, `catch`, `throw`, `throws`, `defer`, and `mutating`
 /// are deliberately NOT keywords and lex as [`TokenKind::Ident`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,7 +40,6 @@ pub enum Keyword {
     SelfLower,
     SelfUpper,
     Any,
-    Sending,
     True,
     False,
     Nil,
@@ -82,7 +81,6 @@ impl Keyword {
             "self" => Some(Self::SelfLower),
             "Self" => Some(Self::SelfUpper),
             "any" => Some(Self::Any),
-            "sending" => Some(Self::Sending),
             "true" => Some(Self::True),
             "false" => Some(Self::False),
             "nil" => Some(Self::Nil),
@@ -125,7 +123,6 @@ impl Keyword {
             Self::SelfLower => "self",
             Self::SelfUpper => "Self",
             Self::Any => "any",
-            Self::Sending => "sending",
             Self::True => "true",
             Self::False => "false",
             Self::Nil => "nil",
@@ -169,6 +166,13 @@ pub enum TokenKind {
     InterpStart,
     /// Closing `)` of an interpolated expression.
     InterpEnd,
+    /// Brace delimiters of a formatted field.
+    FieldStart,
+    FieldEnd,
+    /// A conversion suffix such as `!r`, kept distinct from force unwrap.
+    FormatConversion(char),
+    /// A single grapheme in the literal portion of a format specification.
+    FormatAtom(String),
     /// Closing delimiter of an interpolated string literal.
     StringEnd,
 
@@ -246,6 +250,10 @@ impl TokenKind {
             Self::StringSegment(_) => "string segment",
             Self::InterpStart => "`\\(`",
             Self::InterpEnd => "`)`",
+            Self::FieldStart => "opening field brace",
+            Self::FieldEnd => "closing field brace",
+            Self::FormatConversion(_) => "format conversion",
+            Self::FormatAtom(_) => "format character",
             Self::StringEnd => "closing quote",
             Self::DocComment(_) => "doc comment",
             Self::QuestionDot => "`?.`",

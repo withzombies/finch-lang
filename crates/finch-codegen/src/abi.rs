@@ -12,6 +12,7 @@ use finch_mir::{MirFunction, MirModule, MirType};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr, align_up};
+use crate::lower::emit::{ClifOutput, define_checked};
 
 /// How a compiled [`MirFunction`] communicates return values, errors, and cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,12 +224,29 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         sig
     };
 
+    if let Some(builtin) = finch_abi::builtins::lookup_symbol(name) {
+        use finch_abi::builtins::Scalar;
+        let lower = |slot: Scalar| match slot {
+            Scalar::I8 => types::I8,
+            Scalar::I64 => types::I64,
+            Scalar::F64 => types::F64,
+            Scalar::Pointer => PTR_CLIF_TYPE,
+        };
+        let (params, results) = builtin.signature();
+        return Some(make(
+            &params.into_iter().map(lower).collect::<Vec<_>>(),
+            &results.into_iter().map(lower).collect::<Vec<_>>(),
+        ));
+    }
+
     Some(match name {
         // Core / Printing
         symbols::RT_PRINT_I64 | symbols::RT_PRINT_U64 => make(&[types::I64], &[]),
         symbols::RT_PRINT_F64 => make(&[types::F64], &[]),
         symbols::RT_PRINT_STR => make(&[PTR_CLIF_TYPE], &[]),
         symbols::RT_PRINT_BOOL => make(&[types::I8], &[]),
+        symbols::RT_TEST_CASE_INDEX => make(&[types::I64], &[types::I64]),
+        symbols::RT_TEST_CASE_PROGRESS => make(&[types::I64], &[types::I8]),
         symbols::RT_ASSERT_FAIL | symbols::RT_PRECONDITION_FAIL => make(
             &[
                 PTR_CLIF_TYPE,
@@ -277,12 +295,13 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             make(&[PTR_CLIF_TYPE], &[types::I64])
         }
         "rt_string_scalar_count" => make(&[PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_STRING_BYTE_AT => make(&[PTR_CLIF_TYPE, types::I64], &[types::I8]),
         symbols::RT_STRING_BYTES_PTR => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_CONCAT => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_STRING_EQ => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
         symbols::RT_STRING_CMP => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
         symbols::RT_STRING_HASH => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[types::I64]),
-        symbols::RT_STRING_PREFIX | symbols::RT_STRING_SUFFIX => {
+        symbols::RT_STRING_CLUSTER_AT | symbols::RT_STRING_PREFIX | symbols::RT_STRING_SUFFIX => {
             make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
         }
         symbols::RT_STRING_SLICE_UTF8 => make(
@@ -370,7 +389,14 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_ATOMIC_ADD | symbols::RT_ATOMIC_FETCH_ADD => {
             make(&[PTR_CLIF_TYPE, types::I64], &[types::I64])
         }
-        symbols::RT_MUTEX_NEW => make(&[], &[PTR_CLIF_TYPE]),
+        symbols::RT_MODULE_ATOMIC | symbols::RT_MODULE_SERVICE => {
+            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
+        }
+        symbols::RT_MUTEX_NEW => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_MUTEX_FREE => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_ACTOR_ENTER => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64], &[types::I8]),
+        symbols::RT_ACTOR_EXIT => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_ACTOR_INLINE_ENTER | symbols::RT_ACTOR_INLINE_EXIT => make(&[], &[]),
         symbols::RT_MUTEX_LOCK => make(&[PTR_CLIF_TYPE], &[types::I8]),
         symbols::RT_MUTEX_UNLOCK => make(&[PTR_CLIF_TYPE], &[]),
         symbols::RT_MUTEX_LOCK_MULTI => make(&[PTR_CLIF_TYPE, types::I64], &[types::I8]),
@@ -380,43 +406,17 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_SEMAPHORE_TRY_ACQUIRE => make(&[PTR_CLIF_TYPE], &[types::I8]),
         symbols::RT_SEMAPHORE_RELEASE => make(&[PTR_CLIF_TYPE], &[]),
         symbols::RT_SERVICE_NEW => make(&[types::I64], &[PTR_CLIF_TYPE]),
-        "rt_service_serve_closure" => make(
-            &[
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I64,
-                types::I64,
-                types::I8,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I64,
-            ],
-            &[types::I8],
-        ),
-        "rt_service_call_closure" => make(
-            &[
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I8,
-                PTR_CLIF_TYPE,
-                types::I64,
-                PTR_CLIF_TYPE,
-            ],
-            &[types::I8],
-        ),
+        // Handles, thunk, environment, typed slot descriptors, payload offset
+        // and output addresses are all pointer-sized on supported targets.
+        "rt_service_serve_closure" => make(&[PTR_CLIF_TYPE; 10], &[types::I8]),
+        "rt_service_call_closure" => make(&[PTR_CLIF_TYPE; 6], &[types::I8]),
         symbols::RT_SCOPE_BEGIN => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         symbols::RT_SCOPE_CANCEL | symbols::RT_SCOPE_END => make(&[PTR_CLIF_TYPE], &[]),
         symbols::RT_SCOPE_SIGNAL_ERR => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[]),
         symbols::RT_SCOPE_DRAIN => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
         "rt_alloc_raw" => make(&[types::I64], &[PTR_CLIF_TYPE]),
         "rt_free_raw" => make(&[PTR_CLIF_TYPE, types::I64], &[]),
-        "rt_scope_spawn_closure_void" => make(
-            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            &[PTR_CLIF_TYPE],
-        ),
+        "rt_scope_spawn_closure_void" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
         "rt_par_spawn_raw" => make(
             &[
                 PTR_CLIF_TYPE,
@@ -427,7 +427,25 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             ],
             &[PTR_CLIF_TYPE],
         ),
-        "rt_par_join_raw" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
+        "rt_par_spawn_owned" => make(
+            &[
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+                types::I8,
+            ],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_par_inline_owned" => make(
+            &[PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[PTR_CLIF_TYPE],
+        ),
+        "rt_scope_signal_owned_err" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
+        "rt_par_join_owned" | "rt_par_join_raw" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
         "rt_timeout_call_three_exit" => make(
             &[
                 types::I64,
@@ -487,6 +505,13 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_STREAM_FROM_RANGE => {
             make(&[types::I64, types::I64, types::I8], &[PTR_CLIF_TYPE])
         }
+        symbols::RT_SIGNAL_REGISTER => make(&[types::I64, PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_TASK_BIND => make(&[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I64]),
+        symbols::RT_TASK_READ => make(
+            &[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[],
+        ),
+        symbols::RT_STREAM_FROM_PULL => make(&[PTR_CLIF_TYPE; 8], &[PTR_CLIF_TYPE]),
         symbols::RT_STREAM_MAP => make(
             &[
                 PTR_CLIF_TYPE,
@@ -611,14 +636,26 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         "rt_finch_listener_bind"
         | "rt_finch_listener_accept"
         | "rt_finch_socket_connect"
+        | "rt_finch_socket_peer_endpoint"
         | "rt_finch_socket_read_byte"
         | "rt_finch_socket_read_line"
         | "rt_finch_file_open"
+        | "rt_finch_file_open_read_only"
         | "rt_finch_file_read_line"
         | "rt_finch_file_read_all"
         | "rt_finch_file_reader"
         | "rt_finch_reader_read_line" => make(
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
+            &[types::I32],
+        ),
+        "rt_finch_socket_connect_host" => make(
+            &[
+                PTR_CLIF_TYPE,
+                types::I64,
+                types::I64,
+                PTR_CLIF_TYPE,
+                PTR_CLIF_TYPE,
+            ],
             &[types::I32],
         ),
         "rt_finch_socket_read" | "rt_finch_reader_read_bytes" => make(
@@ -677,118 +714,6 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[types::I32],
         ),
 
-        // Batteries-included stdlib runtime intrinsics (`rt_batt_*`)
-        "rt_batt_datetime_now_utc" => make(&[], &[PTR_CLIF_TYPE]),
-        "rt_batt_crypto_random_bytes" | "rt_batt_sqlite_close" => {
-            make(&[types::I64], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_crypto_ed25519_pubkey" | "rt_batt_crypto_x25519_pubkey" => {
-            make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_hash_digest" | "rt_batt_datetime_tz_info" => {
-            make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_regex_validate" | "rt_batt_watch_poll" | "rt_batt_sqlite_open" => {
-            make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_crypto_ed25519_sign" | "rt_batt_crypto_x25519_dh" => {
-            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_crypto_argon2id_verify" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I64]),
-        "rt_batt_hash_hmac" | "rt_batt_sqlite_query" => make(
-            &[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_compress" | "rt_batt_decompress" => {
-            make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_regex_is_match" => {
-            make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I64])
-        }
-        "rt_batt_regex_captures" => make(
-            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_crypto_ed25519_verify" => make(
-            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            &[types::I64],
-        ),
-        "rt_batt_http_exchange" => make(
-            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_crypto_hkdf_sha256" => make(
-            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_regex_find_all" | "rt_batt_regex_split" => make(
-            &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE, types::I64],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_crypto_aead_seal" | "rt_batt_crypto_aead_open" => make(
-            &[
-                types::I64,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-            ],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_crypto_argon2id_hash" => make(
-            &[
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I64,
-                types::I64,
-                types::I64,
-            ],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_regex_replace" => make(
-            &[
-                PTR_CLIF_TYPE,
-                types::I64,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I64,
-            ],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_fs_op" | "rt_batt_bignum_op" => make(
-            &[
-                types::I64,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                PTR_CLIF_TYPE,
-                types::I64,
-            ],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_bignum_str_op" => make(
-            &[types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_math_unary" => make(&[types::I64, types::F64], &[types::F64]),
-        "rt_batt_math_binary" => make(&[types::I64, types::F64, types::F64], &[types::F64]),
-        "rt_batt_mem_ct_eq" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I64]),
-        "rt_batt_mem_wipe_handle" => make(&[PTR_CLIF_TYPE], &[types::I64]),
-        "rt_batt_tls_client_new" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-        "rt_batt_tls_server_new" => make(
-            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_tls_io" => make(&[types::I64, types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-        "rt_batt_tls_free" => make(&[types::I64], &[PTR_CLIF_TYPE]),
-        "rt_batt_tls_self_signed_cert" | "rt_batt_process_run" | "rt_batt_process_spawn" => {
-            make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
-        }
-        "rt_batt_process_child_io" => make(
-            &[types::I64, types::I64, PTR_CLIF_TYPE, types::I64],
-            &[PTR_CLIF_TYPE],
-        ),
-        "rt_batt_process_env_op" => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-
         _ => return None,
     })
 }
@@ -807,12 +732,36 @@ pub fn emit_c_entry_point(
     entry_ret_ty: &MirType,
     rt_runtime_main_id: Option<ClifFuncId>,
 ) -> Result<Vec<(String, String)>, CodegenError> {
+    let mut dumps = Vec::new();
+    emit_entry(
+        object_module,
+        target,
+        entry_mode,
+        entry_func_id,
+        entry_abi,
+        entry_ret_ty,
+        rt_runtime_main_id,
+        &mut ClifOutput::Named(&mut dumps),
+    )?;
+    Ok(dumps)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_entry(
+    object_module: &mut ObjectModule,
+    target: SupportedTarget,
+    entry_mode: EntryMode,
+    entry_func_id: ClifFuncId,
+    entry_abi: &FuncAbi,
+    entry_ret_ty: &MirType,
+    rt_runtime_main_id: Option<ClifFuncId>,
+    output: &mut ClifOutput<'_>,
+) -> Result<(), CodegenError> {
     if entry_mode == EntryMode::Library {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     let call_conv = default_call_conv(target);
-    let mut clif_dumps = Vec::new();
 
     // 1. Emit internal `__finch_entry_trampoline() -> i32`.
     let mut tramp_sig = Signature::new(call_conv);
@@ -833,7 +782,7 @@ pub fn emit_c_entry_point(
 
         let callee_ref = object_module.declare_func_in_func(entry_func_id, fb.func);
 
-        let exit_code = match entry_abi.mode {
+        match entry_abi.mode {
             FuncAbiMode::Direct => {
                 let mut call_args = Vec::new();
                 if entry_abi.has_sret {
@@ -849,14 +798,15 @@ pub fn emit_c_entry_point(
                 let call_inst = fb.ins().call(callee_ref, &call_args);
                 // If entry returns Void (standard `func main()`), exit 0.
                 // If entry returns an integer in a test fixture, return it as exit code.
-                match entry_ret_ty {
+                let exit_code = match entry_ret_ty {
                     MirType::Int { bits: 32, .. } => fb.inst_results(call_inst)[0],
                     MirType::Int { bits: 64, .. } => {
                         let res = fb.inst_results(call_inst)[0];
                         fb.ins().ireduce(types::I32, res)
                     }
                     _ => fb.ins().iconst(types::I32, 0),
-                }
+                };
+                fb.ins().return_(&[exit_code]);
             }
             FuncAbiMode::ThreeExit => {
                 let outcome_slot =
@@ -910,53 +860,19 @@ pub fn emit_c_entry_point(
                 fb.switch_to_block(bb_non_ok);
                 let err_code = fb.ins().uextend(types::I32, status);
                 fb.ins().return_(&[err_code]);
-
-                fb.seal_all_blocks();
-                fb.finalize(object_module.target_config());
-                // Early return path handled all returns above.
-                let tramp_ir = ctx.func.display().to_string();
-                cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(
-                    |e| CodegenError::ClifVerify {
-                        symbol: "__finch_entry_trampoline".to_owned(),
-                        details: e.to_string(),
-                        clif: tramp_ir.clone(),
-                    },
-                )?;
-                clif_dumps.push(("__finch_entry_trampoline".to_owned(), tramp_ir));
-                object_module
-                    .define_function(tramp_id, &mut ctx)
-                    .map_err(|e| CodegenError::Module(e.to_string()))?;
-                object_module.clear_context(&mut ctx);
-
-                return emit_c_main_wrapper(
-                    object_module,
-                    call_conv,
-                    entry_mode,
-                    tramp_id,
-                    rt_runtime_main_id,
-                    clif_dumps,
-                );
             }
-        };
-
-        fb.ins().return_(&[exit_code]);
+        }
         fb.seal_all_blocks();
         fb.finalize(object_module.target_config());
     }
 
-    let tramp_ir = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: "__finch_entry_trampoline".to_owned(),
-            details: e.to_string(),
-            clif: tramp_ir.clone(),
-        }
-    })?;
-    clif_dumps.push(("__finch_entry_trampoline".to_owned(), tramp_ir));
-    object_module
-        .define_function(tramp_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
+    define_checked(
+        object_module,
+        tramp_id,
+        "__finch_entry_trampoline",
+        &mut ctx,
+        output,
+    )?;
 
     emit_c_main_wrapper(
         object_module,
@@ -964,7 +880,7 @@ pub fn emit_c_entry_point(
         entry_mode,
         tramp_id,
         rt_runtime_main_id,
-        clif_dumps,
+        output,
     )
 }
 
@@ -974,8 +890,8 @@ fn emit_c_main_wrapper(
     entry_mode: EntryMode,
     tramp_id: ClifFuncId,
     rt_runtime_main_id: Option<ClifFuncId>,
-    mut clif_dumps: Vec<(String, String)>,
-) -> Result<Vec<(String, String)>, CodegenError> {
+    output: &mut ClifOutput<'_>,
+) -> Result<(), CodegenError> {
     let mut main_sig = Signature::new(call_conv);
     main_sig.params.push(AbiParam::new(types::I32)); // argc
     main_sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // argv
@@ -1028,21 +944,8 @@ fn emit_c_main_wrapper(
         fb.finalize(object_module.target_config());
     }
 
-    let main_ir = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, object_module.isa()).map_err(|e| {
-        CodegenError::ClifVerify {
-            symbol: "main".to_owned(),
-            details: e.to_string(),
-            clif: main_ir.clone(),
-        }
-    })?;
-    clif_dumps.push(("main".to_owned(), main_ir));
-    object_module
-        .define_function(main_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    object_module.clear_context(&mut ctx);
-
-    Ok(clif_dumps)
+    define_checked(object_module, main_id, "main", &mut ctx, output)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1050,59 +953,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_29_rt_batt_runtime_signatures_registered() {
-        let expected: &[(&str, usize, usize)] = &[
-            ("rt_batt_crypto_random_bytes", 1, 1),
-            ("rt_batt_hash_digest", 2, 1),
-            ("rt_batt_hash_hmac", 3, 1),
-            ("rt_batt_crypto_hkdf_sha256", 4, 1),
-            ("rt_batt_crypto_aead_seal", 5, 1),
-            ("rt_batt_crypto_aead_open", 5, 1),
-            ("rt_batt_crypto_ed25519_pubkey", 1, 1),
-            ("rt_batt_crypto_ed25519_sign", 2, 1),
-            ("rt_batt_crypto_ed25519_verify", 3, 1),
-            ("rt_batt_crypto_x25519_pubkey", 1, 1),
-            ("rt_batt_crypto_x25519_dh", 2, 1),
-            ("rt_batt_crypto_argon2id_hash", 5, 1),
-            ("rt_batt_crypto_argon2id_verify", 2, 1),
-            ("rt_batt_compress", 3, 1),
-            ("rt_batt_decompress", 3, 1),
-            ("rt_batt_regex_validate", 2, 1),
-            ("rt_batt_regex_is_match", 3, 1),
-            ("rt_batt_regex_find_all", 4, 1),
-            ("rt_batt_regex_captures", 3, 1),
-            ("rt_batt_regex_replace", 5, 1),
-            ("rt_batt_regex_split", 4, 1),
-            ("rt_batt_fs_op", 5, 1),
-            ("rt_batt_watch_poll", 2, 1),
-            ("rt_batt_datetime_now_utc", 0, 1),
-            ("rt_batt_datetime_tz_info", 2, 1),
-            ("rt_batt_sqlite_open", 2, 1),
-            ("rt_batt_sqlite_close", 1, 1),
-            ("rt_batt_sqlite_query", 3, 1),
-            ("rt_batt_http_exchange", 3, 1),
-            ("rt_batt_math_unary", 2, 1),
-            ("rt_batt_math_binary", 3, 1),
-            ("rt_batt_bignum_op", 5, 1),
-            ("rt_batt_bignum_str_op", 4, 1),
-            ("rt_batt_mem_ct_eq", 2, 1),
-            ("rt_batt_mem_wipe_handle", 1, 1),
-            ("rt_batt_tls_client_new", 2, 1),
-            ("rt_batt_tls_server_new", 3, 1),
-            ("rt_batt_tls_io", 3, 1),
-            ("rt_batt_tls_free", 1, 1),
-            ("rt_batt_tls_self_signed_cert", 1, 1),
-            ("rt_batt_process_run", 1, 1),
-            ("rt_batt_process_spawn", 1, 1),
-            ("rt_batt_process_child_io", 4, 1),
-            ("rt_batt_process_env_op", 2, 1),
-        ];
-        assert_eq!(expected.len(), 44);
-        for &(sym, n_params, n_rets) in expected {
-            let sig = known_runtime_signature(sym, CallConv::AppleAarch64)
-                .unwrap_or_else(|| panic!("missing known_runtime_signature for `{sym}`"));
-            assert_eq!(sig.params.len(), n_params, "param count mismatch for {sym}");
-            assert_eq!(sig.returns.len(), n_rets, "return count mismatch for {sym}");
+    fn every_private_runtime_signature_matches_its_declaration() {
+        for target in finch_abi::SupportedTarget::ALL {
+            for decl in finch_abi::builtins::ALL {
+                if decl.lowering != finch_abi::builtins::Lowering::Runtime {
+                    continue;
+                }
+                let sig =
+                    known_runtime_signature(decl.symbol, crate::isa::default_call_conv(target))
+                        .unwrap_or_else(|| panic!("undeclared symbol {}", decl.symbol));
+                let (params, results) = decl.signature();
+                assert_eq!(sig.params.len(), params.len(), "{}", decl.symbol);
+                assert_eq!(sig.returns.len(), results.len(), "{}", decl.symbol);
+            }
         }
     }
 }

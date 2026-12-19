@@ -9,74 +9,16 @@
     clippy::unreachable
 )]
 
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use tempfile::TempDir;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn runtime_lib() -> &'static PathBuf {
-    static RT: OnceLock<PathBuf> = OnceLock::new();
-    RT.get_or_init(|| {
-        let bin = PathBuf::from(env!("CARGO_BIN_EXE_finchc"));
-        if let Some(dir) = bin.parent() {
-            let candidate = dir.join("libfinch_rt.a");
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-        let root = workspace_root();
-        let status = Command::new("cargo")
-            .args(["build", "-p", "finch-rt"])
-            .current_dir(&root)
-            .status()
-            .expect("cargo build -p finch-rt");
-        assert!(status.success(), "cargo build -p finch-rt failed");
-        root.join("target/debug/libfinch_rt.a")
-    })
-}
+pub mod common;
+use common::{build_finch_profile, run_bounded};
 
 fn run_finch(name: &str, src: &str) -> (Vec<String>, Duration) {
-    let root = workspace_root();
-    let rt_lib = runtime_lib();
-    let dir = TempDir::new().expect("tempdir");
-    let src_path = dir.path().join(format!("{name}.finch"));
-    let bin_path = dir.path().join(name);
-    fs::write(&src_path, src).expect("write source");
-
-    let build = Command::new(env!("CARGO_BIN_EXE_finchc"))
-        .args([
-            "build",
-            src_path.to_str().unwrap(),
-            "-o",
-            bin_path.to_str().unwrap(),
-            "--runtime-lib",
-            rt_lib.to_str().unwrap(),
-            "--no-cache",
-        ])
-        .current_dir(&root)
-        .output()
-        .expect("run finchc build");
-    assert!(
-        build.status.success(),
-        "finchc build {name} failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&build.stdout),
-        String::from_utf8_lossy(&build.stderr)
-    );
-
+    let (_dir, binary) = build_finch_profile(name, src, false);
     let t0 = Instant::now();
-    let out = Command::new(&bin_path).output().expect("run binary");
+    let out = run_bounded(&mut Command::new(binary), Duration::from_secs(30));
     let elapsed = t0.elapsed();
     assert!(
         out.status.success(),

@@ -2,7 +2,7 @@
 //! default & static trait method validation, conditional conformance overlap checking,
 //! and existential (`any Trait`) object-safety (`guide/src/traits-and-generics.md`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
@@ -19,13 +19,8 @@ use crate::ty::{TupleFieldTy, Ty};
 /// - Local associated-type inference (once per conformance)
 /// - Method signature, label, `static`/instance dispatch, and default method selection
 pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag) {
-    let impls: Vec<ImplInfo> = ctx.impls.clone();
-
-    // Track concrete conformances `(trait_def, target_head_key)` -> (impl_idx, span)
-    // and generic/conditional conformances for overlap detection.
-    let mut accepted: Vec<(usize, ImplInfo, HirConformance)> = Vec::new();
-
-    for (idx, imp) in impls.iter().enumerate() {
+    let mut accepted: Vec<HirConformance> = Vec::with_capacity(ctx.impls.len());
+    for imp in ctx.impls.values() {
         let Some(trait_def) = imp.trait_def else {
             continue;
         };
@@ -47,7 +42,9 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         }
 
         // 2. Special `DefId` rule: standard `Cursor` requires a `class` receiver (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`).
-        if trait_def == WellKnown::Cursor.def_id() && !matches!(imp.target_ty, Ty::Class { .. }) {
+        if trait_def == WellKnown::Cursor.def_id()
+            && (!matches!(imp.target_ty, Ty::Class { .. }) || ctx.is_actor(&imp.target_ty))
+        {
             bag.emit(
                 Diagnostic::error(format!(
                     "only a `class` can implement the standard `Cursor` trait, found `{}`",
@@ -65,7 +62,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         // 3. Special `DefId` rule: standard `Drop` requires a `class` in its defining module (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
         if trait_def == WellKnown::Drop.def_id() {
             match imp.target_ty {
-                Ty::Class { def, .. } => {
+                Ty::Class { def, .. } if !ctx.is_actor(&imp.target_ty) => {
                     if ctx.def_module(def) != Some(imp.module_id) {
                         bag.emit(
                             Diagnostic::error(format!(
@@ -119,8 +116,8 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
 
         // 5. Overlap / duplicate conformance detection across files & synthesized + handwritten impls.
         let mut overlapped = false;
-        for (_, prev_imp, _) in &accepted {
-            if prev_imp.trait_def != Some(trait_def) {
+        for prev_imp in &accepted {
+            if prev_imp.trait_def != trait_def {
                 continue;
             }
             if conformances_overlap(&prev_imp.target_ty, &imp.target_ty) {
@@ -147,14 +144,13 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         }
 
         // 6. Infer associated-type bindings ONCE per conformance (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
+        ctx.metrics.assoc_binding_computations += 1;
         let assoc_bindings = infer_assoc_bindings(ctx, imp, trait_def, bag);
 
         // 7. Validate required & default methods and build `method_impls`.
         let method_impls = validate_conformance_methods(ctx, imp, trait_def, &assoc_bindings, bag);
 
-        let conf_id = ctx.alloc_conformance_id();
-        let conf = HirConformance {
-            id: conf_id,
+        accepted.push(HirConformance {
             module_id: imp.module_id,
             package_id: imp.package_id,
             trait_def,
@@ -165,16 +161,17 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             method_impls,
             is_synthesized: imp.is_synthesized,
             span: imp.span,
-        };
-        accepted.push((idx, imp.clone(), conf));
+            id: ConformanceId::new(accepted.len() as u32),
+        });
     }
 
     // Store accepted conformances so associated-type bound checks and trait lookups can query them.
-    ctx.conformances = accepted.into_iter().map(|(_, _, c)| c).collect();
+    ctx.conformances = accepted;
+
+    check_iteration_conflicts(ctx, bag);
 
     // 8. Validate associated-type bounds (e.g. `associatedtype Iter: Cursor`) and supertraits!
-    let confs_snapshot = ctx.conformances.clone();
-    for conf in &confs_snapshot {
+    for conf in &ctx.conformances {
         let where_env =
             WhereEnv::build(ctx, &conf.generics, &conf.where_predicates, conf.span, bag);
         if let Some(tinfo) = ctx.traits.get(&conf.trait_def) {
@@ -230,6 +227,52 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
 
 /// Checks whether two `impl` target types can match a common concrete instantiation
 /// (conservative structural unification for disjoint conditional conformances, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
+fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    for imp in ctx.impls.values() {
+        let implements = |wk: WellKnown| {
+            ctx.conformances.iter().any(|c| {
+                c.trait_def == wk.def_id() && conformances_overlap(&c.target_ty, &imp.target_ty)
+            })
+        };
+        let cursor = implements(WellKnown::Cursor);
+        let sequence = cursor || implements(WellKnown::Sequence);
+        for def in &imp.methods {
+            let Some(sig) = ctx.funcs.get(def) else {
+                continue;
+            };
+            if sig.is_static {
+                continue;
+            }
+            let conflict = match sig.name.as_str() {
+                "iter" if cursor && sig.params.is_empty() => {
+                    Some("a cursor's `iter()` returns the same cursor")
+                }
+                "cursor"
+                    if sequence
+                        && sig.params.len() == 1
+                        && sig.params[0].ext_label.as_deref() == Some("in") =>
+                {
+                    Some("a sequence's `cursor(in:)` already forwards to `iter()`")
+                }
+                "withCursor"
+                    if (sequence || implements(WellKnown::Iterable))
+                        && sig.params.len() == 1
+                        && sig.params[0].ext_label.is_none() =>
+                {
+                    Some("the standard `withCursor` method owns and drains the traversal")
+                }
+                _ => None,
+            };
+            if let Some(reason) = conflict {
+                bag.emit(Diagnostic::error(format!("conflicting iteration method `{}`", sig.callable_key))
+                    .with_code("E0279")
+                    .with_primary_label(sig.span, reason)
+                    .with_help("remove the redundant method or use a separate collection type to open a new position"));
+            }
+        }
+    }
+}
+
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Param { .. }, _) | (_, Ty::Param { .. }) => true,
@@ -466,71 +509,8 @@ fn substitute_assoc(
                 .cloned()
                 .unwrap_or_else(|| ty.clone())
         }
-        Ty::Optional(inner) => {
-            Ty::optional(substitute_assoc(inner, trait_def, target_ty, bindings))
-        }
-        Ty::Array(inner) => Ty::array(substitute_assoc(inner, trait_def, target_ty, bindings)),
-        Ty::Set(inner) => Ty::set(substitute_assoc(inner, trait_def, target_ty, bindings)),
-        Ty::Dict(k, v) => Ty::dict(
-            substitute_assoc(k, trait_def, target_ty, bindings),
-            substitute_assoc(v, trait_def, target_ty, bindings),
-        ),
-        Ty::Result { ok, err } => Ty::result(
-            substitute_assoc(ok, trait_def, target_ty, bindings),
-            substitute_assoc(err, trait_def, target_ty, bindings),
-        ),
-        Ty::Tuple(fields) => Ty::Tuple(
-            fields
-                .iter()
-                .map(|f| TupleFieldTy {
-                    label: f.label.clone(),
-                    ty: substitute_assoc(&f.ty, trait_def, target_ty, bindings),
-                })
-                .collect(),
-        ),
-        Ty::Struct { def, args } => Ty::Struct {
-            def: *def,
-            args: args
-                .iter()
-                .map(|a| substitute_assoc(a, trait_def, target_ty, bindings))
-                .collect(),
-        },
-        Ty::Class { def, args } => Ty::Class {
-            def: *def,
-            args: args
-                .iter()
-                .map(|a| substitute_assoc(a, trait_def, target_ty, bindings))
-                .collect(),
-        },
-        Ty::Enum { def, args } => Ty::Enum {
-            def: *def,
-            args: args
-                .iter()
-                .map(|a| substitute_assoc(a, trait_def, target_ty, bindings))
-                .collect(),
-        },
-        Ty::Opaque { def, args } => Ty::Opaque {
-            def: *def,
-            args: args
-                .iter()
-                .map(|a| substitute_assoc(a, trait_def, target_ty, bindings))
-                .collect(),
-        },
-        Ty::Fn {
-            params,
-            ret,
-            param_sending,
-            ret_sending,
-        } => Ty::Fn {
-            params: params
-                .iter()
-                .map(|p| substitute_assoc(p, trait_def, target_ty, bindings))
-                .collect(),
-            ret: Box::new(substitute_assoc(ret, trait_def, target_ty, bindings)),
-            param_sending: param_sending.clone(),
-            ret_sending: *ret_sending,
-        },
-        _ => ty.clone(),
+        Ty::AssocProj { .. } => ty.clone(),
+        _ => ty.map_children(|child| substitute_assoc(child, trait_def, target_ty, bindings)),
     }
 }
 
@@ -542,42 +522,36 @@ pub fn lookup_assoc_binding(
     trait_def: DefId,
     assoc_name: &str,
 ) -> Option<Ty> {
-    // Built-in `Iterable` & `Cursor` projections
-    if trait_def == WellKnown::Iterable.def_id() && assoc_name == "Iter" {
-        match base {
-            Ty::Array(_) | Ty::String | Ty::Dict(_, _) | Ty::Set(_) => {
-                // Synthetic cursor projection is handled when looking up `Iter.Item`
-                return Some(Ty::AssocProj {
-                    base: Box::new(base.clone()),
-                    trait_def,
-                    assoc_name: "Iter".to_string(),
-                });
-            }
-            Ty::Opaque { def, .. }
-                if *def == WellKnown::Range.def_id()
-                    || *def == WellKnown::ClosedRange.def_id()
-                    || *def == WellKnown::Utf8View.def_id()
-                    || *def == WellKnown::ScalarView.def_id()
-                    || *def == WellKnown::Stream.def_id() =>
-            {
-                return Some(Ty::AssocProj {
-                    base: Box::new(base.clone()),
-                    trait_def,
-                    assoc_name: "Iter".to_string(),
-                });
-            }
-            _ => {}
+    let iter = WellKnown::Iterable.def_id();
+    let sequence = WellKnown::Sequence.def_id();
+    let cursor = WellKnown::Cursor.def_id();
+    if (trait_def == iter || trait_def == sequence) && assoc_name == "Iter" {
+        if is_iter_projection(base)
+            || ctx.conformances.iter().any(|c| {
+                c.trait_def == cursor && match_conformance_head(&c.target_ty, base).is_some()
+            })
+        {
+            return Some(base.clone());
+        }
+        if builtin_iterable_item(base).is_some() {
+            return Some(iter_projection(base.clone()));
+        }
+        // The method requirement lives on Sequence, but its cursor type
+        // is interchangeable with the associated type on Iterable.
+        if trait_def == iter
+            && !matches!(base, Ty::Param { .. } | Ty::SelfTy)
+            && let Some(ty) = lookup_assoc_binding(ctx, base, sequence, "Iter")
+        {
+            return Some(ty);
+        }
+        if trait_def == sequence && matches!(base, Ty::Param { .. } | Ty::SelfTy) {
+            return Some(iter_projection(base.clone()));
         }
     }
-    if trait_def == WellKnown::Cursor.def_id()
+    if trait_def == cursor
         && assoc_name == "Item"
-        && let Ty::AssocProj {
-            base: iter_src,
-            trait_def: it_def,
-            assoc_name: an,
-        } = base
-        && *it_def == WellKnown::Iterable.def_id()
-        && an == "Iter"
+        && let Ty::AssocProj { base: iter_src, .. } = base
+        && is_iter_projection(base)
     {
         return builtin_iterable_item(iter_src);
     }
@@ -594,6 +568,20 @@ pub fn lookup_assoc_binding(
         }
     }
     None
+}
+
+pub(crate) fn iter_projection(base: Ty) -> Ty {
+    Ty::AssocProj {
+        base: Box::new(base),
+        trait_def: WellKnown::Iterable.def_id(),
+        assoc_name: "Iter".to_string(),
+    }
+}
+
+pub(crate) fn is_iter_projection(ty: &Ty) -> bool {
+    matches!(ty, Ty::AssocProj { trait_def, assoc_name, .. }
+        if (*trait_def == WellKnown::Iterable.def_id() || *trait_def == WellKnown::Sequence.def_id())
+            && assoc_name == "Iter")
 }
 
 /// Returns the item type yielded by a built-in iterable (`Array<T>`, `String`, `Range<Int>`, `Dict`, `Set`, views).
@@ -617,6 +605,10 @@ pub fn builtin_iterable_item(ty: &Ty) -> Option<Ty> {
                 Some(args.first().cloned().unwrap_or(Ty::int()))
             } else if *def == WellKnown::Utf8View.def_id() {
                 Some(Ty::u8())
+            } else if *def == WellKnown::Utf16View.def_id() {
+                Some(Ty::Int(crate::ty::IntKind::UInt16))
+            } else if *def == WellKnown::Utf32View.def_id() {
+                Some(Ty::Int(crate::ty::IntKind::UInt32))
             } else if *def == WellKnown::ScalarView.def_id() {
                 Some(Ty::well_known_opaque(WellKnown::UnicodeScalar, vec![]))
             } else if *def == WellKnown::Stream.def_id() {
@@ -658,6 +650,36 @@ fn match_head_inner(head: &Ty, target: &Ty, subst: &mut HashMap<TypeParamId, Ty>
         (Ty::Result { ok: ho, err: he }, Ty::Result { ok: to, err: te }) => {
             match_head_inner(ho, to, subst) && match_head_inner(he, te, subst)
         }
+        (Ty::Tuple(head), Ty::Tuple(actual)) => {
+            head.len() == actual.len()
+                && head
+                    .iter()
+                    .zip(actual)
+                    .all(|(h, t)| h.label == t.label && match_head_inner(&h.ty, &t.ty, subst))
+        }
+        (
+            Ty::Fn {
+                params: hp,
+                ret: hr,
+                param_sending: hs,
+                ret_sending: ho,
+            },
+            Ty::Fn {
+                params: tp,
+                ret: tr,
+                param_sending: ts,
+                ret_sending: to,
+            },
+        ) => {
+            ho == to
+                && hs == ts
+                && hp.len() == tp.len()
+                && hp
+                    .iter()
+                    .zip(tp)
+                    .all(|(h, t)| match_head_inner(h, t, subst))
+                && match_head_inner(hr, tr, subst)
+        }
         (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
         | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
         | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
@@ -673,7 +695,54 @@ fn match_head_inner(head: &Ty, target: &Ty, subst: &mut HashMap<TypeParamId, Ty>
     }
 }
 
-/// Finds the unique [`HirConformance`] satisfying `ty: trait_def` (checking conditional bounds).
+/// Matching the nominal type alone is insufficient: a conditional impl
+/// provides methods only when the receiver satisfies its bounds.
+fn applicable_substitution(
+    ctx: &SemaContext,
+    conf: &HirConformance,
+    receiver: &Ty,
+    env: &WhereEnv,
+) -> Option<HashMap<TypeParamId, Ty>> {
+    match_applicable_conformance(
+        conf,
+        receiver,
+        |ty, bound| satisfies_trait(ctx, ty, bound, env),
+        |left, right| env.are_equal(ctx, left, right),
+    )
+}
+
+/// Both a checked call and an implicit operation such as final release must
+/// match the full implementation head and all of its conditions. The checker
+/// can rely on assumed bounds, while specialization has concrete types.
+pub fn match_applicable_conformance(
+    conf: &HirConformance,
+    receiver: &Ty,
+    satisfies: impl Fn(&Ty, DefId) -> bool,
+    equal: impl Fn(&Ty, &Ty) -> bool,
+) -> Option<HashMap<TypeParamId, Ty>> {
+    let subst = match_conformance_head(&conf.target_ty, receiver)?;
+    for param in &conf.generics {
+        let arg = subst.get(&param.id)?;
+        if !param.bounds.iter().all(|&bound| satisfies(arg, bound)) {
+            return None;
+        }
+    }
+    for predicate in &conf.where_predicates {
+        let apply = |ty: &Ty| ty.substitute(&subst, Some(receiver));
+        let valid = match predicate {
+            crate::hir::HirWherePredicate::Equal { lhs, rhs } => equal(&apply(lhs), &apply(rhs)),
+            crate::hir::HirWherePredicate::Bound { ty, trait_def } => {
+                satisfies(&apply(ty), *trait_def)
+            }
+        };
+        if !valid {
+            return None;
+        }
+    }
+    Some(subst)
+}
+
+/// Finds the unique applicable conformance and the receiver's type arguments.
 pub fn find_conformance<'a>(
     ctx: &'a SemaContext,
     ty: &Ty,
@@ -681,25 +750,12 @@ pub fn find_conformance<'a>(
     where_env: &WhereEnv,
 ) -> Option<(&'a HirConformance, HashMap<TypeParamId, Ty>)> {
     let norm = where_env.normalize(ctx, ty);
-    for conf in &ctx.conformances {
-        if conf.trait_def != trait_def {
-            continue;
-        }
-        if let Some(subst) = match_conformance_head(&conf.target_ty, &norm) {
-            let bounds_ok = conf.generics.iter().all(|gp| {
-                let Some(arg_ty) = subst.get(&gp.id) else {
-                    return false;
-                };
-                gp.bounds
-                    .iter()
-                    .all(|&b| satisfies_trait(ctx, arg_ty, b, where_env))
-            });
-            if bounds_ok {
-                return Some((conf, subst));
-            }
-        }
-    }
-    None
+    ctx.conformances
+        .iter()
+        .filter(|conf| conf.trait_def == trait_def)
+        .find_map(|conf| {
+            applicable_substitution(ctx, conf, &norm, where_env).map(|subst| (conf, subst))
+        })
 }
 
 /// Checks whether `ty` satisfies trait `trait_def` in `where_env` (including derived `Send`,
@@ -715,21 +771,24 @@ pub fn satisfies_trait(ctx: &SemaContext, ty: &Ty, trait_def: DefId, where_env: 
         return is_ty_send(ctx, &norm, where_env);
     }
 
-    // 2. Check generic / associated-type `WhereEnv` bounds.
-    if where_env.has_bound(ctx, &norm, trait_def) {
-        return true;
+    // 2. An erased receiver can call individual object-safe methods. To
+    // stand in for T: Trait it must support the entire inherited contract.
+    if let Ty::Existential { traits, .. } = &norm
+        && erased_bounds(ctx, traits).contains(&trait_def)
+    {
+        return supports_erased_bound(ctx, trait_def);
     }
 
-    // 3. Existential `any T` satisfies `T` itself.
-    if let Ty::Existential { traits, .. } = &norm
-        && traits.contains(&trait_def)
-    {
+    // 3. Check generic and associated-type bounds.
+    if where_env.has_bound(ctx, &norm, trait_def) {
         return true;
     }
 
     // 4. Built-in conformances for primitives & containers.
     if let Some(wk) = WellKnown::from_def_id(trait_def)
-        && satisfies_builtin_trait(ctx, &norm, wk, where_env)
+        && satisfies_builtin_trait(&norm, wk, |ty, bound| {
+            satisfies_trait(ctx, ty, bound, where_env)
+        })
     {
         return true;
     }
@@ -745,8 +804,6 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
         Ty::Error | Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
         // Unrestricted function types admit mutable captures -> never `Send` at the type level!
         Ty::Fn { .. } => false,
-        // All user classes are task-local -> never `Send`!
-        Ty::Class { .. } => false,
         Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
             is_ty_send(ctx, inner, where_env)
         }
@@ -757,7 +814,10 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
         Ty::Param { .. } | Ty::AssocProj { .. } => {
             where_env.has_bound(ctx, &norm, WellKnown::Send.def_id())
         }
-        Ty::Struct { def, args } | Ty::Enum { def, args } | Ty::Opaque { def, args } => {
+        Ty::Struct { def, args }
+        | Ty::Class { def, args }
+        | Ty::Enum { def, args }
+        | Ty::Opaque { def, args } => {
             if let Some(facts) = ctx.type_facts.get(def) {
                 if !facts.is_send {
                     return false;
@@ -785,8 +845,23 @@ fn derive_send_on_demand(
     if visiting.contains(&def) {
         return true;
     }
+    if crate::closures::checked_route_action(ctx, def) {
+        return true;
+    }
     visiting.push(def);
-    let ok = if let Some(s) = ctx.structs.get(&def) {
+    let ok = if let Some(c) = ctx.classes.get(&def) {
+        crate::isolation::class_sharing(ctx, c).allows(|| {
+            let subst = c
+                .generics
+                .iter()
+                .zip(args)
+                .map(|(gp, a)| (gp.id, a.clone()))
+                .collect();
+            c.fields.iter().all(|f| {
+                is_ty_send_visiting(ctx, &f.ty.substitute(&subst, None), where_env, visiting)
+            })
+        })
+    } else if let Some(s) = ctx.structs.get(&def) {
         let mut subst = HashMap::new();
         for (gp, a) in s.generics.iter().zip(args.iter()) {
             subst.insert(gp.id, a.clone());
@@ -826,9 +901,10 @@ fn is_ty_send_visiting(
     visiting: &mut Vec<DefId>,
 ) -> bool {
     match ty {
-        Ty::Struct { def, args } | Ty::Enum { def, args } | Ty::Opaque { def, args } => {
-            derive_send_on_demand(ctx, *def, args, where_env, visiting)
-        }
+        Ty::Struct { def, args }
+        | Ty::Class { def, args }
+        | Ty::Enum { def, args }
+        | Ty::Opaque { def, args } => derive_send_on_demand(ctx, *def, args, where_env, visiting),
         Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => {
             is_ty_send_visiting(ctx, i, where_env, visiting)
         }
@@ -847,75 +923,65 @@ fn is_ty_send_visiting(
     }
 }
 
-fn satisfies_builtin_trait(
-    ctx: &SemaContext,
+/// Primitive and container conformances. Resolve component bounds in the
+/// same environment as the outer type, including handwritten implementations.
+pub fn satisfies_builtin_trait(
     ty: &Ty,
     wk: WellKnown,
-    where_env: &WhereEnv,
+    satisfies: impl Fn(&Ty, DefId) -> bool,
 ) -> bool {
     match wk {
         WellKnown::Display => matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String),
         WellKnown::Debug => match ty {
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies_trait(ctx, inner, WellKnown::Debug.def_id(), where_env)
+                satisfies(inner, WellKnown::Debug.def_id())
             }
             Ty::Dict(k, v) => {
-                satisfies_trait(ctx, k, WellKnown::Debug.def_id(), where_env)
-                    && satisfies_trait(ctx, v, WellKnown::Debug.def_id(), where_env)
+                satisfies(k, WellKnown::Debug.def_id()) && satisfies(v, WellKnown::Debug.def_id())
             }
             Ty::Result { ok, err } => {
-                satisfies_trait(ctx, ok, WellKnown::Debug.def_id(), where_env)
-                    && satisfies_trait(ctx, err, WellKnown::Debug.def_id(), where_env)
+                satisfies(ok, WellKnown::Debug.def_id())
+                    && satisfies(err, WellKnown::Debug.def_id())
             }
             _ => false,
         },
         WellKnown::Equatable => match ty {
-            Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
+            Ty::Void | Ty::Never | Ty::String => true,
+            _ if ty.has_scalar_equality() => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies_trait(ctx, inner, WellKnown::Equatable.def_id(), where_env)
+                satisfies(inner, WellKnown::Equatable.def_id())
             }
             Ty::Dict(k, v) => {
-                satisfies_trait(ctx, k, WellKnown::Equatable.def_id(), where_env)
-                    && satisfies_trait(ctx, v, WellKnown::Equatable.def_id(), where_env)
+                satisfies(k, WellKnown::Equatable.def_id())
+                    && satisfies(v, WellKnown::Equatable.def_id())
             }
             Ty::Result { ok, err } => {
-                satisfies_trait(ctx, ok, WellKnown::Equatable.def_id(), where_env)
-                    && satisfies_trait(ctx, err, WellKnown::Equatable.def_id(), where_env)
+                satisfies(ok, WellKnown::Equatable.def_id())
+                    && satisfies(err, WellKnown::Equatable.def_id())
             }
+            // Prelude cases have only primitive fields, other prelude errors
+            // or a payload supplied by a type argument.
+            Ty::Enum { args, .. } if ty.is_prelude_enum() => args
+                .iter()
+                .all(|arg| satisfies(arg, WellKnown::Equatable.def_id())),
             Ty::Tuple(fields) => fields
                 .iter()
-                .all(|f| satisfies_trait(ctx, &f.ty, WellKnown::Equatable.def_id(), where_env)),
+                .all(|f| satisfies(&f.ty, WellKnown::Equatable.def_id())),
             _ => false,
         },
         WellKnown::Hashable => match ty {
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
-                satisfies_trait(ctx, inner, WellKnown::Hashable.def_id(), where_env)
+                satisfies(inner, WellKnown::Hashable.def_id())
             }
             _ => false,
         },
         WellKnown::Comparable => matches!(ty, Ty::Int(_) | Ty::Float64 | Ty::String),
-        WellKnown::Encode => match ty {
+        WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) => {
-                satisfies_trait(ctx, inner, WellKnown::Encode.def_id(), where_env)
-            }
-            Ty::Dict(k, v) => {
-                *k.as_ref() == Ty::String
-                    && satisfies_trait(ctx, v, WellKnown::Encode.def_id(), where_env)
-            }
-            _ => false,
-        },
-        WellKnown::Decode => match ty {
-            Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(inner) | Ty::Array(inner) => {
-                satisfies_trait(ctx, inner, WellKnown::Decode.def_id(), where_env)
-            }
-            Ty::Dict(k, v) => {
-                *k.as_ref() == Ty::String
-                    && satisfies_trait(ctx, v, WellKnown::Decode.def_id(), where_env)
-            }
+            Ty::Optional(inner) | Ty::Array(inner) => satisfies(inner, wk.def_id()),
+            Ty::Dict(k, v) => *k.as_ref() == Ty::String && satisfies(v, wk.def_id()),
             _ => false,
         },
         WellKnown::DefaultTrait => matches!(
@@ -929,152 +995,218 @@ fn satisfies_builtin_trait(
                 | Ty::Set(_)
                 | Ty::Optional(_)
         ),
-        WellKnown::Iterable => builtin_iterable_item(ty).is_some(),
+        WellKnown::Cursor => is_iter_projection(ty),
+        WellKnown::Sequence => {
+            (builtin_iterable_item(ty).is_some()
+                && ty.nominal_def() != Some(WellKnown::Stream.def_id()))
+                || satisfies(ty, WellKnown::Cursor.def_id())
+        }
+        WellKnown::Iterable => {
+            builtin_iterable_item(ty).is_some() || satisfies(ty, WellKnown::Sequence.def_id())
+        }
         _ => false,
     }
 }
 
-/// Checks whether a trait method may be dispatched dynamically through an existential
-/// (`any Trait`) (`guide/src/traits-and-generics.md#dynamic-dispatch-with-any-trait`, `guide/src/traits-and-generics.md#coherence-one-field-wrappers-and-typealias`).
-///
-/// Rejects:
-/// - `static` trait methods (`any Decode`)
-/// - generic trait methods (`queryOne<T>`)
-/// - methods whose parameters or return type mention `Self`
-/// - methods whose parameters or return type mention an associated type (`any Cursor.next()`)
-/// - `Drop.drop()` (runtime-only!)
+/// Visit each bound and its supertraits once, in declaration order. Finish
+/// the first bound before the next so `any A` uses a prefix of `any A & B`.
+/// Both semantic lookup and MIR witness layout use this ordering.
+pub fn inherited_traits<'a>(
+    roots: &[DefId],
+    supertraits: impl Fn(DefId) -> &'a [DefId],
+) -> Vec<DefId> {
+    if let [single] = roots
+        && *single != WellKnown::Send.def_id()
+        && supertraits(*single).is_empty()
+    {
+        return roots.to_vec();
+    }
+    let mut pending: Vec<_> = roots.iter().rev().copied().collect();
+    let mut ordered = Vec::with_capacity(roots.len());
+    let mut seen = HashSet::new();
+    while let Some(bound) = pending.pop() {
+        if !seen.insert(bound) || bound == WellKnown::Send.def_id() {
+            continue;
+        }
+        ordered.push(bound);
+        pending.extend(supertraits(bound).iter().rev());
+    }
+    ordered
+}
+
+pub(crate) fn erased_bounds(ctx: &SemaContext, traits: &[DefId]) -> Vec<DefId> {
+    inherited_traits(traits, |id| {
+        ctx.traits.get(&id).map_or(&[], |t| &t.supertraits)
+    })
+}
+
+/// Only bounds used in conditional implementations need this fact after
+/// checking. Some requirements live in the prelude and have no HIR body.
+pub(crate) fn erased_impl_bounds(ctx: &SemaContext) -> HashSet<DefId> {
+    let mut bounds = HashSet::new();
+    for conf in &ctx.conformances {
+        for param in &conf.generics {
+            bounds.extend(param.bounds.iter().copied());
+        }
+        for predicate in &conf.where_predicates {
+            if let crate::hir::HirWherePredicate::Bound { trait_def, .. } = predicate {
+                bounds.insert(*trait_def);
+            }
+        }
+    }
+    bounds.retain(|&bound| supports_erased_bound(ctx, bound));
+    bounds
+}
+
+/// A generic body may call any requirement, including a supertrait's.
+/// For example, a pair of `any Equatable` values need not have the same
+/// concrete type, so neither can supply the other's `Self` argument.
+fn supports_erased_bound(ctx: &SemaContext, root: DefId) -> bool {
+    erased_bounds(ctx, &[root]).iter().all(|bound| {
+        ctx.traits.get(bound).is_some_and(|info| {
+            info.methods.iter().all(|id| {
+                ctx.funcs
+                    .get(id)
+                    .is_some_and(|sig| object_safety(sig).is_ok())
+            })
+        })
+    })
+}
+
+enum ObjectSafetyError {
+    RuntimeOnly,
+    Static,
+    Generic,
+    AssociatedType,
+    SelfType,
+}
+
+fn object_safety(sig: &FuncSig) -> Result<(), ObjectSafetyError> {
+    if sig.def_id == WellKnown::DropMethod.def_id() {
+        return Err(ObjectSafetyError::RuntimeOnly);
+    }
+    if sig.is_static {
+        return Err(ObjectSafetyError::Static);
+    }
+    if !sig.generics.is_empty() {
+        return Err(ObjectSafetyError::Generic);
+    }
+    let mentions =
+        |test: fn(&Ty) -> bool| test(&sig.ret_ty) || sig.params.iter().any(|p| test(&p.ty));
+    if mentions(Ty::mentions_assoc_proj) {
+        return Err(ObjectSafetyError::AssociatedType);
+    }
+    if mentions(Ty::mentions_self) {
+        return Err(ObjectSafetyError::SelfType);
+    }
+    Ok(())
+}
+
+/// A direct method call only needs its own slot in an existential's table.
 pub fn check_existential_object_safety(
     sig: &FuncSig,
     trait_name: &str,
     call_span: Span,
     bag: &mut DiagnosticBag,
 ) -> bool {
-    if sig.def_id == WellKnown::DropMethod.def_id() {
-        bag.emit(
+    let Err(reason) = object_safety(sig) else {
+        return true;
+    };
+    let method = &sig.callable_key;
+    let diagnostic = match reason {
+        ObjectSafetyError::RuntimeOnly => {
             Diagnostic::error("`Drop.drop()` can only be invoked by the runtime on final release")
                 .with_code("E0276")
-                .with_primary_label(call_span, "direct calls to `drop()` are forbidden"),
-        );
-        return false;
-    }
-    if sig.is_static {
-        bag.emit(
-            Diagnostic::error(format!(
-                "cannot call static trait method `{}` through erased existential `any {trait_name}`",
-                sig.callable_key
-            ))
-            .with_code("E0277")
-            .with_primary_label(call_span, "erased receiver has no concrete type; use a named generic parameter `<T: Trait>`"),
-        );
-        return false;
-    }
-    if !sig.generics.is_empty() {
-        bag.emit(
-            Diagnostic::error(format!(
-                "cannot call generic trait method `{}` through erased existential `any {trait_name}`",
-                sig.callable_key
-            ))
-            .with_code("E0277")
-            .with_primary_label(call_span, "generic methods require a concrete receiver or named generic parameter"),
-        );
-        return false;
-    }
-    let mentions_assoc =
-        sig.ret_ty.mentions_assoc_proj() || sig.params.iter().any(|p| p.ty.mentions_assoc_proj());
-    if mentions_assoc {
-        bag.emit(
-            Diagnostic::error(format!(
-                "cannot call `{}` through `any {trait_name}` because erasure hides its associated type",
-                sig.callable_key
-            ))
-            .with_code("E0277")
-            .with_primary_label(call_span, "keep the receiver generic (e.g. `<C: Cursor>`) to access associated types"),
-        );
-        return false;
-    }
-    let mentions_self =
-        sig.ret_ty.mentions_self() || sig.params.iter().any(|p| p.ty.mentions_self());
-    if mentions_self {
-        bag.emit(
-            Diagnostic::error(format!(
-                "cannot call `{}` through `any {trait_name}` because its signature uses `Self`",
-                sig.callable_key
-            ))
-            .with_code("E0277")
-            .with_primary_label(call_span, "keep this call generic with `<T: Trait>`"),
-        );
-        return false;
-    }
-    true
+                .with_primary_label(call_span, "direct calls to `drop()` are forbidden")
+        }
+        ObjectSafetyError::Static => Diagnostic::error(format!(
+            "cannot call static trait method `{method}` through erased existential `any {trait_name}`"
+        ))
+        .with_code("E0277")
+        .with_primary_label(call_span, "erased receiver has no concrete type; use a named generic parameter `<T: Trait>`"),
+        ObjectSafetyError::Generic => Diagnostic::error(format!(
+            "cannot call generic trait method `{method}` through erased existential `any {trait_name}`"
+        ))
+        .with_code("E0277")
+        .with_primary_label(call_span, "generic methods require a concrete receiver or named generic parameter"),
+        ObjectSafetyError::AssociatedType => Diagnostic::error(format!(
+            "cannot call `{method}` through `any {trait_name}` because erasure hides its associated type"
+        ))
+        .with_code("E0277")
+        .with_primary_label(call_span, "keep the receiver generic (e.g. `<C: Cursor>`) to access associated types"),
+        ObjectSafetyError::SelfType => Diagnostic::error(format!(
+            "cannot call `{method}` through `any {trait_name}` because its signature uses `Self`"
+        ))
+        .with_code("E0277")
+        .with_primary_label(call_span, "keep this call generic with `<T: Trait>`"),
+    };
+    bag.emit(diagnostic);
+    false
 }
 
-/// Checks whether a trait method is directly callable on `receiver_ty` and resolves
-/// `(ConformanceId, method_def, substituted_sig)`.
+/// Concrete implementations select the declared method or its trait default.
+/// Generic bounds and existential receivers retain the requirement for dispatch.
+#[derive(Debug)]
+pub struct TraitMethod {
+    pub conformance: Option<ConformanceId>,
+    pub trait_def: DefId,
+    pub method: DefId,
+    pub mapping: Vec<usize>,
+}
+
 pub fn lookup_trait_method_on_ty(
     ctx: &SemaContext,
     receiver_ty: &Ty,
     base_name: &str,
     arg_labels: &[Option<String>],
+    args: &[finch_syntax::ast::CallArg],
     where_env: &WhereEnv,
-) -> Vec<(Option<ConformanceId>, DefId, DefId, Vec<usize>)> {
+    is_static: bool,
+) -> Vec<TraitMethod> {
     let mut matches = Vec::new();
     let norm = where_env.normalize(ctx, receiver_ty);
-
-    // 1. Check generic / associated-type bounds in `where_env`
-    for tdef in where_env.bounds_of(ctx, &norm) {
-        if let Some(tinfo) = ctx.traits.get(&tdef) {
-            for &mdef in &tinfo.methods {
-                let sig = &ctx.funcs[&mdef];
-                if !sig.is_static
-                    && sig.name == base_name
-                    && let Some(mapping) = crate::resolve::match_call_labels(sig, arg_labels)
-                {
-                    matches.push((None, tdef, mdef, mapping));
-                }
+    let mut consider = |trait_def, conf: Option<&HirConformance>| {
+        let Some(info) = ctx.traits.get(&trait_def) else {
+            return;
+        };
+        for &requirement in &info.methods {
+            let sig = &ctx.funcs[&requirement];
+            if sig.is_static != is_static || sig.name != base_name {
+                continue;
             }
+            let Some(mapping) = crate::resolve::match_call_arguments(sig, arg_labels, args) else {
+                continue;
+            };
+            // Resolve conditional bounds only for selectors that could be called.
+            if let Some(conf) = conf
+                && applicable_substitution(ctx, conf, &norm, where_env).is_none()
+            {
+                return;
+            }
+            let method = conf
+                .and_then(|c| c.method_impls.get(&sig.callable_key))
+                .copied()
+                .unwrap_or(requirement);
+            matches.push(TraitMethod {
+                conformance: conf.map(|c| c.id),
+                trait_def,
+                method,
+                mapping,
+            });
+        }
+    };
+    for bound in where_env.bounds_of(ctx, &norm) {
+        consider(bound, None);
+    }
+    if !is_static && let Ty::Existential { traits, .. } = &norm {
+        for bound in erased_bounds(ctx, traits) {
+            consider(bound, None);
         }
     }
-
-    // 2. Check existential `any Trait`
-    if let Ty::Existential { traits, .. } = &norm {
-        for &tdef in traits {
-            if let Some(tinfo) = ctx.traits.get(&tdef) {
-                for &mdef in &tinfo.methods {
-                    let sig = &ctx.funcs[&mdef];
-                    if sig.name == base_name
-                        && let Some(mapping) = crate::resolve::match_call_labels(sig, arg_labels)
-                    {
-                        matches.push((None, tdef, mdef, mapping));
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Check concrete conformances
     for conf in &ctx.conformances {
-        if match_conformance_head(&conf.target_ty, &norm).is_some()
-            && let Some(tinfo) = ctx.traits.get(&conf.trait_def)
-        {
-            for &req_id in &tinfo.methods {
-                let req_sig = &ctx.funcs[&req_id];
-                if !req_sig.is_static
-                    && req_sig.name == base_name
-                    && let Some(mapping) = crate::resolve::match_call_labels(req_sig, arg_labels)
-                {
-                    let impl_mid = conf
-                        .method_impls
-                        .get(&req_sig.callable_key)
-                        .copied()
-                        .unwrap_or(req_id);
-                    matches.push((Some(conf.id), conf.trait_def, impl_mid, mapping));
-                }
-            }
-        }
+        consider(conf.trait_def, Some(conf));
     }
-
-    // Deduplicate by (trait_def, method_def)
-    matches.sort_by_key(|(_, td, md, _)| (*td, *md));
-    matches.dedup_by_key(|(_, td, md, _)| (*td, *md));
+    matches.sort_by_key(|m| (m.trait_def, m.method));
+    matches.dedup_by_key(|m| (m.trait_def, m.method));
     matches
 }

@@ -286,17 +286,17 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             path_to_file_uri(&http_path)
         };
 
-        let pos_sorted_strings_decl = find_position(&kv_src, "sortedStrings(_ items");
+        let pos_client_decl = find_position(&kv_src, "runPipelinedDuplexClient(port: Int");
         let pos_kv_store_decl = find_position(&kv_src, "KvStore {");
-        let pos_string_less_call = find_position(&kv_src, "stringLess(a, b)");
-        let expected_string_less_line = find_position(&kv_src, "func stringLess(").line;
+        let pos_reader_call = find_position(&kv_src, "readPipelinedResponses(reader, count: 6)");
+        let expected_reader_line = find_position(&kv_src, "func readPipelinedResponses(").line;
 
-        // Edited version for dot-completion on `items.` and `self.`
-        let editing_items_src = kv_src.replace(
-            "return items.sorted(by: { a, b in stringLess(a, b) })",
-            "return items.",
+        // Edited version for dot-completion on `replies.` and `self.`
+        let editing_replies_src = kv_src.replace(
+            "replies = replies.appending(reader.readLine()?)",
+            "replies = replies.",
         );
-        let pos_items_dot = find_position_after(&editing_items_src, "return items.");
+        let pos_replies_dot = find_position_after(&editing_replies_src, "replies = replies.");
 
         let editing_self_src = kv_src.replace("return self.values[key]", "return self.");
         let pos_self_dot = find_position_after(&editing_self_src, "return self.");
@@ -339,7 +339,7 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
                 "jsonrpc": "2.0",
                 "id": 11,
                 "method": "textDocument/hover",
-                "params": { "textDocument": { "uri": kv_uri }, "position": pos_sorted_strings_decl }
+                "params": { "textDocument": { "uri": kv_uri }, "position": pos_client_decl }
             }),
             json!({
                 "jsonrpc": "2.0",
@@ -351,22 +351,22 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
                 "jsonrpc": "2.0",
                 "id": 13,
                 "method": "textDocument/definition",
-                "params": { "textDocument": { "uri": kv_uri }, "position": pos_string_less_call }
+                "params": { "textDocument": { "uri": kv_uri }, "position": pos_reader_call }
             }),
-            // Dot-completion on `items.`
+            // Dot-completion on `replies.`
             json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/didChange",
                 "params": {
                     "textDocument": { "uri": kv_uri, "version": 2 },
-                    "contentChanges": [{ "text": editing_items_src }]
+                    "contentChanges": [{ "text": editing_replies_src }]
                 }
             }),
             json!({
                 "jsonrpc": "2.0",
                 "id": 20,
                 "method": "textDocument/completion",
-                "params": { "textDocument": { "uri": kv_uri }, "position": pos_items_dot }
+                "params": { "textDocument": { "uri": kv_uri }, "position": pos_replies_dot }
             }),
             // Dot-completion on `self.`
             json!({
@@ -421,13 +421,13 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             http_open_diag.diagnostics
         );
 
-        // documentSymbol contains stringLess, sortedStrings, StoreStats, KvStore, main
+        // Check both top-level functions and nominal types.
         let syms: Vec<DocumentSymbol> =
             serde_json::from_value(find_response(&frames, 10)["result"].clone()).unwrap();
         let sym_names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
         for expected in [
-            "stringLess",
-            "sortedStrings",
+            "readPipelinedResponses",
+            "runPipelinedDuplexClient",
             "StoreStats",
             "KvStore",
             "main",
@@ -438,13 +438,16 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             );
         }
 
-        // Hover on `sortedStrings` & `KvStore`
-        let h_sorted: Hover =
+        // Hover on `runPipelinedDuplexClient` & `KvStore`
+        let h_client: Hover =
             serde_json::from_value(find_response(&frames, 11)["result"].clone()).unwrap();
         assert!(
-            h_sorted.contents.value.contains("func sortedStrings"),
-            "({label}) unexpected sortedStrings hover: {}",
-            h_sorted.contents.value
+            h_client
+                .contents
+                .value
+                .contains("func runPipelinedDuplexClient"),
+            "({label}) unexpected runPipelinedDuplexClient hover: {}",
+            h_client.contents.value
         );
 
         let h_kv: Hover =
@@ -455,7 +458,7 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             h_kv.contents.value
         );
 
-        // Go-to-Definition on `stringLess(a, b)` jumps to line 16 (0-based 15) of kv_network_server.finch
+        // Go-to-definition on the parallel reader call resolves in this example.
         let def_loc: Location =
             serde_json::from_value(find_response(&frames, 13)["result"].clone()).unwrap();
         assert_eq!(
@@ -463,18 +466,23 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             "({label}) definition should jump to kv_network_server.finch"
         );
         assert_eq!(
-            def_loc.range.start.line, expected_string_less_line,
+            def_loc.range.start.line, expected_reader_line,
             "({label}) expected line {}, got {}",
-            expected_string_less_line, def_loc.range.start.line
+            expected_reader_line, def_loc.range.start.line
         );
 
-        // Dot-completion on `items.` (`[String]`)
-        let comp_items: CompletionList =
+        // Dot-completion on `replies.` (`[String]`)
+        let comp_replies: CompletionList =
             serde_json::from_value(find_response(&frames, 20)["result"].clone()).unwrap();
-        let item_labels: Vec<&str> = comp_items.items.iter().map(|i| i.label.as_str()).collect();
+        let reply_labels: Vec<&str> = comp_replies
+            .items
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect();
         assert!(
-            item_labels.contains(&"count") && item_labels.iter().any(|l| l.starts_with("sorted(")),
-            "({label}) expected count & sorted(...) on items., got {item_labels:?}"
+            reply_labels.contains(&"count")
+                && reply_labels.iter().any(|l| l.starts_with("sorted(")),
+            "({label}) expected count & sorted(...) on replies., got {reply_labels:?}"
         );
 
         // Dot-completion on `self.` (`KvStore`)

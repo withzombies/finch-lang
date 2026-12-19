@@ -102,7 +102,7 @@ fn any_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-const ALL_KEYWORDS: [Keyword; 36] = [
+const ALL_KEYWORDS: [Keyword; 35] = [
     Keyword::Import,
     Keyword::Pub,
     Keyword::Func,
@@ -134,7 +134,6 @@ const ALL_KEYWORDS: [Keyword; 36] = [
     Keyword::SelfLower,
     Keyword::SelfUpper,
     Keyword::Any,
-    Keyword::Sending,
     Keyword::True,
     Keyword::False,
     Keyword::Nil,
@@ -330,7 +329,7 @@ fn proof_scan_operators_longest_match_parity() {
     }
 }
 
-/// 6. Scanner classifies all 36 Finch keywords as `ItemKind::Kw` and forbidden words as `Ident`.
+/// 6. Scanner classifies all reserved Finch keywords as `ItemKind::Kw` and forbidden words as `Ident`.
 #[cfg_attr(kani, kani::proof)]
 fn proof_scan_keywords_parity_with_syntax() {
     if any_bool() {
@@ -344,8 +343,9 @@ fn proof_scan_keywords_parity_with_syntax() {
             kani_assert(ok, "scanner must recognize every Keyword variant");
         }
     } else {
-        const FORBIDDEN: [&str; 7] = [
-            "async", "try", "defer", "newtype", "type", "scoped", "onExit",
+        const FORBIDDEN: [&str; 10] = [
+            "async", "try", "defer", "newtype", "type", "scoped", "onExit", "actor", "move",
+            "sending",
         ];
         let idx = any_usize_below(FORBIDDEN.len());
         if let Some(&word) = FORBIDDEN.get(idx) {

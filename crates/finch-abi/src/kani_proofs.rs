@@ -459,6 +459,7 @@ pub fn proof_type_flags_bitfield_predicates() {
         (a_bits & TypeFlags::VARIABLE_SIZE.bits()) != 0
     );
     assert_eq!(a.is_class(), (a_bits & TypeFlags::IS_CLASS.bits()) != 0);
+    assert_eq!(a.is_actor(), (a_bits & TypeFlags::IS_ACTOR.bits()) != 0);
     assert_eq!(a.has_drop(), (a_bits & TypeFlags::HAS_DROP.bits()) != 0);
 }
 

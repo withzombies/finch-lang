@@ -438,6 +438,45 @@ fn par_let_failure_interrupts_parent_parked_two_helpers_deep() {
 }
 
 #[test]
+fn an_already_pending_outer_signal_reaches_an_unlinked_nested_scope() {
+    run_in_fresh_task(|_| {
+        let outer = Scope::begin(None);
+        // An ordinary helper starts its own scope without an explicit parent.
+        let nested = Scope::begin(None);
+        let started = Arc::new(Barrier::new(2));
+        let cleaned = Arc::new(AtomicUsize::new(0));
+        let ready = Arc::clone(&started);
+        let completed = Arc::clone(&cleaned);
+        nested
+            .spawn(move |_| {
+                ready.wait();
+                if park_until_interrupted() == Interruption::Cancelled {
+                    completed.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .expect("start nested child");
+        started.wait();
+        outer.notify_owner_targeted();
+        let expected = Interruption::Targeted(outer.id());
+        {
+            let _mask = CancelMaskGuard::enter();
+            assert!(matches!(
+                nested.drain(),
+                ScopeExitOutcome::Interrupted(cause) if cause == expected
+            ));
+            nested.end();
+            assert_eq!(cleaned.load(Ordering::SeqCst), 1);
+            assert!(scheduler_hooks().is_cancel_masked());
+        }
+        // Only the owning scope can consume the signal.
+        assert_eq!(scheduler_hooks().check_interruption(), Some(expected));
+        assert!(matches!(outer.drain(), ScopeExitOutcome::Normal));
+        outer.end();
+        assert_eq!(scheduler_hooks().check_interruption(), None);
+    });
+}
+
+#[test]
 fn parent_waits_for_child_cleanup_before_reading_error_payload() {
     // historical design archive: `book/plan.md` line 494: Pause child between failure notification and
     // cleanup; require parent to wait for terminal publication before reading
@@ -979,6 +1018,86 @@ fn timeout_preserves_task_identity_and_250_253_258_race() {
 
         assert_eq!(out, WithTimeoutOutcome::Result(Ok(249)));
         assert_eq!(clock.pending_timer_count(), 0);
+    });
+}
+
+#[test]
+fn unlinked_boundaries_observe_pending_outer_signal_before_entry() {
+    run_in_fresh_task(|_| {
+        let outer = Scope::begin(None);
+        let clock = FakeClock::new(0);
+        let stop = Cancellation::new();
+        let cause = Interruption::Targeted(outer.id());
+        outer.notify_owner_targeted();
+
+        // Compiled closures enter a fresh scope with no parent pointer.
+        let timed = with_timeout_on_clock::<(), (), _, _>(100, &clock, None, |_| {
+            panic!("timeout body started after outer cancellation")
+        });
+        assert_eq!(timed, WithTimeoutOutcome::AncestorInterrupted(cause));
+        let linked = with_cancellation::<(), (), _>(&stop, None, |_| {
+            panic!("linked body started after outer cancellation")
+        });
+        assert_eq!(linked, WithCancellationOutcome::AncestorInterrupted(cause));
+        assert_eq!(stop.active_registration_count(), 0);
+        assert_eq!(clock.pending_timer_count(), 0);
+        assert_eq!(scheduler_hooks().check_interruption(), Some(cause));
+        assert!(matches!(outer.drain(), ScopeExitOutcome::Normal));
+        outer.end();
+        assert_eq!(scheduler_hooks().check_interruption(), None);
+    });
+}
+
+#[test]
+fn unlinked_boundary_discards_completed_body_after_outer_cancellation() {
+    run_in_fresh_task(|_| {
+        let clock = FakeClock::new(0);
+        let stop = Cancellation::new();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let out = with_cancellation(&stop, None, |outer| {
+            let timed = with_timeout_on_clock(100, &clock, None, |_| {
+                stop.cancel();
+                BodyOutcome::<_, ()>::Result(Ok(DropTracker::new(Arc::clone(&dropped), 1)))
+            });
+            assert!(matches!(
+                timed,
+                WithTimeoutOutcome::AncestorInterrupted(Interruption::Targeted(id)) if id == outer.id()
+            ));
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+            BodyOutcome::<(), ()>::Interrupted(Interruption::Targeted(outer.id()))
+        });
+        assert_eq!(
+            out,
+            WithCancellationOutcome::Result(Err(CancellationError::Cancelled))
+        );
+        assert_eq!(stop.active_registration_count(), 0);
+        assert_eq!(clock.pending_timer_count(), 0);
+        assert_eq!(scheduler_hooks().check_interruption(), None);
+    });
+}
+
+#[test]
+fn unlinked_empty_drain_sees_outer_signal_behind_local_signal_while_masked() {
+    run_in_fresh_task(|_| {
+        let outer = Scope::begin(None);
+        let inner = Scope::begin(None);
+        let cause = Interruption::Targeted(outer.id());
+        inner.notify_owner_targeted();
+        assert_eq!(inner.has_outer_interruption(), None);
+        outer.notify_owner_targeted();
+        {
+            let _mask = CancelMaskGuard::enter();
+            assert_eq!(scheduler_hooks().check_interruption(), None);
+            assert_eq!(inner.has_outer_interruption(), Some(cause));
+            assert!(matches!(inner.drain(), ScopeExitOutcome::Interrupted(i) if i == cause));
+            inner.end();
+            assert!(scheduler_hooks().is_cancel_masked());
+            assert_eq!(scheduler_hooks().check_interruption(), None);
+        }
+        assert_eq!(scheduler_hooks().check_interruption(), Some(cause));
+        assert!(matches!(outer.drain(), ScopeExitOutcome::Normal));
+        outer.end();
+        assert_eq!(scheduler_hooks().check_interruption(), None);
     });
 }
 
@@ -2721,8 +2840,14 @@ fn service_serve_caller_interrupted_cancels_owner_and_prevents_running() {
         assert_eq!(state_drops.load(Ordering::SeqCst), 1);
         assert_eq!(
             svc.call(|t| t.value),
-            Err(ServiceCallError::Service(ServiceError::Closed))
+            Err(ServiceCallError::Interrupted(Interruption::Cancelled))
         );
+        run_in_fresh_task(move |_| {
+            assert_eq!(
+                svc.call(|t| t.value),
+                Err(ServiceCallError::Service(ServiceError::Closed))
+            );
+        });
     });
 }
 
@@ -2786,17 +2911,41 @@ fn masked_scope_join_waits_for_child_despite_sibling_first_error() {
 
 #[test]
 fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked_env() {
-    use finch_abi::{TypeDesc, TypeFlags};
+    use finch_abi::{OUTCOME_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
     use finch_rt::arc::header::{rt_alloc_obj, rt_make_shared, rt_rc_dec};
+    use finch_rt::collections::{ElemOps, array_elem_ops_copy, array_elem_ops_rc};
     use finch_rt::sync::{rt_service_call_closure, rt_service_serve_closure};
 
+    #[repr(C)]
+    struct Reply {
+        handle: *mut ObjHeader,
+        words: [u64; 3],
+    }
+    const _: () = assert!(size_of::<Reply>() == 32);
+    static RESULT_OPS: ElemOps = array_elem_ops_copy::<[usize; 2]>();
+    static STATE_OPS: ElemOps = array_elem_ops_copy::<usize>();
+    static ERROR_OPS: ElemOps = array_elem_ops_copy::<()>();
+    // The only ARC field is at offset zero, so the existing retain, release
+    // and visitor callbacks work on the entire 32-byte slot.
+    static REPLY_OPS: ElemOps = ElemOps {
+        elem_size: size_of::<Reply>(),
+        elem_align: align_of::<Reply>(),
+        ..array_elem_ops_rc()
+    };
+
     static ENV_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static REPLY_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static OBSERVED_STATE: AtomicUsize = AtomicUsize::new(0);
     static WORK_ENTERED: AtomicBool = AtomicBool::new(false);
     static ALLOW_WORK_FINISH: AtomicBool = AtomicBool::new(false);
     static WORK_COMPLETED: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn env_drop(_payload: *mut u8) {
         ENV_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn reply_drop(_payload: *mut u8) {
+        REPLY_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
     static ENV_DESC: TypeDesc = TypeDesc {
@@ -2813,31 +2962,56 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         promote_children: None,
     };
 
+    static REPLY_DESC: TypeDesc = TypeDesc {
+        type_id: 0x5356_4345_4E56_0002,
+        drop_hook: Some(reply_drop),
+        ..ENV_DESC
+    };
+
+    // SAFETY: The caller provides an aligned Result slot and transfers any non-null environment.
     unsafe extern "C" fn factory_ok(outcome_ptr: *mut u8, env_ptr: *mut u8) -> u8 {
         if !env_ptr.is_null() {
             // SAFETY: Compiled closures consume their transferred `env_ptr`.
             unsafe { rt_rc_dec(env_ptr.cast()) };
         }
-        // Write Result.ok(0x1234usize) at outcome_ptr + 16 (tag 0 at +16, payload at +24).
-        // SAFETY: `outcome_ptr` has room for 16B header + 16B Result.
+        // SAFETY: RESULT_OPS reserves two words for the tag and scalar payload.
         unsafe {
-            *(outcome_ptr.add(16).cast::<u32>()) = 0;
-            *(outcome_ptr.add(24).cast::<usize>()) = 0x1234;
+            outcome_ptr
+                .add(OUTCOME_HEADER_SIZE)
+                .cast::<[usize; 2]>()
+                .write([0, 0x1234]);
         }
         CallStatus::Ok.as_u8()
     }
 
-    unsafe extern "C" fn slow_work(outcome_ptr: *mut u8, env_ptr: *mut u8, _state: *mut u8) -> u8 {
+    // SAFETY: The caller transfers one environment and one scalar argument and
+    // keeps the aligned outcome storage alive until the thunk finishes.
+    unsafe extern "C" fn slow_work(
+        outcome_ptr: *mut u8,
+        env_ptr: *mut u8,
+        state_slot: *mut u8,
+    ) -> u8 {
         WORK_ENTERED.store(true, Ordering::SeqCst);
         while !ALLOW_WORK_FINISH.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(2));
         }
-        // Write a 32-byte reply into outcome_ptr + 16 after caller stack frame has unwound!
-        // SAFETY: `outcome_ptr` was allocated on the owner task's own heap buffer.
+        // The caller has already unwound. Both slots must still be owned by the
+        // service task. Transfer the handle into the reply without releasing it.
+        // SAFETY: STATE_OPS describes one initialized word. REPLY_OPS covers a
+        // complete Reply, and the fresh handle uses a static class descriptor.
         unsafe {
-            for i in 0..4usize {
-                *(outcome_ptr.add(16 + i * 8).cast::<u64>()) = 0xDEAD_BEEF_CAFE_0000 + i as u64;
-            }
+            OBSERVED_STATE.store(state_slot.cast::<usize>().read(), Ordering::SeqCst);
+            outcome_ptr
+                .add(OUTCOME_HEADER_SIZE)
+                .cast::<Reply>()
+                .write(Reply {
+                    handle: rt_alloc_obj(&REPLY_DESC),
+                    words: [
+                        0xDEAD_BEEF_CAFE_0001,
+                        0xDEAD_BEEF_CAFE_0002,
+                        0xDEAD_BEEF_CAFE_0003,
+                    ],
+                });
             if !env_ptr.is_null() {
                 rt_rc_dec(env_ptr.cast());
             }
@@ -2846,12 +3020,15 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         CallStatus::Ok.as_u8()
     }
 
+    // SAFETY: This sentinel must never be invoked and dereferences no pointers.
     unsafe extern "C" fn never_called(_outcome: *mut u8, _env: *mut u8, _state: *mut u8) -> u8 {
         panic!("work closure must not run on closed/idle service");
     }
 
     run_in_fresh_task(|_| {
         ENV_DROPS.store(0, Ordering::SeqCst);
+        REPLY_DROPS.store(0, Ordering::SeqCst);
+        OBSERVED_STATE.store(0, Ordering::SeqCst);
         WORK_ENTERED.store(false, Ordering::SeqCst);
         ALLOW_WORK_FINISH.store(false, Ordering::SeqCst);
         WORK_COMPLETED.store(false, Ordering::SeqCst);
@@ -2863,16 +3040,15 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
         // SAFETY: `idle_env` is a valid live ARC header.
         unsafe { rt_make_shared(idle_env) };
         let mut err_kind: u8 = 0;
-        let mut reply = [0u8; 32];
+        let mut reply = [0u64; 4];
         // SAFETY: `idle_svc`, `never_called`, `idle_env`, `reply`, `err_kind` satisfy contract.
         let st_idle = unsafe {
             rt_service_call_closure(
                 idle_svc,
                 never_called,
                 idle_env.cast::<u8>(),
-                0,
-                reply.as_mut_ptr(),
-                reply.len(),
+                &REPLY_OPS,
+                reply.as_mut_ptr().cast(),
                 &mut err_kind,
             )
         };
@@ -2899,12 +3075,12 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
                 scope,
                 factory_ok,
                 std::ptr::null_mut(),
-                16,
-                8,
-                0,
+                &RESULT_OPS,
+                size_of::<usize>(),
+                &STATE_OPS,
+                &ERROR_OPS,
                 &mut serve_err,
                 std::ptr::null_mut(),
-                0,
             )
         };
         assert_eq!(serve_st, CallStatus::Ok.as_u8());
@@ -2918,7 +3094,7 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
             svc_ptr: *mut finch_rt::sync::RtService,
             env_ptr: *mut u8,
         ) -> u8 {
-            let mut stack_reply = [0xAAu8; 32];
+            let mut stack_reply = [0xAAAA_AAAA_AAAA_AAAAu64; 4];
             let mut stack_err: u8 = 0;
             // SAFETY: `svc_ptr` and `env_ptr` are valid live pointers for this call.
             unsafe {
@@ -2926,9 +3102,8 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
                     svc_ptr,
                     slow_work,
                     env_ptr,
-                    0,
-                    stack_reply.as_mut_ptr(),
-                    stack_reply.len(),
+                    &REPLY_OPS,
+                    stack_reply.as_mut_ptr().cast(),
                     &mut stack_err,
                 )
             }
@@ -2975,7 +3150,8 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
             CallStatus::Cancel as usize
         );
 
-        // Now allow owner task to complete `slow_work` and drop its unclaimed `Vec<u8>` reply.
+        // No reply exists until the cancelled caller has left its stack frame.
+        assert_eq!(REPLY_DROPS.load(Ordering::SeqCst), 0);
         ALLOW_WORK_FINISH.store(true, Ordering::SeqCst);
         while !WORK_COMPLETED.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(2));
@@ -2988,6 +3164,12 @@ fn rt_service_call_closure_early_return_on_cancel_avoids_uaf_and_drops_uninvoked
             rt_scope_end(scope);
             rt_service_free(svc);
         }
+        assert_eq!(OBSERVED_STATE.load(Ordering::SeqCst), 0x1234);
+        assert_eq!(
+            REPLY_DROPS.load(Ordering::SeqCst),
+            1,
+            "the unclaimed composite reply must release its ARC handle exactly once"
+        );
         assert_eq!(
             ENV_DROPS.load(Ordering::SeqCst),
             2,

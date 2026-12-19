@@ -12,7 +12,12 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 finch-abi.workspace = true
 libc.workspace = true
+rustix = { workspace = true, features = ["process"] }
+nix = { workspace = true, features = ["signal", "poll", "event", "inotify"] }
+socket2.workspace = true
+hickory-proto = { workspace = true, optional = true }
 unicode-segmentation.workspace = true
+unicode-width.workspace = true
 unicode-normalization.workspace = true
 regex = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
@@ -41,6 +46,7 @@ io-uring = { workspace = true }
 [features]
 default = ["batteries"]
 batteries = [
+    "dep:hickory-proto",
     "dep:regex",
     "dep:sha2",
     "dep:blake3",
@@ -63,6 +69,10 @@ batteries = [
     "dep:rcgen",
 ]
 kani-check = []
+
+[dev-dependencies]
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

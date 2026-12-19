@@ -245,9 +245,11 @@ fn transport_framing_edge_cases_and_error_recovery() {
 }
 
 #[test]
-fn exact_35_finch_keywords_present() {
-    assert_eq!(FINCH_KEYWORDS.len(), 35);
-    assert!(FINCH_KEYWORDS.contains(&"sending"));
+fn reserved_and_contextual_keyword_completions() {
+    assert_eq!(FINCH_KEYWORDS.len(), 36);
+    assert!(!FINCH_KEYWORDS.contains(&"sending"));
+    assert!(FINCH_KEYWORDS.contains(&"actor"));
+    assert!(FINCH_KEYWORDS.contains(&"move"));
     assert!(FINCH_KEYWORDS.contains(&"par"));
     assert!(FINCH_KEYWORDS.contains(&"associatedtype"));
     assert!(FINCH_KEYWORDS.contains(&"weak"));

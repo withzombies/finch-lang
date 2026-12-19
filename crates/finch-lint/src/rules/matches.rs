@@ -3,10 +3,10 @@
 //! `??`, `mapError { _ in ... }?`, `.isOk()`, `.isErr()`, `!= nil`, `== nil`).
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirCondition, HirPatLiteral, HirStringPart};
+use finch_sema::hir::{HirCondition, HirPatLiteral};
 use finch_sema::{
-    CallTarget, FuncKind, HirBlock, HirExpr, HirExprKind, HirFunction, HirMatchArm, HirPattern,
-    HirPatternKind, HirStmtKind, LocalId, Ty, TypedPackage, WellKnown,
+    CallTarget, HirBlock, HirExpr, HirExprKind, HirMatchArm, HirPattern, HirPatternKind,
+    HirStmtKind, LocalId, Ty, TypedPackage, WellKnown,
 };
 
 use crate::LintCode;
@@ -17,57 +17,9 @@ pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0003) {
         return;
     }
-    for module in package.modules.values() {
-        for func in &module.functions {
-            check_function(func, ctx);
-        }
-        for imp in &module.impls {
-            if imp.is_synthesized {
-                continue;
-            }
-            for method in &imp.methods {
-                check_function(method, ctx);
-            }
-        }
-        for tr in &module.traits {
-            for method in &tr.methods {
-                check_function(method, ctx);
-            }
-        }
-        for s in &module.structs {
-            for prop in &s.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    walk_hir_block(&prop.body, &mut |e| check_expr(e, ctx));
-                }
-            }
-        }
-        for c in &module.classes {
-            for prop in &c.computed_props {
-                if ctx.should_lint_file(prop.span.file) {
-                    walk_hir_block(&prop.body, &mut |e| check_expr(e, ctx));
-                }
-            }
-        }
-    }
-}
-
-fn check_function(func: &HirFunction, ctx: &mut LintContext<'_>) {
-    if matches!(
-        func.kind,
-        FuncKind::SynthesizedInit
-            | FuncKind::SynthesizedCopy
-            | FuncKind::SynthesizedTraitMethod
-            | FuncKind::TraitRequirement
-    ) {
-        return;
-    }
-    let Some(body) = &func.body else {
-        return;
-    };
-    if !ctx.should_lint_file(func.span.file) {
-        return;
-    }
-    walk_hir_block(body, &mut |e| check_expr(e, ctx));
+    ctx.for_each_body(package, |_, body, ctx| {
+        walk_hir_block(body, &mut |e| check_expr(e, ctx))
+    });
 }
 
 fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
@@ -199,6 +151,7 @@ fn check_result_match(
     // 3. `case .ok(_) => {}; case .err(_) => return .err(e)` -> `let _ = x.mapError { _ in e }?`
     if is_empty_void(&ok_arm.body)
         && let Some(err_val) = as_return_result_err(&err_arm.body, ctx)
+        && !contains_move(err_val)
         && !payload_used_in_expr(err_pat, err_val)
     {
         let err_text = ctx.snippet_or(err_val.span, "err");
@@ -324,7 +277,7 @@ fn as_pure_value_expr(expr: &HirExpr) -> Option<&HirExpr> {
     {
         return None;
     }
-    if contains_control_flow(inner) {
+    if contains_control_flow(inner) || contains_move(inner) {
         return None;
     }
     Some(inner)
@@ -369,11 +322,22 @@ fn payload_used_in_expr(pat: PayloadPat, expr: &HirExpr) -> bool {
     };
     let mut used = false;
     walk_hir_expr(expr, &mut |e| {
-        if matches!(e.kind, HirExprKind::Local(id) if id == target_id) {
+        if matches!(e.kind, HirExprKind::Local(id) | HirExprKind::Move { local: id, .. } if id == target_id)
+        {
             used = true;
         }
     });
     used
+}
+
+// Moving a fallback into an eager argument or a callback can change when it
+// consumes its captures, even for an expression without explicit control flow.
+fn contains_move(expr: &HirExpr) -> bool {
+    let mut found = false;
+    walk_hir_expr(expr, &mut |e| {
+        found |= matches!(e.kind, HirExprKind::Move { .. })
+    });
+    found
 }
 
 fn contains_control_flow(expr: &HirExpr) -> bool {
@@ -415,12 +379,6 @@ fn contains_control_flow(expr: &HirExpr) -> bool {
         | HirExprKind::TupleIndex {
             receiver: operand, ..
         }
-        | HirExprKind::OptionalChainField {
-            receiver: operand, ..
-        }
-        | HirExprKind::OptionalChainTupleIndex {
-            receiver: operand, ..
-        }
         | HirExprKind::Propagate(operand)
         | HirExprKind::ForceUnwrap(operand)
         | HirExprKind::BoxExistential { inner: operand, .. }
@@ -437,13 +395,9 @@ fn contains_control_flow(expr: &HirExpr) -> bool {
         HirExprKind::DictLit(entries) => entries
             .iter()
             .any(|(k, v)| contains_control_flow(k) || contains_control_flow(v)),
-        HirExprKind::OptionalChainCall { receiver, args, .. } => {
-            contains_control_flow(receiver) || args.iter().any(contains_control_flow)
-        }
-        HirExprKind::InterpolatedString(parts) => parts.iter().any(|p| match p {
-            HirStringPart::Expr(e) => contains_control_flow(e),
-            HirStringPart::Literal(_) => false,
-        }),
+        HirExprKind::InterpolatedString(parts) => parts
+            .iter()
+            .any(|p| p.expressions().any(|e| contains_control_flow(e))),
         // Closures capture their own `return`.
         HirExprKind::Closure { .. } => false,
         _ => false,

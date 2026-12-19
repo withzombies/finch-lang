@@ -20,9 +20,9 @@ fn warning_codes(src: &str) -> Vec<String> {
 }
 
 #[test]
-fn catalog_has_twelve_unique_rules() {
+fn catalog_has_one_entry_per_registered_rule() {
     let all = LintRule::all();
-    assert_eq!(all.len(), 12);
+    assert_eq!(all.map(|rule| rule.code), LintCode::ALL);
     for (idx, rule) in all.iter().enumerate() {
         assert_eq!(LintCode::parse(rule.code.code()), Some(rule.code));
         assert_eq!(LintCode::parse(rule.name), Some(rule.code));
@@ -31,6 +31,42 @@ fn catalog_has_twelve_unique_rules() {
             assert_ne!(rule.name, other.name);
         }
     }
+}
+
+#[test]
+fn l0013_test_imports_are_redundant_only_in_the_same_module() {
+    use finch_sema::{ModuleInput, PackageInput};
+    let mut input = PackageInput::single_file("imports.finch", "@Test import json");
+    input.modules.push(ModuleInput {
+        name: "other".to_owned(),
+        package_name: None,
+        files: vec![("other.finch".to_owned(), "import json".to_owned())],
+    });
+    let report = finch_lint::lint_package(&input, &LintConfig::new());
+    assert!(
+        report.diagnostics.is_empty(),
+        "{}",
+        report.render(ColorMode::Plain)
+    );
+    input.modules[0]
+        .files
+        .push(("lib.finch".to_owned(), "import json".to_owned()));
+    let report = finch_lint::lint_package(&input, &LintConfig::new());
+    assert_eq!(report.diagnostics.warning_count(), 1);
+    let rendered = report.render(ColorMode::Plain);
+    for needle in [
+        "L0013",
+        "imports.finch",
+        "lib.finch",
+        "remove `@Test import json`",
+    ] {
+        assert!(rendered.contains(needle), "{rendered}");
+    }
+    assert_eq!(warning_codes("import json\n@Test import json"), ["L0013"]);
+    assert!(
+        warning_codes("import json\n@Test import json // finch-lint: allow(redundant-test-import)")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -286,6 +322,28 @@ func a(_ r: Result<Int, String>) -> Int {
 }
 "#;
     assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+}
+
+#[test]
+fn conditional_move_must_not_become_an_eager_fallback() {
+    let src = r#"
+actor Queue { var count: Int = 0 }
+impl Queue {
+    func next() -> Int {
+        self.count += 1
+        return self.count
+    }
+}
+func read(_ queue: Queue) -> Int { queue.next() }
+func fallback(_ result: Result<Int, String>) -> Int {
+    let queue = Queue()
+    return match result {
+        case let .ok(value) => value
+        case .err(_) => read(move queue)
+    }
+}
+"#;
+    assert!(warning_codes(src).is_empty());
 }
 
 #[test]

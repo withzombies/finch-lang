@@ -1,0 +1,214 @@
+/// Lexical POSIX paths. These operations never inspect the filesystem.
+/// Only an ASCII slash separates components. Dot and slash are single-byte
+/// scalars, so every cut below is on a UTF-8 boundary.
+
+/// The last component and its parent. The extension includes the dot.
+pub struct Parts: Equatable, Debug {
+    pub let root: String
+    pub let dir: String
+    pub let name: String
+    pub let stem: String
+    pub let ext: String
+    pub let hasTrailingSlash: Bool
+}
+
+impl Parts {
+    init(root: String, dir: String, name: String, stem: String, ext: String, hasTrailingSlash: Bool) {
+        self.root = root
+        self.dir = dir
+        self.name = name
+        self.stem = stem
+        self.ext = ext
+        self.hasTrailingSlash = hasTrailingSlash
+    }
+}
+
+/// An absolute name starts at the POSIX root.
+pub func isAbsolute(_ value: String) -> Bool {
+    value.hasPrefix("/")
+}
+
+/// Split on slash bytes, preserving the root and any literal "." and "..".
+pub func split(_ value: String) -> [String] {
+    let bytes = value.utf8
+    var parts: [String] = []
+    if isAbsolute(value) { parts = parts.appending("/") }
+    var start = 0
+    while let slash = bytes.firstIndex(of: 47, in: start..<bytes.count) {
+        if start < slash {
+            parts = parts.appending(value.slice(utf8: start..<slash) ?? "")
+        }
+        start = slash + 1
+    }
+    if start < bytes.count {
+        parts = parts.appending(value.slice(utf8: start..<bytes.count) ?? "")
+    }
+    return parts
+}
+
+/// An absolute component resets the prefix. Empty components have no effect.
+pub func join(_ parts: String...) -> String {
+    join(parts: parts)
+}
+
+/// Join a list without copying a growing prefix on every iteration.
+pub func join(parts: [String]) -> String {
+    var start = parts.count
+    while start > 0 {
+        start -= 1
+        if isAbsolute(parts[start]) { break }
+    }
+    var fragments: [String] = []
+    var needsSlash = false
+    for i in start..<parts.count {
+        let part = parts[i]
+        if part.isEmpty { continue }
+        if needsSlash { fragments = fragments.appending("/") }
+        fragments = fragments.appending(part)
+        needsSlash = !part.hasSuffix("/")
+    }
+    return fragments.join("")
+}
+
+/// Parse a name without resolving dot components or looking up symlinks.
+pub func parse(_ value: String) -> Parts {
+    let parts = split(value)
+    let root = if isAbsolute(value) { "/" } else { "" }
+    let trailing = value.hasSuffix("/")
+    if parts.isEmpty || (parts.count == 1 && root == "/") {
+        return Parts(root: root, dir: root, name: "", stem: "", ext: "", hasTrailingSlash: trailing)
+    }
+    let name = parts[parts.count - 1]
+    let dir = join(parts: parts.removingLast())
+    let bytes = name.utf8
+    let dot = name.lastByteOffset(of: ".") ?? bytes.count
+    let hasStem = dot < bytes.count && bytes.firstIndex(where: { byte in byte != 46 }, in: 0..<dot) != nil
+    let stem = if hasStem { name.slice(utf8: 0..<dot) ?? name } else { name }
+    let ext = if hasStem { name.slice(utf8: dot..<bytes.count) ?? "" } else { "" }
+    return Parts(root: root, dir: dir, name: name, stem: stem, ext: ext, hasTrailingSlash: trailing)
+}
+
+func normalizedParts(_ value: String) -> [String] {
+    let absolute = isAbsolute(value)
+    var stack: [String] = []
+    for part in split(value) {
+        if part == "." { continue }
+        if part == ".." {
+            let top = stack.last ?? ""
+            if !top.isEmpty && top != ".." && top != "/" {
+                stack = stack.removingLast()
+            } else if !absolute {
+                stack = stack.appending(part)
+            }
+        } else {
+            stack = stack.appending(part)
+        }
+    }
+    return stack
+}
+
+/// Collapse separators, "." and cancellable ".." components lexically.
+pub func normalize(_ value: String) -> String {
+    let parts = normalizedParts(value)
+    return if parts.isEmpty { "." } else { join(parts: parts) }
+}
+
+/// Express the target relative to the base directory. A different root
+/// or a missing ancestor name makes a lexical answer impossible.
+pub func relative(from base: String, to target: String) -> String? {
+    if isAbsolute(base) != isAbsolute(target) { return nil }
+    let lhs = normalizedParts(base)
+    let rhs = normalizedParts(target)
+    var shared = 0
+    while shared < lhs.count && shared < rhs.count && lhs[shared] == rhs[shared] {
+        shared += 1
+    }
+    if shared < lhs.count && lhs[shared] == ".." { return nil }
+    var result: [String] = []
+    for _ in shared..<lhs.count { result = result.appending("..") }
+    for i in shared..<rhs.count { result = result.appending(rhs[i]) }
+    return .some(if result.isEmpty { "." } else { result.join("/") })
+}
+
+// Keep these examples in sync with the table in the paths chapter.
+func checkParts(_ input: String, _ root: String, _ dir: String, _ name: String, _ stem: String, _ ext: String, _ trailing: Bool) {
+    let p = parse(input)
+    #expect(p.root == root)
+    #expect(p.dir == dir)
+    #expect(p.name == name)
+    #expect(p.stem == stem)
+    #expect(p.ext == ext)
+    #expect(p.hasTrailingSlash == trailing)
+    #expect(p.stem + p.ext == p.name)
+}
+
+@Test
+func testFilenameAndRoot() {
+    checkParts("", "", "", "", "", "", false)
+    checkParts("/", "/", "/", "", "", "", true)
+    checkParts("///", "/", "/", "", "", "", true)
+    checkParts("/a/b/", "/", "/a", "b", "b", "", true)
+    checkParts("a//b.tar.gz", "", "a", "b.tar.gz", "b.tar", ".gz", false)
+    checkParts("/readme", "/", "/", "readme", "readme", "", false)
+    checkParts(".env", "", "", ".env", ".env", "", false)
+    checkParts(".config.toml", "", "", ".config.toml", ".config", ".toml", false)
+    checkParts("a.", "", "", "a.", "a", ".", false)
+    checkParts("../..", "", "..", "..", "..", "", false)
+    checkParts("...env", "", "", "...env", "...env", "", false)
+    checkParts("///a//.//../b.txt//", "/", "/a/./..", "b.txt", "b", ".txt", true)
+    checkParts("v1.2/icons/.env", "", "v1.2/icons", ".env", ".env", "", false)
+}
+
+@Test
+func testJoinAndSplit() {
+    #expect(join() == "")
+    #expect(join("a") == "a")
+    #expect(join("a", "b", "c", "x") == "a/b/c/x")
+    #expect(join("a", "/b", "c") == "/b/c")
+    #expect(join("a", "", "../b/") == "a/../b/")
+    #expect(join("prefix", "//", "a//", "", "b/") == "//a//b/")
+    #expect(join(parts: []) == "")
+    #expect(split("") == [])
+    #expect(split("/") == ["/"])
+    let parts = split("/a//./b/../")
+    #expect(parts == ["/", "a", ".", "b", ".."])
+    #expect(join(parts: parts) == "/a/./b/..")
+    #expect(normalize("/a/./b/..") == "/a")
+    #expect(normalize("/../../") == "/")
+    #expect(normalize("a/../../b") == "../b")
+    #expect(normalize("") == ".")
+    #expect(!isAbsolute("~"))
+    #expect(split("a\\b/*") == ["a\\b", "*"])
+}
+
+@Test
+func testSpellingAndBoundaries() {
+    let composed = "é"
+    let decomposed = "é"
+    #expect(parse("x/é").name == composed)
+    #expect(parse("x/é").name == decomposed)
+    #expect(normalize(composed) != normalize(decomposed))
+    // The combining mark attaches to the slash in a grapheme traversal.
+    let mark = "́"
+    #expect(split("a/́b") == ["a", mark + "b"])
+    #expect(parse("a/́b.́").ext == "." + mark)
+    #expect(parse("a/́b.́").stem == mark + "b")
+}
+
+@Test
+func testRelative() {
+    #expect(relative(from: "/site/docs", to: "/site/img/a.png") == .some("../img/a.png"))
+    #expect(relative(from: "a/b", to: "a/b") == .some("."))
+    #expect(relative(from: "a", to: "../b") == .some("../../b"))
+    #expect(relative(from: "../a", to: "b").isNone)
+    #expect(relative(from: "/a", to: "b").isNone)
+    let values = ["", "/", "/x", "/../b", "/b/c", "a", ".", "..", "./a//b/..", "../file", "../../a", "b/c", "é"]
+    for base in values {
+        #expect(normalize(normalize(base)) == normalize(base))
+        for target in values {
+            if let r = relative(from: base, to: target) {
+                #expect(normalize(join(base, r)) == normalize(target))
+            }
+        }
+    }
+}

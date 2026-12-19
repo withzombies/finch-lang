@@ -1,0 +1,403 @@
+//! The standard iteration hierarchy is keyed by prelude declaration IDs.
+
+use finch_diagnostics::render_plain;
+use finch_sema::{SemaOutput, check_source};
+
+fn check(src: &str, expect: Option<&str>) -> SemaOutput {
+    let out = check_source("traversal.finch", src);
+    let rendered: String = out
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| render_plain(&out.source_map, d))
+        .collect();
+    assert!(
+        match expect {
+            Some(reason) => !out.is_ok() && rendered.contains(reason),
+            None => out.is_ok(),
+        },
+        "expected {expect:?}\n{src}\n{rendered}"
+    );
+    out
+}
+
+const COUNTDOWN: &str = r#"
+class Countdown { var left: Int }
+impl Cursor for Countdown {
+    func next() -> Int? {
+        if self.left <= 0 { return nil }
+        self.left -= 1
+        return .some(self.left + 1)
+    }
+}
+struct Numbers { let start: Int }
+impl Sequence for Numbers {
+    func iter() -> Countdown { Countdown(left: self.start) }
+}
+"#;
+
+#[test]
+fn generic_cursor_sequence_and_iterable_bounds() {
+    check(
+        &format!(
+            r#"{COUNTDOWN}
+func first<S: Iterable>(_ source: S) -> S.Item? {{
+    for item in source {{ return .some(item) }}
+    return nil
+}}
+func take<S: Sequence>(_ items: S, count: Int) -> [S.Item] {{
+    let it = items.iter()
+    var result: [S.Item] = []
+    while result.count < count {{
+        guard let item = it.next() else {{ break }}
+        result = result.appending(item)
+    }}
+    return result
+}}
+func next<C: Cursor>(_ source: C) -> C.Item? {{
+    let same: C = source.iter()
+    return same.next()
+}}
+func generic<S: Iterable>(_ source: S) -> S.Iter.Item? {{
+    withScope {{ scope in
+        let it = source.cursor(in: scope)
+        return it.next()
+    }}
+}}
+func read<S: Sequence>(_ source: S) -> S.Item? {{
+    source.withCursor {{ it in first(it) }}
+}}
+func main() {{
+    let items = [10, 20, 30, 40]
+    let it = items.iter()
+    let alias = it.iter()
+    print(next(it).unwrapOr(0))
+    for n in alias {{ print(n)
+                     break }}
+    print(first(it).unwrapOr(0))
+    let remaining: [Int] = take(it, count: 2)
+    precondition(remaining == [40])
+    precondition(first(items) == .some(10))
+    precondition(generic(items) == .some(10))
+    let nums = Numbers(start: 3)
+    precondition(nums.iter().next() == .some(3))
+    precondition(read(nums) == .some(3))
+    precondition(first(nums) == .some(3))
+    precondition(take(nums, count: 1) == [3])
+}}
+"#
+        ),
+        None,
+    );
+}
+
+#[test]
+fn nominal_cursor_type_arguments_substitute_at_method_selection() {
+    check(
+        r#"
+import iter
+struct InputFiles { let paths: [String] }
+impl Sequence for InputFiles {
+    func iter() -> iter.PullSource<String> {
+        let all = iter.pullFromArray(self.paths)
+        return iter.pullFilter(all) { name in !name.hasPrefix(".") }
+    }
+}
+func firstName<S: Iterable>(_ source: S) -> String? where S.Item == String {
+    for name in source { return .some(name) }
+    return nil
+}
+func main() {
+    let files = InputFiles(paths: [".notes", "readme.md", "input.txt"])
+    let cursor = files.iter()
+    precondition(cursor.next() == .some("readme.md"))
+    precondition(firstName(cursor) == .some("input.txt"))
+    let saved: String? = iter.pullFromArray(["abc"]).next()
+    print(saved.unwrapOr(""))
+}
+"#,
+        None,
+    );
+}
+
+#[test]
+fn streams_need_scope_and_every_cursor_stays_task_local() {
+    check(
+        r#"
+func main() {
+    let buffered = [10, 20, 30].stream().buffer(capacity: 1)
+    let result = buffered.withCursor { it in
+        for item in it { print(item)
+                         break }
+        return it.next()
+    }
+    precondition(result == .some(20))
+}
+"#,
+        None,
+    );
+    for (body, reason) in [
+        ("let it = [1].stream().iter()", "traversal scope"),
+        ("let it = [1].cursor()", "iter()"),
+        (
+            "let it = [1].iter()\n par let x = it.next()",
+            "across tasks",
+        ),
+        (
+            "let it = Countdown(left: 1)\n par let x = advance(move it)",
+            "cannot change tasks",
+        ),
+    ] {
+        check(
+            &format!(
+                "{COUNTDOWN}func advance(_ c: Countdown) -> Int? {{ c.next() }}\nfunc main() {{ {body} }}"
+            ),
+            Some(reason),
+        );
+    }
+    for (bound, method) in [
+        ("Iterable", "iter()"),
+        ("Iterable", "next()"),
+        ("Sequence", "next()"),
+    ] {
+        check(
+            &format!("func bad<T: {bound}>(_ x: T) {{ let _ = x.{method} }}"),
+            Some(method.split('(').next().unwrap_or_default()),
+        );
+    }
+}
+
+#[test]
+fn reject_conflicting_methods_and_ambiguous_item_types() {
+    for decl in [
+        "impl Countdown { func iter() -> Countdown { Countdown(left: 1) } }",
+        "impl Sequence for Countdown { func iter() -> Countdown { self } }",
+        "impl Iterable for Numbers { func cursor(in scope: Scope) -> Countdown { Countdown(left: 1) } }",
+    ] {
+        check(
+            &format!("{COUNTDOWN}{decl}"),
+            Some("conflicting iteration method"),
+        );
+    }
+    check(
+        r#"
+trait Other { associatedtype Item }
+func bad<S: Iterable & Other>(_ items: S) -> S.Item? { nil }
+"#,
+        Some("S.Iter.Item"),
+    );
+    check(
+        r#"
+trait Other { associatedtype Item }
+func ok<S: Iterable & Other>(_ items: S) -> S.Iter.Item? { nil }
+"#,
+        None,
+    );
+}
+
+#[test]
+fn standard_collection_and_string_views_open_cursors() {
+    check(
+        r#"
+func main() {
+    let keys = Set.from([1, 2, 3])
+    let number: Int? = keys.iter().next()
+    let entry: (String, Int)? = ["a": 1].iter().next()
+    let cluster: String? = "a😎".iter().next()
+    let byte: UInt8? = "a😎".utf8.iter().next()
+    let scalar: UnicodeScalar? = "a😎".scalars.iter().next()
+    let open: Int? = (1..<4).iter().next()
+    let closed: Int? = (1...4).iter().next()
+    let items: [Int?] = [nil, .some(1)]
+    let element: Int?? = items.iter().next()
+}
+"#,
+        None,
+    );
+}
+
+#[test]
+fn borrowed_cursors_cannot_escape_via_data_callbacks_or_helpers() {
+    let src = format!(
+        "{COUNTDOWN}\n{}",
+        r#"
+class Store { var saved: Countdown? = nil }
+struct Wrapped { let item: Countdown }
+func echo(_ it: Countdown) -> Countdown { it }
+func stash(_ box: Store, _ it: Countdown) { box.saved = .some(it) }
+func read(_ it: Countdown) -> Int? { it.next() }
+func run() {
+    let numbers = Numbers(start: 2)
+    let box = Store()
+"#
+    );
+    for body in [
+        "let out = numbers.withCursor { it in it }",
+        "let out = numbers.withCursor { it in return it.iter() }",
+        "let out = numbers.withCursor { it in [it] }",
+        "let out = numbers.withCursor { it in Wrapped(item: it).copy() }",
+        "let out = numbers.withCursor { it in echo(it) }",
+        "let out = numbers.withCursor(echo)",
+        "let out = numbers.withCursor { it in { it.next() } }",
+        "numbers.withCursor { it in box.saved = .some(it) }",
+        "numbers.withCursor { it in let alias = box\n alias.saved = .some(it) }",
+        "numbers.withCursor { it in stash(box, it) }",
+        "var saved: Countdown? = nil\n numbers.withCursor { it in saved = .some(it) }",
+        "let out = withScope { scope in numbers.cursor(in: scope) }",
+    ] {
+        check(&format!("{src}{body}\n}}"), Some("borrowed cursor"));
+    }
+    check(
+        &format!("{src}let item = numbers.withCursor(read)\nprint(item.unwrapOr(0))\n}}"),
+        None,
+    );
+    check(
+        &format!(
+            "{src}let item = numbers.withCursor {{ it in let alias = it.iter()\n return alias.next() }}\nprint(item.unwrapOr(0))\n}}"
+        ),
+        None,
+    );
+    check(
+        &format!(
+            "{src}let item = numbers.withCursor {{ it in it.withCursor {{ sub in sub.next() }} }}\nprint(item.unwrapOr(0))\n}}"
+        ),
+        None,
+    );
+}
+
+#[test]
+fn iterable_factory_cannot_keep_the_cursor_it_hands_out() {
+    check(
+        &format!(
+            r#"{COUNTDOWN}
+class BadSource {{ var cache: Countdown? = nil }}
+impl Iterable for BadSource {{
+    func cursor(in scope: Scope) -> Countdown {{
+        let c = Countdown(left: 3)
+        self.cache = .some(c)
+        return c
+    }}
+}}
+"#
+        ),
+        Some("cannot retain the cursor"),
+    );
+}
+
+#[test]
+fn same_item_projection_used_in_where_constraints_and_closures() {
+    let prefix = r#"
+func firstText<S: Iterable>(_ source: S) -> String? where S.Item == String {
+    for text in source { return .some(text) }
+    return nil
+}
+func firstMatch<S: Iterable>(_ source: S, _ test: (S.Item) -> Bool) -> S.Iter.Item? {
+    for item in source { if test(item) { return .some(item) } }
+    return nil
+}
+"#;
+    check(
+        &format!(
+            r#"{prefix}
+func use() {{
+    let result: String? = firstText(["a"])
+    let number: Int? = firstMatch([1,2]) {{ n in n > 1 }}
+    let other: String? = firstMatch(["a","ab"]) {{ s in s.count > 1 }}
+}}
+"#
+        ),
+        None,
+    );
+    check(
+        &format!("{prefix}func bad() {{ let _ = firstText([1,2]) }}"),
+        Some("String"),
+    );
+}
+
+#[test]
+fn stream_recipe_retains_task_local_cursor_evidence() {
+    check(
+        r#"
+import ranges
+func relay(_ input: Stream<Int>) -> Stream<Int> { input.take(2) }
+func consume(_ input: Stream<Int>) -> [Int] { input.buffer(capacity: 1).toArray() }
+func main() {
+    let it = [1, 2].iter()
+    let stream = ranges.stream(it)
+    let alias = relay(stream)
+    let values = consume(alias)
+    print(values.count)
+}
+"#,
+        Some("a stream with a task-local source"),
+    );
+    check(
+        r#"
+import ranges
+func main() {
+    var count = 0
+    let input = [1,2].stream().map { x in count += 1
+        return x
+    }
+    let result = input.take(1).buffer(capacity: 1).toArray()
+    print(result.count)
+}
+"#,
+        Some("a stream with a task-local source"),
+    );
+    check(
+        r#"
+import ranges
+func main() {
+    let items = [1, 2]
+    let result = ranges.stream(items).take(1).buffer(capacity: 1).toArray()
+    print(result.count)
+}
+"#,
+        None,
+    );
+}
+
+#[test]
+fn iterable_may_return_a_new_cursor_owning_its_private_capture() {
+    check(
+        r#"
+import iter
+struct Files { let paths: [String] }
+impl Files {
+    func filtered() -> iter.PullSource<String> {
+        let input = iter.pullFromArray(self.paths)
+        return iter.pullFilter(input) { name in !name.hasPrefix(".") }
+    }
+}
+impl Iterable for Files {
+    func cursor(in scope: Scope) -> iter.PullSource<String> {
+        return self.filtered()
+    }
+}
+func main() {
+    for item in Files(paths: [".hidden", "first"]) { print(item) }
+}
+"#,
+        None,
+    );
+
+    check(
+        &format!(
+            r#"{COUNTDOWN}
+class BadSource {{ var cache: Countdown? = nil }}
+func save(_ source: BadSource, _ cursor: Countdown) {{
+    source.cache = .some(cursor)
+}}
+impl Iterable for BadSource {{
+    func cursor(in scope: Scope) -> Countdown {{
+        let c = Countdown(left: 3)
+        save(self, c)
+        return c
+    }}
+}}
+"#
+        ),
+        Some("cannot retain the cursor"),
+    );
+}

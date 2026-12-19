@@ -12,7 +12,9 @@ use finch_bindgen::{
     BindgenError, DependencySpec, FinchManifest, GeneratedPackageBinding, RustPackageConfig,
     generate_rust_external_module, validate_target,
 };
-use finch_sema::{ExternalModuleSummary, ModuleInput, PackageInput, load_directory_input};
+use finch_sema::{
+    ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
+};
 
 use crate::cache::DEFAULT_CACHE_DIR_NAME;
 
@@ -21,10 +23,26 @@ use crate::cache::DEFAULT_CACHE_DIR_NAME;
 #[derive(Debug, Clone)]
 pub struct ResolvedRustDep {
     pub package_name: String,
-    pub manifest_dir: PathBuf,
-    pub config: RustPackageConfig,
     pub binding: GeneratedPackageBinding,
     pub external_module: ExternalModuleSummary,
+}
+
+impl ResolvedRustDep {
+    /// Resolve once for both semantic analysis and the eventual native link.
+    pub fn resolve(
+        manifest_dir: &Path,
+        package_name: &str,
+        config: &RustPackageConfig,
+        target: SupportedTarget,
+    ) -> Result<Self, BindgenError> {
+        let (binding, external_module) =
+            generate_rust_external_module(manifest_dir, package_name, config, target)?;
+        Ok(Self {
+            package_name: package_name.to_owned(),
+            binding,
+            external_module,
+        })
+    }
 }
 
 /// Mode under which a Finch input was loaded.
@@ -171,6 +189,15 @@ pub fn load_project(
     input_path: Option<&Path>,
     explicit_target: Option<&str>,
 ) -> Result<LoadedProject, ProjectError> {
+    load_project_for(input_path, explicit_target, ImportGraph::Production)
+}
+
+/// Load the selected root package's development dependencies only for tests.
+pub fn load_project_for(
+    input_path: Option<&Path>,
+    explicit_target: Option<&str>,
+    graph: ImportGraph,
+) -> Result<LoadedProject, ProjectError> {
     // Reject unsupported explicit targets upfront before touching any files.
     if let Some(triple) = explicit_target {
         let _ = validate_target(Some(triple))?;
@@ -205,7 +232,7 @@ pub fn load_project(
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."))
                 .to_path_buf();
-            return load_manifest_project(&manifest_dir, &resolved_path, explicit_target);
+            return load_manifest_project(&manifest_dir, &resolved_path, explicit_target, graph);
         }
         if resolved_path.extension().and_then(|s| s.to_str()) == Some("finch") {
             return load_single_file_project(&resolved_path, explicit_target);
@@ -218,7 +245,7 @@ pub fn load_project(
     // Directory input: check for `finch.toml`.
     let manifest_path = resolved_path.join("finch.toml");
     if manifest_path.is_file() {
-        load_manifest_project(&resolved_path, &manifest_path, explicit_target)
+        load_manifest_project(&resolved_path, &manifest_path, explicit_target, graph)
     } else {
         load_bare_directory_project(&resolved_path, explicit_target)
     }
@@ -309,8 +336,14 @@ fn load_manifest_project(
     manifest_dir: &Path,
     manifest_path: &Path,
     explicit_target: Option<&str>,
+    graph: ImportGraph,
 ) -> Result<LoadedProject, ProjectError> {
-    let (manifest, target) = FinchManifest::from_path(manifest_path, explicit_target)?;
+    let (mut manifest, target) = FinchManifest::from_path(manifest_path, explicit_target)?;
+    if graph == ImportGraph::Tests {
+        for (name, spec) in std::mem::take(&mut manifest.dev_dependencies) {
+            manifest.dependencies.entry(name).or_insert(spec);
+        }
+    }
 
     let source_root = if manifest_dir.join("src").is_dir() {
         manifest_dir.join("src")
@@ -393,17 +426,10 @@ fn collect_rust_deps(
         if !seen_rust_pkgs.insert(pkg_name.clone()) {
             continue;
         }
-        let (binding, external) =
-            generate_rust_external_module(manifest_dir, pkg_name, rust_cfg, target)?;
-        external_fingerprints.insert(format!("rust:{pkg_name}"), binding.summary.fingerprint);
-        external_modules.push(external.clone());
-        rust_deps.push(ResolvedRustDep {
-            package_name: pkg_name.clone(),
-            manifest_dir: manifest_dir.to_path_buf(),
-            config: rust_cfg.clone(),
-            binding,
-            external_module: external,
-        });
+        let dep = ResolvedRustDep::resolve(manifest_dir, pkg_name, rust_cfg, target)?;
+        external_fingerprints.insert(format!("rust:{pkg_name}"), dep.binding.summary.fingerprint);
+        external_modules.push(dep.external_module.clone());
+        rust_deps.push(dep);
     }
     Ok(())
 }

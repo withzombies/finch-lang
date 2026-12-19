@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
 use finch_sema::{
-    ExternalModuleSummary, ModuleInput, ModuleSummary, SemaConfig, TypedPackage, check_package,
+    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, SemaConfig, TypedPackage,
+    check_package_for,
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +173,15 @@ impl MetaCache {
         }
     }
 
+    /// Test summaries use a different key space even when source bytes match.
+    pub fn for_graph(root_dir: impl Into<PathBuf>, graph: ImportGraph) -> Self {
+        let root = root_dir.into();
+        match graph {
+            ImportGraph::Production => Self::new(root),
+            ImportGraph::Tests => Self::new(root.join("tests")),
+        }
+    }
+
     /// Returns the cache root directory path.
     pub fn root_dir(&self) -> &Path {
         &self.root_dir
@@ -204,6 +214,11 @@ impl MetaCache {
         let path = self.summary_path(package_name, module_name);
         let json = fs::read_to_string(&path).ok()?;
         let summary = ModuleSummary::from_json(&json).ok()?;
+        if summary.identity.package_name != package_name
+            || summary.identity.module_name != module_name
+        {
+            return None;
+        }
         summary.verify_compatibility(target).ok()?;
         Some(summary)
     }
@@ -235,7 +250,9 @@ impl MetaCache {
             };
         };
 
-        if inputs.target == target.canonical_triple()
+        if inputs.package_name == package_name
+            && inputs.module_name == module_name
+            && inputs.target == target.canonical_triple()
             && inputs.source_fingerprint == source_fingerprint
             && inputs.dependency_fingerprints == *dependency_fingerprints
             && inputs.summary_fingerprint == summary.identity.fingerprint
@@ -381,7 +398,8 @@ impl MetaCache {
             modules: vec![module_input.clone()],
             external_modules: upstream_externals,
         };
-        let sema_out = check_package(&pkg_input, SemaConfig { target });
+        let sema_out =
+            check_package_for(&pkg_input, SemaConfig { target }, ImportGraph::Production);
         if !sema_out.is_ok() {
             return Err(DependencyCheckError::Diagnostics {
                 source_map: sema_out.source_map,
@@ -581,23 +599,31 @@ fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
 }
 
 fn cache_stem(package_name: &str, module_name: &str) -> String {
-    format!(
-        "{}__{}",
-        sanitize_file_segment(package_name),
-        sanitize_file_segment(module_name)
-    )
-}
-
-fn sanitize_file_segment(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
+    // Reserve '~' for the boundary. Escape uppercase bytes too so names
+    // remain distinct on case-insensitive filesystems.
+    use core::fmt::Write;
+    fn append(stem: &mut String, name: &str) {
+        for byte in name.bytes() {
+            match byte {
+                b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' => stem.push(char::from(byte)),
+                _ => {
+                    let _ = write!(stem, "%{byte:02x}");
+                }
             }
-        })
-        .collect()
+        }
+    }
+    let mut stem = String::with_capacity(package_name.len() + module_name.len() + 1);
+    append(&mut stem, package_name);
+    stem.push('~');
+    append(&mut stem, module_name);
+    // Escaping can push an otherwise valid name beyond the filesystem's
+    // component limit. Lookup still verifies the full identity in both files.
+    if stem.len() + ".inputs.json".len() > 255 {
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        fnv1a_update(&mut hash, stem.as_bytes());
+        return format!("long-{hash:016x}");
+    }
+    stem
 }
 
 #[cfg(test)]
@@ -612,6 +638,78 @@ mod tests {
             package_name: Some(name.to_string()),
             files: vec![(format!("{name}.finch"), src.to_string())],
         }
+    }
+
+    #[test]
+    fn cache_names_separate_packages_paths_and_case() {
+        for ((a, b), (c, d)) in [
+            (("a__b", "c"), ("a", "b__c")),
+            (("a~b", "c"), ("a", "b~c")),
+            (("a", "b.c"), ("a", "b_c")),
+            (("a", "B"), ("a", "b")),
+            (("a", "B"), ("a", "%42")),
+        ] {
+            assert!(!cache_stem(a, b).eq_ignore_ascii_case(&cache_stem(c, d)));
+        }
+        assert!(!cache_stem("../pkg", "/mod").contains('/'));
+        let long = "A".repeat(200);
+        assert!(cache_stem("lib", &long).len() + ".inputs.json".len() <= 255);
+        assert_ne!(cache_stem("lib", &long), cache_stem(&long, "lib"));
+    }
+
+    #[test]
+    fn mismatched_identity_in_either_cache_file_is_a_miss() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path());
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+        let module = make_mod("lib", "pub func value() -> Int { 42 }");
+        cache
+            .load_or_check_dependency_module("lib", &module, Vec::new(), &deps, target)
+            .expect("check dependency");
+        let summary = cache.summary_path("lib", "lib");
+        fs::copy(&summary, cache.summary_path("other", "lib")).expect("misplaced summary");
+        assert!(cache.load_summary("other", "lib", target).is_none());
+        let path = cache.inputs_path("lib", "lib");
+        let mut inputs: CachedModuleInputs =
+            serde_json::from_slice(&fs::read(&path).expect("read inputs")).expect("stored inputs");
+        inputs.module_name = "other".to_string();
+        fs::write(&path, serde_json::to_vec(&inputs).expect("encode inputs"))
+            .expect("replace inputs");
+        assert!(matches!(
+            cache.lookup_module(
+                "lib",
+                "lib",
+                target,
+                fingerprint_module_input(&module),
+                &deps
+            ),
+            CachedLookup::Miss { previous: Some(_) }
+        ));
+    }
+
+    #[test]
+    fn production_and_test_graphs_do_not_reuse_each_others_cache_entries() {
+        let tmp = TempDir::new().expect("tempdir");
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+        let production = MetaCache::for_graph(tmp.path(), ImportGraph::Production);
+        let tests = MetaCache::for_graph(tmp.path(), ImportGraph::Tests);
+        let module = make_mod(
+            "lib",
+            "@Test import unavailable\n@Test func privateTest() { unavailable.check() }\npub func value() -> Int { 42 }",
+        );
+        let load = |cache: &MetaCache| {
+            cache
+                .load_or_check_dependency_module("lib", &module, Vec::new(), &deps, target)
+                .expect("check dependency")
+                .2
+        };
+        assert!(!load(&production));
+        assert!(load(&production));
+        assert!(!load(&tests));
+        assert!(load(&tests));
+        assert!(load(&production));
     }
 
     #[test]
@@ -989,7 +1087,7 @@ impl Feed for NumFeed {
             }],
             external_modules: vec![ext],
         };
-        let out = check_package(&client_pkg, SemaConfig { target });
+        let out = finch_sema::check_package(&client_pkg, SemaConfig { target });
         assert!(
             out.is_ok(),
             "client importing cached `.meta` summary should pass: {:#?}",

@@ -15,7 +15,7 @@ use core::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::sched::context_aarch64::{CpuContext, TaskEntryFn};
+use crate::sched::context::{CpuContext, TaskEntryFn};
 use crate::sched::park::ParkStateMachine;
 use crate::sched::stack::GuardedStack;
 
@@ -56,6 +56,13 @@ pub struct Task {
     pub id: TaskId,
     /// Generation-counted parking and cancellation state machine.
     pub park: ParkStateMachine,
+    /// The active task can look up its own cancellation state without
+    /// searching the scheduler-wide table on every call.
+    pub(crate) sync_registration: crate::sched_bridge::TaskRegistration,
+    /// Immutable snapshots of task-scoped values at child launch.
+    pub(crate) bindings: Mutex<crate::scope::context::Snapshot>,
+    /// Earliest active request deadline, inherited at launch.
+    pub(crate) deadline: Mutex<Option<crate::scope::deadline::Deadline>>,
     /// Worker index once started (`UNPINNED_WORKER` while unstarted and stealable).
     pinned_worker: AtomicUsize,
     /// Monotonic dispatch epoch incremented each time a worker begins running this task.
@@ -89,7 +96,7 @@ pub(crate) unsafe fn take_once_slot<T>(cell: &UnsafeCell<Option<T>>) -> Option<T
 }
 
 // SAFETY: `Task` synchronizes all cross-thread state via atomics, `ParkStateMachine`,
-// and `completion` mutex. The `UnsafeCell` fields (`context`, `stack`, `entry`) are
+// `OnceLock` and mutexes. The `UnsafeCell` fields (`context`, `stack`, `entry`) are
 // exclusively accessed by the single worker that owns execution (enforced by
 // `ParkStateMachine::claim_runnable` and checked by `executing_workers`).
 // KANI: proof_task_exclusive_ownership_and_send_sync
@@ -118,6 +125,9 @@ impl Task {
         let task = Arc::new(Self {
             id,
             park: ParkStateMachine::new_runnable(),
+            sync_registration: Default::default(),
+            bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
+            deadline: Mutex::new(crate::scope::deadline::snapshot()),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
             dispatch_epoch: AtomicU64::new(0),
             yield_requested_epoch: AtomicU64::new(0),

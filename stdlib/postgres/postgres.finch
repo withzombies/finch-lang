@@ -87,9 +87,13 @@ impl PostgresConfig {
         )
     }
 
-    /// `"host:port"` target endpoint.
+    /// Pass the host without brackets. IPv6 needs brackets only in the
+    /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
-        "\(self.host):\(self.port)"
+        if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
+            return pair.format()
+        }
+        return "\(self.host):\(self.port)"
     }
 }
 
@@ -197,7 +201,7 @@ func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int),
         return .err(.protocolError("unterminated C-string in postgres frame"))
     }
     let slice = data.slice(start..<i)
-    return .ok((sql.decodeUtf8Lossy(slice), i + 1))
+    return .ok((String.fromUtf8Lossy(slice), i + 1))
 }
 
 func classifySqlState(_ code: String, _ msg: String) -> sql.SqlError {
@@ -297,7 +301,7 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
         if meta.format == 1 {
             return .ok(.blob(raw))
         }
-        let s = sql.decodeUtf8Lossy(raw)
+        let s = String.fromUtf8Lossy(raw)
         if s.hasPrefix("\\x") || s.hasPrefix("\\X") {
             let hexPart = s.slice(utf8: 2..<s.utf8.count) ?? ""
             guard let decoded = sql.hexDecode(hexPart) else {
@@ -307,7 +311,7 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
         }
         return .ok(.blob(raw))
     }
-    let text = sql.decodeUtf8Lossy(raw)
+    let text = String.fromUtf8Lossy(raw)
     if meta.oid == PG_OID_BOOL {
         let lower = text.lowercased()
         if lower == "t" || lower == "true" || lower == "1" {
@@ -349,7 +353,11 @@ func parseDataRow(_ body: [UInt8], cols: [PgColMeta]) -> Result<sql.SqlRow, sql.
             case .err(_) => -2
         }
         pos += 4
-        let meta = if i < cols.count { cols[i] } else { PgColMeta(name: "col\(i)", oid: PG_OID_TEXT, format: 0) }
+        let meta = if i < cols.count {
+            cols[i]
+        } else {
+            PgColMeta(name: "col\(i)", oid: PG_OID_TEXT, format: 0)
+        }
         colNames = colNames.appending(meta.name)
         if len == -1 {
             vals = vals.appending(.nullValue)
@@ -439,7 +447,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
     if authType1 != 11 {
         return .err(.protocolError("expected SASLContinue (11), got \(authType1)"))
     }
-    let serverFirst = sql.decodeUtf8Lossy(msg1.1.slice(4..<msg1.1.count))
+    let serverFirst = String.fromUtf8Lossy(msg1.1.slice(4..<msg1.1.count))
     let attrs = parseScramAttrs(serverFirst)
     guard let combinedNonce = attrs["r"] else {
         return .err(.protocolError("SCRAM server-first-message missing nonce"))
@@ -485,7 +493,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
     if authType2 != 12 {
         return .err(.auth("SCRAM authentication rejected (code \(authType2))"))
     }
-    let serverFinal = sql.decodeUtf8Lossy(msg2.1.slice(4..<msg2.1.count))
+    let serverFinal = String.fromUtf8Lossy(msg2.1.slice(4..<msg2.1.count))
     let finalAttrs = parseScramAttrs(serverFinal)
     if let errVal = finalAttrs["e"] {
         return .err(.auth("SCRAM error: \(errVal)"))
@@ -505,7 +513,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
 // ---- PostgresConn ----
 
 /// A PostgreSQL v3.0 connection (`Send`, implementing `sql.SqlExecutor`).
-pub struct PostgresConn {
+pub class PostgresConn {
     let stream: sql.WireStream
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
@@ -805,7 +813,7 @@ impl PostgresConn {
                 // 'C' CommandComplete
                 let tagStr = match readNullTermString(payload, at: 0) {
                     case let .ok(p) => p.0
-                    case .err(_) => sql.decodeUtf8Lossy(payload)
+                    case .err(_) => String.fromUtf8Lossy(payload)
                 }
                 rowsAffected = parseCommandCompleteRows(tagStr)
             } else if tag == 69 {
@@ -956,7 +964,7 @@ struct PgMockRow {
     let note: String?
 }
 
-struct PgMockState {
+class PgMockState {
     let rows: Mutex<[PgMockRow]>
     let queriesServed: Atomic<Int>
     let sslUpgrades: Atomic<Int>
@@ -1056,7 +1064,8 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
     if msgLen == 8 && body.count == 4 && body[0] == 4 && body[1] == 210 && body[2] == 22 && body[3] == 47 {
         if opts.allowSsl {
             let _ = stream.writeAll([83]) // 'S'
-            stream = sql.XorWireUpgrader(key: opts.sslKey).upgradeStream(stream, serverName: "pg").mapError { e in sql.sqlErrorFromIO(e) }?
+            stream = sql.XorWireUpgrader(key: opts.sslKey)
+                .upgradeStream(stream, serverName: "pg").mapError { e in sql.sqlErrorFromIO(e) }?
             _ = state.sslUpgrades.add(1)
         } else {
             let _ = stream.writeAll([78]) // 'N'
@@ -1090,7 +1099,7 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
         let mechPair = readNullTermString(initMsg.1, at: 0)?
         let cfLenStart = mechPair.1
         let cfBytes = initMsg.1.slice((cfLenStart + 4)..<initMsg.1.count)
-        let cfStr = sql.decodeUtf8Lossy(cfBytes)
+        let cfStr = String.fromUtf8Lossy(cfBytes)
         let clientFirstBare = cfStr.slice(utf8: 3..<cfStr.utf8.count) ?? ""
         let cAttrs = parseScramAttrs(clientFirstBare)
         let cNonce = cAttrs["r"] ?? ""
@@ -1101,7 +1110,7 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
         pgSendAuthInt(stream, 11, extra: serverFirst.utf8.toArray())
 
         let finalMsg = readBackendMessage(stream)?
-        let clientFinal = sql.decodeUtf8Lossy(finalMsg.1)
+        let clientFinal = String.fromUtf8Lossy(finalMsg.1)
         let fAttrs = parseScramAttrs(clientFinal)
         let proofB64 = fAttrs["p"] ?? ""
         let clientProof = encoding.decodeBase64(proofB64).mapError { _ in sql.SqlError.protocolError("b64") }?
@@ -1378,7 +1387,7 @@ func servePgConnection(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
                             if plen == -1 {
                                 boundParams = boundParams.appending(nil)
                             } else if plen >= 0 && pos + plen <= body.count {
-                                boundParams = boundParams.appending(.some(sql.decodeUtf8Lossy(body.slice(pos..<(pos + plen)))))
+                                boundParams = boundParams.appending(.some(String.fromUtf8Lossy(body.slice(pos..<(pos + plen)))))
                                 pos += plen
                             }
                             i += 1
@@ -1455,7 +1464,8 @@ func pgTrustAuthConnectAndServerParameters() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "", database: "app").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1480,8 +1490,10 @@ func pgCleartextAuthSuccessAndFailure() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "cleartext", password: "topsecret", allowSsl: false, sslKey: 0)
-    let goodCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "topsecret", database: "app").withDialer(sql.WireDialer.memory(net))
-    let badCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "wrong", database: "app").withDialer(sql.WireDialer.memory(net))
+    let goodCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "topsecret", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    let badCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "wrong", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 2)
@@ -1506,7 +1518,8 @@ func pgScramSha256AuthSuccess() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "scram-password-42", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "scram-password-42", database: "prod").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "scram-password-42", database: "prod")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1543,7 +1556,8 @@ func pgScramSha256RejectsWrongPassword() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "correct", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "incorrect", database: "prod").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "incorrect", database: "prod")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1563,7 +1577,8 @@ func pgScramSha256RejectsTamperedServerSignature() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram_bad_sig", password: "secret", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "secret", database: "prod").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "secret", database: "prod")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1583,7 +1598,8 @@ func pgExtendedQueryAllTypesAndNullRoundtrip() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "pw", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "pw", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "pw", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1624,7 +1640,8 @@ func pgSimpleQueryAndInsertUpdateDeleteCounts() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1655,7 +1672,8 @@ func pgErrorResponseSqlStateMappingAndConnectionRecovery() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1757,7 +1775,8 @@ func pgWithTransactionCommitAndRollback() {
     let listener: sql.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1785,17 +1804,23 @@ func pgWithTransactionCommitAndRollback() {
 
 @Test
 func pgPoolThroughLiveSocks5Proxy() {
+    pgCheckProxiedAddress("10.1.2.3", endpoint: "10.1.2.3:5432")
+    pgCheckProxiedAddress("2001:db8::7", endpoint: "[2001:db8::7]:5432")
+}
+
+func pgCheckProxiedAddress(_ host: String, endpoint: String) {
     let net = sql.MemoryNetwork.create()
-    let pgListener: sql.WireListener = .memory(net.listen("10.1.2.3:5432"))
+    let pgListener: sql.WireListener = .memory(net.listen(endpoint))
     let proxyListener: sql.WireListener = .memory(net.listen("socks:1080"))
     let direct = sql.WireDialer.memory(net)
     let viaSocks = sql.WireDialer.socks5(proxyAddr: "socks:1080", inner: direct)
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "proxied-pw", allowSsl: true, sslKey: 0x2A)
     let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x2A)
-    let cfg = PostgresConfig.connect(host: "10.1.2.3", port: 5432, user: "app", password: "proxied-pw", database: "appdb")
+    let cfg = PostgresConfig.connect(host: host, port: 5432, user: "app", password: "proxied-pw", database: "appdb")
         .withDialer(viaSocks)
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "10.1.2.3"))
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: host))
+    #expect(cfg.endpoint() == endpoint)
     withScope { scope in
         scope.spawn {
             runMockPgServer(pgListener, opts: opts, state: state, maxConns: 2)
@@ -1811,7 +1836,7 @@ func pgPoolThroughLiveSocks5Proxy() {
         pool.close()
         // Wait for proxy to accept second connection if pool only opened 1
         let _ = direct.dial("socks:1080").map { s in s.close() }
-        let _ = direct.dial("10.1.2.3:5432").map { s in s.close() }
+        let _ = direct.dial(endpoint).map { s in s.close() }
     }
     #expect(state.sslUpgrades.read() == 1)
 }
@@ -1825,7 +1850,8 @@ func pgPoolThroughLiveHttpConnectProxy() {
     let viaHttp = sql.WireDialer.httpConnect(proxyAddr: "httpproxy:3128", inner: direct)
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "hpw", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg.corp", port: 5432, user: "app", password: "hpw", database: "db").withDialer(viaHttp)
+    let cfg = PostgresConfig.connect(host: "pg.corp", port: 5432, user: "app", password: "hpw", database: "db")
+        .withDialer(viaHttp)
     withScope { scope in
         scope.spawn {
             runMockPgServer(pgListener, opts: opts, state: state, maxConns: 1)
@@ -1846,7 +1872,8 @@ func pgPool12ConcurrentGreenThreads() {
     let listener: sql.WireListener = .memory(net.listen("pg-pool:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "poolpw", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg-pool", port: 5432, user: "worker", password: "poolpw", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg-pool", port: 5432, user: "worker", password: "poolpw", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     let pool = PostgresPool.create(cfg, maxConnections: 4)
     let okCount = Atomic(0)
     withScope { scope in
@@ -1896,7 +1923,8 @@ func pgPositionalQuestionMarksRewrittenToDollar() {
     let listener: sql.WireListener = .memory(net.listen("pg-q:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg-q", port: 5432, user: "u", password: "", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg-q", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -1918,7 +1946,8 @@ func pgPoolEvictsBrokenConnectionAndOpensReplacement() {
     let listener: sql.WireListener = .memory(net.listen("pg-drop:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let cfg = PostgresConfig.connect(host: "pg-drop", port: 5432, user: "u", password: "", database: "db").withDialer(sql.WireDialer.memory(net))
+    let cfg = PostgresConfig.connect(host: "pg-drop", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
     let pool = PostgresPool.create(cfg, maxConnections: 1)
     withScope { scope in
         scope.spawn {

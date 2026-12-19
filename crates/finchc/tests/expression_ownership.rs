@@ -1,0 +1,662 @@
+//! Release timing, evaluation order and typed payloads must agree in both
+//! native profiles. In particular no optional reader may retain its input
+//! after securing an independent claim on its result.
+
+use std::process::Command;
+use std::time::Duration;
+
+#[allow(clippy::expect_used, clippy::panic)]
+pub mod common;
+
+fn check_both(name: &str, source: &str, expected: &str) {
+    for release in [false, true] {
+        let (_directory, binary) = common::build_finch_profile(name, source, release);
+        let out = common::run_bounded(&mut Command::new(binary), Duration::from_secs(15));
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{name} release={release}: {out:?}"
+        );
+        assert_eq!(out.stdout, expected.as_bytes(), "{name} release={release}");
+    }
+}
+
+#[test]
+fn optional_projection_evaluates_only_the_present_member_once() {
+    let src = r#"
+class Counter {
+    var calls: Int = 0
+}
+
+impl Counter {
+    func tick() -> Int {
+        self.calls += 1
+        return self.calls
+    }
+}
+
+struct Label {
+    let count: Counter
+    let id: Int
+    let handle: (Int) -> Int
+    var serial: Int { self.id + self.count.tick() }
+    var title: String? {
+        if self.id == 0 { return nil }
+        return .some("item")
+    }
+}
+
+func wrap<T>(_ value: T) -> T? {
+    let box: Box<T>? = .some(Box(value: value))
+    return box?.value
+}
+
+struct Box<T> {
+    let value: T
+}
+
+func optionalLabel(_ counter: Counter, _ id: Int) -> Label? {
+    _ = counter.tick()
+    if id < 0 { return nil }
+    return .some(Label(count: counter, id: id, handle: { i in i + 10 }))
+}
+
+func main() {
+    let c = Counter()
+    let first = optionalLabel(c, 4)?.copy(id: c.tick())
+    precondition(c.calls == 2)
+    precondition(first?.serial == .some(5))
+    precondition(first?.title?.count == .some(4))
+    precondition(first?.handle(c.tick()) == .some(14))
+    let second = optionalLabel(c, -1)?.copy(id: c.tick())
+    precondition(second?.serial == nil)
+    precondition(second?.title?.count == nil)
+    precondition(second?.handle(c.tick()) == nil)
+    precondition(c.calls == 5)
+    let afterWork = { () -> Int in
+        let total = c.calls + 7
+        total * 2
+    }
+    precondition(afterWork() == 24)
+    let third = optionalLabel(c, 0)
+    precondition(third?.title == nil)
+    let numbers: [Int]? = .some([3, 4])
+    precondition(numbers?.count == .some(2))
+    precondition(numbers?.first == .some(3))
+    precondition(numbers?.last == .some(4))
+    let pair: (Int, String?)? = .some((7, .some("bird")))
+    precondition(pair?.0 == .some(7))
+    precondition(pair?.1?.count == .some(4))
+    let text: String? = .some("A😀")
+    precondition(text?.count == .some(2))
+    precondition(text?.utf8?.count == .some(5))
+    precondition(text?.utf16?.count == .some(3))
+    precondition(text?.scalars?.count == .some(2))
+    let someNil: Int? = nil
+    let layer: Int?? = wrap(someNil)
+    precondition(layer.isSome)
+    print("ok projection calls=\(c.calls)")
+}
+"#;
+    check_both("optional_chain", src, "ok projection calls=6\n");
+}
+
+#[test]
+fn member_read_does_not_extend_a_weak_target_lifetime() {
+    let src = r#"
+class Audit {
+    var drops: Int = 0
+}
+class Parcel {
+    let audit: Audit
+    let id: Int
+}
+impl Drop for Parcel {
+    func drop() { self.audit.drops += 1 }
+}
+class Holder {
+    weak var parcel: Parcel? = nil
+}
+func save(_ holder: Holder?, _ audit: Audit) -> Parcel? {
+    let item = Parcel(audit: audit, id: 7)
+    if let holder { holder.parcel = .some(item) }
+    return holder?.parcel
+}
+func main() {
+    let audit = Audit()
+    let holder: Holder? = .some(Holder())
+    var held = save(holder, audit)
+    precondition(held?.id == .some(7))
+    held = nil
+    precondition(held.isNone && holder?.parcel == nil)
+    precondition(audit.drops == 1)
+    print("ok")
+}
+"#;
+    check_both("optional_weak", src, "ok\n");
+}
+
+#[test]
+fn selecting_an_array_element_releases_only_the_unselected_sibling() {
+    let src = r#"
+class Ledger { var closed: Int = 0 }
+class Item {
+    let log: Ledger
+    let id: Int
+}
+impl Drop for Item {
+    func drop() { self.log.closed = self.log.closed * 10 + self.id }
+}
+func rows(_ log: Ledger) -> [Item]? {
+    .some([Item(log: log, id: 1), Item(log: log, id: 2)])
+}
+func select(_ log: Ledger, _ last: Bool) {
+    let keep = if last { rows(log)?.last } else { rows(log)?.first }
+    let id = if last { 2 } else { 1 }
+    precondition(log.closed == 3 - id)
+    precondition(keep?.id == .some(id))
+}
+func main() {
+    let a = Ledger()
+    select(a, false)
+    precondition(a.closed == 21)
+    let b = Ledger()
+    select(b, true)
+    precondition(b.closed == 12)
+    let empty: [Item]? = .some([])
+    precondition(empty?.first == nil && empty?.last == nil)
+    print("ok")
+}
+"#;
+    check_both("array_element_lifetime", src, "ok\n");
+}
+
+#[test]
+fn nested_writes_preserve_aliases_and_install_before_drop() {
+    let src = r#"
+class Ledger {
+    var rows: [[Int]]
+    var tickets: [[Ticket]] = []
+    var seen: Int = 0
+}
+
+class Ticket {
+    let id: Int
+    weak var holder: Ledger? = nil
+}
+
+impl Drop for Ticket {
+    func drop() {
+        if let owner = self.holder {
+            owner.seen = owner.tickets[0][0].id
+        }
+    }
+}
+
+func replaceRow(_ ledger: Ledger) -> Int {
+    precondition(ledger.rows[0][0] == 11)
+    ledger.rows[0] = [90, 91]
+    return 2
+}
+
+func watching(_ ledger: Ledger) -> Ticket {
+    let ticket = Ticket(id: 1)
+    ticket.holder = .some(ledger)
+    return ticket
+}
+
+func main() {
+    let row = [10, 20]
+    let ledger = Ledger(rows: [row, row])
+    let old = ledger.rows
+    ledger.rows[0][0] += 1
+    ledger.rows[0][0] += replaceRow(ledger)
+    precondition(ledger.rows[0] == [13, 91])
+    precondition(ledger.rows[1] == [10, 20])
+    precondition(row == [10, 20] && old == [row, row])
+    ledger.tickets = [[watching(ledger)]]
+    ledger.tickets[0][0] = Ticket(id: 7)
+    precondition(ledger.seen == 7)
+    print("ok")
+}
+"#;
+    check_both("saved_rows", src, "ok\n");
+}
+
+#[test]
+fn assignment_holds_the_original_receiver_through_the_last_write() {
+    let src = r#"
+class Audit {
+    weak var item: Record? = nil
+    var closed: Int = 0
+    var last: Int = 0
+}
+class Record {
+    let audit: Audit
+    var price: Int = 0
+    weak var link: Record? = nil
+    var matrix: [[Int]] = [[0]]
+    var lookup: [String: Int] = [:]
+}
+impl Drop for Record {
+    func drop() {
+        self.audit.last = self.price
+        self.audit.closed += 1
+    }
+}
+class Slot { var owner: Record }
+func replace(_ slot: Slot, _ log: Audit) -> Int {
+    slot.owner = Record(audit: log)
+    precondition(log.closed == 0 && log.item.isSome)
+    return 7
+}
+func main() {
+    let log = Audit()
+    let slot = Slot(owner: Record(audit: log))
+    log.item = .some(slot.owner)
+    slot.owner.link = .some(slot.owner)
+    slot.owner.matrix[0][0] += 11
+    slot.owner.lookup["x"] = 4
+    precondition(slot.owner.matrix[0][0] == 11)
+    precondition(slot.owner.lookup["x"] == .some(4))
+    slot.owner.price = replace(slot, log)
+    precondition(log.closed == 1 && log.item.isNone)
+    precondition(log.last == 7 && slot.owner.price == 0)
+    print("ok")
+}
+"#;
+    check_both("saved_receiver", src, "ok\n");
+}
+
+#[test]
+fn self_replacement_keeps_the_old_claim_until_installation() {
+    let src = r#"
+struct Request {
+    let route: String
+    let limit: Int
+}
+
+func main() {
+    var current = Request(route: "start", limit: 8)
+    for i in 0..<8 {
+        current = current.copy(route: "next")
+        current = Request(route: current.route, limit: current.limit - 1)
+        precondition(current.limit == 7 - i && current.route == "next")
+    }
+    print("ok")
+}
+"#;
+    check_both("self_copy", src, "ok\n");
+}
+
+#[test]
+fn conditional_arguments_are_evaluated_in_order_and_only_when_present() {
+    let src = r#"
+import ranges
+
+class Audit {
+    var calls: Int = 0
+    var trace: Int = 0
+}
+
+func input(_ log: Audit, _ make: Bool) -> [Int]? {
+    log.calls += 1
+    if make { return .some([3, 1, 9]) }
+    return nil
+}
+
+func limit(_ log: Audit) -> Int {
+    log.trace = log.trace * 10 + 8
+    return 2
+}
+
+func firstMatch(_ log: Audit, _ make: Bool, _ target: Int) -> Int? {
+    let page = input(log, make)?.view()?.take(limit(log))
+    return page?.first(where: { x in
+        log.trace = log.trace * 10 + x
+        return x == target
+    })
+}
+
+func main() {
+    let audit = Audit()
+    precondition(firstMatch(audit, false, 3) == nil)
+    precondition(audit.calls == 1 && audit.trace == 0)
+    precondition(firstMatch(audit, true, 3) == .some(3))
+    precondition(audit.calls == 2 && audit.trace == 83)
+    precondition(firstMatch(audit, true, 9) == nil)
+    precondition(audit.calls == 3 && audit.trace == 83831)
+    let values: [Int]? = .some([1, 2, 3])
+    let empty: [Int]? = nil
+    let take = values?.view()?.take(2)?.toArray()
+    let none = empty?.view()?.take(2)?.toArray()
+    precondition((take ?? []).count == 2)
+    precondition(none.isNone)
+    print("ok")
+}
+"#;
+    check_both("range_chain", src, "ok\n");
+}
+
+#[test]
+fn generic_calls_select_the_concrete_payload_layout() {
+    let src = r#"
+struct Box {}
+
+enum Wrap<T> { case item(T) }
+
+impl Box {
+    func echo<T>(_ value: T) -> T { value }
+    func maybe<T>(_ value: T) -> T? { .some(value) }
+    func run<T>(_ body: () -> T) -> T { body() }
+    func head<T>(_ items: [T]) -> T { items[0] }
+    func unpack<T>(_ value: Wrap<T>) -> T {
+        match value { case let .item(payload) => payload }
+    }
+}
+
+func check(_ box: Box?, _ yes: Bool) {
+    let a: UInt8? = box?.echo(9)
+    let b: UInt8? = box?.maybe(8)
+    let c: UInt8? = box?.echo(.some(3))
+    let d: UInt8? = box?.run { .some(7) }
+    let e: UInt8? = box?.head([nil])
+    let f: UInt8? = box?.echo(if yes { nil } else { .some(42) })
+    let g: UInt8? = box?.unpack(.item(.some(99)))
+    if box.isSome {
+        precondition(a == .some(9) && b == .some(8) && c == .some(3))
+        precondition(d == .some(7) && e == nil && g == .some(99))
+        precondition(yes == f.isNone)
+        if !yes { precondition(f == .some(42)) }
+    } else {
+        precondition(a == nil && b == nil && c == nil)
+        precondition(d == nil && e == nil && f == nil && g == nil)
+    }
+}
+
+func main() {
+    check(nil, false)
+    check(.some(Box()), true)
+    check(.some(Box()), false)
+    print("ok")
+}
+"#;
+    check_both("chain_payload", src, "ok\n");
+}
+
+#[test]
+fn later_guard_conditions_see_bindings_but_the_failure_arm_sees_the_originals() {
+    let src = r#"
+func sum(_ first: Int?, _ second: Int?) -> Int {
+    guard let first, first > 0, case let .some(second) = second, second > first else {
+        return (first ?? 0) + (second ?? 0)
+    }
+    return first * second
+}
+func main() {
+    precondition(sum(nil, .some(4)) == 4)
+    precondition(sum(.some(-1), .some(4)) == 3)
+    precondition(sum(.some(2), nil) == 2)
+    precondition(sum(.some(3), .some(2)) == 5)
+    precondition(sum(.some(2), .some(3)) == 6)
+    print("ok")
+}
+"#;
+    check_both("guard_paths", src, "ok\n");
+}
+
+#[test]
+fn parallel_bindings_release_read_and_unread_replies_at_the_end_of_each_iteration() {
+    let src = r#"
+import sync
+
+let drops = Atomic(0)
+class Ticket { let number: Int }
+impl Drop for Ticket {
+    func drop() { _ = drops.add(1) }
+}
+
+func deliver(_ ticket: Ticket) -> Ticket { ticket }
+func main() {
+    var sent = 0
+    for i in 0..<12 {
+        precondition(drops.read() == sent)
+        if i % 3 == 0 { continue }
+        let ticket = Ticket(number: i)
+        par let handed = deliver(move ticket)
+        sent += 1
+        if i % 3 == 1 { continue }
+        precondition(handed.number == i)
+    }
+    precondition(drops.read() == 8)
+    print("ok")
+}
+"#;
+    check_both("scoped_par", src, "ok\n");
+}
+
+#[test]
+fn a_class_without_drop_can_still_be_observed_through_a_weak_field() {
+    let src = r#"
+class Owner {
+    weak var current: Token? = nil
+}
+class Token {
+    let id: Int
+    let owner: Owner
+}
+func open(_ owner: Owner) -> [Token] {
+    let value = Token(id: 7, owner: owner)
+    owner.current = .some(value)
+    return [value]
+}
+func main() {
+    let owner = Owner()
+    var holds = open(owner)
+    precondition(holds[0].id == 7)
+    precondition(owner.current?.id == .some(7))
+    holds = []
+    precondition(owner.current.isNone && holds.isEmpty)
+    print("ok")
+}
+"#;
+    check_both("weak_plain", src, "ok\n");
+}
+
+#[test]
+fn function_values_work_through_tuple_labels_and_optional_generic_method_references() {
+    let src = r#"
+struct Box {}
+impl Box {
+    func echo<T>(_ value: T) -> T { value }
+}
+
+func check(_ box: Box?) {
+    let f: ((UInt8) -> UInt8)? = box?.echo
+    if let f {
+        precondition(f(5) == 5 && box.isSome)
+    } else {
+        precondition(box == nil)
+    }
+}
+
+func main() {
+    check(nil)
+    check(.some(Box()))
+    let calls: (run: (Int) -> Int, index: Int) = (run: { n in n + 2 }, index: 4)
+    let queued: (run: (Int) -> Int, index: Int)? = .some(calls)
+    let absent: (run: (Int) -> Int, index: Int)? = nil
+    precondition(calls.run(4) == 6)
+    precondition(queued?.run(4) == .some(6))
+    precondition(absent?.run(4) == nil)
+    print("ok")
+}
+"#;
+    check_both("callable_members", src, "ok\n");
+}
+
+#[test]
+fn drop_hooks_follow_the_instantiated_owner_and_conditional_bounds() {
+    let src = r#"
+import sync
+
+let drops = Atomic(0)
+
+class Ticket<T> { let number: Int }
+impl Drop for Ticket<Int> {
+    func drop() { _ = drops.add(self.number) }
+}
+impl Drop for Ticket<Bool> {
+    func drop() { _ = drops.add(self.number * 10) }
+}
+
+class Label<T> { let number: Int }
+impl<T: Hashable> Drop for Label<T> {
+    func drop() { _ = drops.add(self.number) }
+}
+
+trait Source { associatedtype Item
+    func get() -> Self.Item
+}
+struct Reading<T> { let value: T }
+impl<T> Source for Reading<T> {
+    func get() -> T { self.value }
+}
+
+class Packet<S: Source> { let number: Int }
+impl<S: Source> Drop for Packet<S> where S.Item == Int {
+    func drop() { _ = drops.add(self.number) }
+}
+
+struct Bundle<T> { let tickets: [Ticket<T>] }
+class Crate<T> { let bundle: Bundle<T> }
+
+func retire<T>(_ ticket: Ticket<T>) {
+    let outer = Crate(bundle: Bundle(tickets: [ticket]))
+    precondition(outer.bundle.tickets.count == 1)
+}
+
+func main() {
+    retire(Ticket<String>(number: 999))
+    precondition(drops.read() == 0)
+    retire(Ticket<Int>(number: 1))
+    precondition(drops.read() == 1)
+    retire(Ticket<Bool>(number: 1))
+    precondition(drops.read() == 11)
+
+    _ = Label<Float64>(number: 999)
+    precondition(drops.read() == 11)
+    _ = Label<[String]>(number: 100)
+    precondition(drops.read() == 111)
+
+    _ = Packet<Reading<String>>(number: 999)
+    precondition(drops.read() == 111)
+    _ = Packet<Reading<Int>>(number: 1_000)
+    precondition(drops.read() == 1111)
+    print("ok")
+}
+"#;
+    check_both("drop_combo", src, "ok\n");
+}
+
+#[test]
+fn cursor_alias_survives_each_side_of_the_old_projection_limit() {
+    let mut program = String::from(
+        r#"
+struct Relay<S> { let source: S }
+impl<S: Sequence> Sequence for Relay<S> {
+    func iter() -> S.Iter { self.source.iter() }
+}
+func relay<S: Sequence>(_ s: S) -> Relay<S> { Relay(source: s) }
+func main() {
+"#,
+    );
+    let mut expected = String::new();
+    for depth in [0, 1, 15, 16, 17, 18, 24] {
+        // Observe the shared position through both names. A fresh cursor
+        // could have the right type and still return the first item twice.
+        let open = "relay(".repeat(depth);
+        let close = ")".repeat(depth);
+        program.push_str(&format!(
+            r#"
+    let original{depth} = [1, 2].iter()
+    let alias{depth} = {open}original{depth}{close}.iter()
+    print(alias{depth}.next().unwrapOr(-1))
+    print(original{depth}.next().unwrapOr(-1))
+    precondition(alias{depth}.next().isNone)
+"#
+        ));
+        expected.push_str("1\n2\n");
+    }
+    program.push_str("}\n");
+    check_both("cursor_alias_depths", &program, &expected);
+}
+
+#[test]
+fn forwarded_associated_type_survives_storage_inside_a_generic_result() {
+    let layers = 24;
+    let source = format!(
+        r#"
+trait Reader {{
+    associatedtype Item
+    func read() -> Self.Item
+}}
+class Marker {{ let number: Int }}
+struct Source {{ let marker: Marker }}
+impl Reader for Source {{
+    func read() -> Marker {{ self.marker }}
+}}
+struct Relay<S> {{ let source: S }}
+impl<S: Reader> Reader for Relay<S> {{
+    func read() -> S.Item {{ self.source.read() }}
+}}
+struct Saved<T> {{ let value: T }}
+func save<S: Reader>(_ source: S) -> Saved<S.Item> {{ Saved(value: source.read()) }}
+func main() {{
+    let input = Source(marker: Marker(number: 77))
+    let nested = {}input{}
+    let saved = save(nested)
+    print(saved.value.number)
+}}
+"#,
+        "Relay(source: ".repeat(layers),
+        ")".repeat(layers)
+    );
+    check_both("nested_associated_result", &source, "77\n");
+}
+
+#[test]
+fn conditional_drop_checks_erased_trait_requirements() {
+    let src = r#"
+import sync
+let drops = Atomic(0)
+
+trait Reader { func get() -> Int }
+trait Matcher { func same(_ other: Self) -> Bool }
+
+class Label<T> { let number: Int }
+impl<T: Reader> Drop for Label<T> {
+    func drop() { _ = drops.add(self.number) }
+}
+
+class Key<T> { let number: Int }
+impl<T: Matcher> Drop for Key<T> {
+    func drop() { _ = drops.add(self.number) }
+}
+
+class Order<T> { let number: Int }
+impl<T: Equatable> Drop for Order<T> {
+    func drop() { _ = drops.add(self.number) }
+}
+
+func main() {
+    _ = Label<any Reader>(number: 1)
+    precondition(drops.read() == 1)
+    _ = Key<any Matcher>(number: 10)
+    precondition(drops.read() == 1)
+    _ = Order<any Equatable>(number: 100)
+    precondition(drops.read() == 1)
+    print("ok")
+}
+"#;
+    check_both("drop_erased", src, "ok\n");
+}

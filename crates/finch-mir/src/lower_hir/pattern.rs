@@ -144,7 +144,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
-    fn test_literal_pattern(
+    pub(super) fn test_literal_pattern(
         &mut self,
         lit: &HirPatLiteral,
         pat_ty: &Ty,
@@ -243,9 +243,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         return;
                     }
                     let opt_mty = self.lower_ty(&value.ty);
-                    let opt_tmp = self
-                        .b
-                        .new_temp(opt_mty, Some("cond_opt".into()), value.span);
+                    let opt_tmp =
+                        self.b
+                            .new_temp(opt_mty.clone(), Some("cond_opt".into()), value.span);
                     self.b.assign(opt_tmp, Rvalue::Use(opt_val), value.span);
                     let discr = self.b.new_temp(MirType::i64(), None, value.span);
                     self.b.assign(
@@ -254,25 +254,37 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         value.span,
                     );
                     let bb_some = self.b.new_block();
+                    let bb_none = if opt_mty.needs_arc(&self.ctx.module) {
+                        self.b.new_block()
+                    } else {
+                        on_fail
+                    };
                     self.b.switch_int(
                         Operand::move_local(discr),
                         vec![(i128::from(OPT_SOME_TAG), bb_some)],
-                        on_fail,
+                        bb_none,
                         value.span,
                     );
+                    if bb_none != on_fail {
+                        self.b.switch_to_block(bb_none);
+                        self.release_snapshot(opt_tmp, &opt_mty, value.span);
+                        self.b.goto(on_fail, value.span);
+                    }
                     self.b.switch_to_block(bb_some);
                     let inner_ty = match self.resolve_ty(&value.ty) {
                         Ty::Optional(inner) => *inner,
                         other => other,
                     };
                     let inner_mty = self.ctx.lower_ty(&inner_ty);
-                    let unwrapped = self.read_projected_place(
-                        Place::local(opt_tmp).variant_payload(OPT_SOME_TAG, 0),
-                        inner_mty,
-                        None,
-                        value.span,
-                    );
-                    self.init_local(*local, Operand::move_local(unwrapped), value.span);
+                    let mut payload =
+                        self.take_payload(opt_tmp, OPT_SOME_TAG, inner_mty, value.span);
+                    if let Some(expected @ Ty::Existential { .. }) =
+                        self.local_tys.get(local).cloned()
+                    {
+                        payload =
+                            self.coerce_to_expected(payload, &inner_ty, &expected, value.span);
+                    }
+                    self.init_local(*local, payload, value.span);
                     self.b.goto(next_bb, value.span);
                 }
                 HirCondition::Case { pattern, value } => {
@@ -281,11 +293,35 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         return;
                     }
                     let subj_mty = self.lower_ty(&value.ty);
+                    let managed = subj_mty.needs_arc(&self.ctx.module);
                     let subj_tmp = self
                         .b
                         .new_temp(subj_mty, Some("case_subj".into()), value.span);
                     self.b.assign(subj_tmp, Rvalue::Use(subj_val), value.span);
-                    self.test_and_bind_pattern(pattern, Place::local(subj_tmp), next_bb, on_fail);
+                    // Only the bindings escape a successful guard, never
+                    // the whole subject (which can own ignored fields).
+                    if managed {
+                        let matched = self.b.new_block();
+                        let failed = self.b.new_block();
+                        self.test_and_bind_pattern(
+                            pattern,
+                            Place::local(subj_tmp),
+                            matched,
+                            failed,
+                        );
+                        for (edge, target) in [(matched, next_bb), (failed, on_fail)] {
+                            self.b.switch_to_block(edge);
+                            self.b.storage_dead(subj_tmp, value.span);
+                            self.b.goto(target, value.span);
+                        }
+                    } else {
+                        self.test_and_bind_pattern(
+                            pattern,
+                            Place::local(subj_tmp),
+                            next_bb,
+                            on_fail,
+                        );
+                    }
                 }
             }
             if i + 1 < conditions.len() {
@@ -331,6 +367,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let bb_join = self.b.new_block();
         let mut any_reaches_join = false;
 
+        let match_depth = self.binding_depth();
+        self.track_binding(subj_local);
+        let arm_depth = self.binding_depth();
         for (i, arm) in arms.iter().enumerate() {
             let bb_arm_body = self.b.new_block();
             let bb_next_arm = self.b.new_block();
@@ -359,12 +398,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     if let Some(rl) = res_local {
                         self.b.assign(rl, Rvalue::Use(body_val), arm.span);
                     }
+                    self.end_bindings_on_edge(arm_depth, arm.span);
                     self.b.goto(bb_join, arm.span);
                     any_reaches_join = true;
                 }
             }
 
             self.b.switch_to_block(bb_next_arm);
+            self.leave_bindings(arm_depth, arm.span);
             if i + 1 == arms.len() {
                 // Exhaustive match fallback (statistically unreachable per exhaustiveness checker).
                 self.b.terminate(TerminatorKind::Unreachable, span);
@@ -372,6 +413,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         self.b.switch_to_block(bb_join);
+        self.leave_bindings(match_depth, span);
         if !any_reaches_join {
             self.b.terminate(TerminatorKind::Unreachable, span);
             return Operand::const_void();

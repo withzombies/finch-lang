@@ -20,35 +20,48 @@ use crate::arc::worklist::destroy_object_iterative;
 // Global Telemetry Counters (for 0-leak & destruction-balance verification)
 // ---------------------------------------------------------------------------
 
-static LIVE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL_DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL_DROPS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL_DEMOTIONS: AtomicUsize = AtomicUsize::new(0);
+// One allocation for all counters. Keeping these together also prevents
+// Kani 0.68 from coalescing a zero-initialized atomic with the immutable
+// zero capacity of an empty Vec in its generated CBMC program.
+struct Telemetry {
+    live: AtomicUsize,
+    allocations: AtomicUsize,
+    deallocations: AtomicUsize,
+    drops: AtomicUsize,
+    demotions: AtomicUsize,
+}
+
+static TELEMETRY: Telemetry = Telemetry {
+    live: AtomicUsize::new(0),
+    allocations: AtomicUsize::new(0),
+    deallocations: AtomicUsize::new(0),
+    drops: AtomicUsize::new(0),
+    demotions: AtomicUsize::new(0),
+};
 
 /// Returns the number of currently live ARC heap allocations (objects + CoW buffers).
 pub fn live_allocations() -> usize {
-    LIVE_ALLOCATIONS.load(Ordering::Acquire)
+    TELEMETRY.live.load(Ordering::Acquire)
 }
 
 /// Returns the cumulative number of ARC heap allocations performed.
 pub fn total_allocations() -> usize {
-    TOTAL_ALLOCATIONS.load(Ordering::Acquire)
+    TELEMETRY.allocations.load(Ordering::Acquire)
 }
 
 /// Returns the cumulative number of ARC heap deallocations performed.
 pub fn total_deallocations() -> usize {
-    TOTAL_DEALLOCATIONS.load(Ordering::Acquire)
+    TELEMETRY.deallocations.load(Ordering::Acquire)
 }
 
 /// Returns the cumulative number of `TypeDesc.drop_hook` executions.
 pub fn total_drops() -> usize {
-    TOTAL_DROPS.load(Ordering::Acquire)
+    TELEMETRY.drops.load(Ordering::Acquire)
 }
 
 /// Returns the cumulative number of lazy CoW `Shared(1) -> Local(1)` demotions.
 pub fn total_demotions() -> usize {
-    TOTAL_DEMOTIONS.load(Ordering::Acquire)
+    TELEMETRY.demotions.load(Ordering::Acquire)
 }
 
 /// Snapshot of ARC telemetry counters for delta-based assertions in parallel tests.
@@ -101,20 +114,20 @@ impl TelemetrySnapshot {
 
 #[inline]
 pub(crate) fn record_allocation() {
-    LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    TOTAL_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    TELEMETRY.live.fetch_add(1, Ordering::Relaxed);
+    TELEMETRY.allocations.fetch_add(1, Ordering::Relaxed);
 }
 
 #[inline]
 pub(crate) fn record_deallocation() {
-    let prev = LIVE_ALLOCATIONS.fetch_sub(1, Ordering::Release);
+    let prev = TELEMETRY.live.fetch_sub(1, Ordering::Release);
     debug_assert!(prev > 0, "LIVE_ALLOCATIONS underflow");
-    TOTAL_DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    TELEMETRY.deallocations.fetch_add(1, Ordering::Relaxed);
 }
 
 #[inline]
 pub(crate) fn record_drop_hook() {
-    TOTAL_DROPS.fetch_add(1, Ordering::Relaxed);
+    TELEMETRY.drops.fetch_add(1, Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,15 +292,25 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
     }
 }
 
-/// Allocates a zero-initialized Finch heap object in `Local(1)` mode.
+/// Allocates a zero-initialized Finch heap object. Actor handles start in
+/// shared mode so publication always stops at the handle, including when a
+/// client promotes a container concurrently with a turn. Private fields retain
+/// their own ARC modes.
 ///
 /// # Safety
 /// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static` [`TypeDesc`].
 #[unsafe(no_mangle)]
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
-    // SAFETY: Forwarded from caller contract.
-    unsafe { alloc_obj_local(desc) }
+    // SAFETY: The caller supplies an aligned static fixed-layout descriptor.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    unsafe {
+        if !desc.is_null() && (*desc).flags.is_actor() {
+            alloc_obj_shared(desc)
+        } else {
+            alloc_obj_local(desc)
+        }
+    }
 }
 
 /// Deallocates raw object storage **without** invoking `Drop.drop` or
@@ -393,6 +416,14 @@ pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
             hdr.set_cycle_color(CycleColor::Black);
         }
     } else if word < 0 {
+        // Prevent a client claim moving from one graph node to another
+        // during the actor collector's final reachability check. No release
+        // takes this gate, and leaf objects never participate in a cycle.
+        // SAFETY: The caller owns a live strong claim with a static descriptor.
+        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+        let _retain = unsafe { hdr.desc() }
+            .visit_strong
+            .map(|_| super::actors::retain_guard());
         // Shared mode: checked atomic increment (more negative = higher count).
         let updated = hdr
             .count
@@ -611,7 +642,7 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
         // decrements. Because this is a private CoW buffer with no weak links
         // and zero foreign borrows, no other task can hold or acquire a claim.
         buf_ref.header.count.store(1, Ordering::Release);
-        TOTAL_DEMOTIONS.fetch_add(1, Ordering::Relaxed);
+        TELEMETRY.demotions.fetch_add(1, Ordering::Relaxed);
         return true;
     }
     false

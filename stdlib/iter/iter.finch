@@ -18,28 +18,31 @@ pub trait StepSource {
 /// that never evaluate upstream steps past the last pulled element.
 pub class PullSource<T> {
     let stepFn: () -> T?
+    var exhausted: Bool = false
 }
 
-impl < T > StepSource for PullSource<T> {
+impl<T> StepSource for PullSource<T> {
     func nextStep() -> T? {
-        self.stepFn()
+        self.next()
     }
 }
 
-impl < T > Cursor for PullSource<T> {
+impl<T> Cursor for PullSource<T> {
     func next() -> T? {
-        self.stepFn()
+        if self.exhausted { return nil }
+        let item = self.stepFn()
+        if item.isNone { self.exhausted = true }
+        return item
     }
 }
 
-/// An `Iterable` wrapper around a `PullSource<T>` factory for use with `for ... in`.
+/// A sequence that opens a new cursor from its factory on every traversal.
 pub struct PullIterable<T> {
     let makeSource: () -> PullSource<T>
 }
 
-impl < T > Iterable for PullIterable<T> {
-    func cursor(in scope: Scope) -> PullSource<T> {
-        let _ = scope
+impl<T> Sequence for PullIterable<T> {
+    func iter() -> PullSource<T> {
         return self.makeSource()
     }
 }
@@ -89,7 +92,7 @@ pub func pullTake<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
         if remaining <= 0 {
             return nil
         }
-        guard let item = source.stepFn() else {
+        guard let item = source.next() else {
             remaining = 0
             return nil
         }
@@ -104,14 +107,14 @@ pub func pullDrop<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
     var toSkip = if count < 0 { 0 } else { count }
     let f: () -> T? = {
         while toSkip > 0 {
-            guard let skipped = source.stepFn() else {
+            guard let skipped = source.next() else {
                 toSkip = 0
                 return nil
             }
             let _ = skipped
             toSkip -= 1
         }
-        return source.stepFn()
+        return source.next()
     }
     return PullSource(stepFn: f)
 }
@@ -119,7 +122,7 @@ pub func pullDrop<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
 /// Lazily maps each item pulled from `source` with `transform`.
 pub func pullMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U) -> PullSource<U> {
     let f: () -> U? = {
-        guard let item = source.stepFn() else {
+        guard let item = source.next() else {
             return nil
         }
         return .some(transform(item))
@@ -130,7 +133,7 @@ pub func pullMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U) -> PullSo
 /// Lazily yields only items from `source` that satisfy `predicate`.
 pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
     let f: () -> T? = {
-        while let item = source.stepFn() {
+        while let item = source.next() {
             if predicate(item) {
                 return .some(item)
             }
@@ -143,13 +146,17 @@ pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> Pul
 /// Lazily pairs each pulled item with a running index starting at `start`.
 pub func pullEnumerate<T>(_ source: PullSource<T>, start: Int) -> PullSource<(Int, T)> {
     var index = start
+    var first = true
     let f: () -> (Int, T)? = {
-        guard let item = source.stepFn() else {
+        guard let item = source.next() else {
             return nil
         }
-        let current = index
-        index += 1
-        return .some((current, item))
+        if first {
+            first = false
+        } else {
+            index += 1
+        }
+        return .some((index, item))
     }
     return PullSource(stepFn: f)
 }
@@ -163,7 +170,7 @@ pub func pullChunked<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
         }
         var batch: [T] = []
         while batch.count < size {
-            guard let item = source.stepFn() else {
+            guard let item = source.next() else {
                 exhausted = true
                 break
             }
@@ -175,6 +182,146 @@ pub func pullChunked<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
         return .some(batch)
     }
     return PullSource(stepFn: f)
+}
+
+/// Wrap a step function in a cursor that remembers its first end marker.
+pub func pull<T>(_ step: () -> T?) -> PullSource<T> {
+    PullSource(stepFn: step)
+}
+
+/// Adapt a cursor without reading or resetting it.
+pub func pullCursor<C: Cursor>(_ cursor: C) -> PullSource<C.Item> {
+    let next: () -> C.Item? = { cursor.next() }
+    return pull(next)
+}
+
+/// Pull from a sequence only after the first request.
+pub func pullSequence<S: Sequence>(_ source: S) -> PullSource<S.Item> {
+    var opened: PullSource<S.Item>? = nil
+    let next: () -> S.Item? = {
+        if let it = opened {
+            return it.next()
+        }
+        let it = pullCursor(source.iter())
+        opened = .some(it)
+        return it.next()
+    }
+    return pull(next)
+}
+
+/// Ignore failed transformations, stopping at the first successful value.
+pub func pullCompactMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U?) -> PullSource<U> {
+    let next: () -> U? = {
+        while let item = source.next() {
+            if let value = transform(item) { return .some(value) }
+        }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Consume and discard the first item that fails the predicate.
+pub func pullTakeWhile<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    let next: () -> T? = {
+        guard let item = source.next() else { return nil }
+        if predicate(item) { return .some(item) }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Keep the first item that fails the predicate, then pass every item through.
+pub func pullDropWhile<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    var skipping = true
+    let next: () -> T? = {
+        if !skipping { return source.next() }
+        while let item = source.next() {
+            if !predicate(item) {
+                skipping = false
+                return .some(item)
+            }
+        }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Skip between requests so stopping after one result leaves the next item untouched.
+pub func pullStepBy<T>(_ source: PullSource<T>, _ step: Int) -> PullSource<T> {
+    var skip = 0
+    let next: () -> T? = {
+        if step <= 0 { return nil }
+        while skip > 0 {
+            if source.next().isNone { return nil }
+            skip -= 1
+        }
+        skip = step - 1
+        return source.next()
+    }
+    return pull(next)
+}
+
+/// Retain just the last window. Each yielded array owns a stable snapshot.
+pub func pullWindows<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
+    var ring: [T] = []
+    var head = 0
+    let next: () -> [T]? = {
+        if size <= 0 { return nil }
+        if ring.count < size {
+            while ring.count < size {
+                guard let item = source.next() else { return nil }
+                ring = ring.appending(item)
+            }
+            return .some(ring)
+        }
+        guard let item = source.next() else { return nil }
+        ring = ring.replacing(at: head, with: item)
+        head += 1
+        if head == size { head = 0 }
+        if head == 0 { return .some(ring) }
+        return .some(ring.slice(head..<size).appending(contentsOf: ring.slice(0..<head)))
+    }
+    return pull(next)
+}
+
+/// Open the second source only after the first has stopped.
+pub func pullChain<T>(_ first: PullSource<T>, _ second: () -> PullSource<T>) -> PullSource<T> {
+    var right: PullSource<T>? = nil
+    let next: () -> T? = {
+        if let tail = right { return tail.next() }
+        if let item = first.next() { return .some(item) }
+        let tail = second()
+        right = .some(tail)
+        return tail.next()
+    }
+    return pull(next)
+}
+
+/// Read left before right. A shorter right side costs one unmatched left item.
+pub func pullZip<T, U>(_ left: PullSource<T>, _ right: PullSource<U>) -> PullSource<(T, U)> {
+    let next: () -> (T, U)? = {
+        guard let a = left.next() else { return nil }
+        guard let b = right.next() else { return nil }
+        return .some((a, b))
+    }
+    return pull(next)
+}
+
+/// Keep one inner cursor until it is exhausted.
+pub func pullFlatMap<T, S: Sequence>(_ source: PullSource<T>, _ transform: (T) -> S) -> PullSource<S.Item> {
+    var inner: PullSource<S.Item>? = nil
+    let next: () -> S.Item? = {
+        while true {
+            if let it = inner {
+                if let item = it.next() { return .some(item) }
+                inner = nil
+            }
+            guard let item = source.next() else { return nil }
+            inner = .some(pullCursor(transform(item).iter()))
+        }
+        return nil
+    }
+    return pull(next)
 }
 
 /// Drains any `StepSource` into an array.
@@ -639,104 +786,93 @@ pub func minMax<T: Comparable>(_ items: [T]) -> (T, T)? {
 
 /// Returns `(index, element)` for the first element satisfying `predicate`, or `nil` if none matches.
 pub func findPosition<T>(_ items: [T], _ predicate: (T) -> Bool) -> (Int, T)? {
-    var idx = 0
-    while idx < items.count {
-        if predicate(items[idx]) {
-            return .some((idx, items[idx]))
-        }
-        idx += 1
+    guard let index = items.firstIndex(where: predicate) else {
+        return nil
     }
-    return nil
+    return .some((index, items[index]))
 }
 
 // ---- Stream<T> adapters ----
 
-func arrayToStream<T>(_ items: [T]) -> Stream<T> {
-    let empty: [T] = []
-    return streams.chain(items, empty)
+/// Open one scoped cursor for each traversal. Only this private bridge owns
+/// the borrowed cursor. Its parent stream closes it before draining the scope.
+func staged<S: Iterable, U>(_ source: S, _ stage: (PullSource<S.Item>) -> PullSource<U>) -> Stream<U> {
+    let step: (PullSource<U>) -> U? = { cursor in cursor.next() }
+    return makePullStream({ scope in
+        let upstream = pullCursor(source.cursor(in: scope))
+        return stage(upstream)
+    }, step)
 }
 
-/// Returns a `Stream<T>` yielding at most the first `count` items from `source`.
+/// Adapt a scope-dependent source without opening it yet.
+pub func asStream<S: Iterable>(_ source: S) -> Stream<S.Item> {
+    staged(source) { cursor in cursor }
+}
+
+func emptyStream<T>() -> Stream<T> {
+    let items: [T] = []
+    return items.stream()
+}
+
+/// At most the requested count, without an extra read or an eager array.
 pub func streamTake<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
-    if count <= 0 {
-        let empty: [T] = []
-        return arrayToStream(empty)
-    }
-    var out: [T] = []
-    for item in source {
-        out = out.appending(item)
-        if out.count >= count {
-            break
-        }
-    }
-    return arrayToStream(out)
+    if count <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullTake(cursor, count: count) }
 }
 
-/// Returns a `Stream<T>` skipping the first `count` items from `source`.
 pub func streamDrop<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
-    var remaining = if count < 0 { 0 } else { count }
-    var out: [T] = []
-    for item in source {
-        if remaining > 0 {
-            remaining -= 1
-        } else {
-            out = out.appending(item)
-        }
-    }
-    return arrayToStream(out)
+    staged(source) { cursor in pullDrop(cursor, count: count) }
 }
 
-/// Returns a `Stream<T>` containing only elements of `source` satisfying `predicate`.
 pub func streamFilter<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
     source.filter(predicate)
 }
 
-/// Returns a `Stream<U>` applying `transform` to each element of `source`.
 pub func streamMap<T, U>(_ source: Stream<T>, _ transform: (T) -> U) -> Stream<U> {
     source.map(transform)
 }
 
-/// Returns a `Stream<(Int, T)>` pairing each item of `source` with its zero-based index.
-pub func streamEnumerate<T>(_ source: Stream<T>) -> Stream<(Int, T)> {
-    var out: [(Int, T)] = []
-    var idx = 0
-    for item in source {
-        out = out.appending((idx, item))
-        idx += 1
-    }
-    return arrayToStream(out)
+pub func streamEnumerate<T>(_ source: Stream<T>, start: Int = 0) -> Stream<(Int, T)> {
+    staged(source) { cursor in pullEnumerate(cursor, start: start) }
 }
 
-/// Returns a `Stream<[T]>` grouping consecutive items from `source` into chunks of at most `size`.
 pub func streamChunked<T>(_ source: Stream<T>, size: Int) -> Stream<[T]> {
-    if size <= 0 {
-        let empty: [[T]] = []
-        return arrayToStream(empty)
-    }
-    var chunks: [[T]] = []
-    var current: [T] = []
-    for item in source {
-        current = current.appending(item)
-        if current.count == size {
-            chunks = chunks.appending(current)
-            current = []
-        }
-    }
-    if !current.isEmpty {
-        chunks = chunks.appending(current)
-    }
-    return arrayToStream(chunks)
+    if size <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullChunked(cursor, size: size) }
 }
 
-/// Generates a `Stream<T>` by repeatedly applying `next(state)` starting from `initial` until `nil`.
+pub func streamWindows<T>(_ source: Stream<T>, size: Int) -> Stream<[T]> {
+    if size <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullWindows(cursor, size: size) }
+}
+
+pub func streamStepBy<T>(_ source: Stream<T>, _ stride: Int) -> Stream<T> {
+    if stride <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullStepBy(cursor, stride) }
+}
+
+pub func streamCompactMap<T, U>(_ source: Stream<T>, _ transform: (T) -> U?) -> Stream<U> {
+    staged(source) { cursor in pullCompactMap(cursor, transform) }
+}
+
+pub func streamTakeWhile<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    staged(source) { cursor in pullTakeWhile(cursor, predicate) }
+}
+
+pub func streamDropWhile<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    staged(source) { cursor in pullDropWhile(cursor, predicate) }
+}
+
+pub func streamFlatMap<T, S: Sequence>(_ source: Stream<T>, _ transform: (T) -> S) -> Stream<S.Item> {
+    staged(source) { cursor in pullFlatMap(cursor, transform) }
+}
+
+/// Start from the initial state for each traversal and advance on demand.
 pub func unfold<S, T>(initial: S, next: (S) -> (T, S)?) -> Stream<T> {
-    var state = initial
-    var out: [T] = []
-    while let step = next(state) {
-        out = out.appending(step.0)
-        state = step.1
-    }
-    return arrayToStream(out)
+    let step: (PullSource<T>) -> T? = { cursor in cursor.next() }
+    return makePullStream({ scope in
+        pullUnfold(initial: initial, next: next)
+    }, step)
 }
 
 // ---- Private test fixtures ----
@@ -1252,4 +1388,40 @@ func iterCombinationsAndPermutationsEmptyAndSingleton() {
 
     #expect(combinations([7], k: 1) == [[7]])
     #expect(permutations([7], k: 1) == [[7]])
+}
+
+@Test
+func nestedOptionalAndTerminalNilAreDistinct() {
+    let counter = EvalCounter(pulls: 0)
+    let next: () -> Int?? = {
+        counter.pulls += 1
+        if counter.pulls == 1 { return .some(nil) }
+        if counter.pulls == 2 { return .some(.some(2)) }
+        precondition(counter.pulls == 3)
+        return nil
+    }
+    let source = pull(next)
+    let saved = source.iter()
+    #expect(saved.next() == .some(nil))
+    #expect(source.nextStep() == .some(.some(2)))
+    #expect(saved.next() == nil)
+    #expect(source.next() == nil)
+    #expect(counter.pulls == 3)
+}
+
+@Test
+func streamPullLimitDoesNotReadAhead() {
+    let counter = EvalCounter(pulls: 0)
+    let next: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        precondition(counter.pulls <= 5)
+        return .some((n, n + 1))
+    }
+    let source = unfold(initial: 0, next: next)
+    let result = streamTake(streamDrop(source, count: 2), count: 3)
+    #expect(counter.pulls == 0)
+    #expect(streamTake(result, count: 0).toArray().isEmpty)
+    #expect(counter.pulls == 0)
+    #expect(result.toArray() == [2, 3, 4])
+    #expect(counter.pulls == 5)
 }

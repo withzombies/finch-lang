@@ -91,20 +91,21 @@ impl GeneratedShimCrate {
             message: err.to_string(),
         })?;
 
-        let cargo_path = dir.join("Cargo.toml");
-        fs::write(&cargo_path, &self.cargo_toml).map_err(|err| BindgenError::Io {
-            path: cargo_path,
-            message: err.to_string(),
-        })?;
-
-        let lib_path = src_dir.join("lib.rs");
-        fs::write(&lib_path, &self.lib_rs).map_err(|err| BindgenError::Io {
-            path: lib_path,
-            message: err.to_string(),
-        })?;
-
-        Ok(())
+        write_if_changed(&dir.join("Cargo.toml"), &self.cargo_toml)?;
+        write_if_changed(&src_dir.join("lib.rs"), &self.lib_rs)
     }
+}
+
+pub(super) fn write_if_changed(path: &Path, contents: &str) -> Result<(), BindgenError> {
+    if let Ok(existing) = fs::read_to_string(path)
+        && existing == contents
+    {
+        return Ok(());
+    }
+    fs::write(path, contents).map_err(|err| BindgenError::Io {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })
 }
 
 /// Generates a complete companion Rust `staticlib` wrapper crate matching `summary`.

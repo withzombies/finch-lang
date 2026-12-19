@@ -24,10 +24,11 @@ use crate::sync::atomic::{
 use crate::sync::bridge::{Interruption, ScopeId};
 use crate::sync::channel::RawChannelItem;
 use crate::sync::mutex::collect_mutex_cores;
+use crate::sync::semaphore::{
+    PermitAttempt, PermitCounts, rt_semaphore_free, rt_semaphore_new, semaphore,
+};
 use crate::sync::service::{
-    DecodedFactoryOutcome, ServiceError, copy_bounded_out_bytes,
-    decode_service_factory_outcome_raw, outcome_buffer_words, scalar_word_as_closure_ptr,
-    service_error_kind_code, should_drop_unconsumed_closure_env, write_opt_u8,
+    OwnedWord, ServiceError, service_error_kind_code, take_factory_payload, write_opt_u8,
 };
 
 static SCOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -129,6 +130,46 @@ pub(super) fn proof_scope_raw_alloc_free_alignment_and_zeroing() {
         rt_free_raw(ptr, size);
         rt_free_raw(core::ptr::null_mut(), size);
     }
+}
+
+/// A child owns its arguments exactly until it starts. Results belong to
+/// the scope until delivered, even when the payload word itself is zero.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_par_result_ownership() {
+    use crate::scope::owned_par::{Pack, deliver};
+    use crate::scope::scope::Payload;
+    static ABANDONED: AtomicUsize = AtomicUsize::new(0);
+    static DISCARDED: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: Takes no ownership of external storage and accepts any pointer.
+    unsafe extern "C" fn abandon(_: *mut u8) {
+        ABANDONED.fetch_add(1, Ordering::Relaxed);
+    }
+    extern "C" fn discard(_: usize) {
+        DISCARDED.fetch_add(1, Ordering::Relaxed);
+    }
+    ABANDONED.store(0, Ordering::Relaxed);
+    DISCARDED.store(0, Ordering::Relaxed);
+    let started: bool = kani::any();
+    let read: bool = kani::any();
+    let word: usize = kani::any();
+    let mut storage = 0_u8;
+    let ptr = &raw mut storage;
+    // SAFETY: The local is live until after pack destruction. Abandon
+    // accepts its address, and the started case takes it exactly once.
+    let pack = unsafe { Pack::new(ptr, abandon) };
+    if started {
+        assert_eq!(pack.take(), ptr);
+    } else {
+        drop(pack);
+    }
+    assert_eq!(ABANDONED.load(Ordering::Relaxed), usize::from(!started));
+
+    let mut value = !word;
+    let result = Payload::raw(word, Some(discard));
+    let status = deliver(result, read.then_some(&mut value));
+    assert_eq!(status, CallStatus::Ok.as_u8());
+    assert_eq!(value, if read { word } else { !word });
+    assert_eq!(DISCARDED.load(Ordering::Relaxed), usize::from(!read));
 }
 
 /// Proves `invoke_opt_drop_u8` invokes `drop_ctx` exactly once when `Some` and zero times
@@ -235,6 +276,14 @@ pub(super) fn proof_timeout_three_exit_env_cleanup_and_trampoline() {
 /// semantics across symbolic `(initial, delta)` values without ever storing a wrapped value.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_atomic_c_abi_lifecycle_and_checked_overflow() {
     let initial: i64 = kani::any();
     let delta: i64 = kani::any();
@@ -379,9 +428,19 @@ pub(super) fn proof_mutex_c_abi_multi_collect_and_reverse_unlock_order() {
     assert_eq!(rel[2], acq[0]);
 }
 
-/// Proves semaphore permit-count conservation invariant (`0 <= available <= capacity`
-/// and `available + held == capacity`) across symbolic acquire/release sequences.
+/// A retained semaphore handle remains valid when its first owner exits.
+/// The permit counters conserve capacity across acquisitions, releases
+/// and committed grants waiting to resume.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_semaphore_c_abi_lifecycle_and_permit_conservation() {
     let cap: usize = kani::any();
     let cond = (1..=4).contains(&cap);
@@ -390,40 +449,60 @@ pub(super) fn proof_semaphore_c_abi_lifecycle_and_permit_conservation() {
         return;
     }
 
-    let mut available = cap;
-    let mut held = 0usize;
+    let gate = rt_semaphore_new(cap);
+    assert!(!gate.is_null());
+    // SAFETY: The original and its alias each own one strong reference.
+    // Drop one, borrow through the survivor, then drop the last claim.
+    unsafe {
+        use crate::arc::header::{rt_rc_inc, rt_rc_is_unique};
+        rt_rc_inc(gate);
+        assert!(!rt_rc_is_unique(gate));
+        let first = semaphore(gate) as *const _;
+        rt_semaphore_free(gate);
+        assert!(rt_rc_is_unique(gate));
+        assert!(core::ptr::eq(first, semaphore(gate)));
+        rt_semaphore_free(gate);
+        rt_semaphore_free(core::ptr::null_mut());
+    }
 
-    let mut step = 0usize;
-    while step < 4 {
-        let try_acq: bool = kani::any();
-        if try_acq {
-            if available > 0 {
-                available -= 1;
-                held += 1;
+    let mut permits = PermitCounts::new(cap);
+    for _ in 0..4 {
+        match kani::any::<u8>() {
+            0 => {
+                let available = permits.available;
+                assert_eq!(permits.try_take() == PermitAttempt::Granted, available > 0);
             }
-        } else if held > 0 {
-            held -= 1;
-            available += 1;
+            1 if permits.held > 0 => permits.release(false),
+            2 if permits.held > 0 && permits.available == 0 => permits.release(true),
+            _ if permits.in_transit > 0 => permits.accept_grant(),
+            _ => {}
         }
-        assert!(available <= cap);
-        assert_eq!(available + held, cap);
-        step += 1;
+        assert_eq!(permits.available + permits.held + permits.in_transit, cap);
     }
 }
 
-/// Proves `write_opt_u8`, `copy_bounded_out_bytes`, `outcome_buffer_words`, and
-/// `decode_service_factory_outcome` stay strictly in bounds for every valid `ThreeExit`
-/// `Result<State, E>` layout (scalar state, ARC pointer state, and error payload).
+/// Moving a typed result into a state or error slot preserves the active
+/// field and its ownership. An abandoned error has one release and a
+/// delivered one transfers that release obligation to its recipient.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(18))]
 pub(super) fn proof_service_outcome_buffer_and_out_ptr_bounds() {
+    use crate::collections::array::array_elem_ops_copy;
+    use crate::stream::elem_box::ElemBox;
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count(_: *mut u8) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+    DROPS.store(0, Ordering::Relaxed);
     let val: u8 = kani::any();
     let mut out_u8 = 0u8;
     let use_u8_ptr: bool = kani::any();
-    // SAFETY: Pointer is null or local stack slot.
+    // SAFETY: Pointer is null or a live stack slot.
     unsafe {
         write_opt_u8(
             if use_u8_ptr {
-                core::ptr::addr_of_mut!(out_u8)
+                &mut out_u8
             } else {
                 core::ptr::null_mut()
             },
@@ -432,131 +511,104 @@ pub(super) fn proof_service_outcome_buffer_and_out_ptr_bounds() {
     }
     assert_eq!(out_u8, if use_u8_ptr { val } else { 0 });
 
-    // Prove `copy_bounded_out_bytes` respects `min(src.len(), max_len)` and null `dst`.
-    let src = [11u8, 22, 33, 44];
-    let mut dst = [0u8; 4];
-    let max_len: usize = kani::any();
-    let cond = max_len <= 4;
-    kani::assume(cond);
-    if !cond {
-        return;
-    }
-    // SAFETY: Null dst is a no-op; non-null dst covers 4 bytes >= `max_len`.
-    unsafe {
-        copy_bounded_out_bytes(&src, core::ptr::null_mut(), max_len);
-        copy_bounded_out_bytes(&src, dst.as_mut_ptr(), max_len);
-    }
-    let mut i = 0usize;
-    while i < 4 {
-        if i < max_len {
-            assert_eq!(dst[i], src[i]);
-        } else {
-            assert_eq!(dst[i], 0);
-        }
-        i += 1;
-    }
-
-    // Prove `outcome_buffer_words` + `decode_service_factory_outcome` bounds & decoding.
-    let payload_offset: usize = if kani::any() { 8 } else { 16 };
-    let err_buf_size: usize = if kani::any() { 4 } else { 8 };
-    let required_payload = payload_offset + err_buf_size.max(core::mem::size_of::<usize>());
-    let words = outcome_buffer_words(required_payload);
-    assert!(words * core::mem::size_of::<usize>() >= 16 + required_payload);
-
-    let mut buf = vec![0usize; words];
-    let is_ok: bool = kani::any();
-    let state_is_arc: bool = kani::any();
-    let expected_word: usize = kani::any();
-
-    let base = buf.as_mut_ptr().cast::<u8>();
-    if is_ok {
-        // SAFETY: `buf` covers `16 + payload_offset + size_of::<usize>()` bytes.
-        unsafe {
-            *(base.add(16).cast::<u32>()) = 0;
-            if state_is_arc {
-                *(base.add(16 + payload_offset).cast::<*mut ObjHeader>()) = core::ptr::null_mut();
-            } else {
-                *(base.add(16 + payload_offset).cast::<usize>()) = expected_word;
-            }
-        }
-    } else {
-        // SAFETY: `buf` covers `16 + payload_offset + err_buf_size` bytes.
-        unsafe {
-            *(base.add(16).cast::<u32>()) = 1;
-            *base.add(16 + payload_offset) = 0x7A;
-        }
-    }
-
-    // SAFETY: `buf` was allocated with `outcome_buffer_words(required_payload)`.
-    let decoded = unsafe {
-        decode_service_factory_outcome_raw(&buf, payload_offset, state_is_arc, err_buf_size)
+    let failure = kani::any::<bool>();
+    let word = kani::any::<u64>();
+    let mut layout = array_elem_ops_copy::<[u64; 2]>();
+    layout.release = Some(count);
+    let result = ElemBox::from_pod([u64::from(failure), word], layout);
+    let mut payload = array_elem_ops_copy::<u64>();
+    payload.release = Some(count);
+    // SAFETY: The result holds a tag and one owned aligned word at offset 8.
+    let decoded = unsafe { take_factory_payload(result, 8, payload, payload) };
+    assert_eq!(decoded.is_err(), failure);
+    let slot = match decoded {
+        Ok(value) | Err(value) => value,
     };
-    if is_ok {
-        if state_is_arc {
-            assert!(matches!(decoded, DecodedFactoryOutcome::ArcPtr(p) if p.is_null()));
-        } else {
-            assert!(matches!(decoded, DecodedFactoryOutcome::Scalar(w) if w == expected_word));
+    assert_eq!(DROPS.load(Ordering::Relaxed), 0);
+    if kani::any::<bool>() {
+        let mut out = 0u64;
+        // SAFETY: The recipient owns the moved slot and releases it once.
+        unsafe {
+            slot.move_into(core::ptr::addr_of_mut!(out).cast());
+            assert_eq!(out, word);
+            assert_eq!(DROPS.load(Ordering::Relaxed), 0);
+            count(core::ptr::addr_of_mut!(out).cast());
         }
     } else {
-        assert!(matches!(
-            decoded,
-            DecodedFactoryOutcome::ErrBytes(ref b) if b.len() == err_buf_size && b[0] == 0x7A
-        ));
+        drop(slot);
     }
+    assert_eq!(DROPS.load(Ordering::Relaxed), 1);
 }
 
-/// Proves scalar state drop/pointer conversion (`scalar_word_as_closure_ptr`) and
-/// `OwnedClosureEnv` release predicate (`should_drop_unconsumed_closure_env`) across
-/// all symbolic `(consumed, ptr_is_null)` combinations.
+/// The low-level word ABI and the typed callback each have one claim.
+/// A rejected callback releases its environment without invoking its body.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_service_raw_state_and_owned_env_lifecycle() {
-    SERVICE_STATE_DROP_COUNT.store(0, Ordering::Relaxed);
-    let word: usize = kani::any();
-    let ptr = scalar_word_as_closure_ptr(word);
-    assert_eq!(ptr.addr(), word);
-
-    // Scalar drop hook executes exactly once when present.
-    let has_drop: bool = kani::any();
-    let drop_fn: Option<unsafe extern "C" fn(usize)> = if has_drop {
-        Some(count_service_state_drop)
-    } else {
-        None
-    };
-    if let Some(f) = drop_fn {
-        // SAFETY: `count_service_state_drop` accepts any `usize` and increments the counter.
-        unsafe { f(word) };
+    use crate::stream::thunk::Closure;
+    unsafe extern "C" fn unused(_: *mut u8, _: *mut u8) -> u8 {
+        CallStatus::Cancel.as_u8()
     }
+    SERVICE_STATE_DROP_COUNT.store(0, Ordering::Relaxed);
+    let has_drop = kani::any::<bool>();
+    drop(OwnedWord {
+        word: kani::any(),
+        drop_fn: if has_drop {
+            Some(count_service_state_drop)
+        } else {
+            None
+        },
+    });
     assert_eq!(
         SERVICE_STATE_DROP_COUNT.load(Ordering::Relaxed),
         usize::from(has_drop)
     );
 
-    // `OwnedClosureEnv` release predicate: releases iff `!consumed && !ptr.is_null()`.
-    let consumed: bool = kani::any();
-    let has_env: bool = kani::any();
-    let mut env_hdr = ObjHeader::new_local(&SYNC_KANI_DESC);
-    env_hdr.count.store(2, Ordering::Relaxed);
-    let env_ptr = if has_env {
-        core::ptr::addr_of_mut!(env_hdr).cast::<u8>()
+    let mut env = ObjHeader::new_shared(&SYNC_KANI_DESC);
+    env.count.store(-2, Ordering::Relaxed);
+    let has_env = kani::any::<bool>();
+    let ptr = if has_env {
+        core::ptr::addr_of_mut!(env).cast()
     } else {
         core::ptr::null_mut()
     };
-    let must_drop = should_drop_unconsumed_closure_env(consumed, env_ptr);
-    assert_eq!(must_drop, !consumed && has_env);
-    if must_drop {
-        let prev = env_hdr.count.fetch_sub(1, Ordering::AcqRel);
-        assert_eq!(prev, 2);
-    }
+    // SAFETY: One of the two claims belongs to the uninvoked closure.
+    // The other keeps the stack header alive through the assertion.
+    drop(unsafe { Closure::from_owned(unused as *const (), ptr) });
     assert_eq!(
-        env_hdr.raw_count_word(Ordering::Acquire),
-        if !consumed && has_env { 1 } else { 2 }
+        env.raw_count_word(Ordering::Relaxed),
+        if has_env { -1 } else { -2 }
     );
 }
 
-/// Proves `service_error_kind_code` mapping across all `ServiceError` variants and
-/// null-safe `*out_err_kind` write behavior matching `rt_service_*` C ABI guards.
+/// Check service error encoding and independent ownership of a module's
+/// permanent claim and the pins acquired by two readers.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_service_destruction
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_service_c_abi_null_and_lifecycle_guards() {
+    use crate::arc::header::rt_rc_is_unique;
+    use crate::sync::service::{rt_module_service, rt_service_free, service_ref};
+    use core::sync::atomic::AtomicPtr;
+
     let variant: u8 = kani::any();
     let cond = variant < 3;
     kani::assume(cond);
@@ -585,17 +637,57 @@ pub(super) fn proof_service_c_abi_null_and_lifecycle_guards() {
         );
     }
     assert_eq!(err_kind, if use_ptr { expected } else { 0 });
+
+    let slot = AtomicPtr::new(core::ptr::null_mut());
+    // SAFETY: Only rt_module_service manages this dedicated slot. It holds
+    // the process-lifetime claim throughout both independent reads.
+    unsafe {
+        let first = rt_module_service(&slot, 1);
+        let second = rt_module_service(&slot, 2);
+        assert!(!first.is_null());
+        assert_eq!(first, second);
+        assert!(core::ptr::eq(service_ref(first), service_ref(second)));
+        assert_eq!((*first).raw_count_word(Ordering::Relaxed), -3);
+        rt_service_free(first);
+        assert_eq!((*second).raw_count_word(Ordering::Relaxed), -2);
+        rt_service_free(second);
+        let last = slot.load(Ordering::Acquire);
+        assert!(rt_rc_is_unique(last));
+        rt_service_free(core::ptr::null_mut());
+        // A compiled module never tears down the permanent slot. Check
+        // the final count transition here. Miri and the native smoke test
+        // also run the actual mailbox destructor after all readers exit.
+        #[cfg(kani)]
+        assert_eq!(
+            crate::arc::header::rc_dec_step_kernel(slot.into_inner(), false),
+            crate::arc::header::RcDecStep::DestroyNow
+        );
+        #[cfg(not(kani))]
+        rt_service_free(slot.into_inner());
+    }
+}
+
+// A pin release must never enter mailbox destruction. The failing stub
+// also keeps unrelated dynamic job destructors outside this proof.
+#[cfg(kani)]
+unsafe fn unexpected_service_destruction(_: *mut ObjHeader) {
+    panic!("discarding a reader pin destroyed the module service");
 }
 
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_signal_subscription();
+    proof_actor_static_site_and_mailbox();
+    proof_actor_registry_transitions();
     proof_scope_c_abi_handle_and_null_guards();
     proof_scope_raw_alloc_free_alignment_and_zeroing();
     proof_scope_spawn_ctx_single_drop_and_par_task();
+    proof_par_result_ownership();
     proof_timeout_c_abi_outputs_and_status_mapping();
     proof_timeout_three_exit_env_cleanup_and_trampoline();
     proof_atomic_c_abi_lifecycle_and_checked_overflow();
+    proof_module_atomic_identity();
     proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
     proof_mutex_c_abi_single_lifecycle_and_free();
     proof_mutex_c_abi_multi_collect_and_reverse_unlock_order();
@@ -603,4 +695,157 @@ pub(super) fn run_smoke_proofs() {
     proof_service_outcome_buffer_and_out_ptr_bounds();
     proof_service_raw_state_and_owned_env_lifecycle();
     proof_service_c_abi_null_and_lifecycle_guards();
+}
+
+/// Moving an immediate turn into the wait graph must preserve the owner
+/// exactly once. A nested call on an inline child must restore the mask
+/// before restoring the parent, even for identical actor IDs.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_actor_registry_transitions() {
+    use crate::sync::actor::Request;
+    use crate::sync::actor::registry::{Owner, Stack};
+    use crate::sync::{TaskId, WaiterHandle};
+    let request = Request {
+        waiter: WaiterHandle {
+            task_id: TaskId(kani::any()),
+            generation: kani::any(),
+        },
+        site: "a",
+    };
+    let mut slot = Owner::Immediate(request);
+    assert_eq!(slot.begin_queue(), Some(request));
+    assert!(slot.begin_queue().is_none());
+    assert!(matches!(slot, Owner::Queued));
+
+    let parent: usize = kani::any();
+    let child: usize = kani::any();
+    let mut frames = Stack::new(Some(parent));
+    frames.push(None);
+    frames.push(Some(child));
+    assert_eq!(frames.top, Some(child));
+    assert!(frames.restore());
+    assert_eq!(frames.top, None);
+    assert!(frames.restore());
+    assert_eq!(frames.top, Some(parent));
+    assert!(!frames.restore());
+}
+
+/// Check both serialization orders of dispatch and cancellation, including
+/// stale wakes on a previous wait generation and compiler-owned source text.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_actor_static_site_and_mailbox() {
+    use crate::sync::actor::{Resume, resume_decision, static_site};
+    use crate::sync::{TaskId, WaiterHandle};
+    let present: bool = kani::any();
+    let ptr = if present {
+        b"A".as_ptr()
+    } else {
+        core::ptr::null()
+    };
+    // SAFETY: A one-byte static allocation or the documented null sentinel.
+    let site = unsafe { static_site(ptr, 1) };
+    assert_eq!(site.as_bytes()[0], if present { b'A' } else { b'<' });
+    let make = || WaiterHandle {
+        task_id: TaskId(kani::any()),
+        generation: kani::any(),
+    };
+    let owner = make();
+    let waiter = make();
+    let interrupted: bool = kani::any();
+    let decision = resume_decision(owner, waiter, interrupted);
+    let dispatched = owner.task_id == waiter.task_id && owner.generation == waiter.generation;
+    assert_eq!(decision == Resume::Run, dispatched);
+    assert_eq!(decision == Resume::Withdraw, !dispatched && interrupted);
+    assert_eq!(decision == Resume::Retry, !dispatched && !interrupted);
+}
+
+/// Two callers see the first initial value and the same counter. The
+/// permanent slot claim survives independent destruction of both pins.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
+pub(super) fn proof_module_atomic_identity() {
+    use crate::sync::rt_module_atomic;
+    use core::sync::atomic::AtomicPtr;
+    let slot = AtomicPtr::new(core::ptr::null_mut());
+    let start: i64 = kani::any();
+    let update: i64 = kani::any();
+    // SAFETY: This cell is exclusively a runtime module slot. The final
+    // release simulates process exit after both borrows have ended.
+    unsafe {
+        let first = rt_module_atomic(&slot, start);
+        let second = rt_module_atomic(&slot, 0);
+        assert_eq!(first, second);
+        assert_eq!(rt_atomic_read(second), start);
+        rt_atomic_store(first, update);
+        rt_atomic_free(first);
+        assert_eq!(rt_atomic_read(second), update);
+        rt_atomic_free(second);
+        rt_atomic_free(slot.into_inner());
+    }
+}
+
+// These sync handles are fixed-size leaves with no weak slots. Check those
+// preconditions before calling its actual descriptor destructor and
+// allocator directly. The general thread-local destruction worklist has
+// independent proofs and is exercised without stubs under Miri.
+#[cfg(kani)]
+unsafe fn destroy_handle_leaf(obj: *mut ObjHeader) {
+    // SAFETY: rc_dec_step_kernel handed the last claim to this hook.
+    unsafe {
+        assert!(!obj.is_null());
+        let desc = (*obj).desc();
+        assert!(matches!(
+            desc.type_id,
+            0x4649_4E43_485F_4154 | 0x4649_4E43_485F_5350
+        ));
+        assert_eq!((*obj).count.load(Ordering::Relaxed), 0);
+        assert!(!desc.flags.can_cycle() && !desc.flags.is_variable_size());
+        assert!(desc.drop_hook.is_none() && desc.visit_strong.is_none());
+        let Some(destroy) = desc.destroy_fields else {
+            panic!("missing sync handle payload cleanup")
+        };
+        destroy(obj.cast::<u8>().add(desc.payload_offset));
+        crate::arc::header::dealloc_fixed_object(obj, desc);
+    }
+}
+
+#[cfg(kani)]
+unsafe fn unexpected_handle_suspect(_: *mut ObjHeader) {
+    panic!("sync handle cannot enter cycle collector");
+}
+
+/// Every listener observes at most one cancellation. Old pending events
+/// do not affect listeners registered after a generation advanced.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_signal_subscription() {
+    use crate::scope::signals::should_cancel;
+    let mask: u32 = kani::any();
+    let code: usize = kani::any();
+    let start: u64 = kani::any();
+    let first = should_cancel(mask, code, start, start.wrapping_add(1), false);
+    assert!(!should_cancel(mask, code, start, start, false));
+    assert!(!should_cancel(
+        mask,
+        code,
+        start,
+        start.wrapping_add(2),
+        true
+    ));
+    if first {
+        assert!(code > 0 && code < 32);
+        assert_ne!(mask & (1_u32 << code), 0);
+    }
+    if code > 0 && code < 32 && mask & (1_u32 << code) != 0 {
+        assert!(first);
+    }
 }

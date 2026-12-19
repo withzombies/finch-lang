@@ -9,44 +9,15 @@
 //! compiles and executes natively with exit code 0.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 
 use finch_diagnostics::ColorMode;
 use finchc::doctest::{DoctestOptions, run_doctests};
 use tempfile::TempDir;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates dir")
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn ensure_runtime_lib() -> PathBuf {
-    static RT_LIB: OnceLock<PathBuf> = OnceLock::new();
-    RT_LIB
-        .get_or_init(|| {
-            let root = workspace_root();
-            let status = Command::new("cargo")
-                .args(["build", "-p", "finch-rt"])
-                .current_dir(&root)
-                .status()
-                .expect("failed to build finch-rt");
-            assert!(status.success(), "cargo build -p finch-rt failed");
-            let lib = root.join("target").join("debug").join("libfinch_rt.a");
-            assert!(
-                lib.is_file(),
-                "expected built runtime archive at {}",
-                lib.display()
-            );
-            lib
-        })
-        .clone()
-}
+pub mod common;
+use common::{runtime_lib, workspace_root};
 
 #[test]
 fn user_book_doctests_check_and_run_all_guide_chapters() {
@@ -58,7 +29,7 @@ fn user_book_doctests_check_and_run_all_guide_chapters() {
         guide_src.display()
     );
 
-    let rt_lib = ensure_runtime_lib();
+    let rt_lib = runtime_lib().to_owned();
     let report = run_doctests(
         &DoctestOptions {
             path: Some(guide_src),
@@ -99,7 +70,7 @@ fn coming_from_chapter_compiles_every_finch_example() {
         chapter.display()
     );
 
-    let rt_lib = ensure_runtime_lib();
+    let rt_lib = runtime_lib().to_owned();
     let report = run_doctests(
         &DoctestOptions {
             path: Some(chapter),

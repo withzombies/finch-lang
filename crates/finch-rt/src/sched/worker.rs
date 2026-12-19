@@ -25,7 +25,7 @@ use finch_abi::CallStatus;
 use crate::sched::OsPoller;
 use crate::sched::blocking_pool::BlockingPool;
 use crate::sched::cli_flags::{parse_c_argv, set_par_map_default};
-use crate::sched::context_aarch64::{CpuContext, context_switch};
+use crate::sched::context::{CpuContext, context_switch};
 use crate::sched::park::{ParkCommit, WaitOutcome, WakeDecision, WakeReasons};
 use crate::sched::poller_kqueue::EnqueueCallback;
 use crate::sched::stack::GuardedStack;
@@ -329,6 +329,7 @@ impl RuntimeInner {
             .spawn(move || {
                 while !rt_poller.shutdown.load(Ordering::Acquire) {
                     let _ = rt_poller.poller.poll_once(Some(Duration::from_millis(50)));
+                    crate::scope::signals::dispatch_pending();
                 }
             })?;
         *self.poller_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(poller_handle);
@@ -594,24 +595,33 @@ impl RuntimeInner {
             return Some(t);
         }
 
-        // 1. Pinned continuations on this worker.
-        // 2. Local stealable lane on this worker.
+        // Alternate local priority. A polling parent can stay runnable while
+        // waiting for a fresh child, even when there is no idle peer to steal
+        // it. Conversely a burst of spawns must not bury a ready continuation.
         {
             let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(t) = local.pinned.pop_front() {
-                return Some(t);
-            }
-            if let Some(t) = local.stealable.pop_front() {
-                return Some(t);
+            let next = if tick.is_multiple_of(2) {
+                local
+                    .pinned
+                    .pop_front()
+                    .or_else(|| local.stealable.pop_front())
+            } else {
+                local
+                    .stealable
+                    .pop_front()
+                    .or_else(|| local.pinned.pop_front())
+            };
+            if next.is_some() {
+                return next;
             }
         }
 
-        // 3. Global injection queue (taking a bounded batch).
+        // Global injection queue (taking a bounded batch).
         if let Some(t) = self.pop_global_batch(worker) {
             return Some(t);
         }
 
-        // 4. Steal a bounded batch of unstarted tasks from another worker's stealable lane.
+        // Steal a bounded batch of unstarted tasks from another worker's stealable lane.
         self.steal_from_peer(worker, tick)
     }
 
@@ -956,6 +966,11 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
         None => TaskTerminal::Completed,
     };
 
+    crate::scope::context::clear(task);
+    // An ordinary Finch safe point. Reclaim unreachable actors even when
+    // the program never explicitly requests a cycle-collection pass.
+    crate::arc::actors::collect();
+    crate::batteries_sys::dispose::flush(true);
     task.publish_terminal(terminal);
 
     // Switch back to the worker's scheduler stack for final state transition & stack reclamation.
@@ -1040,6 +1055,11 @@ where
 /// Parks the current green thread for `duration` using the runtime's `kqueue` `EVFILT_TIMER`,
 /// returning `true` if completed normally or `false` if interrupted by cancellation.
 pub fn sleep_current_task(duration: Duration) -> bool {
+    let duration = match crate::scope::deadline::remaining() {
+        Some(remaining) if remaining.is_zero() => return false,
+        Some(remaining) => duration.min(remaining),
+        None => duration,
+    };
     if duration.is_zero() {
         yield_current_task();
         return !current_task().is_some_and(|t| t.park.is_cancel_active());
@@ -1076,7 +1096,9 @@ pub fn sleep_current_task(duration: Duration) -> bool {
 
     let outcome = park_current_task(wait_gen);
     rt.poller.cancel_timer(timer_token);
-    !outcome.cancel_requested && outcome.reasons.contains(WakeReasons::TIMED_OUT)
+    !outcome.cancel_requested
+        && outcome.reasons.contains(WakeReasons::TIMED_OUT)
+        && !crate::scope::deadline::expired()
 }
 
 /// RAII guard bracketing a blocking C/OS call with `enter_worker_foreign()` /
@@ -1517,6 +1539,19 @@ pub unsafe extern "C" fn rt_runtime_main(
         return 0;
     };
 
+    // Install before starting any tasks and restore after shutting down.
+    #[cfg(not(any(miri, kani)))]
+    let _pipe_guard = match crate::scope::signals::ignore_broken_pipe() {
+        Ok(guard) => guard,
+        Err(errno) => {
+            eprintln!(
+                "finch runtime could not configure SIGPIPE: {}",
+                std::io::Error::from_raw_os_error(errno)
+            );
+            return 1;
+        }
+    };
+
     let rt = match Runtime::new() {
         Ok(rt) => rt,
         Err(err) => {
@@ -1570,6 +1605,7 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
         return CallStatus::Cancel.as_u8();
     }
     if task.is_yield_requested() {
+        crate::arc::actors::collect();
         yield_current_task();
     }
     poll_call_status(task.park.is_cancel_active())
@@ -1584,6 +1620,7 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
+    crate::arc::actors::collect();
     yield_current_task();
     poll_call_status(current_task().is_some_and(|t| t.park.is_cancel_active()))
 }
@@ -1613,20 +1650,30 @@ pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u
     let Some(task) = current_task() else {
         return 0;
     };
-    u8::from(task.park.set_cancel_masked(masked != 0))
+    let previous = task.park.set_cancel_masked(masked != 0);
+    if masked == 0 {
+        crate::batteries_sys::dispose::flush(false);
+    }
+    u8::from(previous)
 }
 
-/// Returns `1` if unmasked cancellation is currently requested on the calling task, else `0`.
+/// A wait on a native lock may have consumed the remaining budget.
+pub(crate) fn cancellation_pending() -> bool {
+    current_task().is_some_and(|task| {
+        task.park.is_cancel_active()
+            || (!task.park.is_cancel_masked() && crate::scope::deadline::expired())
+    })
+}
+
+/// Returns `1` for unmasked cancellation or an expired request budget.
+/// A native wait can observe the deadline before the timer callback runs.
 ///
 /// # Safety
 /// `_task` may be null or a valid task pointer.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
-    let Some(task) = current_task() else {
-        return 0;
-    };
-    u8::from(task.park.is_cancel_active())
+    u8::from(cancellation_pending())
 }
 
 #[cfg(test)]

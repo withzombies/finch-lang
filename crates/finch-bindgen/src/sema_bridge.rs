@@ -3,12 +3,10 @@
 //! staticlib compilation (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, historical design archive: `book/plan.md`).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
 
-use finch_abi::{ABI_VERSION, SupportedTarget};
+use finch_abi::SupportedTarget;
 use finch_sema::{
     DefId, ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTypeSummary,
     ExternalUnselectedHint, IntKind, Ty, TypeFacts,
@@ -56,6 +54,8 @@ pub fn binding_summary_to_external_module(
             is_opaque: true,
             generic_params: Vec::new(),
             facts: TypeFacts {
+                is_actor: false,
+                can_transfer: ty.is_send,
                 is_send: ty.is_send,
                 send_conditional_params: Vec::new(),
                 can_cycle: false,
@@ -98,6 +98,7 @@ pub fn binding_summary_to_external_module(
                 is_blocking: func.execution_mode == ExecutionMode::Blocking,
                 is_audited_exit_safe: false,
                 callback_summaries: Vec::new(),
+                ownership_summary: None,
                 exit_summary: None,
             }
         })
@@ -226,25 +227,15 @@ pub fn build_rust_wrapper_staticlib_with_options(
         &options,
     )?;
     let external = binding_summary_to_external_module(&binding.summary);
-    let archive_path = build_generated_wrapper_staticlib(
-        &binding,
-        manifest_dir,
-        rust_dep,
-        target,
-        cache_dir,
-        release,
-    )?;
+    let archive_path = build_generated_wrapper_staticlib(&binding, target, cache_dir, release)?;
     Ok((external, archive_path))
 }
 
-/// Compiles an already-generated [`GeneratedPackageBinding`] into a cached
-/// `lib<wrapper>.a` static archive inside `cache_dir`, reusing an up-to-date
-/// cached archive when the summary fingerprint and Rust dependency sources are
-/// unchanged.
+/// Builds the generated wrapper with Cargo's dependency tracking. A Finch
+/// signature does not describe every Rust input, such as a sibling path
+/// dependency, an included data file, or the output of a build script.
 pub fn build_generated_wrapper_staticlib(
     binding: &GeneratedPackageBinding,
-    manifest_dir: &Path,
-    rust_dep: &RustPackageConfig,
     target: SupportedTarget,
     cache_dir: &Path,
     release: bool,
@@ -266,30 +257,13 @@ pub fn build_generated_wrapper_staticlib(
             .join(&archive_name)
     };
 
-    // Fast path: check whether the cached `.meta.toml`, generated shim files,
-    // and `.a` archive already match this binding fingerprint and are newer
-    // than all dependency source files.
-    if is_cached_archive_fresh(
-        binding,
-        &shim_dir,
-        &meta_path,
-        &archive_path,
-        manifest_dir,
-        rust_dep,
-        target,
-    ) {
-        return Ok(archive_path);
-    }
-
-    // Write shim crate files only when missing or modified so Cargo preserves
-    // incremental compilation artifacts when possible.
-    write_shim_if_changed(&binding.shim_crate, &shim_dir)?;
-
+    // Preserve file timestamps so Cargo can reuse an unchanged build.
+    binding.shim_crate.write_to_dir(&shim_dir)?;
     let summary_toml = binding.summary.to_toml_string()?;
-    write_if_changed(&meta_path, &summary_toml)?;
+    crate::shim_gen::write_if_changed(&meta_path, &summary_toml)?;
 
     let cargo_manifest = shim_dir.join("Cargo.toml");
-    let prefer_offline = rust_dep.version.is_none();
+    let prefer_offline = binding.prefer_offline;
 
     let output = run_cargo_build(
         &cargo_manifest,
@@ -376,124 +350,6 @@ fn run_cargo_build(
         })
 }
 
-fn write_shim_if_changed(
-    shim: &crate::GeneratedShimCrate,
-    shim_dir: &Path,
-) -> Result<(), BindgenError> {
-    let src_dir = shim_dir.join("src");
-    fs::create_dir_all(&src_dir).map_err(|err| BindgenError::Io {
-        path: src_dir.clone(),
-        message: err.to_string(),
-    })?;
-    write_if_changed(&shim_dir.join("Cargo.toml"), &shim.cargo_toml)?;
-    write_if_changed(&src_dir.join("lib.rs"), &shim.lib_rs)?;
-    Ok(())
-}
-
-fn write_if_changed(path: &Path, contents: &str) -> Result<(), BindgenError> {
-    if let Ok(existing) = fs::read_to_string(path)
-        && existing == contents
-    {
-        return Ok(());
-    }
-    fs::write(path, contents).map_err(|err| BindgenError::Io {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })
-}
-
-fn is_cached_archive_fresh(
-    binding: &GeneratedPackageBinding,
-    shim_dir: &Path,
-    meta_path: &Path,
-    archive_path: &Path,
-    manifest_dir: &Path,
-    rust_dep: &RustPackageConfig,
-    target: SupportedTarget,
-) -> bool {
-    let Ok(archive_meta) = fs::metadata(archive_path) else {
-        return false;
-    };
-    let Ok(archive_mtime) = archive_meta.modified() else {
-        return false;
-    };
-    let Ok(meta_src) = fs::read_to_string(meta_path) else {
-        return false;
-    };
-    let Ok(cached_summary) = BindingPackageSummary::from_toml_str(&meta_src) else {
-        return false;
-    };
-    if cached_summary
-        .verify_compatibility(target, ABI_VERSION, Some(binding.summary.fingerprint))
-        .is_err()
-    {
-        return false;
-    }
-
-    // Confirm shim source matches generated crate.
-    let Ok(existing_toml) = fs::read_to_string(shim_dir.join("Cargo.toml")) else {
-        return false;
-    };
-    let Ok(existing_lib) = fs::read_to_string(shim_dir.join("src/lib.rs")) else {
-        return false;
-    };
-    if existing_toml != binding.shim_crate.cargo_toml || existing_lib != binding.shim_crate.lib_rs {
-        return false;
-    }
-
-    // Check that all local Rust dependency source files are older than or equal to archive_mtime.
-    for rel_dir in [rust_dep.path.as_deref(), rust_dep.adapter.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        let dep_dir = if rel_dir.is_absolute() {
-            rel_dir.to_path_buf()
-        } else {
-            manifest_dir.join(rel_dir)
-        };
-        if let Some(latest_src) = newest_rust_source_mtime(&dep_dir)
-            && latest_src > archive_mtime
-        {
-            return false;
-        }
-    }
-
-    true
-}
-
-fn newest_rust_source_mtime(dir: &Path) -> Option<SystemTime> {
-    let mut newest: Option<SystemTime> = None;
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|s| s.to_str())
-            && (name == "target" || name.starts_with('.'))
-        {
-            continue;
-        }
-        if path.is_dir() {
-            if let Some(sub) = newest_rust_source_mtime(&path) {
-                newest = Some(newest.map_or(sub, |cur| cur.max(sub)));
-            }
-        } else if is_relevant_rust_input(&path)
-            && let Ok(meta) = fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-        {
-            newest = Some(newest.map_or(mtime, |cur| cur.max(mtime)));
-        }
-    }
-    newest
-}
-
-fn is_relevant_rust_input(path: &Path) -> bool {
-    if path.file_name().and_then(|s| s.to_str()) == Some("Cargo.toml")
-        || path.file_name().and_then(|s| s.to_str()) == Some("finch-bindgen.toml")
-    {
-        return true;
-    }
-    path.extension().and_then(|s| s.to_str()) == Some("rs")
-}
-
 /// Allocates a deterministic high-range synthetic [`DefId`] for an opaque Rust
 /// type so it never collides with `WellKnown` or low user `DefId`s.
 fn synthetic_opaque_def_id(type_id: u64) -> DefId {
@@ -514,6 +370,7 @@ fn fnv1a64_str(s: &str) -> u64 {
 mod tests {
     use super::*;
     use finch_sema::{ModuleInput, PackageInput, SemaConfig, check_package};
+    use std::fs;
     use tempfile::TempDir;
 
     use crate::manifest::ExportPolicy;

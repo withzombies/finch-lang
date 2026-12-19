@@ -16,6 +16,7 @@ use finch_mir::{BlockId, MirFunction, MirType, Operand, Place, Projection};
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, StorageRepr, TypeLayout};
+use crate::lower::emit::{ClifOutput, define_checked};
 use crate::lower::{ModuleCodegen, stmt, term};
 
 /// Storage backing one MIR local slot (`_N`) inside a Cranelift function.
@@ -101,8 +102,24 @@ pub fn lower_function(
     cg: &mut ModuleCodegen<'_>,
     mir_fn: &MirFunction,
 ) -> Result<String, CodegenError> {
-    let clif_id = cg.func_ids[&mir_fn.id];
-    let abi = cg.func_abis[&mir_fn.id].clone();
+    let mut text = String::new();
+    emit_function(cg, mir_fn, &mut ClifOutput::Body(&mut text))?;
+    Ok(text)
+}
+
+pub(super) fn emit_function(
+    cg: &mut ModuleCodegen<'_>,
+    mir_fn: &MirFunction,
+    output: &mut ClifOutput<'_>,
+) -> Result<(), CodegenError> {
+    let mut abi = cg.func_abis[&mir_fn.id].clone();
+    let clif_id = if let Some(&body) = cg.actor_bodies.get(&mir_fn.id) {
+        cg.actor_bridge(mir_fn, body)?;
+        abi.signature = super::actor::with_site(abi.signature);
+        body
+    } else {
+        cg.func_ids[&mir_fn.id]
+    };
 
     let mut ctx = cg.object_module.make_context();
     ctx.func.signature = abi.signature.clone();
@@ -233,22 +250,14 @@ pub fn lower_function(
         fb.finalize(target_cfg);
     }
 
-    // 6. Verify generated CLIF IR before defining the function.
-    let ir_text = ctx.func.display().to_string();
-    cranelift_codegen::verify_function(&ctx.func, cg.object_module.isa()).map_err(|err| {
-        CodegenError::ClifVerify {
-            symbol: mir_fn.symbol.clone(),
-            details: err.to_string(),
-            clif: ir_text.clone(),
-        }
-    })?;
-
-    cg.object_module
-        .define_function(clif_id, &mut ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    cg.object_module.clear_context(&mut ctx);
-
-    Ok(ir_text)
+    define_checked(
+        &mut cg.object_module,
+        clif_id,
+        &mir_fn.symbol,
+        &mut ctx,
+        output,
+    )?;
+    Ok(())
 }
 
 impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {

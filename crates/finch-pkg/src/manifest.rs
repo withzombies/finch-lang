@@ -201,11 +201,16 @@ impl std::error::Error for ManifestError {}
 impl RawManifest {
     /// Reads and validates a `finch.toml` manifest from disk.
     pub fn from_path(path: &Path) -> Result<Self, ManifestError> {
+        Self::read_with_source(path).map(|(manifest, _)| manifest)
+    }
+
+    /// Keep the exact bytes used for dependency resolution available to the build cache.
+    pub(crate) fn read_with_source(path: &Path) -> Result<(Self, String), ManifestError> {
         let src = fs::read_to_string(path).map_err(|source| ManifestError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        Self::parse_str(path, &src)
+        Ok((Self::parse_str(path, &src)?, src))
     }
 
     /// Parses and validates a `finch.toml` manifest from string contents.

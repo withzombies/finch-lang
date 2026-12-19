@@ -1,0 +1,132 @@
+//! Metadata on the uncontended actor path.
+//!
+//! An owner slot stays occupied across the entire turn, including suspension
+//! and transfer to another caller. Contention moves the request into the wait
+//! graph once. It stays there until the actor becomes idle again.
+//!
+//! Lock order on entry is owner shard, then task shard OR wait graph. Exit
+//! drops the task shard before touching the owner. No code holding the wait
+//! graph acquires a shard. The collector can hold all owner shards in index
+//! order while it checks and detaches idle graphs.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+use super::{ActorId, Request, TaskId};
+
+const SHARDS: usize = 64;
+
+// Mix the high bits as well. Heap addresses are aligned and many actors have
+// the same allocation size. Consecutive task IDs must spread out too.
+fn shard(key: u64) -> usize {
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - SHARDS.ilog2())) as usize
+}
+
+#[repr(align(128))]
+#[derive(Default)]
+struct Shard<T>(Mutex<T>);
+
+impl<T> Shard<T> {
+    fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+pub(crate) enum Owner {
+    Immediate(Request),
+    Queued,
+}
+
+impl Owner {
+    /// The first contender transfers the existing turn to a mailbox. Later
+    /// callers must keep that mailbox, including any outstanding requests.
+    pub(crate) fn begin_queue(&mut self) -> Option<Request> {
+        let Self::Immediate(owner) = *self else {
+            return None;
+        };
+        *self = Self::Queued;
+        Some(owner)
+    }
+}
+
+type Owners = HashMap<ActorId, Owner>;
+
+static OWNERS: LazyLock<[Shard<Owners>; SHARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| Shard::default()));
+static TASKS: LazyLock<[Shard<Frames>; SHARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| Shard::default()));
+
+pub(super) fn owners(actor: ActorId) -> MutexGuard<'static, Owners> {
+    OWNERS[shard(actor as u64)].lock()
+}
+
+pub(super) fn frames(task: TaskId) -> MutexGuard<'static, Frames> {
+    TASKS[shard(task.0)].lock()
+}
+
+pub(crate) fn with_idle_actors<R>(inspect: impl FnOnce(&dyn Fn(ActorId) -> bool) -> R) -> R {
+    let guards = OWNERS.each_ref().map(Shard::lock);
+    inspect(&|id| !guards[shard(id as u64)].contains_key(&id))
+}
+
+// A task can move to another worker. Only the top frame gives permission to
+// re-enter an actor. An inline child temporarily hides it with a None frame.
+#[derive(Default)]
+pub(super) struct Frames(HashMap<TaskId, Stack>);
+
+pub(crate) struct Stack {
+    pub(crate) top: Option<ActorId>,
+    parents: Vec<Option<ActorId>>,
+}
+
+impl Stack {
+    pub(crate) fn new(top: Option<ActorId>) -> Self {
+        // One turn needs no allocation for parents.
+        Self {
+            top,
+            parents: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, frame: Option<ActorId>) {
+        self.parents.push(self.top);
+        self.top = frame;
+    }
+
+    /// Only the outermost exit removes this task from the table. Restoring
+    /// the inline child mask (None) still leaves a live frame.
+    pub(crate) fn restore(&mut self) -> bool {
+        let Some(parent) = self.parents.pop() else {
+            return false;
+        };
+        self.top = parent;
+        true
+    }
+}
+
+impl Frames {
+    pub(super) fn current(&self, task: TaskId) -> Option<ActorId> {
+        self.0.get(&task)?.top
+    }
+
+    pub(super) fn push(&mut self, task: TaskId, frame: Option<ActorId>) {
+        self.0
+            .entry(task)
+            .and_modify(|stack| stack.push(frame))
+            .or_insert_with(|| Stack::new(frame));
+    }
+
+    pub(super) fn pop(&mut self, task: TaskId, frame: Option<ActorId>) -> Option<ActorId> {
+        if let Entry::Occupied(mut e) = self.0.entry(task)
+            && e.get().top == frame
+        {
+            if e.get_mut().restore() {
+                return e.get().top;
+            }
+            e.remove();
+            return None;
+        }
+        crate::trap::actor_invariant("unbalanced turn or inline-child frame")
+    }
+}

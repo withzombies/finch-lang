@@ -58,6 +58,8 @@ pub fn format_module(module: &MirModule) -> String {
     for c in &module.classes {
         let kind_tag = match &c.kind {
             ClassKind::User => String::new(),
+            ClassKind::MutexStorage => " noncopyable".to_owned(),
+            ClassKind::Actor => " actor".to_owned(),
             ClassKind::RangeCursor { inclusive } => {
                 if *inclusive {
                     " [closed_range_cursor]".to_owned()
@@ -68,6 +70,7 @@ pub fn format_module(module: &MirModule) -> String {
             ClassKind::ArrayCursor { elem_ty } => {
                 format!(" [array_cursor<{}>]", format_type(module, elem_ty))
             }
+            ClassKind::StringCursor => " [string_cursor]".to_owned(),
             ClassKind::ClosureEnv => " [closure_env]".to_owned(),
             ClassKind::JoinSlot { value_ty } => {
                 format!(" [join_slot<{}>]", format_type(module, value_ty))
@@ -99,7 +102,11 @@ pub fn format_module(module: &MirModule) -> String {
             out,
             "  witness {} ({} for {}) [",
             wt.name,
-            wt.trait_id,
+            wt.traits
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" & "),
             format_type(module, &wt.concrete_ty)
         );
         for (i, fid) in wt.methods.iter().enumerate() {
@@ -150,6 +157,9 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
             out.push_str(", ");
         }
         if let Some(decl) = func.local_decl(param_id) {
+            if func.borrowed_params.contains(&param_id) {
+                out.push_str("borrow ");
+            }
             let _ = write!(out, "{param_id}: {}", format_type(module, &decl.ty));
             if let Some(name) = &decl.name {
                 let _ = write!(out, " /* {name} */");
@@ -176,6 +186,7 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
         let kind_note = match decl.kind {
             LocalKind::Return => " // return".to_owned(),
             LocalKind::DropFlag { tracked } => format!(" // drop_flag({tracked})"),
+            LocalKind::JoinFlag { tracked } => format!(" // joined({tracked})"),
             LocalKind::Temp => {
                 if let Some(name) = &decl.name {
                     format!(" // {name}")
@@ -199,25 +210,23 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
         );
     }
 
-    if !func.handoff_sites.is_empty() {
-        for (bb, meta) in &func.handoff_sites {
-            let _ = write!(out, "  // handoff@{bb}:");
-            for arg in &meta.args {
-                let mode = match arg.mode {
-                    HandoffMode::Transfer => "transfer",
-                    HandoffMode::ShareCopy => "share_copy",
-                };
-                let _ = write!(out, " arg[{}]={mode}", arg.arg_index);
-                if !arg.aliases.is_empty() {
-                    let aliases: Vec<String> = arg.aliases.iter().map(|l| l.to_string()).collect();
-                    let _ = write!(out, "(aliases=[{}])", aliases.join(", "));
-                }
-                if arg.relies_on_drain {
-                    out.push_str("(relies_on_drain)");
-                }
+    for (bb, meta) in func.handoffs() {
+        let _ = write!(out, "  // handoff@{bb}:");
+        for arg in &meta.args {
+            let mode = match arg.mode {
+                HandoffMode::Transfer => "transfer",
+                HandoffMode::ShareCopy => "share_copy",
+            };
+            let _ = write!(out, " arg[{}]={mode}", arg.arg_index);
+            if !arg.aliases.is_empty() {
+                let aliases: Vec<String> = arg.aliases.iter().map(|l| l.to_string()).collect();
+                let _ = write!(out, "(aliases=[{}])", aliases.join(", "));
             }
-            out.push('\n');
+            if arg.relies_on_drain {
+                out.push_str("(relies_on_drain)");
+            }
         }
+        out.push('\n');
     }
 
     for block in &func.blocks {
@@ -499,6 +508,7 @@ pub fn format_rvalue(module: &MirModule, rv: &Rvalue) -> String {
         }
         Rvalue::Discriminant(place) => format!("Discriminant({})", format_place(place)),
         Rvalue::IsUnique(place) => format!("IsUnique({})", format_place(place)),
+        Rvalue::SameBuffer(a, b) => format!("SameBuffer({}, {})", format_place(a), format_place(b)),
         Rvalue::BoxExistential { operand, witness } => {
             let wname = module
                 .witness_table(*witness)
@@ -592,11 +602,15 @@ pub fn format_terminator(module: &MirModule, term: &Terminator) -> String {
             err,
             cancel,
             commits_grant,
+            ..
         } => {
             let callee_s = match callee {
                 MirCallee::Direct(fid) => module
                     .function(*fid)
                     .map_or_else(|| fid.to_string(), |f| f.symbol.clone()),
+                MirCallee::DynamicWitness { slot, requirement } => {
+                    format!("witness(receiver)[{slot}] // requirement #{requirement}")
+                }
                 MirCallee::Witness { table, slot } => {
                     let wname = module
                         .witness_table(*table)
@@ -604,6 +618,7 @@ pub fn format_terminator(module: &MirModule, term: &Terminator) -> String {
                     format!("witness({wname})[{slot}]")
                 }
                 MirCallee::Runtime(sym) => format!("runtime::{sym}"),
+                MirCallee::Builtin(id) => format!("runtime::{}", id.declaration().symbol),
                 MirCallee::Foreign(sym) => format!("foreign::{sym}"),
                 MirCallee::Closure(place) => format!("closure({})", format_place(place)),
                 MirCallee::FnPtr(place) => format!("fnptr({})", format_place(place)),

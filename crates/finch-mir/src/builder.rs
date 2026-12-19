@@ -206,6 +206,35 @@ impl MirBuilder {
         self.emit(StatementKind::PollCheck, span);
     }
 
+    /// Test cancellation on the active task. The scheduler ABI takes a
+    /// null task pointer here, just as it does for polling and yielding.
+    pub(crate) fn branch_on_cancellation(
+        &mut self,
+        cancelled: BlockId,
+        active: BlockId,
+        span: Span,
+    ) {
+        let flag = self.new_temp(MirType::Bool, Some("cancel_pending".into()), span);
+        let check = self.new_block();
+        self.call(
+            MirCallee::runtime(symbols::RT_CANCEL_IS_REQUESTED),
+            vec![Operand::Const(MirConst::NullPtr)],
+            Some(Place::local(flag)),
+            check,
+            None,
+            None,
+            false,
+            span,
+        );
+        self.switch_to_block(check);
+        self.switch_int(
+            Operand::move_local(flag),
+            vec![(1, cancelled)],
+            active,
+            span,
+        );
+    }
+
     /// Sets the terminator of the current block.
     pub fn terminate(&mut self, kind: TerminatorKind, span: Span) {
         self.func.blocks[self.current_block.index()].terminator = Some(Terminator::new(kind, span));
@@ -276,14 +305,39 @@ impl MirBuilder {
                 err,
                 cancel,
                 commits_grant,
+                handoff: None,
             },
             span,
         );
     }
 
-    /// Registers cross-task handoff metadata on `block`.
-    pub fn register_handoff_site(&mut self, block: BlockId, meta: HandoffMeta) {
-        self.func.handoff_sites.insert(block, meta);
+    /// A call that publishes arguments to another task. When metadata is
+    /// omitted, runtime publication calls infer it from the argument operands.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish(
+        &mut self,
+        callee: MirCallee,
+        args: Vec<Operand>,
+        dest: Option<Place>,
+        ok: BlockId,
+        err: Option<BlockId>,
+        cancel: Option<BlockId>,
+        handoff: Option<HandoffMeta>,
+        span: Span,
+    ) {
+        self.terminate(
+            TerminatorKind::Call {
+                callee,
+                args,
+                dest,
+                ok,
+                err,
+                cancel,
+                commits_grant: false,
+                handoff: handoff.map(Box::new),
+            },
+            span,
+        );
     }
 
     /// Emits canonical runtime scope teardown (`rt_scope_cancel` -> masked
@@ -416,7 +470,6 @@ impl MirBuilder {
             .add_exit_action(scoped_scope, resource_local, span);
 
         let bb_handoff = self.new_block();
-        let bb_check_cancel = self.new_block();
         let bb_body = self.new_block();
         let bb_body_ok = self.new_block();
         let bb_body_err = self.new_block();
@@ -466,26 +519,8 @@ impl MirBuilder {
         self.arm_exit_action(action_id, span);
         self.poll_check(span);
 
-        let cancel_flag = self.new_temp(MirType::Bool, Some("cancel_pending".into()), span);
-        self.call(
-            MirCallee::runtime(symbols::RT_CANCEL_IS_REQUESTED),
-            Vec::new(),
-            Some(Place::local(cancel_flag)),
-            bb_check_cancel,
-            None,
-            None,
-            false,
-            span,
-        );
-
         // Step 3: Skip body if cancellation was observed right after arming.
-        self.switch_to_block(bb_check_cancel);
-        self.switch_int(
-            Operand::move_local(cancel_flag),
-            vec![(1, bb_body_cancel)],
-            bb_body,
-            span,
-        );
+        self.branch_on_cancellation(bb_body_cancel, bb_body, span);
 
         // Step 4: Body block.
         self.switch_to_block(bb_body);
@@ -644,11 +679,13 @@ impl MirBuilder {
             span,
         );
 
-        // Step 4: Loop body.
+        // The optional remains initialized until replacement or loop exit.
+        // Its payload still owns a claim. Copying the projection lets ARC
+        // retain the loop binding independently, including on break/return.
         self.switch_to_block(bb_body);
         self.assign(
             item_local,
-            Rvalue::Use(Operand::Move(
+            Rvalue::Use(Operand::Copy(
                 Place::local(next_opt_local).variant_payload(spec.some_tag, 0),
             )),
             span,
@@ -741,6 +778,10 @@ impl MirBuilder {
             .collect();
 
         if let Some(err_spec) = spec.propagate_err {
+            // The typed failure travels in the scope's error slot. Keep the
+            // thunk's Err status visible to the scheduler so a failing child
+            // can interrupt an owner blocked on a different dependency.
+            tb.func.error_ty = Some(MirType::Void);
             // `par let x = f()?`: evaluate f(), inspect Result inside child thunk,
             // and call `rt_scope_signal_err` immediately on `.err`!
             let raw_res = tb.new_temp(err_spec.result_enum_ty, Some("par_raw_res".into()), span);
@@ -841,9 +882,11 @@ impl MirBuilder {
             Some(spec.binding_name.clone()),
             span,
         );
+        // Starting a new child invalidates the cache. ARC still owns the
+        // previous value until it is replaced or the function exits.
         let resolved_flag = self.func.add_local(
             MirType::Bool,
-            LocalKind::DropFlag {
+            LocalKind::JoinFlag {
                 tracked: value_local,
             },
             true,
@@ -859,7 +902,6 @@ impl MirBuilder {
 
         self.assign(resolved_flag, Rvalue::Use(Operand::const_bool(false)), span);
 
-        let spawn_block = self.current_block();
         let bb_after_spawn = self.new_block();
 
         let mut spawn_args = Vec::with_capacity(2 + spec.args.len());
@@ -867,27 +909,19 @@ impl MirBuilder {
         spawn_args.push(Operand::Const(MirConst::FnPtr(actual_thunk_id)));
         spawn_args.extend(spec.args);
 
-        if !spec.handoff_args.is_empty() {
-            // Shift arg indices by +2 to account for `(scope_local, thunk_fn_ptr)` prefix.
-            let shifted: Vec<HandoffArg> = spec
-                .handoff_args
-                .into_iter()
-                .map(|mut h| {
-                    h.arg_index += 2;
-                    h
-                })
-                .collect();
-            self.register_handoff_site(spawn_block, HandoffMeta { args: shifted });
+        // The runtime prefixes the user arguments with the scope and thunk.
+        let mut args = spec.handoff_args;
+        for arg in &mut args {
+            arg.arg_index += 2;
         }
-
-        self.call(
+        self.publish(
             MirCallee::runtime(symbols::RT_SCOPE_SPAWN),
             spawn_args,
             Some(Place::local(task_handle)),
             bb_after_spawn,
             None,
             spec.outer_cancel,
-            false,
+            (!args.is_empty()).then_some(HandoffMeta { args }),
             span,
         );
 

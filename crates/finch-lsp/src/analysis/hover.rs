@@ -2,13 +2,14 @@
 //! calls, synthesized `init`/`copy`, fields, enum variants, `TypeFacts`, and prelude/stdlib items.
 
 use finch_diagnostics::{BytePos, FileId, Span};
-use finch_sema::{CallTarget, DefId, HirExprKind, ModuleId, WellKnown};
+use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId, WellKnown};
 
 use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
 use crate::analysis::{
-    builtin_properties_for_ty, find_enclosing_function, find_innermost_expr, find_local,
-    format_func_sig, format_markdown_hover, format_struct_copy_sig, format_struct_init_sig,
-    format_type_facts, well_known_doc,
+    builtin_properties_for_ty, checked_function, find_enclosing_function, find_innermost_expr,
+    find_local, format_func_sig, format_markdown_hover, format_struct_copy_sig,
+    format_struct_init_sig, format_type_facts, move_requirement, span_contains_inclusive,
+    well_known_doc,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{Hover, MarkupContent, Position};
@@ -17,7 +18,7 @@ use crate::workspace::AnalysisSnapshot;
 /// Computes `textDocument/hover` for `(uri, pos)`.
 pub fn hover_at(snap: &AnalysisSnapshot, uri: &str, pos: Position) -> Option<Hover> {
     let file_id = snap.file_id_for_uri(uri)?;
-    let file = snap.sema.source_map.get(file_id)?;
+    let file = snap.source_map.get(file_id)?;
     let offset = utf16_to_byte_pos(file, pos);
     let mod_id = snap
         .module_for_file(file_id)
@@ -50,7 +51,7 @@ fn hover_special_expr(
     mod_id: ModuleId,
     offset: BytePos,
 ) -> Option<Hover> {
-    let file = snap.sema.source_map.get(file_id)?;
+    let file = snap.source_map.get(file_id)?;
     let func = find_enclosing_function(snap, file_id, offset)?;
     let (expr, locals) = find_innermost_expr(func, file_id, offset)?;
 
@@ -102,11 +103,6 @@ fn hover_special_expr(
             receiver,
             field_name,
             ..
-        }
-        | HirExprKind::OptionalChainField {
-            receiver,
-            field_name,
-            ..
         } => {
             // Built-in properties on String, Array, Dict, Set, Optional, Result, Views.
             for (prop_name, prop_ty, prop_doc) in builtin_properties_for_ty(&snap.ctx, &receiver.ty)
@@ -121,32 +117,54 @@ fn hover_special_expr(
                 }
             }
         }
-        HirExprKind::Local(local_id) => {
+        HirExprKind::Local(local_id)
+        | HirExprKind::Move {
+            local: local_id, ..
+        } => {
             let local = find_local(&locals, *local_id)?;
-            let kw = if local.is_param {
-                "param"
-            } else if local.is_par_let {
-                "par let"
-            } else if local.is_var {
-                "var"
+            let (md, span) = if let HirExprKind::Move { marker, .. } = expr.kind
+                && span_contains_inclusive(marker, offset)
+            {
+                (
+                    format_markdown_hover(
+                        &format!("move {}", local.name),
+                        None,
+                        Some(
+                            "Transfers ownership when the argument is evaluated. This binding cannot be used again.",
+                        ),
+                    ),
+                    marker,
+                )
             } else {
-                "let"
+                (render_local_hover(snap, func, local), expr.span)
             };
-            let sending = if local.is_sending { "sending " } else { "" };
-            let sig = format!(
-                "{kw} {}: {sending}{}",
-                local.name,
-                snap.ctx.display_ty(&local.ty)
-            );
-            let md = format_markdown_hover(&sig, None, None);
             return Some(Hover {
                 contents: MarkupContent::markdown(md),
-                range: Some(span_to_range(file, expr.span)),
+                range: Some(span_to_range(file, span)),
             });
         }
         _ => {}
     }
     None
+}
+
+fn render_local_hover(snap: &AnalysisSnapshot, func: &HirFunction, local: &HirLocal) -> String {
+    let kw = if local.is_param {
+        "param"
+    } else if local.is_par_let {
+        "par let"
+    } else if local.is_var {
+        "var"
+    } else {
+        "let"
+    };
+    let sig = format!("{kw} {}: {}", local.name, snap.ctx.display_ty(&local.ty));
+    let hint = func
+        .params
+        .iter()
+        .find(|p| p.local_id == local.id)
+        .and_then(|p| move_requirement(snap, p));
+    format_markdown_hover(&sig, None, hint.as_deref())
 }
 
 fn render_target_hover(
@@ -156,34 +174,9 @@ fn render_target_hover(
 ) -> Option<String> {
     match target {
         SymbolTarget::Local { func_def, local_id } => {
-            let mut found = None;
-            for hir_mod in snap.sema.package.modules.values() {
-                for f in crate::analysis::iter_module_functions(hir_mod) {
-                    if f.def_id == *func_def
-                        && let Some(l) = f.locals.iter().find(|l| l.id == *local_id)
-                    {
-                        found = Some(l);
-                        break;
-                    }
-                }
-            }
-            let local = found?;
-            let kw = if local.is_param {
-                "param"
-            } else if local.is_par_let {
-                "par let"
-            } else if local.is_var {
-                "var"
-            } else {
-                "let"
-            };
-            let sending = if local.is_sending { "sending " } else { "" };
-            let sig = format!(
-                "{kw} {}: {sending}{}",
-                local.name,
-                snap.ctx.display_ty(&local.ty)
-            );
-            Some(format_markdown_hover(&sig, None, None))
+            let func = checked_function(snap, *func_def)?;
+            let local = func.locals.iter().find(|l| l.id == *local_id)?;
+            Some(render_local_hover(snap, func, local))
         }
         SymbolTarget::Def(def_id) => render_def_hover(snap, mod_id, *def_id),
         SymbolTarget::Field {
@@ -216,6 +209,9 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
             .or_else(|| snap.external_def_docs.get(&def_id).map(String::as_str))
             .or(wk_doc);
         let mut extra_parts = Vec::new();
+        if let Some(f) = checked_function(snap, def_id) {
+            extra_parts.extend(f.params.iter().filter_map(|p| move_requirement(snap, p)));
+        }
         if let Some(owner) = &func_sig.owner_ty {
             extra_parts.push(format!("Member of `{}`", snap.ctx.display_ty(owner)));
         }
@@ -260,8 +256,9 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
     if let Some(cl) = snap.ctx.classes.get(&def_id) {
         let vis = if cl.vis.is_pub() { "pub " } else { "" };
         let generics = format_generics(&snap.ctx, &cl.generics);
-        let mut sig = format!("{vis}class {}{generics}", cl.name);
-        if !cl.fields.is_empty() {
+        let kind = if cl.is_actor { "actor" } else { "class" };
+        let mut sig = format!("{vis}{kind} {}{generics}", cl.name);
+        if !cl.is_actor && !cl.fields.is_empty() {
             sig.push_str(" {\n");
             for f in &cl.fields {
                 if !crate::analysis::is_visible_from(f.vis, cl.module_id, mod_id) {
@@ -293,8 +290,7 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
                 if c.payload.is_empty() {
                     sig.push_str(&format!("    case {}\n", c.name));
                 } else {
-                    let ps: Vec<String> =
-                        c.payload.iter().map(|t| snap.ctx.display_ty(t)).collect();
+                    let ps: Vec<String> = super::case_parameters(&snap.ctx, c);
                     sig.push_str(&format!("    case {}({})\n", c.name, ps.join(", ")));
                 }
             }
@@ -419,11 +415,7 @@ fn render_enum_case_hover(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) ->
     let sig = if case.payload.is_empty() {
         format!("case {}.{}", en.name, case.name)
     } else {
-        let ps: Vec<String> = case
-            .payload
-            .iter()
-            .map(|t| snap.ctx.display_ty(t))
-            .collect();
+        let ps: Vec<String> = super::case_parameters(&snap.ctx, case);
         format!("case {}.{}({})", en.name, case.name, ps.join(", "))
     };
     let doc = snap.doc_for_span(case.span);

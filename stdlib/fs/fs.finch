@@ -5,41 +5,8 @@
 /// `glob`, `globIn`).
 
 import bytes
-import io
-import json
+import path
 import sync
-
-// ---- Operation & Wire Constants (matching `crates/finch-rt/src/batteries_sys/fs_rt.rs`) ----
-
-let FS_OP_READ_BYTES: Int = 1
-let FS_OP_WRITE_BYTES: Int = 2
-let FS_OP_METADATA: Int = 3
-let FS_OP_MKDIR: Int = 4
-let FS_OP_REMOVE: Int = 5
-let FS_OP_RENAME: Int = 6
-let FS_OP_COPY_FILE: Int = 7
-let FS_OP_SYMLINK: Int = 8
-let FS_OP_READ_LINK: Int = 9
-let FS_OP_CANONICALIZE: Int = 10
-let FS_OP_LIST_DIR: Int = 11
-let FS_OP_SET_PERMISSIONS: Int = 12
-let FS_OP_SYSTEM_TEMP_DIR: Int = 13
-let FS_OP_CREATE_TEMP: Int = 14
-
-let WRITE_FLAG_TRUNCATE: Int = 0
-let WRITE_FLAG_APPEND: Int = 1
-let WRITE_FLAG_ATOMIC: Int = 2
-let WRITE_FLAG_CREATE_NEW: Int = 3
-
-let META_FLAG_FOLLOW: Int = 0
-let META_FLAG_SYMLINK: Int = 1
-
-let MKDIR_FLAG_SINGLE: Int = 0
-let MKDIR_FLAG_ALL: Int = 1
-
-let REMOVE_FLAG_FILE: Int = 0
-let REMOVE_FLAG_DIR: Int = 1
-let REMOVE_FLAG_DIR_ALL: Int = 2
 
 // ---- Public Types ----
 
@@ -59,6 +26,9 @@ pub enum FsError: Equatable, Debug {
     case invalidInput(String)
     /// General I/O or OS error with a descriptive message.
     case io(String)
+    case crossDevice(String)
+    case unsupported(String)
+    case sourceCleanupFailed(String, String, String)
 }
 
 impl Display for FsError {
@@ -71,6 +41,9 @@ impl Display for FsError {
             case let .alreadyExists(msg) => "already exists: \(msg)"
             case let .invalidInput(msg) => "invalid input: \(msg)"
             case let .io(msg) => "io error: \(msg)"
+            case let .crossDevice(msg) => "cross-device move: \(msg)"
+            case let .unsupported(msg) => "unsupported operation: \(msg)"
+            case let .sourceCleanupFailed(source, destination, detail) => "published \(destination), could not finish removing \(source): \(detail)"
         }
     }
 }
@@ -161,130 +134,12 @@ impl DirEntry {
 
 // ---- UTF-8 & Wire Decoding Helpers ----
 
-func hexDigitUpper(_ nibble: Int) -> String {
-    let digits = "0123456789ABCDEF"
-    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
-}
-
-func hex4(_ code: Int) -> String {
-    hexDigitUpper((code >> 12) & 15) +
-        hexDigitUpper((code >> 8) & 15) +
-        hexDigitUpper((code >> 4) & 15) +
-        hexDigitUpper(code & 15)
-}
-
-func asciiChar(_ code: Int) -> String {
-    let table = "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func unicodeScalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 {
-        return nil
-    }
-    if cp >= 55296 && cp <= 57343 {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    if cp <= 65535 {
-        let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(jsonLit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(jsonLit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
-/// Strictly validates and decodes RFC 3629 UTF-8 bytes into a `String`.
+/// Strict text decoding with a filesystem error for malformed input.
 pub func decodeUtf8(_ data: [UInt8]) -> Result<String, FsError> {
-    var parts: [String] = []
-    var i = 0
-    while i < data.count {
-        let b0 = Int(data[i])
-        if b0 < 128 {
-            parts = parts.appending(asciiChar(b0))
-            i += 1
-        } else if b0 >= 194 && b0 <= 223 {
-            if i + 1 >= data.count {
-                return .err(.invalidInput("invalid UTF-8: truncated 2-byte sequence"))
-            }
-            let b1 = Int(data[i + 1])
-            if (b1 & 192) != 128 {
-                return .err(.invalidInput("invalid UTF-8: bad continuation byte"))
-            }
-            let cp = ((b0 & 31) << 6) | (b1 & 63)
-            guard let ch = unicodeScalarToString(cp) else {
-                return .err(.invalidInput("invalid UTF-8 scalar"))
-            }
-            parts = parts.appending(ch)
-            i += 2
-        } else if b0 >= 224 && b0 <= 239 {
-            if i + 2 >= data.count {
-                return .err(.invalidInput("invalid UTF-8: truncated 3-byte sequence"))
-            }
-            let b1 = Int(data[i + 1])
-            let b2 = Int(data[i + 2])
-            if (b1 & 192) != 128 || (b2 & 192) != 128 {
-                return .err(.invalidInput("invalid UTF-8: bad continuation byte"))
-            }
-            if b0 == 224 && b1 < 160 {
-                return .err(.invalidInput("invalid UTF-8: overlong 3-byte sequence"))
-            }
-            if b0 == 237 && b1 >= 160 {
-                return .err(.invalidInput("invalid UTF-8: UTF-16 surrogate code point"))
-            }
-            let cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
-            guard let ch = unicodeScalarToString(cp) else {
-                return .err(.invalidInput("invalid UTF-8 scalar"))
-            }
-            parts = parts.appending(ch)
-            i += 3
-        } else if b0 >= 240 && b0 <= 244 {
-            if i + 3 >= data.count {
-                return .err(.invalidInput("invalid UTF-8: truncated 4-byte sequence"))
-            }
-            let b1 = Int(data[i + 1])
-            let b2 = Int(data[i + 2])
-            let b3 = Int(data[i + 3])
-            if (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 {
-                return .err(.invalidInput("invalid UTF-8: bad continuation byte"))
-            }
-            if b0 == 240 && b1 < 144 {
-                return .err(.invalidInput("invalid UTF-8: overlong 4-byte sequence"))
-            }
-            if b0 == 244 && b1 >= 144 {
-                return .err(.invalidInput("invalid UTF-8: scalar exceeds U+10FFFF"))
-            }
-            let cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
-            guard let ch = unicodeScalarToString(cp) else {
-                return .err(.invalidInput("invalid UTF-8 scalar"))
-            }
-            parts = parts.appending(ch)
-            i += 4
-        } else {
-            return .err(.invalidInput("invalid UTF-8 leading byte"))
-        }
+    guard let text = String.fromUtf8(data) else {
+        return .err(.invalidInput("invalid UTF-8"))
     }
-    return .ok(parts.join(""))
-}
-
-func decodeUtf8Lossy(_ data: [UInt8]) -> String {
-    match decodeUtf8(data) {
-        case let .ok(s) => s
-        case .err(_) => "non-UTF-8 error message"
-    }
+    return .ok(text)
 }
 
 /// Decodes a runtime error wire payload `[0u8, err_code_u8, ...utf8_msg...]` into `FsError`.
@@ -294,7 +149,7 @@ pub func decodeWireError(_ wire: [UInt8]) -> FsError {
     }
     let code = Int(wire[1])
     let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    let msg = decodeUtf8Lossy(msgBytes)
+    let msg = String.fromUtf8(msgBytes) ?? "non-UTF-8 error message"
     if code == 1 {
         return .notFound(msg)
     }
@@ -310,10 +165,9 @@ pub func decodeWireError(_ wire: [UInt8]) -> FsError {
     if code == 5 {
         return .invalidInput(msg)
     }
-    let lower = msg.lowercased()
-    if lower.contains("not a directory") {
-        return .notDirectory(msg)
-    }
+    if code == 7 { return .notDirectory(msg) }
+    if code == 8 { return .crossDevice(msg) }
+    if code == 9 { return .unsupported(msg) }
     return .io(msg)
 }
 
@@ -403,9 +257,10 @@ func decodeListDirWire(_ wire: [UInt8], baseDir: String) -> Result<[DirEntry], F
     var i = 0
     while i < count {
         let kindByte = Int(reader.readU8().mapError(mapPackErr("truncated list_dir entry kind"))?)
-        let nameBytes = reader.readLengthPrefixedU32BE().mapError(mapPackErr("truncated list_dir entry name"))?
+        let nameBytes = reader.readLengthPrefixedU32BE()
+            .mapError(mapPackErr("truncated list_dir entry name"))?
         let name = decodeUtf8(nameBytes)?
-        let fullPath = io.joinPath(baseDir, name)
+        let fullPath = path.join(baseDir, name)
         entries = entries.appending(DirEntry(name: name, path: fullPath, kind: decodeKindCode(kindByte)))
         i += 1
     }
@@ -414,9 +269,39 @@ func decodeListDirWire(_ wire: [UInt8], baseDir: String) -> Result<[DirEntry], F
 
 // ---- Composable FileSystem Trait ----
 
+/// Logical bytes and regular files copied. Directories exclude the source root.
+pub struct CopyStats: Equatable, Debug {
+    pub let files: Int
+    pub let directories: Int
+    pub let bytes: Int
+}
+
+pub enum AcrossVolumes: Equatable, Debug {
+    case fail
+    case copyThenRemove
+}
+
+func validateExclusions(_ patterns: [String]) -> Result<Void, FsError> {
+    for pattern in patterns {
+        if pattern.contains("/") || pathHasNul(pattern) {
+            return .err(.invalidInput("ignore patterns may not contain slash or NUL"))
+        }
+    }
+    return .ok(())
+}
+
 /// Thread-safe (`Send`), swappable filesystem abstraction implemented by both
 /// `OsFs` (native OS calls) and `MemFs` (in-memory virtual filesystem for tests).
 pub trait FileSystem: Send {
+    /// A backend has to supply directory identity before it can open a root.
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        .err(.unsupported("directory handles"))
+    }
+
+    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+        .err(.unsupported("volume statistics"))
+    }
+
     /// Reads the entire file at `path` as raw bytes.
     func readBytes(_ path: String) -> Result<[UInt8], FsError>
 
@@ -504,8 +389,25 @@ pub trait FileSystem: Send {
     /// Copies the file at `from` to `to`, returning the number of bytes copied.
     func copyFile(from: String, to: String) -> Result<Int, FsError>
 
+    /// Copy a tree without merging. Custom backends must guarantee exclusive publication.
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        .err(.unsupported("tree copying is unavailable on this filesystem"))
+    }
+
+    /// Move to a fresh name. Callers can explicitly allow copying across volumes.
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        .err(.unsupported("exclusive move is unavailable on this filesystem"))
+    }
+
     /// Lists direct children of directory `path`, sorted lexicographically by `name`.
     func readDir(_ path: String) -> Result<[DirEntry], FsError>
+
+    /// A walk must never descend through a link.
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        let info = self.symlinkMetadata(directory)?
+        if info.kind == .symlink { return .err(.invalidInput("walk cannot follow a symbolic link")) }
+        return self.readDir(directory)
+    }
 }
 
 // ---- OsFs Implementation ----
@@ -523,39 +425,52 @@ impl OsFs {
 
     /// Creates a symbolic link at `link` pointing to `target`.
     pub func symlink(target: String, link: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_SYMLINK, target, link, empty, 0))
+        return unwrapWireVoid(rt_fs_symlink(target, link))
     }
 
     /// Reads the target path stored inside the symbolic link at `path`.
     pub func readLink(_ path: String) -> Result<String, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireString(__rt_fs_op(FS_OP_READ_LINK, path, "", empty, 0))
+        return unwrapWireString(rt_fs_read_link(path))
     }
 
     /// Resolves all symbolic links and relative segments to a canonical absolute path.
     pub func canonicalize(_ path: String) -> Result<String, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireString(__rt_fs_op(FS_OP_CANONICALIZE, path, "", empty, 0))
+        return unwrapWireString(rt_fs_canonicalize(path))
     }
 
     /// Sets POSIX permission bits (`mode & 0o7777`) on `path`.
     pub func setPermissions(_ path: String, mode: Int) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_SET_PERMISSIONS, path, "", empty, mode))
+        return unwrapWireVoid(rt_fs_set_permissions(path, mode))
     }
 
     /// Returns the operating system's default temporary directory path.
     pub func tempDir() -> Result<String, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireString(__rt_fs_op(FS_OP_SYSTEM_TEMP_DIR, "", "", empty, 0))
+        return unwrapWireString(rt_fs_system_temp_dir())
     }
 }
 
 impl FileSystem for OsFs {
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        decodeListDirWire(rt_fs_walk_dir(directory), baseDir: directory)
+    }
+
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let id = decodeCopyCountWire(rt_fs_open_root(directory))?
+        return .ok(Root(storage: .native(NativeDirectory(id: id))))
+    }
+
+    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+        let payload = unwrapWirePayload(rt_fs_disk_usage(name))?
+        let reader = bytes.ByteReader.fromBytes(payload)
+        let failure = mapPackErr("truncated disk usage response")
+        let total = Int(reader.readU64BE().mapError(failure)?)
+        let free = Int(reader.readU64BE().mapError(failure)?)
+        let available = Int(reader.readU64BE().mapError(failure)?)
+        return .ok(DiskUsage(totalBytes: total, freeBytes: free, availableBytes: available))
+    }
+
     func readBytes(_ path: String) -> Result<[UInt8], FsError> {
-        let empty: [UInt8] = []
-        return unwrapWirePayload(__rt_fs_op(FS_OP_READ_BYTES, path, "", empty, 0))
+        return unwrapWirePayload(rt_fs_read_bytes(path))
     }
 
     func readString(_ path: String) -> Result<String, FsError> {
@@ -564,7 +479,7 @@ impl FileSystem for OsFs {
     }
 
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        unwrapWireVoid(__rt_fs_op(FS_OP_WRITE_BYTES, path, "", data, WRITE_FLAG_TRUNCATE))
+        unwrapWireVoid(rt_fs_write_bytes(path, data))
     }
 
     func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -572,7 +487,7 @@ impl FileSystem for OsFs {
     }
 
     func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        unwrapWireVoid(__rt_fs_op(FS_OP_WRITE_BYTES, path, "", data, WRITE_FLAG_APPEND))
+        unwrapWireVoid(rt_fs_append_bytes(path, data))
     }
 
     func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -580,7 +495,7 @@ impl FileSystem for OsFs {
     }
 
     func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        unwrapWireVoid(__rt_fs_op(FS_OP_WRITE_BYTES, path, "", data, WRITE_FLAG_ATOMIC))
+        unwrapWireVoid(rt_fs_write_atomic(path, data))
     }
 
     func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -588,17 +503,15 @@ impl FileSystem for OsFs {
     }
 
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        unwrapWireVoid(__rt_fs_op(FS_OP_WRITE_BYTES, path, "", data, WRITE_FLAG_CREATE_NEW))
+        unwrapWireVoid(rt_fs_create_file(path, data))
     }
 
     func metadata(_ path: String) -> Result<Metadata, FsError> {
-        let empty: [UInt8] = []
-        return decodeMetadataWire(__rt_fs_op(FS_OP_METADATA, path, "", empty, META_FLAG_FOLLOW))
+        return decodeMetadataWire(rt_fs_metadata(path))
     }
 
     func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
-        let empty: [UInt8] = []
-        return decodeMetadataWire(__rt_fs_op(FS_OP_METADATA, path, "", empty, META_FLAG_SYMLINK))
+        return decodeMetadataWire(rt_fs_symlink_metadata(path))
     }
 
     func exists(_ path: String) -> Bool {
@@ -623,43 +536,54 @@ impl FileSystem for OsFs {
     }
 
     func createDir(_ path: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_MKDIR, path, "", empty, MKDIR_FLAG_SINGLE))
+        return unwrapWireVoid(rt_fs_create_dir(path))
     }
 
     func createDirAll(_ path: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_MKDIR, path, "", empty, MKDIR_FLAG_ALL))
+        return unwrapWireVoid(rt_fs_create_dir_all(path))
     }
 
     func removeFile(_ path: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_REMOVE, path, "", empty, REMOVE_FLAG_FILE))
+        return unwrapWireVoid(rt_fs_remove_file(path))
     }
 
     func removeDir(_ path: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_REMOVE, path, "", empty, REMOVE_FLAG_DIR))
+        return unwrapWireVoid(rt_fs_remove_dir(path))
     }
 
     func removeDirAll(_ path: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_REMOVE, path, "", empty, REMOVE_FLAG_DIR_ALL))
+        return unwrapWireVoid(rt_fs_remove_dir_all(path))
+    }
+
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        validateExclusions(ignoring)?
+        let data = unwrapWirePayload(rt_fs_copy_tree(from, to, ignoring.join("\0")))?
+        let reader = bytes.ByteReader.fromBytes(data)
+        let files = reader.readI64BE().mapError(mapPackErr("missing file count"))?
+        let dirs = reader.readI64BE().mapError(mapPackErr("missing directory count"))?
+        let count = reader.readI64BE().mapError(mapPackErr("missing byte count"))?
+        return .ok(CopyStats(files: Int(files), directories: Int(dirs), bytes: Int(count)))
+    }
+
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        let wire = rt_fs_move(from, to, acrossVolumes == .copyThenRemove)
+        if wire.count >= 2 && wire[0] == UInt8(0) && wire[1] == UInt8(10) {
+            let detail = String.fromUtf8(wire.slice(2..<wire.count)) ?? "source cleanup failed"
+            return .err(.sourceCleanupFailed(from, to, detail))
+        }
+        return unwrapWireVoid(wire)
     }
 
     func rename(from: String, to: String) -> Result<Void, FsError> {
-        let empty: [UInt8] = []
-        return unwrapWireVoid(__rt_fs_op(FS_OP_RENAME, from, to, empty, 0))
+        return unwrapWireVoid(rt_fs_rename(from, to))
     }
 
     func copyFile(from: String, to: String) -> Result<Int, FsError> {
-        let empty: [UInt8] = []
-        return decodeCopyCountWire(__rt_fs_op(FS_OP_COPY_FILE, from, to, empty, 0))
+        return decodeCopyCountWire(rt_fs_copy_file(from, to))
     }
 
     func readDir(_ path: String) -> Result<[DirEntry], FsError> {
-        let empty: [UInt8] = []
-        return decodeListDirWire(__rt_fs_op(FS_OP_LIST_DIR, path, "", empty, 0), baseDir: path)
+        return decodeListDirWire(rt_fs_list_dir(path), baseDir: path)
     }
 }
 
@@ -684,22 +608,18 @@ func pathHasNul(_ path: String) -> Bool {
     return false
 }
 
-func memNormalizePath(_ path: String) -> Result<String, FsError> {
-    if path.isEmpty {
+func memNormalizePath(_ value: String) -> Result<String, FsError> {
+    if value.isEmpty {
         return .err(.invalidInput("path must not be empty"))
     }
-    if pathHasNul(path) {
+    if pathHasNul(value) {
         return .err(.invalidInput("path contains NUL byte"))
     }
-    let anchored = if path.hasPrefix("/") { path } else { "/" + path }
-    return .ok(io.normalizePath(anchored))
+    return .ok(path.normalize(path.join("/", value)))
 }
 
 func memParentPath(_ normalized: String) -> String {
-    if normalized == "/" {
-        return "/"
-    }
-    return io.parentDir(normalized) ?? "/"
+    path.parse(normalized).dir
 }
 
 func memAncestorPrefixes(_ normalized: String) -> [String] {
@@ -809,11 +729,72 @@ func memNodeKind(_ node: MemNode) -> EntryKind {
 ///
 /// Allows any Finch service or algorithm generic over `<F: FileSystem>` to run
 /// deterministically and 100% in memory during unit tests without touching disk.
-pub struct MemFs {
+pub class MemFs {
     let state: Mutex<MemFsState>
 }
 
 impl MemFs {
+    func memRename(from: String, to: String, exclusive: Bool) -> Result<Void, FsError> {
+        let src = memNormalizePath(from)?
+        let dst = memNormalizePath(to)?
+        if src == "/" || dst == "/" {
+            return .err(.permissionDenied("cannot rename root directory"))
+        }
+        return self.state.withLock { st in
+            guard let srcNode = st.nodes[src] else {
+                return (st, .err(.notFound(src)))
+            }
+            if exclusive && st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
+            if src == dst {
+                return (st, .ok(()))
+            }
+            match memCheckAncestorsAreDirs(st.nodes, dst) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            match srcNode {
+                case .file(_, _, _) => {
+                    match st.nodes[dst] {
+                        case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
+                        case _ => {}
+                    }
+                    let updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
+                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+                }
+                case .dir(_, _) => {
+                    let srcPrefix = src + "/"
+                    if dst.hasPrefix(srcPrefix) {
+                        return (st, .err(.invalidInput("cannot move directory into itself")))
+                    }
+                    match st.nodes[dst] {
+                        case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(dst))) }
+                        case .some(.dir(_, _)) => {
+                            let dstPrefix = dst + "/"
+                            for k in st.nodes.keys() {
+                                if k.hasPrefix(dstPrefix) {
+                                    return (st, .err(.io("target directory not empty: \(dst)")))
+                                }
+                            }
+                        }
+                        case .none => {}
+                    }
+                    var updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
+                    let srcPrefixBytes = srcPrefix.utf8.count
+                    for k in st.nodes.keys() {
+                        if k.hasPrefix(srcPrefix) {
+                            if let node = st.nodes[k] {
+                                let suffix = k.slice(utf8: srcPrefixBytes..<k.utf8.count) ?? ""
+                                let newKey = dst + "/" + suffix
+                                updated = updated.removing(k).inserting(node, forKey: newKey)
+                            }
+                        }
+                    }
+                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+                }
+            }
+        }
+    }
+
     /// Creates an empty in-memory filesystem containing only the root directory `"/"`.
     pub static func empty() -> MemFs {
         let initial: Map<String, MemNode> = ["/": MemNode.dir(493, 1)]
@@ -854,9 +835,9 @@ impl MemFs {
                     let updated = st.nodes.inserting(.file(data, masked, nextClock), forKey: norm)
                     nextSt = MemFsState(nodes: updated, clock: nextClock)
                 }
-                case .some(.dir(_, _)) => {
+                case let .some(.dir(_, born)) => {
                     let nextClock = st.clock + 1
-                    let updated = st.nodes.inserting(.dir(masked, nextClock), forKey: norm)
+                    let updated = st.nodes.inserting(.dir(masked, born), forKey: norm)
                     nextSt = MemFsState(nodes: updated, clock: nextClock)
                 }
             }
@@ -866,6 +847,16 @@ impl MemFs {
 }
 
 impl FileSystem for MemFs {
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let name = memNormalizePath(directory)?
+        let st = self.state.read()
+        return match st.nodes[name] {
+            case let .some(.dir(_, born)) => .ok(Root(storage: .memory(self, born)))
+            case .some(.file(_, _, _)) => .err(.notDirectory(name))
+            case .none => .err(.notFound(name))
+        }
+    }
+
     func readBytes(_ path: String) -> Result<[UInt8], FsError> {
         let norm = memNormalizePath(path)?
         return self.state.withLock { st in
@@ -1067,21 +1058,9 @@ impl FileSystem for MemFs {
 
     func createDirAll(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
-        let prefixes = memAncestorPrefixes(norm)
         return self.state.withLock { st in
-            var nodes = st.nodes
-            var clock = st.clock
-            for p in prefixes {
-                match nodes[p] {
-                    case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(p))) }
-                    case .some(.dir(_, _)) => {}
-                    case .none => {
-                        clock += 1
-                        nodes = nodes.inserting(.dir(493, clock), forKey: p)
-                    }
-                }
-            }
-            return (MemFsState(nodes: nodes, clock: clock), .ok(()))
+            let result = memCreateDirectories(st, norm)
+            return (result.unwrapOr(st), result.map { _ in () })
         }
     }
 
@@ -1150,64 +1129,69 @@ impl FileSystem for MemFs {
         }
     }
 
-    func rename(from: String, to: String) -> Result<Void, FsError> {
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        validateExclusions(ignoring)?
         let src = memNormalizePath(from)?
         let dst = memNormalizePath(to)?
-        if src == "/" || dst == "/" {
-            return .err(.permissionDenied("cannot rename root directory"))
+        if src == "/" || dst.hasPrefix(src + "/") {
+            return .err(.invalidInput("cannot copy a directory into itself"))
         }
+        let prefix = src + "/"
         return self.state.withLock { st in
-            guard let srcNode = st.nodes[src] else {
-                return (st, .err(.notFound(src)))
+            match st.nodes[src] {
+                case .none => { return (st, .err(.notFound(src))) }
+                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(src))) }
+                case .some(.dir(_, _)) => {}
             }
-            if src == dst {
-                return (st, .ok(()))
-            }
+            if st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
             match memCheckAncestorsAreDirs(st.nodes, dst) {
                 case let .err(e) => { return (st, .err(e)) }
                 case .ok(_) => {}
             }
-            match srcNode {
-                case .file(_, _, _) => {
-                    match st.nodes[dst] {
-                        case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
-                        case _ => {}
+            var clock = st.clock + 1
+            var updated = st.nodes.inserting(MemNode.dir(448, clock), forKey: dst)
+            var files = 0
+            var directories = 0
+            var bytes = 0
+            for (key, node) in st.nodes {
+                if !key.hasPrefix(prefix) { continue }
+                let relative = key.slice(utf8: prefix.utf8.count..<key.utf8.count) ?? ""
+                var skip = false
+                for part in path.split(relative) {
+                    if ignoredName(part, patterns: ignoring) {
+                        skip = true
+                        break
                     }
-                    let updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
-                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
                 }
-                case .dir(_, _) => {
-                    let srcPrefix = src + "/"
-                    if dst.hasPrefix(srcPrefix) {
-                        return (st, .err(.invalidInput("cannot move directory into itself")))
+                if skip { continue }
+                clock += 1
+                let target = path.join(dst, relative)
+                match node {
+                    case .dir(_, _) => {
+                        directories += 1
+                        updated = updated.inserting(.dir(448, clock), forKey: target)
                     }
-                    match st.nodes[dst] {
-                        case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(dst))) }
-                        case .some(.dir(_, _)) => {
-                            let dstPrefix = dst + "/"
-                            for k in st.nodes.keys() {
-                                if k.hasPrefix(dstPrefix) {
-                                    return (st, .err(.io("target directory not empty: \(dst)")))
-                                }
-                            }
+                    case let .file(data, permissions, _) => {
+                        if bytes > 9223372036854775807 - data.count {
+                            return (st, .err(.invalidInput("copy byte count overflow")))
                         }
-                        case .none => {}
+                        files += 1
+                        bytes += data.count
+                        updated = updated.inserting(.file(data, 384 | (permissions & 64), clock), forKey: target)
                     }
-                    var updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
-                    let srcPrefixBytes = srcPrefix.utf8.count
-                    for k in st.nodes.keys() {
-                        if k.hasPrefix(srcPrefix) {
-                            if let node = st.nodes[k] {
-                                let suffix = k.slice(utf8: srcPrefixBytes..<k.utf8.count) ?? ""
-                                let newKey = dst + "/" + suffix
-                                updated = updated.removing(k).inserting(node, forKey: newKey)
-                            }
-                        }
-                    }
-                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
                 }
             }
+            let stats = CopyStats(files: files, directories: directories, bytes: bytes)
+            return (MemFsState(nodes: updated, clock: clock), .ok(stats))
         }
+    }
+
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        self.memRename(from: from, to: to, exclusive: true)
+    }
+
+    func rename(from: String, to: String) -> Result<Void, FsError> {
+        self.memRename(from: from, to: to, exclusive: false)
     }
 
     func copyFile(from: String, to: String) -> Result<Int, FsError> {
@@ -1231,6 +1215,9 @@ impl FileSystem for MemFs {
                     data = d
                 }
             }
+            if src == dst {
+                return (st, .err(.invalidInput("source and destination identify the same file")))
+            }
             match memCheckAncestorsAreDirs(st.nodes, dst) {
                 case let .err(e) => { return (st, .err(e)) }
                 case .ok(_) => {}
@@ -1245,27 +1232,574 @@ impl FileSystem for MemFs {
         }
     }
 
-    func readDir(_ path: String) -> Result<[DirEntry], FsError> {
-        let norm = memNormalizePath(path)?
-        return self.state.withLock { st in
-            match st.nodes[norm] {
-                case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(norm))) }
-                case .some(.dir(_, _)) => {}
+    func readDir(_ directory: String) -> Result<[DirEntry], FsError> {
+        let norm = memNormalizePath(directory)?
+        return memList(self.state.read(), directory: norm, prefix: norm)
+    }
+}
+
+// ---- Directory capabilities ----
+
+/// Byte counts for the volume containing an existing path.
+pub struct DiskUsage: Equatable, Debug {
+    pub let totalBytes: Int
+    pub let freeBytes: Int
+    pub let availableBytes: Int
+}
+
+pub func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+    OsFs().diskUsage(name)
+}
+
+/// Open a trusted starting directory once and share its handle with workers.
+pub func openRoot(_ directory: String) -> Result<Root, FsError> {
+    OsFs().openRoot(directory)
+}
+
+class NativeDirectory {
+    let id: Int
+}
+
+impl Drop for NativeDirectory {
+    func drop() {
+        let _ = rt_fs_dispose_root(self.id)
+    }
+}
+
+enum RootStorage {
+    case native(NativeDirectory)
+    case memory(MemFs, Int)
+}
+
+/// All names are checked in their original spelling. No component below
+/// an OS root may be a symlink. Copies share the open directory.
+pub struct Root {
+    let storage: RootStorage
+}
+
+func relativeName(_ name: String, directory: Bool) -> Result<String, FsError> {
+    if directory && name == "." { return .ok("") }
+    if name.isEmpty || path.isAbsolute(name) || pathHasNul(name) || name.contains("//") {
+        return .err(.invalidInput("expected a relative path without empty components or NUL"))
+    }
+    if !directory && name.hasSuffix("/") {
+        return .err(.invalidInput("a file name cannot end with /"))
+    }
+    for part in path.split(name) {
+        if part == "." || part == ".." {
+            return .err(.invalidInput("unexpected dot or parent component"))
+        }
+    }
+    return .ok(if name.hasSuffix("/") { name.dropLast(1) } else { name })
+}
+
+// MemFs gives each newly created directory a distinct birth tick. Locate
+// the same object under the lock after a rename. A replacement directory
+// with the original spelling has a different identity.
+func memRootName(_ st: MemFsState, _ identity: Int, _ relative: String) -> Result<String, FsError> {
+    for (key, node) in st.nodes {
+        match node {
+            case let .dir(_, born) => {
+                if born == identity { return .ok(path.join(key, relative)) }
             }
-            var entries: [DirEntry] = []
-            for k in st.nodes.keys() {
-                if k == norm {
-                    continue
+            case .file(_, _, _) => {}
+        }
+    }
+    return .err(.notFound("open directory has been removed"))
+}
+
+func memCreateDirectories(_ st: MemFsState, _ directory: String) -> Result<MemFsState, FsError> {
+    var nodes = st.nodes
+    var clock = st.clock
+    for name in memAncestorPrefixes(directory) {
+        match nodes[name] {
+            case .some(.file(_, _, _)) => { return .err(.notDirectory(name)) }
+            case .some(.dir(_, _)) => {}
+            case .none => {
+                clock += 1
+                nodes = nodes.inserting(.dir(493, clock), forKey: name)
+            }
+        }
+    }
+    return .ok(MemFsState(nodes: nodes, clock: clock))
+}
+
+func memList(_ st: MemFsState, directory: String, prefix: String) -> Result<[DirEntry], FsError> {
+    match st.nodes[directory] {
+        case .none => { return .err(.notFound(directory)) }
+        case .some(.file(_, _, _)) => { return .err(.notDirectory(directory)) }
+        case .some(.dir(_, _)) => {}
+    }
+    var entries: [DirEntry] = []
+    for (key, node) in st.nodes {
+        if key == directory { continue }
+        let part = path.parse(key)
+        if part.dir == directory {
+            let entry = DirEntry(name: part.name, path: path.join(prefix, part.name), kind: memNodeKind(node))
+            entries = entries.appending(entry)
+        }
+    }
+    return .ok(sortDirEntries(entries))
+}
+
+func memWriteBelow(
+    _ st: MemFsState, identity: Int, name: String, data: [UInt8],
+    createParents: Bool, exclusive: Bool, birth: Int
+) -> Result<MemFsState, FsError> {
+    let key = memRootName(st, identity, name)?
+    var ready = st
+    if createParents {
+        ready = memCreateDirectories(st, memParentPath(key))?
+    } else {
+        memCheckAncestorsAreDirs(st.nodes, key)?
+    }
+    match ready.nodes[key] {
+        case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
+        case .some(.file(_, _, _)) => {
+            if exclusive { return .err(.alreadyExists(key)) }
+        }
+        case .none => {}
+    }
+    let clock = ready.clock + 1
+    let updated = ready.nodes.inserting(.file(data, 384, if birth == 0 { clock } else { birth }), forKey: key)
+    return .ok(MemFsState(nodes: updated, clock: clock))
+}
+
+impl Root {
+    pub func readBytes(_ name: String) -> Result<[UInt8], FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWirePayload(rt_fs_root_read_bytes(dir.id, relative)) }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                return match st.nodes[key] {
+                    case .none => .err(.notFound(name))
+                    case .some(.dir(_, _)) => .err(.isDirectory(name))
+                    case let .some(.file(data, _, _)) => .ok(data)
                 }
-                if memParentPath(k) == norm {
-                    if let node = st.nodes[k] {
-                        let name = io.fileName(k) ?? k
-                        entries = entries.appending(DirEntry(name: name, path: k, kind: memNodeKind(node)))
+            }
+        }
+    }
+
+    /// Visit a regular file in nonempty chunks of at most 16 KiB. When
+    /// supplied, the token must match the opened file before the first call.
+    /// Replacing its path during a read cannot redirect later chunks.
+    pub func readChunks(
+        _ name: String, matching token: String? = nil,
+        body: ([UInt8]) -> Result<Void, FsError>
+    ) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        if token == .some("") { return .err(.invalidInput("empty file token")) }
+        match self.storage {
+            case let .native(dir) => {
+                let input = decodeCopyCountWire(rt_fs_root_open_input(dir.id, relative, token ?? ""))?
+                return scoped {
+                    while true {
+                        let chunk = unwrapWirePayload(rt_fs_read_chunk(input))?
+                        if chunk.isEmpty { break }
+                        body(chunk)?
+                    }
+                    return .ok(())
+                } onExit: {
+                    let _ = rt_fs_dispose_input(input)
+                }
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                match st.nodes[key] {
+                    case .none => { return .err(.notFound(name)) }
+                    case .some(.dir(_, _)) => { return .err(.isDirectory(name)) }
+                    case let .some(.file(data, _, birth)) => {
+                        if let token {
+                            if token != "memory-\(birth)" { return .err(.invalidInput("file identity changed")) }
+                        }
+                        var offset = 0
+                        while offset < data.count {
+                            let left = data.count - offset
+                            let next = offset + (if left < 16384 { left } else { 16384 })
+                            body(data.slice(offset..<next))?
+                            offset = next
+                        }
+                        return .ok(())
                     }
                 }
             }
-            return (st, .ok(sortDirEntries(entries)))
+        }
+    }
+
+    pub func readString(_ name: String) -> Result<String, FsError> {
+        decodeUtf8(self.readBytes(name)?)
+    }
+
+    pub func readDir(_ name: String) -> Result<[DirEntry], FsError> {
+        let relative = relativeName(name, directory: true)?
+        match self.storage {
+            case let .native(dir) => {
+                return decodeListDirWire(rt_fs_root_read_dir(dir.id, name), baseDir: relative)
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                return memList(st, directory: key, prefix: relative)
+            }
+        }
+    }
+
+    pub func createDirAll(_ name: String) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: true)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWireVoid(rt_fs_root_create_dirs(dir.id, name)) }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let result = memRootName(st, identity, relative).andThen { key in memCreateDirectories(st, key) }
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+
+    func write(_ name: String, _ data: [UInt8], parents: Bool, exclusive: Bool, birth: Int = 0) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                if exclusive {
+                    return unwrapWireVoid(rt_fs_root_create_new(dir.id, relative, data, parents))
+                }
+                return unwrapWireVoid(rt_fs_root_write_atomic(dir.id, relative, data, parents))
+            }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let result = memWriteBelow(
+                        st, identity: identity, name: relative, data: data,
+                        createParents: parents, exclusive: exclusive, birth: birth
+                    )
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+
+    pub func createNewBytes(_ name: String, _ data: [UInt8], createParents: Bool = false) -> Result<Void, FsError> {
+        self.write(name, data, parents: createParents, exclusive: true)
+    }
+
+    pub func atomicWriteBytes(_ name: String, _ data: [UInt8], createParents: Bool = false) -> Result<Void, FsError> {
+        self.write(name, data, parents: createParents, exclusive: false)
+    }
+
+    pub func atomicWriteString(_ name: String, _ text: String, createParents: Bool = false) -> Result<Void, FsError> {
+        self.atomicWriteBytes(name, text.utf8.toArray(), createParents: createParents)
+    }
+}
+
+/// Private staging area used to publish a fresh tree with a single operation.
+class DirectoryStageHandle {
+    let id: Int
+}
+
+impl Drop for DirectoryStageHandle {
+    func drop() { let _ = rt_fs_directory_abandon(self.id) }
+}
+
+enum DirectoryStage {
+    case disk(DirectoryStageHandle)
+    case memory(MemFs, Int, String, MemFs)
+}
+
+pub class PendingDirectory {
+    let storage: DirectoryStage
+    let staged: Root
+    var closed: Bool = false
+}
+
+func memDestination(_ st: MemFsState, _ identity: Int, _ relative: String) -> Result<String, FsError> {
+    let key = memRootName(st, identity, relative)?
+    memCheckAncestorsAreDirs(st.nodes, key)?
+    if st.nodes[key].isSome { return .err(.alreadyExists(relative)) }
+    return .ok(key)
+}
+
+func memPublishDirectory(
+    _ st: MemFsState, _ identity: Int, _ relative: String, _ tree: MemFsState
+) -> Result<MemFsState, FsError> {
+    let destination = memDestination(st, identity, relative)?
+    var nodes = st.nodes
+    var clock = st.clock
+    // The staging volume has a separate identity space. Reusing one of
+    // its birth ticks could accidentally retarget an already open root.
+    for (source, node) in tree.nodes {
+        let key = if source == "/" { destination } else { destination + source }
+        clock += 1
+        let copied: MemNode = match node {
+            case let .dir(mode, _) => .dir(mode, clock)
+            case let .file(data, mode, _) => .file(data, mode, clock)
+        }
+        nodes = nodes.inserting(copied, forKey: key)
+    }
+    return .ok(MemFsState(nodes: nodes, clock: clock))
+}
+
+impl Root {
+    /// A rename preserves identity. Deletion can eventually recycle a
+    /// token, so check the expected contents when recovering old writes.
+    pub func fileToken(_ name: String) -> Result<String, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWireString(rt_fs_root_file_token(dir.id, relative)) }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                match st.nodes[key] {
+                    case .none => { return .err(.notFound(key)) }
+                    case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
+                    case let .some(.file(_, _, birth)) => { return .ok("memory-\(birth)") }
+                }
+            }
+        }
+    }
+
+    /// Remove one regular file. Directories and links are errors.
+    /// A supplied token must match the current file before unlinking.
+    pub func removeFile(_ name: String, matching token: String? = nil) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                if let token { return unwrapWireVoid(rt_fs_root_remove_matching(dir.id, relative, token)) }
+                return unwrapWireVoid(rt_fs_root_remove_file(dir.id, relative))
+            }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let key = memRootName(st, identity, relative)
+                    match key {
+                        case let .err(e) => { return (st, .err(e)) }
+                        case let .ok(path) => {
+                            match st.nodes[path] {
+                                case .none => { return (st, .err(.notFound(path))) }
+                                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(path))) }
+                                case let .some(.file(_, _, birth)) => {
+                                    if let expected = token {
+                                        if expected != "memory-\(birth)" { return (st, .err(.invalidInput("file replaced before removal"))) }
+                                    }
+                                    let next = MemFsState(nodes: st.nodes.removing(path), clock: st.clock + 1)
+                                    return (next, .ok(()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stage below an existing parent. The final name must still be unused at finish.
+    pub func stageDirectory(_ name: String) -> Result<PendingDirectory, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                let id = decodeCopyCountWire(rt_fs_stage_directory(dir.id, relative))?
+                let root = Root(storage: .native(NativeDirectory(id: id)))
+                return .ok(PendingDirectory(storage: .disk(DirectoryStageHandle(id: id)), staged: root))
+            }
+            case let .memory(files, identity) => {
+                let _ = memDestination(files.state.read(), identity, relative)?
+                let temp = MemFs.empty()
+                let root = temp.openRoot("/")?
+                return .ok(PendingDirectory(storage: .memory(files, identity, relative, temp), staged: root))
+            }
+        }
+    }
+}
+
+impl PendingDirectory {
+    /// Use the returned root only while the staging area is open.
+    pub func root() -> Root { self.staged }
+
+    pub func isClosed() -> Bool { self.closed }
+
+    func complete(_ publish: Bool) -> Result<Void, FsError> {
+        if self.closed {
+            if publish { return .err(.io("closed staging directory")) }
+            return .ok(())
+        }
+        self.closed = true
+        match self.storage {
+            case let .disk(handle) => {
+                if publish { return unwrapWireVoid(rt_fs_directory_finish(handle.id)) }
+                return unwrapWireVoid(rt_fs_directory_discard(handle.id))
+            }
+            case let .memory(files, identity, relative, temp) => {
+                let tree = temp.state.update { st in MemFsState(nodes: [:], clock: st.clock) }
+                if !publish { return .ok(()) }
+                return files.state.withLock { st in
+                    let result = memPublishDirectory(st, identity, relative, tree)
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+
+    /// Publish once. A failed publication discards the staged contents.
+    pub func finish() -> Result<Void, FsError> { self.complete(true) }
+
+    pub func discard() -> Result<Void, FsError> { self.complete(false) }
+
+    /// Cancellation cleanup. Schedule the directory walk outside onExit.
+    pub func abandon() {
+        if self.closed { return }
+        self.closed = true
+        match self.storage {
+            case let .disk(handle) => { let _ = rt_fs_directory_abandon(handle.id) }
+            case .memory(_, _, _, _) => {}
+        }
+    }
+}
+
+/// Select when the destination changes. Only atomicReplace stages the write.
+pub enum WriteMode {
+    case createNew
+    case truncate
+    case append
+    case atomicReplace
+}
+
+class OutputHandle {
+    let id: Int
+}
+
+impl Drop for OutputHandle {
+    func drop() {
+        let _ = rt_fs_output_abandon(self.id)
+    }
+}
+
+enum OutputStorage {
+    case disk(OutputHandle)
+    case memory(Root, String, Bool, bytes.ByteWriter, Int)
+}
+
+/// A task-local destination used by io.withWriter and archive extraction.
+/// After finish or discard, every reference to the same output is closed.
+pub class PendingFile {
+    let storage: OutputStorage
+    var closed: Bool = false
+}
+
+func openOutputWire(_ data: [UInt8]) -> Result<PendingFile, FsError> {
+    let id = decodeCopyCountWire(data)?
+    return .ok(PendingFile(storage: .disk(OutputHandle(id: id))))
+}
+
+pub func openOutput(_ name: String, mode: WriteMode = .createNew) -> Result<PendingFile, FsError> {
+    match mode {
+        case .createNew => openOutputWire(rt_fs_output_create_new(name))
+        case .truncate => openOutputWire(rt_fs_output_truncate(name))
+        case .append => openOutputWire(rt_fs_output_append(name))
+        case .atomicReplace => openOutputWire(rt_fs_output_replace(name))
+    }
+}
+
+impl Root {
+    /// Stage a complete file without touching its destination until finish.
+    /// A fresh name is required unless replacement is explicitly requested.
+    pub func stageFile(
+        _ name: String,
+        createParents: Bool = false,
+        replace: Bool = false
+    ) -> Result<PendingFile, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                return openOutputWire(rt_fs_stage_file(dir.id, relative, createParents, !replace))
+            }
+            case let .memory(files, identity) => {
+                let parent = memParentPath(relative)
+                if createParents && !parent.isEmpty && parent != "." {
+                    self.createDirAll(parent)?
+                }
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                guard let node = st.nodes[memParentPath(key)] else {
+                    return .err(.notFound(memParentPath(key)))
+                }
+                match node {
+                    case .file(_, _, _) => { return .err(.notDirectory(memParentPath(key))) }
+                    case .dir(_, _) => {}
+                }
+                if let entry = st.nodes[key] {
+                    if !replace { return .err(.alreadyExists(name)) }
+                    match entry {
+                        case .dir(_, _) => { return .err(.isDirectory(name)) }
+                        case .file(_, _, _) => {}
+                    }
+                }
+                // Reserve a distinct identity before publication, even
+                // when two writers are racing for the same final name.
+                let birth = files.state.withLock { current in
+                    let tick = current.clock + 1
+                    return (MemFsState(nodes: current.nodes, clock: tick), tick)
+                }
+                return .ok(PendingFile(storage: .memory(self, relative, !replace, bytes.ByteWriter.empty(), birth)))
+            }
+        }
+    }
+}
+
+impl PendingFile {
+    pub func isClosed() -> Bool { self.closed }
+
+    /// Get the file identity while the staged name is still private.
+    pub func fileToken() -> Result<String, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        return match self.storage {
+            case let .disk(file) => unwrapWireString(rt_fs_output_file_token(file.id))
+            case let .memory(_, _, _, _, birth) => .ok("memory-\(birth)")
+        }
+    }
+
+    pub func write(_ chunk: [UInt8]) -> Result<Void, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        match self.storage {
+            case let .disk(file) => { return unwrapWireVoid(rt_fs_output_write(file.id, chunk)) }
+            case let .memory(_, _, _, buffer, _) => {
+                buffer.writeBytes(chunk)
+                return .ok(())
+            }
+        }
+    }
+
+    pub func finish() -> Result<Void, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        let result: Result<Void, FsError> = match self.storage {
+            case let .disk(file) => unwrapWireVoid(rt_fs_output_finish(file.id))
+            case let .memory(root, name, exclusive, buffer, birth) =>
+                root.write(name, buffer.toBytes(), parents: false, exclusive: exclusive, birth: birth)
+        }
+        self.closed = true
+        return result
+    }
+
+    pub func discard() -> Result<Void, FsError> {
+        if self.closed { return .ok(()) }
+        let result: Result<Void, FsError> = match self.storage {
+            case let .disk(file) => unwrapWireVoid(rt_fs_output_discard(file.id))
+            case .memory(_, _, _, _, _) => .ok(())
+        }
+        self.closed = true
+        return result
+    }
+
+    /// Schedule cleanup at scope exit if cancellation prevented finish.
+    pub func abandon() {
+        if self.closed { return }
+        self.closed = true
+        match self.storage {
+            case let .disk(file) => { let _ = rt_fs_output_abandon(file.id) }
+            case .memory(_, _, _, _, _) => {}
         }
     }
 }
@@ -1397,6 +1931,16 @@ pub func copyFile(from: String, to: String) -> Result<Int, FsError> {
     OsFs().copyFile(from: from, to: to)
 }
 
+/// Publish a private copy as one operation. The parent must exist.
+pub func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+    OsFs().copyTree(from: from, to: to, ignoring: ignoring)
+}
+
+/// By default, a cross-volume move returns .crossDevice without copying.
+pub func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+    OsFs().move(from: from, to: to, acrossVolumes: acrossVolumes)
+}
+
 /// Creates a symbolic link at `link` pointing to `target` on the OS filesystem.
 pub func symlink(target: String, link: String) -> Result<Void, FsError> {
     OsFs().symlink(target: target, link: link)
@@ -1434,212 +1978,112 @@ pub func listDir(_ path: String) -> Result<[DirEntry], FsError> {
 
 // ---- Recursive Directory Walk & Glob Matching ----
 
-/// Recursively traverses all entries under `root` in deterministic depth-first
-/// sorted order against any `FileSystem` implementation (does not follow symlinks).
-pub func walkIn<F: FileSystem>(_ fsImpl: F, _ root: String) -> Result<[DirEntry], FsError> {
-    let topEntries = fsImpl.readDir(root)?
-    var results: [DirEntry] = []
-    var stack: [DirEntry] = []
-    // Push in reverse so popping from the end visits entries in ascending sorted order.
-    var i = topEntries.count - 1
-    while i >= 0 {
-        stack = stack.appending(topEntries[i])
-        i -= 1
-    }
-    while !stack.isEmpty {
-        guard let current = stack.last else {
-            break
-        }
-        stack = stack.removingLast()
-        results = results.appending(current)
-        if current.kind == .directory {
-            let children = fsImpl.readDir(current.path)?
-            var c = children.count - 1
-            while c >= 0 {
-                stack = stack.appending(children[c])
-                c -= 1
-            }
-        }
-    }
-    return .ok(results)
+/// An unopened traversal. Each call to iter() reads the tree anew.
+pub struct Walk<F: FileSystem> {
+    let files: F
+    let start: String
+    let ignoring: [String]
 }
 
-/// Recursively traverses all entries under `root` on the OS filesystem.
-pub func walk(_ root: String) -> Result<[DirEntry], FsError> {
-    walkIn(OsFs(), root)
+class WalkLevel {
+    let parent: WalkLevel?
+    let prefix: String
+    let entries: [DirEntry]
+    var index: Int = 0
 }
 
-enum GlobToken {
-    case lit(UInt8)
-    case anyChar
-    case star
-    case globStar
-    case globStarSlash
-    case charClass(Bool, [(UInt8, UInt8)])
+/// A position in a sorted depth-first walk. Only siblings of active
+/// ancestors are kept. An unreadable directory is one final error item.
+pub class WalkCursor<F: FileSystem> {
+    let files: F
+    let ignoring: [String]
+    var pending: String?
+    var level: WalkLevel? = nil
+    var relative: String = ""
 }
 
-func tokenizeGlob(_ pattern: String) -> [GlobToken] {
-    let raw = pattern.utf8.toArray()
-    var tokens: [GlobToken] = []
-    var i = 0
-    while i < raw.count {
-        let b = Int(raw[i])
-        if b == 42 {
-            // '*'
-            if i + 1 < raw.count && Int(raw[i + 1]) == 42 {
-                // Consume consecutive '*' beyond '**'
-                var next = i + 2
-                while next < raw.count && Int(raw[next]) == 42 {
-                    next += 1
-                }
-                if next < raw.count && Int(raw[next]) == 47 {
-                    tokens = tokens.appending(.globStarSlash)
-                    i = next + 1
-                } else {
-                    tokens = tokens.appending(.globStar)
-                    i = next
-                }
-            } else {
-                tokens = tokens.appending(.star)
-                i += 1
-            }
-        } else if b == 63 {
-            // '?'
-            tokens = tokens.appending(.anyChar)
-            i += 1
-        } else if b == 91 {
-            // '[' character class: `[abc]`, `[a-z]`, `[!abc]`, `[^abc]`
-            var j = i + 1
-            var negated = false
-            if j < raw.count && (Int(raw[j]) == 33 || Int(raw[j]) == 94) {
-                negated = true
-                j += 1
-            }
-            var ranges: [(UInt8, UInt8)] = []
-            var closed = false
-            while j < raw.count {
-                if Int(raw[j]) == 93 && !ranges.isEmpty {
-                    closed = true
-                    j += 1
-                    break
-                }
-                if j + 2 < raw.count && Int(raw[j + 1]) == 45 && Int(raw[j + 2]) != 93 {
-                    ranges = ranges.appending((raw[j], raw[j + 2]))
-                    j += 3
-                } else {
-                    ranges = ranges.appending((raw[j], raw[j]))
-                    j += 1
-                }
-            }
-            if closed {
-                tokens = tokens.appending(.charClass(negated, ranges))
-                i = j
-            } else {
-                tokens = tokens.appending(.lit(raw[i]))
-                i += 1
-            }
-        } else {
-            tokens = tokens.appending(.lit(raw[i]))
-            i += 1
-        }
+impl<F: FileSystem> Sequence for Walk<F> {
+    func iter() -> WalkCursor<F> {
+        WalkCursor(files: self.files, ignoring: self.ignoring, pending: .some(self.start))
     }
-    return tokens
 }
 
-func matchesCharClass(_ ch: UInt8, negated: Bool, ranges: [(UInt8, UInt8)]) -> Bool {
-    let cv = Int(ch)
-    var hit = false
-    for r in ranges {
-        if cv >= Int(r.0) && cv <= Int(r.1) {
-            hit = true
-            break
-        }
-    }
-    if negated {
-        return !hit
-    }
-    return hit
-}
-
-func globMatchStarSlash(_ s: [UInt8], _ sLen: Int, _ idx: Int, _ nextRow: [Bool], _ revCur: [Bool]) -> Bool {
-    if nextRow[idx] {
-        return true
-    }
-    var k = idx
-    while k < sLen {
-        if Int(s[k]) == 47 {
-            let afterSlash = k + 1
-            return revCur[sLen - afterSlash]
-        }
-        k += 1
+func ignoredName(_ name: String, patterns: [String]) -> Bool {
+    for pattern in patterns {
+        if globMatch(pattern: pattern, path: name) { return true }
     }
     return false
 }
 
-/// Matches `path` against a glob `pattern` supporting `*`, `?`, `**`, `**/`, and `[abc]` / `[a-z]` / `[!abc]`.
-pub func globMatch(pattern: String, path: String) -> Bool {
-    let tokens = tokenizeGlob(pattern)
-    let s = path.utf8.toArray()
-    let tLen = tokens.count
-    let sLen = s.count
-
-    // Bottom-up DP row: `nextRow[si]` == matches(tokens[ti+1..], s[si..])
-    var nextRow: [Bool] = []
-    var si = 0
-    while si <= sLen {
-        nextRow = nextRow.appending(si == sLen)
-        si += 1
-    }
-
-    var ti = tLen - 1
-    while ti >= 0 {
-        let tok = tokens[ti]
-        // Build `revCur` right-to-left: `revCur[sLen - idx]` == `curRow[idx]`
-        var revCur: [Bool] = []
-        var idx = sLen
-        while idx >= 0 {
-            let matched = match tok {
-                case let .lit(expected) => idx < sLen && s[idx] == expected && nextRow[idx + 1]
-                case .anyChar => idx < sLen && Int(s[idx]) != 47 && nextRow[idx + 1]
-                case let .charClass(neg, ranges) => idx < sLen && Int(s[idx]) != 47 && matchesCharClass(s[idx], negated: neg, ranges: ranges) && nextRow[idx + 1]
-                case .star => nextRow[idx] || (idx < sLen && Int(s[idx]) != 47 && revCur[sLen - (idx + 1)])
-                case .globStar => nextRow[idx] || (idx < sLen && revCur[sLen - (idx + 1)])
-                case .globStarSlash => globMatchStarSlash(s, sLen, idx, nextRow, revCur)
+impl<F: FileSystem> Cursor for WalkCursor<F> {
+    func next() -> Result<DirEntry, FsError>? {
+        // Delay descent until the next pull. A caller can stop at a
+        // directory without having opened any of its children.
+        if let directory = self.pending {
+            self.pending = nil
+            match self.files.readDirForWalk(directory) {
+                case let .err(e) => {
+                    self.level = nil
+                    return .some(.err(e))
+                }
+                case let .ok(entries) => {
+                    self.level = .some(WalkLevel(parent: self.level, prefix: self.relative, entries: entries))
+                }
             }
-            revCur = revCur.appending(matched)
-            idx -= 1
         }
-        var curRow: [Bool] = []
-        var ri = sLen
-        while ri >= 0 {
-            curRow = curRow.appending(revCur[ri])
-            ri -= 1
+        while true {
+            guard let current = self.level else { return nil }
+            if current.index >= current.entries.count {
+                self.level = current.parent
+                continue
+            }
+            let entry = current.entries[current.index]
+            current.index += 1
+            if ignoredName(entry.name, patterns: self.ignoring) { continue }
+            self.relative = path.join(current.prefix, entry.name)
+            if entry.isDir() { self.pending = .some(entry.path) }
+            return .some(.ok(entry))
         }
-        nextRow = curRow
-        ti -= 1
+        return nil
     }
-    return nextRow[0]
 }
 
-func relativeToRoot(_ root: String, _ fullPath: String) -> String {
-    var cleanRoot = root
-    while cleanRoot.utf8.count > 1 && cleanRoot.hasSuffix("/") {
-        cleanRoot = cleanRoot.slice(utf8: 0..<(cleanRoot.utf8.count - 1)) ?? cleanRoot
-    }
-    let prefix = if cleanRoot == "/" { "/" } else { cleanRoot + "/" }
-    if fullPath.hasPrefix(prefix) {
-        return fullPath.slice(utf8: prefix.utf8.count..<fullPath.utf8.count) ?? fullPath
-    }
-    return fullPath
+/// Read siblings in sorted order and skip matching names before descent.
+pub func walkEntriesIn<F: FileSystem>(_ files: F, _ root: String, ignoring: [String] = []) -> Walk<F> {
+    Walk(files: files, start: root, ignoring: ignoring)
 }
 
-/// Finds all entries under `root` whose relative path matches `pattern`, sorted lexicographically.
+pub func walkEntries(_ root: String, ignoring: [String] = []) -> Walk<OsFs> {
+    walkEntriesIn(OsFs(), root, ignoring: ignoring)
+}
+
+pub func walkIn<F: FileSystem>(_ fsImpl: F, _ root: String) -> Result<[DirEntry], FsError> {
+    var entries: [DirEntry] = []
+    for result in walkEntriesIn(fsImpl, root) {
+        entries = entries.appending(result?)
+    }
+    return .ok(entries)
+}
+
+pub func walk(_ root: String) -> Result<[DirEntry], FsError> {
+    walkIn(OsFs(), root)
+}
+
+/// Match UTF-8 bytes using `?`, `*`, `**`, `**/` or a bracketed class.
+/// This is also the matcher used for exclusions during a tree copy.
+pub func globMatch(pattern: String, path: String) -> Bool {
+    rt_fs_glob_match(pattern, path)
+}
+
+/// Keep the path spelling supplied by the backend. The cursor tracks
+/// the relative name independently even when the backend anchors paths.
 pub func globIn<F: FileSystem>(_ fsImpl: F, root: String, pattern: String) -> Result<[String], FsError> {
-    let entries = walkIn(fsImpl, root)?
-    let matchAbsolute = pattern.hasPrefix("/")
+    let cursor = walkEntriesIn(fsImpl, root).iter()
+    let absolute = path.isAbsolute(pattern)
     var matched: [String] = []
-    for entry in entries {
-        let candidate = if matchAbsolute { entry.path } else { relativeToRoot(root, entry.path) }
+    for result in cursor {
+        let entry = result?
+        let candidate = if absolute { entry.path } else { cursor.relative }
         if globMatch(pattern: pattern, path: candidate) {
             matched = matched.appending(entry.path)
         }
@@ -1655,13 +2099,11 @@ pub func glob(root: String, pattern: String) -> Result<[String], FsError> {
 // ---- Private Test Harness Helpers ----
 
 func createTestTempDir(_ prefix: String) -> Result<String, FsError> {
-    let empty: [UInt8] = []
-    return unwrapWireString(__rt_fs_op(FS_OP_CREATE_TEMP, "", prefix, empty, 1))
+    return unwrapWireString(rt_fs_create_temp_dir("", prefix))
 }
 
 func quietRemoveDirAll(_ path: String) {
-    let empty: [UInt8] = []
-    let _ = __rt_fs_op(FS_OP_REMOVE, path, "", empty, REMOVE_FLAG_DIR_ALL)
+    let _ = rt_fs_dispose_dir_all(path)
 }
 
 func withOsTestDir(_ prefix: String, _ body: (OsFs, String) -> Void) {
@@ -1680,7 +2122,7 @@ func withOsTestDir(_ prefix: String, _ body: (OsFs, String) -> Void) {
 // Generic `<F: FileSystem>` test suites run identically against BOTH `MemFs` and `OsFs`!
 
 func runSuiteReadWriteAppendAtomic<F: FileSystem>(_ fsImpl: F, _ root: String) {
-    let p1 = io.joinPath(root, "hello.txt")
+    let p1 = path.join(root, "hello.txt")
     #expect(!fsImpl.exists(p1))
     #expect(!fsImpl.isFile(p1))
     #expect(!fsImpl.isDir(p1))
@@ -1697,7 +2139,7 @@ func runSuiteReadWriteAppendAtomic<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(fsImpl.readString(p1).unwrapOr("") == msg + "\nline2")
 
     // Append creates missing file
-    let p2 = io.joinPath(root, "appended.bin")
+    let p2 = path.join(root, "appended.bin")
     let rawA: [UInt8] = [UInt8(1), UInt8(2), UInt8(3)]
     let rawB: [UInt8] = [UInt8(4), UInt8(5)]
     #expect(fsImpl.appendBytes(p2, rawA).isOk)
@@ -1706,21 +2148,21 @@ func runSuiteReadWriteAppendAtomic<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(gotBytes.count == 5 && Int(gotBytes[0]) == 1 && Int(gotBytes[4]) == 5)
 
     // Atomic write creates and overwrites cleanly
-    let p3 = io.joinPath(root, "atomic.json")
+    let p3 = path.join(root, "atomic.json")
     #expect(fsImpl.atomicWriteString(p3, "{\"v\":1}").isOk)
     #expect(fsImpl.readString(p3).unwrapOr("") == "{\"v\":1}")
     #expect(fsImpl.atomicWriteString(p3, "{\"v\":2}").isOk)
     #expect(fsImpl.readString(p3).unwrapOr("") == "{\"v\":2}")
 
     // Empty file roundtrip
-    let pEmpty = io.joinPath(root, "empty.txt")
+    let pEmpty = path.join(root, "empty.txt")
     #expect(fsImpl.writeBytes(pEmpty, []).isOk)
     #expect(fsImpl.readBytes(pEmpty).unwrapOr([UInt8(9)]).isEmpty)
     #expect(fsImpl.readString(pEmpty).unwrapOr("x") == "")
 }
 
 func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
-    let lockPath = io.joinPath(root, "exclusive.lock")
+    let lockPath = path.join(root, "exclusive.lock")
     #expect(fsImpl.createNewBytes(lockPath, "pid=1".utf8.toArray()).isOk)
     let second = fsImpl.createNewBytes(lockPath, "pid=2".utf8.toArray())
     let isAlreadyExists = match second {
@@ -1731,7 +2173,7 @@ func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(fsImpl.readString(lockPath).unwrapOr("") == "pid=1")
 
     // Reading nonexistent file -> .notFound
-    let missingRes = fsImpl.readString(io.joinPath(root, "does-not-exist.txt"))
+    let missingRes = fsImpl.readString(path.join(root, "does-not-exist.txt"))
     let isNotFound = match missingRes {
         case .err(.notFound(_)) => true
         case _ => false
@@ -1739,7 +2181,7 @@ func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(isNotFound)
 
     // Reading a directory as a file -> .isDirectory
-    let subDir = io.joinPath(root, "adir")
+    let subDir = path.join(root, "adir")
     #expect(fsImpl.createDir(subDir).isOk)
     let readDirAsFile = fsImpl.readBytes(subDir)
     let isDirErr = match readDirAsFile {
@@ -1756,7 +2198,7 @@ func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(emptyErr)
 
     // Invalid UTF-8 bytes fail readString cleanly
-    let badUtf8Path = io.joinPath(root, "bad.bin")
+    let badUtf8Path = path.join(root, "bad.bin")
     let badBytes: [UInt8] = [UInt8(255), UInt8(254)]
     #expect(fsImpl.writeBytes(badUtf8Path, badBytes).isOk)
     let badStr = match fsImpl.readString(badUtf8Path) {
@@ -1767,7 +2209,7 @@ func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
 }
 
 func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) {
-    let absentMeta = fsImpl.metadata(io.joinPath(root, "nope"))
+    let absentMeta = fsImpl.metadata(path.join(root, "nope"))
     match absentMeta {
         case let .ok(m) => {
             #expect(!m.exists && !m.isFile() && !m.isDir() && !m.isSymlink())
@@ -1775,7 +2217,7 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) 
         case .err(_) => #expect(false)
     }
 
-    let nested = io.joinPath(root, "a/b/c")
+    let nested = path.join(root, "a/b/c")
     #expect(fsImpl.createDirAll(nested).isOk)
     #expect(fsImpl.createDirAll(nested).isOk) // idempotent
     #expect(fsImpl.isDir(nested))
@@ -1787,7 +2229,7 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) 
     }
     #expect(dupDir)
 
-    let f1 = io.joinPath(nested, "data.txt")
+    let f1 = path.join(nested, "data.txt")
     #expect(fsImpl.writeString(f1, "0123456789").isOk)
     match fsImpl.metadata(f1) {
         case let .ok(m) => {
@@ -1799,13 +2241,13 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) 
     }
 
     // copyFile
-    let f2 = io.joinPath(nested, "copy.txt")
+    let f2 = path.join(nested, "copy.txt")
     let copied = fsImpl.copyFile(from: f1, to: f2)
     #expect(copied.unwrapOr(-1) == 10)
     #expect(fsImpl.readString(f2).unwrapOr("") == "0123456789")
 
     // rename file
-    let f3 = io.joinPath(nested, "moved.txt")
+    let f3 = path.join(nested, "moved.txt")
     #expect(fsImpl.rename(from: f2, to: f3).isOk)
     #expect(!fsImpl.exists(f2))
     #expect(fsImpl.readString(f3).unwrapOr("") == "0123456789")
@@ -1828,25 +2270,25 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) 
     #expect(!fsImpl.exists(nested))
 
     // rename directory + removeDirAll
-    let dirSrc = io.joinPath(root, "a/b")
-    let dirDst = io.joinPath(root, "a/b_renamed")
-    #expect(fsImpl.writeString(io.joinPath(dirSrc, "keep.txt"), "ok").isOk)
+    let dirSrc = path.join(root, "a/b")
+    let dirDst = path.join(root, "a/b_renamed")
+    #expect(fsImpl.writeString(path.join(dirSrc, "keep.txt"), "ok").isOk)
     #expect(fsImpl.rename(from: dirSrc, to: dirDst).isOk)
     #expect(!fsImpl.exists(dirSrc))
-    #expect(fsImpl.readString(io.joinPath(dirDst, "keep.txt")).unwrapOr("") == "ok")
+    #expect(fsImpl.readString(path.join(dirDst, "keep.txt")).unwrapOr("") == "ok")
 
-    #expect(fsImpl.removeDirAll(io.joinPath(root, "a")).isOk)
-    #expect(!fsImpl.exists(io.joinPath(root, "a")))
+    #expect(fsImpl.removeDirAll(path.join(root, "a")).isOk)
+    #expect(!fsImpl.exists(path.join(root, "a")))
 }
 
 func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
-    #expect(fsImpl.createDirAll(io.joinPath(root, "src/net")).isOk)
-    #expect(fsImpl.createDirAll(io.joinPath(root, "docs")).isOk)
-    #expect(fsImpl.writeString(io.joinPath(root, "README.md"), "# hi").isOk)
-    #expect(fsImpl.writeString(io.joinPath(root, "main.finch"), "func main() {}").isOk)
-    #expect(fsImpl.writeString(io.joinPath(root, "src/lib.finch"), "pub func a() {}").isOk)
-    #expect(fsImpl.writeString(io.joinPath(root, "src/net/http.finch"), "pub func b() {}").isOk)
-    #expect(fsImpl.writeString(io.joinPath(root, "docs/guide.md"), "doc").isOk)
+    #expect(fsImpl.createDirAll(path.join(root, "src/net")).isOk)
+    #expect(fsImpl.createDirAll(path.join(root, "docs")).isOk)
+    #expect(fsImpl.writeString(path.join(root, "README.md"), "# hi").isOk)
+    #expect(fsImpl.writeString(path.join(root, "main.finch"), "func main() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "src/lib.finch"), "pub func a() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "src/net/http.finch"), "pub func b() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "docs/guide.md"), "doc").isOk)
 
     match walkIn(fsImpl, root) {
         case let .ok(entries) => {
@@ -1892,7 +2334,7 @@ func runSuiteConcurrentAccess<F: FileSystem>(_ fsImpl: F, _ root: String) {
         while i < 8 {
             let id = i
             scope.spawn {
-                let p = io.joinPath(root, "worker_\(id).txt")
+                let p = path.join(root, "worker_\(id).txt")
                 let expected = "payload-\(id)"
                 if fsImpl.atomicWriteString(p, expected).isOk {
                     if fsImpl.readString(p).unwrapOr("") == expected {
@@ -1914,14 +2356,14 @@ struct ConfigStore<F: FileSystem> {
     let baseDir: String
 }
 
-impl < F: FileSystem > ConfigStore<F> {
+impl<F: FileSystem> ConfigStore<F> {
     func save(name: String, value: String) -> Result<Void, FsError> {
         self.backend.createDirAll(self.baseDir)?
-        return self.backend.atomicWriteString(io.joinPath(self.baseDir, name + ".cfg"), value)
+        return self.backend.atomicWriteString(path.join(self.baseDir, name + ".cfg"), value)
     }
 
     func load(name: String) -> Result<String, FsError> {
-        self.backend.readString(io.joinPath(self.baseDir, name + ".cfg"))
+        self.backend.readString(path.join(self.baseDir, name + ".cfg"))
     }
 }
 
@@ -2052,7 +2494,7 @@ func fsGenericConfigStoreRunsOnMemFsAndOsFs() {
     #expect(memStore.load(name: "db").unwrapOr("") == "sqlite://mem")
 
     withOsTestDir("finch-fs-store-") { osfs, dir in
-        let osStore = ConfigStore(backend: osfs, baseDir: io.joinPath(dir, "cfg"))
+        let osStore = ConfigStore(backend: osfs, baseDir: path.join(dir, "cfg"))
         #expect(osStore.save(name: "db", value: "sqlite://disk").isOk)
         #expect(osStore.load(name: "db").unwrapOr("") == "sqlite://disk")
     }
@@ -2061,8 +2503,8 @@ func fsGenericConfigStoreRunsOnMemFsAndOsFs() {
 @Test
 func fsOsSymlinkReadLinkAndCanonicalize() {
     withOsTestDir("finch-fs-sym-") { osfs, dir in
-        let target = io.joinPath(dir, "target.txt")
-        let link = io.joinPath(dir, "alias.txt")
+        let target = path.join(dir, "target.txt")
+        let link = path.join(dir, "alias.txt")
         #expect(osfs.writeString(target, "linked-content").isOk)
         #expect(osfs.symlink(target: target, link: link).isOk)
 
@@ -2088,7 +2530,7 @@ func fsOsSymlinkReadLinkAndCanonicalize() {
 @Test
 func fsOsSetPermissionsAndReadonlyFlag() {
     withOsTestDir("finch-fs-perm-") { osfs, dir in
-        let f = io.joinPath(dir, "secret.txt")
+        let f = path.join(dir, "secret.txt")
         #expect(osfs.writeString(f, "data").isOk)
         // 0o444 == 292 (readonly)
         #expect(osfs.setPermissions(f, mode: 292).isOk)
@@ -2114,7 +2556,7 @@ func fsOsTempDirAndTopLevelWrappers() {
     #expect(!tmp.isEmpty && isDir(tmp))
 
     withOsTestDir("finch-fs-top-") { _, dir in
-        let f = io.joinPath(dir, "top.txt")
+        let f = path.join(dir, "top.txt")
         #expect(write(f, "one").isOk)
         #expect(append(f, "-two").isOk)
         #expect(readString(f).unwrapOr("") == "one-two")
@@ -2122,9 +2564,9 @@ func fsOsTempDirAndTopLevelWrappers() {
         #expect(readString(f).unwrapOr("") == "three")
         #expect(exists(f) && isFile(f) && !isDir(f))
 
-        let f2 = io.joinPath(dir, "top2.txt")
+        let f2 = path.join(dir, "top2.txt")
         #expect(copyFile(from: f, to: f2).unwrapOr(0) == 5)
-        let f3 = io.joinPath(dir, "top3.txt")
+        let f3 = path.join(dir, "top3.txt")
         #expect(rename(from: f2, to: f3).isOk)
         #expect(exists(f3) && !exists(f2))
 
@@ -2254,4 +2696,305 @@ func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
     #expect(!exists(filePath))
     #expect(removeAll(root).isOk)
     #expect(!exists(root))
+}
+
+@Test
+func fsNeverTruncatesItsSource() {
+    let files = MemFs.empty()
+    #expect(files.writeString("a", "Hello").isOk)
+    let duplicate = files.copyFile(from: "a", to: "/x/../a")
+    match duplicate {
+        case .err(.invalidInput(_)) => {}
+        case _ => precondition(false)
+    }
+    #expect(files.readString("a") == .ok("Hello"))
+    withOsTestDir("copy-alias") { disk, dir in
+        let source = path.join(dir, "file")
+        let link = path.join(dir, "link")
+        #expect(disk.writeString(source, "Hello").isOk)
+        #expect(disk.symlink(target: source, link: link).isOk)
+        #expect(disk.copyFile(from: source, to: source).isErr)
+        #expect(disk.copyFile(from: source, to: link).isErr)
+        #expect(disk.readString(source) == .ok("Hello"))
+    }
+}
+
+@Test
+func fsRelativeGlobUsesComponents() {
+    let files = MemFs.empty()
+    #expect(files.createDirAll("archive/pages").isOk)
+    #expect(files.createDirAll("archive2/pages").isOk)
+    #expect(files.writeString("archive/pages/index.html", "ok").isOk)
+    #expect(files.writeString("archive2/pages/other.html", "sibling").isOk)
+    let hit = ["/archive/pages/index.html"]
+    for base in ["archive", "/archive", "archive/", "./archive//"] {
+        #expect(globIn(files, root: base, pattern: "pages/*.html") == .ok(hit))
+        #expect(globIn(files, root: base, pattern: "/archive/pages/*.html") == .ok(hit))
+    }
+    for base in [".", "/"] {
+        #expect(globIn(files, root: base, pattern: "archive/pages/*.html") == .ok(hit))
+    }
+}
+
+@Test
+func fsWalkResumesPrunesAndReportsOneError() {
+    let files = MemFs.empty()
+    let source = walkEntriesIn(files, "archive", ignoring: [".git", "target"])
+    let before = source.iter()
+    #expect(files.createDirAll("archive/target").isOk)
+    #expect(files.createDirAll("archive/a/.git").isOk)
+    #expect(files.writeString("archive/a/file", "content").isOk)
+    #expect(files.writeString("archive/b", "more").isOk)
+    for result in before {
+        #expect(result.map { item in item.name } == .ok("a"))
+        break
+    }
+    var rest: [String] = []
+    for result in before {
+        if let item = result.ok() { rest = rest.appending(item.name) }
+    }
+    #expect(rest == ["file", "b"])
+    let second = source.iter()
+    #expect(second.next().isSome)
+    #expect(files.removeDirAll("archive/a").isOk)
+    guard let failed = second.next() else { precondition(false)
+        return }
+    #expect(failed.isErr)
+    #expect(second.next().isNone)
+    #expect(second.next().isNone)
+}
+
+func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
+    let dir = path.join(base, "current")
+    let moved = path.join(base, "moved")
+    precondition(files.createDirAll(dir).isOk)
+    guard let root = files.openRoot(dir).ok() else {
+        precondition(false)
+        return
+    }
+    for name in ["", "a/../page", "/page", "./page", "a//b", "page/", "a/.", "a/\u{00}x"] {
+        precondition(root.atomicWriteString(name, "bad", createParents: true).isErr)
+    }
+    precondition(root.readDir(".").unwrapOr([]).isEmpty)
+    guard let writer = root.stageFile("result").ok() else {
+        precondition(false)
+        return
+    }
+    let token = writer.fileToken().unwrapOr("")
+    precondition(!token.isEmpty && writer.write([1]).isOk && writer.finish().isOk)
+    precondition(writer.fileToken().isErr)
+    precondition(root.fileToken("result").ok() == .some(token))
+    precondition(root.atomicWriteBytes("result", [1]).isOk)
+    let replacement = root.fileToken("result").unwrapOr("")
+    precondition(!replacement.isEmpty && replacement != token)
+    precondition(root.removeFile("result", matching: .some(token)).isErr)
+    precondition(root.readBytes("result").ok() == .some([UInt8(1)]))
+    precondition(root.removeFile("result", matching: .some(replacement)).isOk)
+    precondition(root.fileToken("result").isErr)
+    let original = "a".repeating(52000).utf8.toArray()
+    precondition(root.createNewBytes("input", original).isOk)
+    let inputToken = root.fileToken("input").ok()
+    var seen: [UInt8] = []
+    let copied = root.readChunks("input", matching: inputToken) { chunk in
+        precondition(chunk.count > 0 && chunk.count <= 16384)
+        if seen.isEmpty { root.atomicWriteString("input", "replacement")? }
+        seen = seen.appending(contentsOf: chunk)
+        return .ok(())
+    }
+    precondition(copied.isOk && seen == original)
+    precondition(root.readString("input").ok() == .some("replacement"))
+    var visits = 0
+    let stale = root.readChunks("input", matching: inputToken) { _ in
+        visits += 1
+        return .ok(())
+    }
+    precondition(stale.isErr && visits == 0)
+    let stopped = root.readChunks("input") { _ in
+        visits += 1
+        return .err(.io("stop"))
+    }
+    precondition(stopped == .err(.io("stop")) && visits == 1)
+    precondition(root.atomicWriteBytes("input", []).isOk)
+    let empty = root.readChunks("input") { _ in
+        visits += 1
+        return .ok(())
+    }
+    precondition(empty.isOk && visits == 1)
+    precondition(root.atomicWriteString("pages/a", "one").isErr)
+    par let a = root.atomicWriteString("pages/a", "one", createParents: true)
+    par let b = root.atomicWriteString("pages/b", "two", createParents: true)
+    precondition(a.isOk && b.isOk)
+    par let x = root.createNewBytes("pages/lock", [1])
+    par let y = root.createNewBytes("pages/lock", [2])
+    precondition(x.isOk != y.isOk)
+    let entries = root.readDir("pages").unwrapOr([])
+    precondition(entries.count == 3)
+    precondition(entries[0].path == "pages/a")
+    precondition(root.readString(entries[0].path).unwrapOr("") == "one")
+    precondition(root.createDirAll("other/nested").isOk)
+    precondition(files.rename(from: dir, to: moved).isOk)
+    precondition(files.createDirAll(dir).isOk)
+    precondition(root.atomicWriteString("pages/a", "after").isOk)
+    precondition(files.readString(path.join(moved, "pages/a")).unwrapOr("") == "after")
+    precondition(!files.exists(path.join(dir, "pages/a")))
+}
+
+@Test
+func fsRootsRetainTheirDirectory() {
+    let memory = MemFs.empty()
+    checkRoot(memory, "/")
+    precondition(memory.diskUsage("/").isErr)
+    withOsTestDir("root-dir") { files, base in
+        checkRoot(files, base)
+        guard let usage = diskUsage(base).ok() else {
+            precondition(false)
+            return
+        }
+        precondition(usage.totalBytes > 0 && usage.availableBytes <= usage.freeBytes)
+    }
+}
+
+@Test
+func fsRootsNeverTraverseLinks() {
+    withOsTestDir("root-links") { disk, base in
+        let file = path.join(base, "outside")
+        let directory = path.join(base, "inside")
+        precondition(disk.writeString(file, "unchanged").isOk)
+        precondition(disk.createDir(directory).isOk)
+        precondition(disk.symlink(target: file, link: path.join(directory, "leaf")).isOk)
+        precondition(disk.symlink(target: base, link: path.join(directory, "link")).isOk)
+        guard let root = openRoot(directory).ok() else {
+            precondition(false)
+            return
+        }
+        precondition(root.readString("leaf").isErr)
+        let link = root.readChunks("leaf") { _ in .ok(()) }
+        precondition(link.isErr)
+        precondition(root.atomicWriteString("leaf", "wrong").isErr)
+        precondition(root.atomicWriteString("link/outside", "wrong", createParents: true).isErr)
+        precondition(root.createDirAll("link/child").isErr)
+        precondition(disk.readString(file).unwrapOr("") == "unchanged")
+        precondition(!disk.exists(path.join(base, "child")))
+        precondition(walk(directory).unwrapOr([]).count == 2)
+    }
+}
+
+func checkTreeCopies<F: FileSystem>(_ files: F, _ base: String) {
+    let src = path.join(base, "source")
+    let dst = path.join(base, "copied")
+    let moved = path.join(base, "moved")
+    precondition(files.createDirAll(path.join(src, "a/empty")).isOk)
+    precondition(files.createDirAll(path.join(src, "cache")).isOk)
+    precondition(files.writeString(path.join(src, ".config"), "cfg").isOk)
+    precondition(files.writeString(path.join(src, "a/page"), "12345").isOk)
+    precondition(files.writeString(path.join(src, "a/file9.tmp"), "ignored").isOk)
+    precondition(files.writeString(path.join(src, "cache/huge"), "ignored").isOk)
+    precondition(files.copyTree(from: src, to: path.join(src, "inside")).isErr)
+    precondition(!files.exists(path.join(src, "inside")))
+    precondition(files.copyTree(from: src, to: dst, ignoring: ["a/file*"]).isErr)
+    precondition(files.copyTree(from: src, to: dst, ignoring: ["x\0y"]).isErr)
+    precondition(!files.exists(dst))
+    let result = files.copyTree(from: src, to: dst, ignoring: ["c?che", "file[0-9].tmp"])
+    precondition(result == .ok(CopyStats(files: 2, directories: 2, bytes: 8)))
+    precondition(files.isDir(path.join(dst, "a/empty")))
+    precondition(files.readString(path.join(dst, ".config")).unwrapOr("") == "cfg")
+    precondition(files.readString(path.join(dst, "a/page")).unwrapOr("") == "12345")
+    precondition(!files.exists(path.join(dst, "a/file9.tmp")))
+    precondition(!files.exists(path.join(dst, "cache")))
+    precondition(files.copyTree(from: src, to: dst).isErr)
+    precondition(files.move(from: src, to: dst).isErr)
+    precondition(files.isDir(src))
+    precondition(files.move(from: dst, to: moved).isOk)
+    precondition(!files.exists(dst))
+    precondition(files.isDir(path.join(moved, "a/empty")))
+    precondition(files.move(from: path.join(moved, "a/page"), to: dst, acrossVolumes: .copyThenRemove).isOk)
+    precondition(files.readString(dst).unwrapOr("") == "12345")
+    precondition(files.move(from: dst, to: dst).isErr)
+    precondition(files.readString(path.join(src, "a/file9.tmp")).unwrapOr("") == "ignored")
+    precondition(files.copyTree(from: src, to: path.join(base, "absent/dir")).isErr)
+    precondition(files.copyTree(from: src, to: path.join(dst, "dir")).isErr)
+}
+
+@Test
+func fsCopyTreeAndExclusiveMove() {
+    checkTreeCopies(MemFs.empty(), "/")
+    withOsTestDir("tree-copy") { files, base in checkTreeCopies(files, base) }
+}
+
+@Test
+func fsCopyTreeRefusesLinksAndCleansStaging() {
+    withOsTestDir("tree-copy-link") { files, base in
+        let src = path.join(base, "src")
+        let dst = path.join(base, "dst")
+        let alias = path.join(base, "alias")
+        precondition(files.createDirAll(path.join(src, "a")).isOk)
+        precondition(files.writeString(path.join(src, "a/exe"), "x").isOk)
+        precondition(files.setPermissions(path.join(src, "a/exe"), mode: 511).isOk)
+        precondition(files.symlink(target: src, link: alias).isOk)
+        precondition(files.symlink(target: "missing", link: path.join(src, "z-link")).isOk)
+        precondition(copyTree(from: alias, to: dst).isErr)
+        precondition(copyTree(from: src, to: path.join(alias, "inside")).isErr)
+        precondition(copyTree(from: src, to: dst).isErr)
+        precondition(files.readDir(base).unwrapOr([]).count == 2)
+        precondition(copyTree(from: src, to: dst, ignoring: ["z-*"]).isOk)
+        guard let mode = files.metadata(path.join(dst, "a/exe")).ok() else {
+            precondition(false)
+            return
+        }
+        precondition((mode.permissions & 511) == 448)
+        let dangling = path.join(base, "dangling")
+        precondition(files.symlink(target: "absent", link: dangling).isOk)
+        precondition(move(from: dst, to: dangling).isErr)
+        precondition(files.isDir(dst))
+        precondition(files.readLink(dangling).unwrapOr("") == "absent")
+    }
+}
+
+func checkPendingDirectory<F: FileSystem>(_ files: F, _ parent: String) {
+    guard let root = files.openRoot(parent).ok() else {
+        precondition(false)
+        return
+    }
+    let initial = root.readDir(".").unwrapOr([]).count
+    precondition(root.stageDirectory("../away").isErr)
+    precondition(root.stageDirectory("missing/parent").isErr)
+    guard let staged = root.stageDirectory("published").ok() else {
+        precondition(false)
+        return
+    }
+    let subdir = staged.root()
+    precondition(subdir.atomicWriteString("child/data", "whole", createParents: true).isOk)
+    precondition(root.readDir("published").isErr)
+    precondition(staged.finish().isOk)
+    precondition(staged.isClosed() && staged.finish().isErr)
+    precondition(subdir.readString("child/data").isErr)
+    precondition(root.readString("published/child/data").unwrapOr("") == "whole")
+    precondition(root.removeFile("published/child").isErr)
+    precondition(root.removeFile("../published/child/data").isErr)
+    precondition(root.removeFile("published/child/data").isOk)
+    precondition(root.removeFile("published/child/data").isErr)
+    precondition(root.stageDirectory("published").isErr)
+    guard let race = root.stageDirectory("new").ok() else {
+        precondition(false)
+        return
+    }
+    precondition(race.root().atomicWriteString("lost", "no").isOk)
+    precondition(root.atomicWriteString("new", "winner").isOk)
+    precondition(race.finish().isErr)
+    precondition(root.readString("new").unwrapOr("") == "winner")
+    guard let abort = root.stageDirectory("aborted").ok() else {
+        precondition(false)
+        return
+    }
+    precondition(abort.root().atomicWriteString("a/b/c", "gone", createParents: true).isOk)
+    precondition(abort.discard().isOk && abort.discard().isOk)
+    precondition(root.readDir(".").unwrapOr([]).count == initial + 2)
+}
+
+@Test
+func fsPendingDirectoryPublishesOnceOrRollsBack() {
+    checkPendingDirectory(MemFs.empty(), "/")
+    withOsTestDir("staged-dir") { files, base in
+        checkPendingDirectory(files, base)
+    }
 }

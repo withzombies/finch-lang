@@ -150,16 +150,25 @@ impl<'src> Parser<'src> {
                 | Keyword::Trait
                 | Keyword::Impl
                 | Keyword::Typealias,
-            ) => {
-                let decl = self.parse_decl(bag);
-                let span = decl.span;
-                Stmt {
-                    id: self.next_id(),
-                    kind: StmtKind::Decl(Box::new(decl)),
-                    span,
-                }
+            ) => self.parse_decl_stmt(bag),
+            // A bare `actor`, `actor.call()` or `actor = value` can also
+            // start a statement. Only a following name introduces a type.
+            _ if self.at_actor_decl()
+                && !self.peek_nth(1).has_leading_newline
+                && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) =>
+            {
+                self.parse_decl_stmt(bag)
             }
             _ => self.parse_expr_or_assign_stmt(start, bag),
+        }
+    }
+
+    fn parse_decl_stmt(&mut self, bag: &mut DiagnosticBag) -> Stmt {
+        let decl = self.parse_decl(bag);
+        Stmt {
+            id: self.next_id(),
+            span: decl.span,
+            kind: StmtKind::Decl(Box::new(decl)),
         }
     }
 

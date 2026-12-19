@@ -1,17 +1,12 @@
-//! Scalar Replacement of Aggregates (SROA) for non-escaping direct `Range` and
-//! `Array` cursors (`guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`; historical design archive: `book/mir.md#cursor-placement`, `book/cranelift.md#an-array-cursor-as-a-loop`).
+//! Scalar replacement for non-escaping range, array and string cursors.
 //!
-//! When a concrete `ClassKind::RangeCursor` or `ClassKind::ArrayCursor`
-//! allocation does not escape the enclosing function (no external calls, no
-//! storage into heap/aggregate slots, no identity observation, no return):
-//! - Replaces the heap `AllocClass` with direct scalar field locals
-//!   (e.g. `index`, `bound`, `snapshot`, `len`).
-//! - Rewrites every `ClassField(i)` projection on the cursor (and its local
-//!   aliases) to the corresponding scalar local.
-//! - Eliminates cursor heap allocation and per-step cursor `RcInc`/`RcDec`
-//!   while preserving `snapshot` ARC ownership and back-edge `PollCheck`!
-//! - Elides redundant traversal scopes (`rt_scope_begin`/`cancel`/`drain`/`end`)
-//!   that never spawn a child or escape to any factory.
+//! A cursor stays on the heap if a call, a return or storage in another
+//! aggregate can expose its identity. Otherwise each field gets one local
+//! shared by all aliases. This removes cursor allocation and reference-count
+//! updates while preserving ARC ownership of the snapshot and loop polls.
+//!
+//! An unused traversal scope can also disappear when it never starts a
+//! child or escapes to a factory.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,8 +34,7 @@ struct CursorCandidate {
     aliases: BTreeSet<LocalId>,
 }
 
-/// Runs direct `Range` / `Array` cursor scalar replacement and unused traversal
-/// scope elision on `func`.
+/// Replaces eligible local cursors and removes unused traversal scopes.
 pub fn run_cursor_sroa(module: &MirModule, func: &mut MirFunction) -> CursorSroaStats {
     let mut stats = CursorSroaStats::default();
 
@@ -65,7 +59,9 @@ fn find_non_escaping_cursors(module: &MirModule, func: &MirFunction) -> Vec<Curs
                 && let Some(class_def) = module.class_def(*class_id)
                 && matches!(
                     class_def.kind,
-                    ClassKind::RangeCursor { .. } | ClassKind::ArrayCursor { .. }
+                    ClassKind::RangeCursor { .. }
+                        | ClassKind::ArrayCursor { .. }
+                        | ClassKind::StringCursor
                 )
             {
                 let entry = alloc_counts.entry(dest.local).or_insert((*class_id, 0));
@@ -104,7 +100,16 @@ fn find_non_escaping_cursors(module: &MirModule, func: &MirFunction) -> Vec<Curs
             }
         }
 
-        if !cursor_escapes(func, root_local, &aliases) {
+        // An alias can outlive the name which created the snapshot. If a
+        // release can run Drop or clear a weak reference, ARC must determine
+        // which of the aliases owns the final claim on each path.
+        let shared_observable = aliases.len() > 1
+            && module.class_def(class_id).is_some_and(|def| {
+                def.fields
+                    .iter()
+                    .any(|field| field.ty.release_is_observable(module))
+            });
+        if !cursor_escapes(func, root_local, &aliases, shared_observable) {
             result.push(CursorCandidate {
                 root_local,
                 class_id,
@@ -118,7 +123,12 @@ fn find_non_escaping_cursors(module: &MirModule, func: &MirFunction) -> Vec<Curs
 
 /// Returns `true` if any local in `aliases` escapes or is used in a way that
 /// prevents scalar replacement of its fields.
-fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<LocalId>) -> bool {
+fn cursor_escapes(
+    func: &MirFunction,
+    root_local: LocalId,
+    aliases: &BTreeSet<LocalId>,
+    shared_observable: bool,
+) -> bool {
     if aliases.contains(&LocalId::RETURN_PLACE) {
         return true;
     }
@@ -129,18 +139,7 @@ fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<Lo
     }
 
     let place_is_bare_alias = |p: &Place| p.is_local() && aliases.contains(&p.local);
-    let place_is_valid_field_proj = |p: &Place| {
-        aliases.contains(&p.local)
-            && matches!(p.projections.first(), Some(Projection::ClassField(_)))
-    };
-
-    let check_place_non_escaping = |p: &Place| -> bool {
-        if !aliases.contains(&p.local) {
-            return true;
-        }
-        // Bare cursor place escapes; projected `ClassField` access is safe to rewrite!
-        place_is_valid_field_proj(p)
-    };
+    let check_place_non_escaping = |p: &Place| !aliases.contains(&p.local) || is_cursor_field(p);
 
     for block in &func.blocks {
         for stmt in &block.statements {
@@ -182,21 +181,7 @@ fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<Lo
                     }
 
                     let mut escaped = false;
-                    value.for_each_operand(|op| {
-                        if let Some(p) = op.place()
-                            && !check_place_non_escaping(p)
-                        {
-                            escaped = true;
-                        }
-                    });
-                    match value {
-                        Rvalue::Discriminant(p) | Rvalue::IsUnique(p) | Rvalue::WeakLoad(p)
-                            if !check_place_non_escaping(p) =>
-                        {
-                            escaped = true;
-                        }
-                        _ => {}
-                    }
+                    value.for_each_place(|p| escaped |= !check_place_non_escaping(p));
                     if escaped {
                         return true;
                     }
@@ -208,10 +193,14 @@ fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<Lo
                     if p.is_local() && aliases.contains(&p.local) && aliases.len() > 1 {
                         return true;
                     }
-                    if aliases.contains(&p.local) && !p.is_local() && !place_is_valid_field_proj(p)
-                    {
+                    if aliases.contains(&p.local) && !p.is_local() && !is_cursor_field(p) {
                         return true;
                     }
+                }
+                StatementKind::StorageDead(local)
+                    if shared_observable && aliases.contains(local) =>
+                {
+                    return true;
                 }
                 StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
                 StatementKind::WeakStore { dest, value } => {
@@ -240,41 +229,48 @@ fn cursor_escapes(func: &MirFunction, root_local: LocalId, aliases: &BTreeSet<Lo
         }
 
         if let Some(term) = &block.terminator {
-            let mut escaped = false;
-            term.kind.for_each_operand(|op| {
-                if let Some(p) = op.place()
-                    && !check_place_non_escaping(p)
-                {
-                    escaped = true;
-                }
-            });
             if let TerminatorKind::Call {
-                dest: Some(d),
-                callee,
-                ..
+                callee, dest, args, ..
             } = &term.kind
             {
-                if !check_place_non_escaping(d) {
-                    escaped = true;
+                if call_exposes_cursor(
+                    callee,
+                    dest.as_ref(),
+                    args.iter().filter_map(Operand::place),
+                    |id| aliases.contains(&id),
+                ) {
+                    return true;
                 }
-                if let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee
-                    && !check_place_non_escaping(cp)
-                {
-                    escaped = true;
+            } else {
+                let mut escaped = false;
+                term.kind.for_each_operand(|op| {
+                    escaped |= op.place().is_some_and(|p| !check_place_non_escaping(p));
+                });
+                if escaped {
+                    return true;
                 }
-            } else if let TerminatorKind::Call { callee, .. } = &term.kind
-                && let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee
-                && !check_place_non_escaping(cp)
-            {
-                escaped = true;
-            }
-            if escaped {
-                return true;
             }
         }
     }
-
     false
+}
+
+/// A callee can retain the cursor even when the caller discards its result.
+/// Field accesses can be rewritten to use the individual field locals.
+pub(crate) fn call_exposes_cursor<'a>(
+    callee: &MirCallee,
+    dest: Option<&Place>,
+    mut args: impl Iterator<Item = &'a Place>,
+    is_alias: impl Fn(LocalId) -> bool,
+) -> bool {
+    let escapes = |p: &Place| is_alias(p.local) && !is_cursor_field(p);
+    dest.is_some_and(escapes)
+        || matches!(callee, MirCallee::Closure(p) | MirCallee::FnPtr(p) if escapes(p))
+        || args.any(escapes)
+}
+
+fn is_cursor_field(p: &Place) -> bool {
+    matches!(p.projections.first(), Some(Projection::ClassField(_)))
 }
 
 fn replace_cursor(
@@ -355,17 +351,7 @@ fn replace_cursor(
                     }
 
                     rewrite_place(dest);
-                    value.for_each_operand_mut(|op| {
-                        if let Some(p) = op.place_mut() {
-                            rewrite_place(p);
-                        }
-                    });
-                    match value {
-                        Rvalue::Discriminant(p) | Rvalue::IsUnique(p) | Rvalue::WeakLoad(p) => {
-                            rewrite_place(p);
-                        }
-                        _ => {}
-                    }
+                    value.for_each_place_mut(rewrite_place);
                     new_stmts.push(stmt);
                 }
                 StatementKind::RcInc(p) => {
@@ -398,11 +384,23 @@ fn replace_cursor(
                     rewrite_place(place);
                     new_stmts.push(stmt);
                 }
-                StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
-                    if cand.aliases.contains(l) {
-                        continue;
+                StatementKind::StorageDead(l) if cand.aliases.contains(l) => {
+                    // Before ARC elaboration this marker may be the only
+                    // indication that the cursor's snapshot ends here.
+                    if cand.aliases.len() == 1 {
+                        for (local, ty) in field_locals.iter().rev() {
+                            if ty.needs_arc(module) {
+                                new_stmts.push(Statement::new(
+                                    StatementKind::StorageDead(*local),
+                                    stmt.span,
+                                ));
+                            }
+                        }
                     }
-                    new_stmts.push(stmt);
+                }
+                StatementKind::StorageLive(l) if cand.aliases.contains(l) => {}
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {
+                    new_stmts.push(stmt)
                 }
                 StatementKind::WeakStore { dest, value } => {
                     rewrite_place(dest);

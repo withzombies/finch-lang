@@ -21,7 +21,7 @@ use std::sync::Arc;
 use finch_abi::BufferHeader;
 
 use crate::sched::blocking_pool::BlockingError;
-use crate::sched::context_aarch64::{NativeThunkFn, call_on_native_stack};
+use crate::sched::context::{NativeThunkFn, call_on_native_stack};
 use crate::sched::worker::{
     active_runtime_inner, current_task, enter_worker_foreign, exit_worker_foreign,
     park_current_task, with_worker_native_stack,
@@ -190,17 +190,26 @@ where
     };
 
     if let Some(task) = current_task() {
-        if task.park.is_cancel_active() {
+        let deadline = crate::scope::deadline::current();
+        if task.park.is_cancel_active() || crate::scope::deadline::expired_at(deadline) {
             return Err(BlockingError::Cancelled);
         }
 
-        let handle = rt.blocking_pool.submit(job)?;
+        let handle = rt.blocking_pool.submit(move || {
+            if crate::scope::deadline::expired_at(deadline) {
+                Err(BlockingError::Cancelled)
+            } else {
+                Ok(job())
+            }
+        })?;
         let wait_gen = task.park.prepare_wait();
         let already_done =
             handle.register_task_waiter(Arc::clone(&task), wait_gen, rt.enqueue_callback());
         if already_done {
             let _ = task.park.abort_wait_before_switch(wait_gen);
-            return handle.take_result().ok_or(BlockingError::Cancelled);
+            return handle
+                .take_result()
+                .unwrap_or(Err(BlockingError::Cancelled));
         }
 
         // Recheck cancellation after publishing waiter.
@@ -215,13 +224,15 @@ where
         handle.clear_task_waiter();
         if let Some(result) = handle.take_result() {
             // Preserve completed side effect even if cancellation raced at the end!
-            return Ok(result);
+            return result;
         }
         if outcome.cancel_requested {
             let _ = handle.try_cancel_before_start();
             return Err(BlockingError::Cancelled);
         }
-        handle.take_result().ok_or(BlockingError::Cancelled)
+        handle
+            .take_result()
+            .unwrap_or(Err(BlockingError::Cancelled))
     } else {
         let handle = rt.blocking_pool.submit(job)?;
         handle.wait_blocking().ok_or(BlockingError::Cancelled)

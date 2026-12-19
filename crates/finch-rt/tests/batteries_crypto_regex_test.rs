@@ -13,13 +13,11 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 use finch_rt::arc::header::rt_rc_dec;
 use finch_rt::batteries::{
-    rt_batt_compress, rt_batt_crypto_aead_open, rt_batt_crypto_aead_seal,
-    rt_batt_crypto_argon2id_hash, rt_batt_crypto_argon2id_verify, rt_batt_crypto_ed25519_pubkey,
-    rt_batt_crypto_ed25519_sign, rt_batt_crypto_ed25519_verify, rt_batt_crypto_hkdf_sha256,
-    rt_batt_crypto_random_bytes, rt_batt_crypto_x25519_dh, rt_batt_crypto_x25519_pubkey,
-    rt_batt_decompress, rt_batt_hash_digest, rt_batt_hash_hmac, rt_batt_regex_captures,
-    rt_batt_regex_find_all, rt_batt_regex_is_match, rt_batt_regex_replace, rt_batt_regex_split,
-    rt_batt_regex_validate,
+    rt_compress, rt_crypto_aead_open, rt_crypto_aead_seal, rt_crypto_argon2id_hash,
+    rt_crypto_argon2id_verify, rt_crypto_ed25519_pubkey, rt_crypto_ed25519_sign,
+    rt_crypto_ed25519_verify, rt_crypto_hkdf_sha256, rt_crypto_random_bytes, rt_crypto_x25519_dh,
+    rt_crypto_x25519_pubkey, rt_decompress, rt_hash_digest, rt_hash_hmac, rt_regex_captures,
+    rt_regex_find_all, rt_regex_is_match, rt_regex_replace, rt_regex_split, rt_regex_validate,
 };
 use finch_rt::collections::array::{
     array_elem_ops_copy, rt_array_data_ptr, rt_array_len, rt_array_push,
@@ -128,30 +126,23 @@ fn hex_decode(hex: &str) -> Vec<u8> {
 #[test]
 fn test_crypto_random_bytes() {
     // 0 bytes -> [1]
-    let empty = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_random_bytes(0)
-    }));
+    let empty = decode_wire_ok(OwnedHandle::from_raw(unsafe { rt_crypto_random_bytes(0) }));
     assert!(empty.is_empty());
 
     // 32 random bytes -> non-identical across two calls
-    let a = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_random_bytes(32)
-    }));
-    let b = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_random_bytes(32)
-    }));
+    let a = decode_wire_ok(OwnedHandle::from_raw(unsafe { rt_crypto_random_bytes(32) }));
+    let b = decode_wire_ok(OwnedHandle::from_raw(unsafe { rt_crypto_random_bytes(32) }));
     assert_eq!(a.len(), 32);
     assert_eq!(b.len(), 32);
     assert_ne!(a, b);
 
     // Reject negative and > 64 MiB
-    let (code_neg, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_random_bytes(-1)
-    }));
+    let (code_neg, _) =
+        decode_wire_err(OwnedHandle::from_raw(unsafe { rt_crypto_random_bytes(-1) }));
     assert_ne!(code_neg, 0);
 
     let (code_big, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_random_bytes(64 * 1024 * 1024 + 1)
+        rt_crypto_random_bytes(64 * 1024 * 1024 + 1)
     }));
     assert_ne!(code_big, 0);
 }
@@ -162,7 +153,7 @@ fn test_hash_digest_vectors() {
     let empty = OwnedHandle::from_raw(EMPTY_BUFFER_HANDLE.cast::<ObjHeader>());
 
     // SHA-256("abc")
-    let sha256 = OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(0, abc.as_ptr()) }).as_u8_vec();
+    let sha256 = OwnedHandle::from_raw(unsafe { rt_hash_digest(0, abc.as_ptr()) }).as_u8_vec();
     assert_eq!(sha256.len(), 32);
     assert_eq!(
         hex_encode(&sha256),
@@ -170,7 +161,7 @@ fn test_hash_digest_vectors() {
     );
 
     // SHA-384("abc")
-    let sha384 = OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(1, abc.as_ptr()) }).as_u8_vec();
+    let sha384 = OwnedHandle::from_raw(unsafe { rt_hash_digest(1, abc.as_ptr()) }).as_u8_vec();
     assert_eq!(sha384.len(), 48);
     assert_eq!(
         hex_encode(&sha384),
@@ -178,7 +169,7 @@ fn test_hash_digest_vectors() {
     );
 
     // SHA-512("abc")
-    let sha512 = OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(2, abc.as_ptr()) }).as_u8_vec();
+    let sha512 = OwnedHandle::from_raw(unsafe { rt_hash_digest(2, abc.as_ptr()) }).as_u8_vec();
     assert_eq!(sha512.len(), 64);
     assert_eq!(
         hex_encode(&sha512),
@@ -187,7 +178,7 @@ fn test_hash_digest_vectors() {
 
     // BLAKE3("")
     let blake3_empty =
-        OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(3, empty.as_ptr()) }).as_u8_vec();
+        OwnedHandle::from_raw(unsafe { rt_hash_digest(3, empty.as_ptr()) }).as_u8_vec();
     assert_eq!(blake3_empty.len(), 32);
     assert_eq!(
         hex_encode(&blake3_empty),
@@ -197,11 +188,11 @@ fn test_hash_digest_vectors() {
     // String handle works identically to [UInt8]
     let abc_str = OwnedHandle::from_str("abc");
     let sha256_str =
-        OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(0, abc_str.as_ptr()) }).as_u8_vec();
+        OwnedHandle::from_raw(unsafe { rt_hash_digest(0, abc_str.as_ptr()) }).as_u8_vec();
     assert_eq!(sha256_str, sha256);
 
     // Unknown algorithm returns empty [UInt8] (null)
-    let unknown = OwnedHandle::from_raw(unsafe { rt_batt_hash_digest(99, abc.as_ptr()) });
+    let unknown = OwnedHandle::from_raw(unsafe { rt_hash_digest(99, abc.as_ptr()) });
     assert!(unknown.as_u8_vec().is_empty());
 }
 
@@ -212,7 +203,7 @@ fn test_hash_hmac_vectors() {
     let data = OwnedHandle::from_u8_slice(b"what do ya want for nothing?");
 
     let mac256 = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_hash_hmac(0, key.as_ptr(), data.as_ptr())
+        rt_hash_hmac(0, key.as_ptr(), data.as_ptr())
     }));
     assert_eq!(
         hex_encode(&mac256),
@@ -220,7 +211,7 @@ fn test_hash_hmac_vectors() {
     );
 
     let mac512 = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_hash_hmac(1, key.as_ptr(), data.as_ptr())
+        rt_hash_hmac(1, key.as_ptr(), data.as_ptr())
     }));
     assert_eq!(
         hex_encode(&mac512),
@@ -230,19 +221,19 @@ fn test_hash_hmac_vectors() {
     // Keyed BLAKE3 (32-byte key)
     let key32 = OwnedHandle::from_u8_slice(&[0x42u8; 32]);
     let b3_mac = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_hash_hmac(2, key32.as_ptr(), data.as_ptr())
+        rt_hash_hmac(2, key32.as_ptr(), data.as_ptr())
     }));
     assert_eq!(b3_mac.len(), 32);
 
     // Keyed BLAKE3 rejects non-32-byte key
     let (code_bad_key, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_hash_hmac(2, key.as_ptr(), data.as_ptr())
+        rt_hash_hmac(2, key.as_ptr(), data.as_ptr())
     }));
     assert_ne!(code_bad_key, 0);
 
     // Unknown alg
     let (code_alg, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_hash_hmac(7, key.as_ptr(), data.as_ptr())
+        rt_hash_hmac(7, key.as_ptr(), data.as_ptr())
     }));
     assert_ne!(code_alg, 0);
 }
@@ -255,7 +246,7 @@ fn test_crypto_hkdf_sha256_rfc5869() {
     let info = OwnedHandle::from_u8_slice(&hex_decode("f0f1f2f3f4f5f6f7f8f9"));
 
     let okm = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 42)
+        rt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 42)
     }));
     assert_eq!(
         hex_encode(&okm),
@@ -265,17 +256,17 @@ fn test_crypto_hkdf_sha256_rfc5869() {
     // Empty salt (null) + max valid out_len = 255 * 32
     let empty = OwnedHandle::from_raw(EMPTY_BUFFER_HANDLE.cast::<ObjHeader>());
     let max_okm = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_hkdf_sha256(ikm.as_ptr(), empty.as_ptr(), empty.as_ptr(), 255 * 32)
+        rt_crypto_hkdf_sha256(ikm.as_ptr(), empty.as_ptr(), empty.as_ptr(), 255 * 32)
     }));
     assert_eq!(max_okm.len(), 255 * 32);
 
     // Reject out_len <= 0 and > 255 * 32
     let (c0, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 0)
+        rt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 0)
     }));
     assert_ne!(c0, 0);
     let (c_over, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 255 * 32 + 1)
+        rt_crypto_hkdf_sha256(ikm.as_ptr(), salt.as_ptr(), info.as_ptr(), 255 * 32 + 1)
     }));
     assert_ne!(c_over, 0);
 }
@@ -290,7 +281,7 @@ fn test_crypto_aead_seal_and_open() {
 
     for alg in [0i64, 1i64] {
         let ct = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-            rt_batt_crypto_aead_seal(
+            rt_crypto_aead_seal(
                 alg,
                 key.as_ptr(),
                 nonce.as_ptr(),
@@ -302,7 +293,7 @@ fn test_crypto_aead_seal_and_open() {
 
         let ct_handle = OwnedHandle::from_u8_slice(&ct);
         let pt = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-            rt_batt_crypto_aead_open(
+            rt_crypto_aead_open(
                 alg,
                 key.as_ptr(),
                 nonce.as_ptr(),
@@ -314,7 +305,7 @@ fn test_crypto_aead_seal_and_open() {
 
         // Tampered AAD -> [0, 1, "authentication failed"]
         let (code, msg) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-            rt_batt_crypto_aead_open(
+            rt_crypto_aead_open(
                 alg,
                 key.as_ptr(),
                 nonce.as_ptr(),
@@ -330,7 +321,7 @@ fn test_crypto_aead_seal_and_open() {
         tampered[0] ^= 0x01;
         let tampered_handle = OwnedHandle::from_u8_slice(&tampered);
         let (code2, msg2) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-            rt_batt_crypto_aead_open(
+            rt_crypto_aead_open(
                 alg,
                 key.as_ptr(),
                 nonce.as_ptr(),
@@ -345,7 +336,7 @@ fn test_crypto_aead_seal_and_open() {
     // Invalid key length / nonce length / algorithm
     let short_key = OwnedHandle::from_u8_slice(&[0u8; 16]);
     let (c_key, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_aead_seal(
+        rt_crypto_aead_seal(
             0,
             short_key.as_ptr(),
             nonce.as_ptr(),
@@ -357,7 +348,7 @@ fn test_crypto_aead_seal_and_open() {
 
     let short_nonce = OwnedHandle::from_u8_slice(&[0u8; 8]);
     let (c_nonce, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_aead_seal(
+        rt_crypto_aead_seal(
             1,
             key.as_ptr(),
             short_nonce.as_ptr(),
@@ -378,38 +369,38 @@ fn test_crypto_ed25519_rfc8032() {
     let expected_sig = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
     let pk = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_ed25519_pubkey(seed.as_ptr())
+        rt_crypto_ed25519_pubkey(seed.as_ptr())
     }));
     assert_eq!(hex_encode(&pk), expected_pk);
 
     let empty = OwnedHandle::from_raw(EMPTY_BUFFER_HANDLE.cast::<ObjHeader>());
     let sig = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_ed25519_sign(seed.as_ptr(), empty.as_ptr())
+        rt_crypto_ed25519_sign(seed.as_ptr(), empty.as_ptr())
     }));
     assert_eq!(hex_encode(&sig), expected_sig);
 
     let pk_h = OwnedHandle::from_u8_slice(&pk);
     let sig_h = OwnedHandle::from_u8_slice(&sig);
     assert_eq!(
-        unsafe { rt_batt_crypto_ed25519_verify(pk_h.as_ptr(), empty.as_ptr(), sig_h.as_ptr()) },
+        unsafe { rt_crypto_ed25519_verify(pk_h.as_ptr(), empty.as_ptr(), sig_h.as_ptr()) },
         1
     );
 
     // Wrong message -> 0
     let wrong_msg = OwnedHandle::from_u8_slice(b"tampered");
     assert_eq!(
-        unsafe { rt_batt_crypto_ed25519_verify(pk_h.as_ptr(), wrong_msg.as_ptr(), sig_h.as_ptr()) },
+        unsafe { rt_crypto_ed25519_verify(pk_h.as_ptr(), wrong_msg.as_ptr(), sig_h.as_ptr()) },
         0
     );
 
     // Invalid key or sig length -> -1
     let bad_len = OwnedHandle::from_u8_slice(&[0u8; 10]);
     assert_eq!(
-        unsafe { rt_batt_crypto_ed25519_verify(bad_len.as_ptr(), empty.as_ptr(), sig_h.as_ptr()) },
+        unsafe { rt_crypto_ed25519_verify(bad_len.as_ptr(), empty.as_ptr(), sig_h.as_ptr()) },
         -1
     );
     assert_eq!(
-        unsafe { rt_batt_crypto_ed25519_verify(pk_h.as_ptr(), empty.as_ptr(), bad_len.as_ptr()) },
+        unsafe { rt_crypto_ed25519_verify(pk_h.as_ptr(), empty.as_ptr(), bad_len.as_ptr()) },
         -1
     );
 }
@@ -425,10 +416,10 @@ fn test_crypto_x25519_rfc7748_and_low_order_rejection() {
     ));
 
     let alice_pk = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_x25519_pubkey(alice_sk.as_ptr())
+        rt_crypto_x25519_pubkey(alice_sk.as_ptr())
     }));
     let bob_pk = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_x25519_pubkey(bob_sk.as_ptr())
+        rt_crypto_x25519_pubkey(bob_sk.as_ptr())
     }));
     assert_eq!(
         hex_encode(&alice_pk),
@@ -443,10 +434,10 @@ fn test_crypto_x25519_rfc7748_and_low_order_rejection() {
     let bob_pk_h = OwnedHandle::from_u8_slice(&bob_pk);
 
     let shared_ab = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_x25519_dh(alice_sk.as_ptr(), bob_pk_h.as_ptr())
+        rt_crypto_x25519_dh(alice_sk.as_ptr(), bob_pk_h.as_ptr())
     }));
     let shared_ba = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_x25519_dh(bob_sk.as_ptr(), alice_pk_h.as_ptr())
+        rt_crypto_x25519_dh(bob_sk.as_ptr(), alice_pk_h.as_ptr())
     }));
     assert_eq!(shared_ab, shared_ba);
     assert_eq!(
@@ -457,7 +448,7 @@ fn test_crypto_x25519_rfc7748_and_low_order_rejection() {
     // Reject all-zero / low-order peer public keys
     let zero_peer = OwnedHandle::from_u8_slice(&[0u8; 32]);
     let (code, msg) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_x25519_dh(alice_sk.as_ptr(), zero_peer.as_ptr())
+        rt_crypto_x25519_dh(alice_sk.as_ptr(), zero_peer.as_ptr())
     }));
     assert_ne!(code, 0);
     assert!(msg.contains("low-order") || msg.contains("all-zero"));
@@ -471,7 +462,7 @@ fn test_crypto_argon2id_hash_and_verify() {
 
     // Fast test parameters: m=1024 KiB, t=1, p=1
     let phc_bytes = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_argon2id_hash(pw.as_ptr(), salt.as_ptr(), 1024, 1, 1)
+        rt_crypto_argon2id_hash(pw.as_ptr(), salt.as_ptr(), 1024, 1, 1)
     }));
     let phc = std::str::from_utf8(&phc_bytes).expect("PHC string must be UTF-8");
     assert!(
@@ -481,25 +472,25 @@ fn test_crypto_argon2id_hash_and_verify() {
 
     let phc_h = OwnedHandle::from_str(phc);
     assert_eq!(
-        unsafe { rt_batt_crypto_argon2id_verify(pw.as_ptr(), phc_h.as_ptr()) },
+        unsafe { rt_crypto_argon2id_verify(pw.as_ptr(), phc_h.as_ptr()) },
         1
     );
     assert_eq!(
-        unsafe { rt_batt_crypto_argon2id_verify(wrong_pw.as_ptr(), phc_h.as_ptr()) },
+        unsafe { rt_crypto_argon2id_verify(wrong_pw.as_ptr(), phc_h.as_ptr()) },
         0
     );
 
     // Invalid PHC -> -1
     let bad_phc = OwnedHandle::from_str("not-a-phc-string");
     assert_eq!(
-        unsafe { rt_batt_crypto_argon2id_verify(pw.as_ptr(), bad_phc.as_ptr()) },
+        unsafe { rt_crypto_argon2id_verify(pw.as_ptr(), bad_phc.as_ptr()) },
         -1
     );
 
     // Short salt (< 8 bytes) rejected
     let short_salt = OwnedHandle::from_u8_slice(b"1234567");
     let (code, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_crypto_argon2id_hash(pw.as_ptr(), short_salt.as_ptr(), 1024, 1, 1)
+        rt_crypto_argon2id_hash(pw.as_ptr(), short_salt.as_ptr(), 1024, 1, 1)
     }));
     assert_ne!(code, 0);
 }
@@ -511,7 +502,7 @@ fn test_compress_and_decompress_with_zip_bomb_protection() {
 
     for alg in [0i64, 1i64, 2i64] {
         let compressed = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-            rt_batt_compress(alg, 6, input.as_ptr())
+            rt_compress(alg, 6, input.as_ptr())
         }));
         assert!(compressed.len() < payload_bytes.len());
 
@@ -519,13 +510,13 @@ fn test_compress_and_decompress_with_zip_bomb_protection() {
 
         // Exact max_out succeeds
         let decompressed = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-            rt_batt_decompress(alg, payload_bytes.len() as i64, comp_h.as_ptr())
+            rt_decompress(alg, payload_bytes.len() as i64, comp_h.as_ptr())
         }));
         assert_eq!(decompressed, payload_bytes);
 
         // max_out = payload.len() - 1 triggers zip bomb rejection
         let (code, msg) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-            rt_batt_decompress(alg, (payload_bytes.len() - 1) as i64, comp_h.as_ptr())
+            rt_decompress(alg, (payload_bytes.len() - 1) as i64, comp_h.as_ptr())
         }));
         assert_ne!(code, 0);
         assert!(msg.contains("max_out"), "unexpected error: {msg}");
@@ -533,28 +524,28 @@ fn test_compress_and_decompress_with_zip_bomb_protection() {
 
     // Invalid algorithm and invalid compression level
     let (c_alg, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_compress(9, 6, input.as_ptr())
+        rt_compress(9, 6, input.as_ptr())
     }));
     assert_ne!(c_alg, 0);
     let (c_lvl, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_compress(0, 10, input.as_ptr())
+        rt_compress(0, 10, input.as_ptr())
     }));
     assert_ne!(c_lvl, 0);
 
     // Corrupt compressed stream rejected
     let garbage = OwnedHandle::from_u8_slice(b"not-valid-gzip");
     let (c_bad, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_decompress(0, 1024, garbage.as_ptr())
+        rt_decompress(0, 1024, garbage.as_ptr())
     }));
     assert_ne!(c_bad, 0);
 }
 
 #[test]
 fn test_regex_all_six_operations() {
-    // 1. rt_batt_regex_validate with unnamed + named groups
+    // 1. rt_regex_validate with unnamed + named groups
     let pat = OwnedHandle::from_str(r"(?P<user>[a-z]+)@(?P<host>[a-z]+)\.(\w+)");
     let val_payload = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_validate(pat.as_ptr(), 0)
+        rt_regex_validate(pat.as_ptr(), 0)
     }));
     let group_count = u32::from_be_bytes(val_payload[0..4].try_into().unwrap());
     assert_eq!(group_count, 4);
@@ -586,31 +577,31 @@ fn test_regex_all_six_operations() {
     // Invalid regex rejected
     let bad_pat = OwnedHandle::from_str(r"[unclosed");
     let (code_bad, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_validate(bad_pat.as_ptr(), 0)
+        rt_regex_validate(bad_pat.as_ptr(), 0)
     }));
     assert_ne!(code_bad, 0);
 
-    // 2. rt_batt_regex_is_match with flags (bit0=case_insensitive, bit1=multi_line, bit2=dot_matches_newline)
+    // 2. rt_regex_is_match with flags (bit0=case_insensitive, bit1=multi_line, bit2=dot_matches_newline)
     let ci_pat = OwnedHandle::from_str(r"^hello.world$");
     let text = OwnedHandle::from_str("prefix\nHELLO\nWORLD\nsuffix");
     assert_eq!(
-        unsafe { rt_batt_regex_is_match(ci_pat.as_ptr(), 0, text.as_ptr()) },
+        unsafe { rt_regex_is_match(ci_pat.as_ptr(), 0, text.as_ptr()) },
         0
     );
     assert_eq!(
-        unsafe { rt_batt_regex_is_match(ci_pat.as_ptr(), 0b111, text.as_ptr()) },
+        unsafe { rt_regex_is_match(ci_pat.as_ptr(), 0b111, text.as_ptr()) },
         1
     );
     assert_eq!(
-        unsafe { rt_batt_regex_is_match(bad_pat.as_ptr(), 0, text.as_ptr()) },
+        unsafe { rt_regex_is_match(bad_pat.as_ptr(), 0, text.as_ptr()) },
         -1
     );
 
-    // 3. rt_batt_regex_find_all (unlimited = 0, limited = 2)
+    // 3. rt_regex_find_all (unlimited = 0, limited = 2)
     let num_pat = OwnedHandle::from_str(r"\d+");
     let num_text = OwnedHandle::from_str("a10 b200 c3000");
     let all_payload = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_find_all(num_pat.as_ptr(), 0, num_text.as_ptr(), 0)
+        rt_regex_find_all(num_pat.as_ptr(), 0, num_text.as_ptr(), 0)
     }));
     assert_eq!(u32::from_be_bytes(all_payload[0..4].try_into().unwrap()), 3);
     assert_eq!(all_payload.len(), 4 + 3 * 16);
@@ -619,15 +610,15 @@ fn test_regex_all_six_operations() {
     assert_eq!((s0, e0), (1, 3));
 
     let lim_payload = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_find_all(num_pat.as_ptr(), 0, num_text.as_ptr(), 2)
+        rt_regex_find_all(num_pat.as_ptr(), 0, num_text.as_ptr(), 2)
     }));
     assert_eq!(u32::from_be_bytes(lim_payload[0..4].try_into().unwrap()), 2);
 
-    // 4. rt_batt_regex_captures (matched with optional absent group + no-match)
+    // 4. rt_regex_captures (matched with optional absent group + no-match)
     let cap_pat = OwnedHandle::from_str(r"(?P<k>[a-z]+)=(?P<v>\d+)?");
     let cap_text = OwnedHandle::from_str("foo=");
     let cap_payload = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_captures(cap_pat.as_ptr(), 0, cap_text.as_ptr())
+        rt_regex_captures(cap_pat.as_ptr(), 0, cap_text.as_ptr())
     }));
     assert_eq!(cap_payload[0], 1); // matched
     let cap_groups = u32::from_be_bytes(cap_payload[1..5].try_into().unwrap());
@@ -661,27 +652,27 @@ fn test_regex_all_six_operations() {
 
     let no_match_text = OwnedHandle::from_str("12345");
     let no_match_payload = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_captures(cap_pat.as_ptr(), 0, no_match_text.as_ptr())
+        rt_regex_captures(cap_pat.as_ptr(), 0, no_match_text.as_ptr())
     }));
     assert_eq!(no_match_payload, vec![0u8]);
 
-    // 5. rt_batt_regex_replace (all and limited)
+    // 5. rt_regex_replace (all and limited)
     let rep = OwnedHandle::from_str("#");
     let rep_all = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_replace(num_pat.as_ptr(), 0, num_text.as_ptr(), rep.as_ptr(), 0)
+        rt_regex_replace(num_pat.as_ptr(), 0, num_text.as_ptr(), rep.as_ptr(), 0)
     }));
     assert_eq!(std::str::from_utf8(&rep_all).unwrap(), "a# b# c#");
 
     let rep_one = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_replace(num_pat.as_ptr(), 0, num_text.as_ptr(), rep.as_ptr(), 1)
+        rt_regex_replace(num_pat.as_ptr(), 0, num_text.as_ptr(), rep.as_ptr(), 1)
     }));
     assert_eq!(std::str::from_utf8(&rep_one).unwrap(), "a# b200 c3000");
 
-    // 6. rt_batt_regex_split (all and limited)
+    // 6. rt_regex_split (all and limited)
     let sep_pat = OwnedHandle::from_str(r"[,;]\s*");
     let csv = OwnedHandle::from_str("one, two; three,four");
     let split_all = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_split(sep_pat.as_ptr(), 0, csv.as_ptr(), 0)
+        rt_regex_split(sep_pat.as_ptr(), 0, csv.as_ptr(), 0)
     }));
     let parse_parts = |buf: &[u8]| -> Vec<String> {
         let count = u32::from_be_bytes(buf[0..4].try_into().unwrap());
@@ -703,7 +694,7 @@ fn test_regex_all_six_operations() {
     assert_eq!(parse_parts(&split_all), vec!["one", "two", "three", "four"]);
 
     let split_lim = decode_wire_ok(OwnedHandle::from_raw(unsafe {
-        rt_batt_regex_split(sep_pat.as_ptr(), 0, csv.as_ptr(), 2)
+        rt_regex_split(sep_pat.as_ptr(), 0, csv.as_ptr(), 2)
     }));
     assert_eq!(parse_parts(&split_lim), vec!["one", "two; three,four"]);
 
@@ -711,9 +702,6 @@ fn test_regex_all_six_operations() {
     for i in 0..270 {
         let p = OwnedHandle::from_str(&format!(r"^pat_{i}$"));
         let t = OwnedHandle::from_str(&format!("pat_{i}"));
-        assert_eq!(
-            unsafe { rt_batt_regex_is_match(p.as_ptr(), 0, t.as_ptr()) },
-            1
-        );
+        assert_eq!(unsafe { rt_regex_is_match(p.as_ptr(), 0, t.as_ptr()) }, 1);
     }
 }

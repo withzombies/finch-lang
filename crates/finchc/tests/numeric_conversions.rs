@@ -1,0 +1,178 @@
+//! Every Finch integer fits inside a Rust i128. Compute representability and
+//! the low-bit result independently of Finch's conversion implementation.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Command;
+use std::time::Duration;
+
+pub mod common;
+
+fn kinds() -> impl Iterator<Item = (String, i128, i128)> {
+    ["", "8", "16", "32", "64"].into_iter().flat_map(|suffix| {
+        let width = suffix.parse::<u32>().unwrap_or(64);
+        let half = 1_i128 << (width - 1);
+        [
+            (format!("Int{suffix}"), -half, half - 1),
+            (format!("UInt{suffix}"), 0, half * 2 - 1),
+        ]
+    })
+}
+
+#[test]
+fn all_integer_pairs_agree_on_sign_width_and_boundaries() {
+    let mut source = String::new();
+    let mut main = String::from("func main() {\n");
+    // Record every result in order. A total baked into the generated program
+    // could still match if a call went missing or two calls traded places.
+    let mut expected = Vec::new();
+    for (from, low, high) in kinds() {
+        for (to, min, max) in kinds() {
+            let name = format!("{from}To{to}");
+            writeln!(
+                source,
+                r#"func check{name}(_ n: {from}, _ fits: Bool) {{
+    let bits = {to}(truncatingIfNeeded: n)
+    let exact = {to}(exactly: n)
+    let values = "{name}(\(n)) truncating=\(bits) exact=\(exact)"
+    if fits {{
+        let checked = {to}(n)
+        print("\(values) checked=\(checked)")
+    }} else {{
+        print(values)
+    }}
+}}
+func run{name}() {{"#
+            )
+            .expect("generate conversion");
+            let mut inputs = BTreeSet::from([
+                -65281,
+                258,
+                4,
+                0x77,
+                0x83,
+                0xbaba,
+                0x4222222222,
+                0xffff88888,
+                1 << 63,
+                (1 << 63) + 1,
+            ]);
+            for pivot in [0, low, high, min, max] {
+                inputs.extend([pivot - 1, pivot, pivot + 1]);
+            }
+            for n in inputs.range(low..=high) {
+                let bits = (n - min).rem_euclid(max - min + 1) + min;
+                let fits = (min..=max).contains(n);
+                writeln!(source, "    check{name}({n}, {fits})").expect("write case");
+                let values = if fits {
+                    format!("exact={n} checked={n}")
+                } else {
+                    String::from("exact=nil")
+                };
+                expected.push(format!("{name}({n}) truncating={bits} {values}"));
+            }
+            source.push_str("}\n");
+            writeln!(main, "    run{name}()").expect("run pair");
+        }
+    }
+    main.push_str("}\n");
+    source.push_str(&main);
+
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("integer_pairs", &source, release);
+        let out = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(15),
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let mut actual = stdout.lines();
+        for (i, answer) in expected.iter().enumerate() {
+            assert_eq!(
+                actual.next(),
+                Some(answer.as_str()),
+                "case {} of {}, release={release}, {}: {stderr}",
+                i + 1,
+                expected.len(),
+                out.status
+            );
+        }
+        assert_eq!(actual.next(), None, "extra conversion, release={release}");
+        assert!(
+            out.status.success() && stderr.is_empty(),
+            "release={release}, {}: {stderr}",
+            out.status
+        );
+    }
+}
+
+#[test]
+fn checked_conversions_trap_before_losing_bits_in_both_profiles() {
+    let expressions = [
+        "UInt8(256)",
+        "Int8(128)",
+        "Int8(-129)",
+        "Int16(-32769)",
+        "Int32(2147483648)",
+        "Int8(UInt8(255))",
+        "Int64(top)",
+        "UInt16(Int8(-1))",
+        "UInt64(-1)",
+        "UInt8(256.25)",
+        "Int8(-129.0)",
+        "UInt32(4294967296.0)",
+        "Int32(-2147483649.0)",
+        "UInt64(18446744073709551616.0)",
+        "Int(0.0 / 0.0)",
+        "Int(1.0 / 0.0)",
+    ];
+    let mut source = String::from(
+        "import process\nfunc main() {\n    let args = process.args()\n    let top: UInt64 = 18446744073709551615\n",
+    );
+    // Use the platform's ordinary checked overflow as the trap reference.
+    source.push_str("    if args.contains(\"overflow\") { print(top + UInt64(1)) }\n");
+    for (index, expression) in expressions.iter().enumerate() {
+        writeln!(
+            source,
+            "    if args.contains(\"case{index}\") {{ print({expression}) }}"
+        )
+        .expect("write trap case");
+    }
+    source.push_str("    print(\"finished\")\n}\n");
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("integer_traps", &source, release);
+        let run = |flag: &str| {
+            common::run_bounded(
+                Command::new(&bin).arg(flag).current_dir(dir.path()),
+                Duration::from_secs(10),
+            )
+        };
+        // The control takes an argument too. Otherwise a crash when reading
+        // an extra argument could pass for the expected trap in every case.
+        let control = run("control");
+        assert!(
+            control.status.success()
+                && control.stdout == b"finished\n"
+                && control.stderr.is_empty(),
+            "control release={release}: {control:?}"
+        );
+        let overflow = run("overflow");
+        let trap = overflow.status.signal().unwrap_or_else(|| {
+            panic!("checked addition must trap, release={release}: {overflow:?}")
+        });
+        assert!(
+            overflow.stdout.is_empty() && overflow.stderr.is_empty(),
+            "checked addition release={release}: {overflow:?}"
+        );
+        for (index, expression) in expressions.iter().enumerate() {
+            let out = run(&format!("case{index}"));
+            assert!(
+                out.status.signal() == Some(trap) && out.stdout.is_empty() && out.stderr.is_empty(),
+                "{expression} release={release}: {out:?}"
+            );
+        }
+    }
+}

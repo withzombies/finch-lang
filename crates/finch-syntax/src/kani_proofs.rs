@@ -1,5 +1,5 @@
 //! Bounded symbolic Kani proof harnesses (`#[cfg_attr(kani, kani::proof)]`) for
-//! `finch-syntax`: lexer totality & span invariants, exact 36-keyword bijection
+//! `finch-syntax`: lexer totality & span invariants, exact keyword bijection
 //! and forbidden-keyword rejection, numeric/string/comment/operator lexing,
 //! newline virtual-semicolon rules, parser totality, and `#if` conditional
 //! compilation algebraic laws.
@@ -116,7 +116,7 @@ fn any_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-const ALL_KEYWORDS: [Keyword; 36] = [
+const ALL_KEYWORDS: [Keyword; 35] = [
     Keyword::Import,
     Keyword::Pub,
     Keyword::Func,
@@ -148,14 +148,13 @@ const ALL_KEYWORDS: [Keyword; 36] = [
     Keyword::SelfLower,
     Keyword::SelfUpper,
     Keyword::Any,
-    Keyword::Sending,
     Keyword::True,
     Keyword::False,
     Keyword::Nil,
     Keyword::Underscore,
 ];
 
-const FORBIDDEN_KEYWORDS: [&str; 17] = [
+const FORBIDDEN_KEYWORDS: [&str; 19] = [
     "async",
     "await",
     "try",
@@ -167,6 +166,8 @@ const FORBIDDEN_KEYWORDS: [&str; 17] = [
     "newtype",
     "type",
     "actor",
+    "move",
+    "sending",
     "protocol",
     "extension",
     "switch",
@@ -481,10 +482,10 @@ fn proof_lex_multibyte_utf8_identifiers_and_strings() {
 }
 
 // ============================================================================
-// Section B: Exact 36-Keyword Bijection & Forbidden Keywords (6 harnesses)
+// Section B: Exact Keyword Bijection & Forbidden Keywords (6 harnesses)
 // ============================================================================
 
-/// 9. `Keyword::parse(kw.as_str()) == Some(kw)` is a strict bijection across all 36 keywords.
+/// 9. `Keyword::parse(kw.as_str()) == Some(kw)` is a strict bijection across all keywords.
 #[cfg_attr(kani, kani::proof)]
 fn proof_keyword_parse_as_str_bijection() {
     let i = any_usize_below(ALL_KEYWORDS.len());
@@ -503,9 +504,9 @@ fn proof_keyword_parse_as_str_bijection() {
     }
 }
 
-/// 10. Every one of Finch's 36 reserved keywords/literals lexes to its exact `TokenKind::Kw`.
+/// 10. Every one of Finch's reserved keywords/literals lexes to its exact `TokenKind::Kw`.
 #[cfg_attr(kani, kani::proof)]
-fn proof_keyword_lex_exact_token_all_36() {
+fn proof_keyword_lex_exact_token_all() {
     let idx = any_usize_below(ALL_KEYWORDS.len());
     if let Some(&kw) = ALL_KEYWORDS.get(idx) {
         let spelling = kw.as_str();
@@ -1917,7 +1918,7 @@ mod smoke_tests {
             proof_lex_unknown_ascii_chars_emit_e0000();
             proof_lex_multibyte_utf8_identifiers_and_strings();
             proof_keyword_parse_as_str_bijection();
-            proof_keyword_lex_exact_token_all_36();
+            proof_keyword_lex_exact_token_all();
             proof_forbidden_keywords_lex_strictly_as_ident();
             proof_keyword_case_sensitivity();
             proof_keyword_prefix_not_split();
@@ -1967,7 +1968,7 @@ mod smoke_tests {
         }
         SMOKE_STEP.store(0, core::sync::atomic::Ordering::Relaxed);
 
-        // Exhaustive concrete sweep across all 36 keywords and all 17 forbidden words.
+        // Exhaustive concrete sweep across all keywords and all forbidden words.
         for &kw in &ALL_KEYWORDS {
             assert_eq!(Keyword::parse(kw.as_str()), Some(kw));
             let (toks, bag) = lex_str(kw.as_str());

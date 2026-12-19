@@ -78,8 +78,44 @@ fn read_exact_buf(sock: &Socket, buf: &mut [u8]) {
 }
 
 #[test]
-fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
-    let exported: [(&str, usize); 152] = [
+fn all_abi_runtime_symbols_are_exported_and_resolvable() {
+    let exported = [
+        (
+            symbols::RT_SIGNAL_REGISTER,
+            finch_rt::scope::cancellation::rt_signal_register as *const () as usize,
+        ),
+        (
+            symbols::RT_TASK_BIND,
+            finch_rt::scope::context::rt_task_bind as *const () as usize,
+        ),
+        (
+            symbols::RT_TASK_READ,
+            finch_rt::scope::context::rt_task_read as *const () as usize,
+        ),
+        (
+            symbols::RT_TEST_CASE_INDEX,
+            finch_rt::core_io::rt_test_case_index as *const () as usize,
+        ),
+        (
+            symbols::RT_TEST_CASE_PROGRESS,
+            finch_rt::core_io::rt_test_case_progress as *const () as usize,
+        ),
+        (
+            symbols::RT_MODULE_ATOMIC,
+            finch_rt::sync::atomic::rt_module_atomic as *const () as usize,
+        ),
+        (
+            symbols::RT_MODULE_SERVICE,
+            finch_rt::sync::service::rt_module_service as *const () as usize,
+        ),
+        (
+            symbols::RT_MUTEX_FREE,
+            finch_rt::sync::mutex::rt_mutex_free as *const () as usize,
+        ),
+        (
+            symbols::RT_STRING_CLUSTER_AT,
+            finch_rt::collections::string::rt_string_cluster_at as *const () as usize,
+        ),
         // Core (7)
         (symbols::RT_PRINT_I64, rt_print_i64 as *const () as usize),
         (symbols::RT_PRINT_U64, rt_print_u64 as *const () as usize),
@@ -211,6 +247,10 @@ fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
             rt_string_byte_len as *const () as usize,
         ),
         (
+            symbols::RT_STRING_BYTE_AT,
+            finch_rt::collections::string::rt_string_byte_at as *const () as usize,
+        ),
+        (
             symbols::RT_STRING_BYTES_PTR,
             rt_string_bytes_ptr as *const () as usize,
         ),
@@ -334,6 +374,22 @@ fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_SEMAPHORE_RELEASE,
             rt_semaphore_release as *const () as usize,
+        ),
+        (
+            symbols::RT_ACTOR_ENTER,
+            finch_rt::sync::rt_actor_enter as *const () as usize,
+        ),
+        (
+            symbols::RT_ACTOR_EXIT,
+            finch_rt::sync::rt_actor_exit as *const () as usize,
+        ),
+        (
+            symbols::RT_ACTOR_INLINE_ENTER,
+            finch_rt::sync::rt_actor_inline_enter as *const () as usize,
+        ),
+        (
+            symbols::RT_ACTOR_INLINE_EXIT,
+            finch_rt::sync::rt_actor_inline_exit as *const () as usize,
         ),
         (
             symbols::RT_SERVICE_NEW,
@@ -469,6 +525,10 @@ fn all_108_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_STREAM_FROM_RANGE,
             finch_rt::stream::lazy::rt_stream_from_range as *const () as usize,
+        ),
+        (
+            symbols::RT_STREAM_FROM_PULL,
+            finch_rt::stream::pull_source::rt_stream_from_pull as *const () as usize,
         ),
         (
             symbols::RT_STREAM_MAP,

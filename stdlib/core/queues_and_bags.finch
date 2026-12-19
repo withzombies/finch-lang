@@ -87,9 +87,8 @@ impl<T> Cursor for QueueCursor<T> {
     }
 }
 
-impl<T> Iterable for Queue<T> {
-    func cursor(in scope: Scope) -> QueueCursor<T> {
-        let _ = scope
+impl<T> Sequence for Queue<T> {
+    func iter() -> QueueCursor<T> {
         let snapshot = self.front.reversed().appending(contentsOf: self.back)
         return QueueCursor(items: snapshot, index: 0)
     }
@@ -164,9 +163,8 @@ impl<T> Cursor for StackCursor<T> {
     }
 }
 
-impl<T> Iterable for Stack<T> {
-    func cursor(in scope: Scope) -> StackCursor<T> {
-        let _ = scope
+impl<T> Sequence for Stack<T> {
+    func iter() -> StackCursor<T> {
         return StackCursor(items: self.items.reversed(), index: 0)
     }
 }

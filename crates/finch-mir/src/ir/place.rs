@@ -43,6 +43,12 @@ impl Place {
         }
     }
 
+    /// A terminal subscript invokes `rt_array_get` and acquires an owned copy.
+    /// A write invokes `rt_array_set`, which borrows and retains its input.
+    pub fn is_array_element(&self) -> bool {
+        matches!(self.projections.last(), Some(Projection::Index(_)))
+    }
+
     /// Returns `true` if this place has no projections (refers to the whole local).
     pub fn is_local(&self) -> bool {
         self.projections.is_empty()

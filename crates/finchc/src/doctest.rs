@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::backend::{LoweredProgram, Product};
 use finch_abi::SupportedTarget;
 use finch_bindgen::validate_target;
-use finch_codegen::{CodegenOptions, LinkOptions, OptLevel, compile_module, link_executable};
+use finch_codegen::{LinkOptions, compile_verified, link_executable};
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, FileId};
-use finch_mir::{LowerOptions, lower_typed_package};
 use finch_sema::{PackageInput, SemaConfig, check_package};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::newlines::insert_virtual_semicolons;
@@ -534,8 +534,8 @@ fn classify_top_level_chunks(
 
         let kind = classify_item_head(tokens, i);
         match kind {
-            ItemHead::Import => {
-                let end_idx = consume_until_stmt_end(tokens, i);
+            ItemHead::Import(index) => {
+                let end_idx = consume_until_stmt_end(tokens, index);
                 if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
                     chunks.push(SourceChunk {
                         kind: ChunkKind::Import,
@@ -613,7 +613,7 @@ fn classify_top_level_chunks(
 
 #[derive(Debug, Clone, Copy)]
 enum ItemHead {
-    Import,
+    Import(usize),
     CondDirective,
     BlockDecl {
         is_func: bool,
@@ -640,6 +640,22 @@ fn classify_item_head(tokens: &[Token], mut idx: usize) -> ItemHead {
     {
         is_test = true;
         idx += 2;
+        if matches!(tokens.get(idx).map(|t| &t.kind), Some(TokenKind::LParen)) {
+            let mut depth = 0usize;
+            while let Some(token) = tokens.get(idx) {
+                idx += 1;
+                match token.kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         while matches!(
             tokens.get(idx).map(|t| &t.kind),
             Some(TokenKind::VirtualSemi)
@@ -658,7 +674,21 @@ fn classify_item_head(tokens: &[Token], mut idx: usize) -> ItemHead {
     }
 
     match tokens.get(idx).map(|t| &t.kind) {
-        Some(TokenKind::Kw(Keyword::Import)) if !is_pub && !is_test => ItemHead::Import,
+        Some(TokenKind::Kw(Keyword::Import)) if !is_pub => ItemHead::Import(idx),
+        Some(TokenKind::Ident(name))
+            if name == "actor"
+                && matches!(
+                    tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(TokenKind::Ident(_))
+                ) =>
+        {
+            ItemHead::BlockDecl {
+                is_func: false,
+                is_main: false,
+                is_test: false,
+                is_pub_or_type: true,
+            }
+        }
         Some(TokenKind::Kw(Keyword::Func)) => {
             let is_main = matches!(
                 tokens.get(idx + 1).map(|t| &t.kind),
@@ -779,8 +809,8 @@ fn consume_until_stmt_end(tokens: &[Token], start: usize) -> usize {
             TokenKind::RBrace => {
                 brace_depth = brace_depth.saturating_sub(1);
             }
-            TokenKind::LParen | TokenKind::InterpStart => paren_depth += 1,
-            TokenKind::RParen | TokenKind::InterpEnd => {
+            TokenKind::LParen | TokenKind::InterpStart | TokenKind::FieldStart => paren_depth += 1,
+            TokenKind::RParen | TokenKind::InterpEnd | TokenKind::FieldEnd => {
                 paren_depth = paren_depth.saturating_sub(1);
             }
             TokenKind::LBracket => bracket_depth += 1,
@@ -978,67 +1008,44 @@ fn check_single_doctest(
 ) -> Result<(), String> {
     let prepared = prepare_doctest_source(&block.raw_source);
     let virtual_name = block.display_label();
-    let pkg_input = PackageInput::single_file(virtual_name, prepared.source.clone());
-
+    let pkg_input = PackageInput::single_file(virtual_name, prepared.source);
     let sema = check_package(&pkg_input, SemaConfig { target });
+    let expect_failure = block.mode == DoctestMode::CompileFail;
+    if !sema.is_ok() {
+        if expect_failure {
+            return Ok(());
+        }
+        return Err(DiagnosticEmitter::new(&sema.source_map, color).render_bag(&sema.diagnostics));
+    }
 
-    if block.mode == DoctestMode::CompileFail {
-        if !sema.is_ok() {
-            return Ok(());
-        }
-        let lower_opts = LowerOptions {
-            debug_assertions: !release,
-            optimize: release,
-            test_mode: prepared.has_test && !prepared.has_main,
-        };
-        if lower_typed_package(&sema.package, &lower_opts).is_err() {
-            return Ok(());
-        }
-        return Err(
+    let product = if prepared.has_test && !prepared.has_main {
+        Product::Tests
+    } else {
+        Product::Binary
+    };
+    let program = match product.lower(sema, target, release) {
+        Err(_) if expect_failure => return Ok(()),
+        Err(error) => return Err(DiagnosticEmitter::new(&error.source_map, color).render_bag(&error.diagnostics)),
+        Ok(_) if expect_failure => return Err(
             "expected doctest marked `compile_fail` to fail compilation, but it succeeded with 0 errors"
                 .to_string(),
-        );
-    }
-
-    if !sema.is_ok() {
-        let rendered =
-            DiagnosticEmitter::new(&sema.source_map, color).render_bag(&sema.diagnostics);
-        return Err(rendered);
-    }
-
-    let test_mode = prepared.has_test && !prepared.has_main;
-    let lower_opts = LowerOptions {
-        debug_assertions: !release,
-        optimize: release,
-        test_mode,
+        ),
+        Ok(program) => program,
     };
-    let mir_module = lower_typed_package(&sema.package, &lower_opts)
-        .map_err(|bag| DiagnosticEmitter::new(&sema.source_map, color).render_bag(&bag))?;
 
     if run_executables
         && block.mode == DoctestMode::Check
         && (prepared.has_main || prepared.has_test)
         && let Some(rt_lib) = runtime_lib
     {
-        compile_and_execute_doctest(&mir_module, target, release, rt_lib)?;
+        compile_and_execute_doctest(program, rt_lib)?;
     }
-
     Ok(())
 }
 
-fn compile_and_execute_doctest(
-    mir_module: &finch_mir::MirModule,
-    target: SupportedTarget,
-    release: bool,
-    runtime_lib: &Path,
-) -> Result<(), String> {
-    let opt_level = if release {
-        OptLevel::Speed
-    } else {
-        OptLevel::None
-    };
-    let cg_opts = CodegenOptions::for_target(target).with_opt_level(opt_level);
-    let compiled = compile_module(mir_module, &cg_opts)
+fn compile_and_execute_doctest(program: LoweredProgram, runtime_lib: &Path) -> Result<(), String> {
+    let target = program.options.target;
+    let compiled = compile_verified(&program.mir, &program.options)
         .map_err(|err| format!("codegen failed for doctest: {err}"))?;
 
     let seq = DOCTEST_RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1368,6 +1375,26 @@ pub func synopsisOnly() -> Void
         assert_eq!(blocks[2].start_line, 17);
         assert_eq!(blocks[2].index, 3);
         assert_eq!(blocks[2].mode, DoctestMode::Ignore);
+    }
+
+    #[test]
+    fn preserves_test_only_imports_and_contextual_actor_declarations() {
+        for attr in ["@Test import json", "@Test\nimport json"] {
+            let source = format!(
+                "{attr}\nactor Box {{}}\n@Test func encodes() {{ #expect(json.encode(2).isOk) }}"
+            );
+            let prepared = prepare_doctest_source(&source);
+            assert_eq!(prepared.source, source);
+            assert!(prepared.has_test && !prepared.has_main && !prepared.wrapped);
+            let mixed = prepare_doctest_source(&format!("{attr}\nactor Box {{}}\nprint(2)"));
+            assert!(mixed.source.starts_with(attr), "{}", mixed.source);
+            assert!(
+                mixed.source.find("actor Box") < mixed.source.find("func main"),
+                "{}",
+                mixed.source
+            );
+            assert!(mixed.has_main && !mixed.has_test);
+        }
     }
 
     #[test]

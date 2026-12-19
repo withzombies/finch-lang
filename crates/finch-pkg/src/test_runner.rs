@@ -2,25 +2,22 @@
 //! - Unit `@Test` functions in `src/**/*.finch`
 //! - External integration tests in `tests/*.finch` (compiled as a separate package
 //!   to enforce `pub` API boundaries, with `[dev-dependencies]` linked!)
-//! - Token-accurate `@Test` blanking via `finch_syntax::lexer::lex` so upstream
-//!   dependencies' `@Test` functions NEVER leak into downstream test runs and
-//!   substring `[filter]` preserves exact byte offsets in `SourceMap`.
+//! - Declaration filtering that preserves byte offsets in `SourceMap` and keeps
+//!   test imports available to every matching inline test across the module.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
 
-use finch_bindgen::build_generated_wrapper_staticlib;
-use finch_codegen::{CodegenOptions, EntryMode, LinkOptions, compile_module, link_executable};
+use finch_codegen::link_executable;
 use finch_diagnostics::{DiagnosticBag, FileId};
-use finch_mir::{LowerOptions, lower_typed_package};
-use finch_sema::{ModuleInput, PackageInput};
-use finch_syntax::lexer::lex;
-use finch_syntax::lexer::token::{Keyword, TokenKind};
-use finchc::{RuntimeSearchConfig, locate_runtime_lib};
+use finch_sema::target_env_for;
+use finch_sema::{ImportGraph, ModuleInput, PackageInput};
+use finch_syntax::{TargetEnv, ast::DeclKind, parse_with_target};
+use finchc::backend::Product;
 
-use crate::linker::{BuildConfig, BuildError, DepCollector, ResolvedRustBinding, run_sema_checked};
+use crate::linker::{
+    BuildConfig, BuildError, DepCollector, NativeLibraries, ResolvedRustBinding, run_sema_reporting,
+};
 use crate::workspace::{
     PackageInfo, Workspace, WorkspaceError, load_library_modules, load_pure_main_modules,
 };
@@ -28,6 +25,7 @@ use crate::workspace::{
 /// Options controlling `finch test` execution.
 #[derive(Debug, Clone, Default)]
 pub struct TestRunOptions {
+    pub workers: Option<usize>,
     pub lib_only: bool,
     pub specific_integration_test: Option<String>,
     pub name_filter: Option<String>,
@@ -63,7 +61,7 @@ impl TestSummary {
 /// Mode controlling how `@Test` attributes are stripped/filtered in a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestStripMode<'a> {
-    /// Blank every `@Test` attribute (used for upstream dependencies).
+    /// Blank every test declaration, including its attribute.
     StripAll,
     /// Keep all `@Test` attributes.
     KeepAll,
@@ -71,116 +69,81 @@ pub enum TestStripMode<'a> {
     Filter(&'a str),
 }
 
-/// Result of scanning and optionally blanking `@Test` tokens in one `.finch` file.
+/// Result of scanning and optionally blanking test declarations in one `.finch` file.
 #[derive(Debug, Clone)]
 pub struct FilteredSource {
-    /// Source text with non-selected `@Test` tokens replaced by 5 ASCII spaces (`"     "`),
+    /// Source text with non-selected declarations replaced by ASCII spaces,
     /// preserving exact byte offsets and line/column numbers.
     pub source: String,
     /// Names of `@Test` functions that remain active.
     pub kept_tests: Vec<String>,
 }
 
-/// Scans `source` with `finch_syntax::lexer::lex` and blanks non-selected `@Test`
-/// attribute tokens to ASCII spaces while preserving exact byte offsets.
+/// Select test declarations for the host target. Blanking just the attribute
+/// would turn private imports and skipped tests into production declarations.
 pub fn filter_test_attributes(source: &str, mode: TestStripMode<'_>) -> FilteredSource {
+    filter_tests_for_target(source, mode, TargetEnv::host())
+}
+
+fn filter_tests_for_target(
+    source: &str,
+    mode: TestStripMode<'_>,
+    target: TargetEnv<'_>,
+) -> FilteredSource {
     let mut bag = DiagnosticBag::new();
-    let tokens = lex(FileId::new(0), source, &mut bag);
+    let ast = parse_with_target(FileId::new(0), source, target, &mut bag);
     let mut bytes = source.as_bytes().to_vec();
     let mut kept_tests = Vec::new();
-
-    for idx in 0..tokens.len() {
-        let Some(tok) = tokens.get(idx) else {
-            continue;
-        };
-        if tok.kind != TokenKind::At {
-            continue;
-        }
-        let Some(next) = tokens.get(idx + 1) else {
-            continue;
-        };
-        if !matches!(&next.kind, TokenKind::Ident(ident) if ident == "Test") {
-            continue;
-        }
-
-        // Look ahead past newlines/doc comments/`pub` to find `func <name>`.
-        let mut cursor = idx + 2;
-        while let Some(ahead) = tokens.get(cursor) {
-            match &ahead.kind {
-                TokenKind::VirtualSemi
-                | TokenKind::Semi
-                | TokenKind::DocComment(_)
-                | TokenKind::Kw(Keyword::Pub) => {
-                    cursor += 1;
+    for decl in &ast.decls {
+        let drop = match &decl.kind {
+            DeclKind::Import(imp) if imp.is_test => mode == TestStripMode::StripAll,
+            DeclKind::Func(func) if func.is_test => {
+                let include = |name: &str| match mode {
+                    TestStripMode::StripAll => false,
+                    TestStripMode::KeepAll => true,
+                    TestStripMode::Filter(pattern) => name.contains(pattern),
+                };
+                let before = kept_tests.len();
+                if func.test_cases.is_empty() && include(&func.name.name) {
+                    kept_tests.push(func.name.name.clone());
                 }
-                _ => break,
+                kept_tests.extend(
+                    func.test_cases
+                        .iter()
+                        .filter(|row| include(&row.name))
+                        .map(|row| row.name.clone()),
+                );
+                before == kept_tests.len()
             }
-        }
-
-        let fn_name = if let (Some(fn_kw), Some(fn_ident)) =
-            (tokens.get(cursor), tokens.get(cursor + 1))
-            && fn_kw.kind == TokenKind::Kw(Keyword::Func)
-            && let TokenKind::Ident(name) = &fn_ident.kind
+            _ => false,
+        };
+        // Leave malformed source untouched for the normal diagnostic pass.
+        if drop
+            && !bag.has_errors()
+            && let Some(slice) = bytes.get_mut(decl.span.start.to_usize()..decl.span.end.to_usize())
         {
-            Some(name.as_str())
-        } else {
-            None
-        };
-
-        let keep = match (mode, fn_name) {
-            (TestStripMode::StripAll, _) => false,
-            (TestStripMode::KeepAll, Some(_)) => true,
-            (TestStripMode::KeepAll, None) => true,
-            (TestStripMode::Filter(pat), Some(name)) => name.contains(pat),
-            (TestStripMode::Filter(_), None) => false,
-        };
-
-        if keep {
-            if let Some(name) = fn_name {
-                kept_tests.push(name.to_string());
-            }
-        } else {
-            let start = tok.span.start.to_usize();
-            let end = next.span.end.to_usize();
-            if start <= end
-                && let Some(slice) = bytes.get_mut(start..end)
-            {
-                for b in slice {
-                    if *b != b'\n' && *b != b'\r' {
-                        *b = b' ';
-                    }
+            for byte in slice {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
                 }
             }
         }
     }
-
-    let rewritten = String::from_utf8(bytes).unwrap_or_else(|_| source.to_string());
     FilteredSource {
-        source: rewritten,
+        source: String::from_utf8(bytes).unwrap_or_else(|_| source.to_string()),
         kept_tests,
     }
 }
 
-/// Strips `@Test` attributes from every file in `modules` in place.
-pub fn strip_all_tests_in_modules(modules: &mut [ModuleInput]) {
-    for module in modules {
-        for (_name, source) in &mut module.files {
-            let filtered = filter_test_attributes(source, TestStripMode::StripAll);
-            *source = filtered.source;
-        }
-    }
-}
-
-/// Filters `@Test` attributes across `modules` and returns all kept test names.
-pub fn filter_tests_in_modules(modules: &mut [ModuleInput], pattern: Option<&str>) -> Vec<String> {
-    let mode = match pattern {
-        Some(pat) => TestStripMode::Filter(pat),
-        None => TestStripMode::KeepAll,
-    };
+fn filter_tests_in_modules(
+    modules: &mut [ModuleInput],
+    mode: TestStripMode<'_>,
+    target: TargetEnv<'_>,
+) -> Vec<String> {
     let mut kept = Vec::new();
     for module in modules {
         for (_name, source) in &mut module.files {
-            let filtered = filter_test_attributes(source, mode);
+            let filtered = filter_tests_for_target(source, mode, target);
             *source = filtered.source;
             kept.extend(filtered.kept_tests);
         }
@@ -196,11 +159,11 @@ pub fn run_workspace_tests(
     config: &BuildConfig,
 ) -> Result<TestSummary, BuildError> {
     let mut runner = TestRunnerSession {
+        options,
         ws,
         config,
         rust_cache: BTreeMap::new(),
-        rust_archives: BTreeMap::new(),
-        runtime_lib: None,
+        native: NativeLibraries::default(),
         summary: TestSummary::default(),
     };
 
@@ -279,68 +242,30 @@ pub fn run_workspace_tests(
 }
 
 struct TestRunnerSession<'a> {
+    options: &'a TestRunOptions,
     ws: &'a Workspace,
     config: &'a BuildConfig,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
-    rust_archives: BTreeMap<String, PathBuf>,
-    runtime_lib: Option<PathBuf>,
+    native: NativeLibraries,
     summary: TestSummary,
 }
 
 impl<'a> TestRunnerSession<'a> {
-    fn ensure_runtime_lib(&mut self) -> Result<PathBuf, BuildError> {
-        if let Some(existing) = &self.runtime_lib {
-            return Ok(existing.clone());
-        }
-        let rt = locate_runtime_lib(&RuntimeSearchConfig {
-            explicit_path: self.config.runtime_lib.clone(),
-            env_override: None,
-            exe_path_override: None,
-            workspace_search_start: None,
-            release: self.config.release,
-            allow_cargo_build: true,
-        })?;
-        self.runtime_lib = Some(rt.clone());
-        Ok(rt)
-    }
-
-    fn ensure_rust_archives(
-        &mut self,
-        bindings: &[ResolvedRustBinding],
-    ) -> Result<Vec<PathBuf>, BuildError> {
-        let mut archives = Vec::with_capacity(bindings.len());
-        for b in bindings {
-            if let Some(cached) = self.rust_archives.get(&b.package_name) {
-                archives.push(cached.clone());
-                continue;
-            }
-            let archive = build_generated_wrapper_staticlib(
-                &b.binding,
-                &b.manifest_dir,
-                &b.config,
-                self.ws.target,
-                &self.ws.cache_dir,
-                self.config.release,
-            )?;
-            self.rust_archives
-                .insert(b.package_name.clone(), archive.clone());
-            archives.push(archive);
-        }
-        Ok(archives)
-    }
-
     fn run_lib_unit_tests(
         &mut self,
         pkg: &PackageInfo,
         filter: Option<&str>,
     ) -> Result<(), BuildError> {
         let mut own_mods = load_library_modules(pkg, &pkg.name)?;
-        let kept_tests = filter_tests_in_modules(&mut own_mods, filter);
+        let kept_tests = filter_tests_in_modules(
+            &mut own_mods,
+            filter.map_or(TestStripMode::KeepAll, TestStripMode::Filter),
+            target_env_for(self.ws.target),
+        );
 
         let mut collector = DepCollector::new(&mut self.rust_cache);
         collector.collect_package_rust_deps(pkg, self.ws.target)?;
         collector.collect_transitive_deps(self.ws, pkg, true)?;
-        strip_all_tests_in_modules(&mut collector.dep_modules);
 
         let mut modules = own_mods;
         modules.extend(collector.dep_modules);
@@ -372,12 +297,15 @@ impl<'a> TestRunnerSession<'a> {
         filter: Option<&str>,
     ) -> Result<(), BuildError> {
         let mut own_mods = load_pure_main_modules(pkg)?;
-        let kept_tests = filter_tests_in_modules(&mut own_mods, filter);
+        let kept_tests = filter_tests_in_modules(
+            &mut own_mods,
+            filter.map_or(TestStripMode::KeepAll, TestStripMode::Filter),
+            target_env_for(self.ws.target),
+        );
 
         let mut collector = DepCollector::new(&mut self.rust_cache);
         collector.collect_package_rust_deps(pkg, self.ws.target)?;
         collector.collect_transitive_deps(self.ws, pkg, true)?;
-        strip_all_tests_in_modules(&mut collector.dep_modules);
 
         let mut modules = own_mods;
         modules.extend(collector.dep_modules);
@@ -414,7 +342,11 @@ impl<'a> TestRunnerSession<'a> {
             source,
         })?;
         // Only compile a binary test suite if this binary actually declares any `@Test`.
-        let all_bin_tests = filter_test_attributes(&raw_src, TestStripMode::KeepAll);
+        let all_bin_tests = filter_tests_for_target(
+            &raw_src,
+            TestStripMode::KeepAll,
+            target_env_for(self.ws.target),
+        );
         if all_bin_tests.kept_tests.is_empty() {
             return Ok(());
         }
@@ -423,7 +355,7 @@ impl<'a> TestRunnerSession<'a> {
             Some(pat) => TestStripMode::Filter(pat),
             None => TestStripMode::KeepAll,
         };
-        let filtered = filter_test_attributes(&raw_src, mode);
+        let filtered = filter_tests_for_target(&raw_src, mode, target_env_for(self.ws.target));
         let root_mod_name = format!("__bin_test_{}", bin.name);
 
         let mut modules = vec![ModuleInput {
@@ -435,6 +367,12 @@ impl<'a> TestRunnerSession<'a> {
         let mut dep_mods = Vec::new();
         if pkg.targets.lib.is_some() {
             dep_mods.extend(load_library_modules(pkg, &pkg.name)?);
+            // Same package as the binary. The library already ran as its own suite.
+            filter_tests_in_modules(
+                &mut dep_mods,
+                TestStripMode::StripAll,
+                target_env_for(self.ws.target),
+            );
         }
 
         let mut collector = DepCollector::new(&mut self.rust_cache);
@@ -443,7 +381,6 @@ impl<'a> TestRunnerSession<'a> {
         dep_mods.extend(collector.dep_modules);
         let rust_bindings = collector.rust_bindings;
         let external_modules = collector.external_modules;
-        strip_all_tests_in_modules(&mut dep_mods);
         modules.extend(dep_mods);
 
         let input = PackageInput {
@@ -480,7 +417,7 @@ impl<'a> TestRunnerSession<'a> {
             Some(pat) => TestStripMode::Filter(pat),
             None => TestStripMode::KeepAll,
         };
-        let filtered = filter_test_attributes(&raw_src, mode);
+        let filtered = filter_tests_for_target(&raw_src, mode, target_env_for(self.ws.target));
 
         // Compile integration tests as an external package so `finch-sema` enforces
         // cross-package `pub` visibility and trait coherence boundaries!
@@ -504,7 +441,6 @@ impl<'a> TestRunnerSession<'a> {
         dep_mods.extend(collector.dep_modules);
         let rust_bindings = collector.rust_bindings;
         let external_modules = collector.external_modules;
-        strip_all_tests_in_modules(&mut dep_mods);
         modules.extend(dep_mods);
 
         let input = PackageInput {
@@ -535,7 +471,19 @@ impl<'a> TestRunnerSession<'a> {
         rust_bindings: &[ResolvedRustBinding],
         matched_tests: Vec<String>,
     ) -> Result<(), BuildError> {
-        let sema = run_sema_checked(pkg_input, self.ws.target)?;
+        let mut sema = run_sema_reporting(pkg_input, self.ws.target, ImportGraph::Tests)?;
+        if let Some(filter) = self.options.name_filter.as_deref() {
+            sema.package.filter_tests(filter);
+        }
+        let matched_tests = if matched_tests.is_empty() {
+            matched_tests
+        } else {
+            sema.package
+                .test_cases()
+                .into_iter()
+                .map(|(_, name, _)| name)
+                .collect()
+        };
 
         println!("     Running {label}");
         if matched_tests.is_empty() {
@@ -553,25 +501,9 @@ impl<'a> TestRunnerSession<'a> {
             return Ok(());
         }
 
-        let lower_opts = LowerOptions {
-            debug_assertions: !self.config.release,
-            optimize: self.config.release,
-            test_mode: true,
-        };
-        let mir_module = lower_typed_package(&sema.package, &lower_opts).map_err(|bag| {
-            BuildError::MirLowering {
-                source_map: sema.source_map,
-                diagnostics: bag,
-            }
-        })?;
-
-        let cg_opts = CodegenOptions::for_target(self.ws.target)
-            .with_opt_level(self.config.opt_level())
-            .with_entry_mode(EntryMode::RuntimeMain);
-        let compiled_obj = compile_module(&mir_module, &cg_opts)?;
-
-        let runtime_lib = self.ensure_runtime_lib()?;
-        let rust_archives = self.ensure_rust_archives(rust_bindings)?;
+        let compiled_obj = Product::Tests
+            .lower(sema, self.ws.target, self.config.release)?
+            .emit()?;
 
         let deps_dir = self
             .ws
@@ -585,11 +517,9 @@ impl<'a> TestRunnerSession<'a> {
         })?;
         let test_bin_path = deps_dir.join(test_bin_name);
 
-        let mut link_opts =
-            LinkOptions::new(self.ws.target, &test_bin_path).with_runtime_lib(&runtime_lib);
-        for archive in &rust_archives {
-            link_opts = link_opts.with_extra_lib(archive);
-        }
+        let link_opts =
+            self.native
+                .link_options(self.ws, self.config, &test_bin_path, rust_bindings)?;
         let linked = link_executable(&compiled_obj, &link_opts)?;
 
         println!(
@@ -598,48 +528,42 @@ impl<'a> TestRunnerSession<'a> {
             if matched_tests.len() == 1 { "" } else { "s" }
         );
 
-        let output = Command::new(&linked.output_path)
-            .output()
-            .map_err(|source| BuildError::Io {
-                action: "execute compiled test binary",
-                path: linked.output_path.clone(),
-                source,
-            })?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-
-        let (passed, failed) = if output.status.success() {
-            for name in &matched_tests {
-                println!("test {name} ... ok");
-            }
-            println!(
-                "test result: ok. {} passed; 0 failed\n",
-                matched_tests.len()
-            );
-            (matched_tests.len(), 0)
-        } else {
-            let started = count_started_tests(&stdout);
-            let completed = started.saturating_sub(1);
-            let failed_idx = started.saturating_sub(1);
-            for (i, name) in matched_tests.iter().enumerate() {
-                if i < completed {
-                    println!("test {name} ... ok");
-                } else if i == failed_idx {
-                    println!("test {name} ... FAILED");
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        finchc::testing::run_cases(
+            &linked.output_path,
+            matched_tests.len(),
+            self.options.workers,
+            finchc::testing::TestOutput::Capture,
+            |batch| {
+                let output = batch.output;
+                let out = String::from_utf8_lossy(&output.stdout);
+                let err = String::from_utf8_lossy(&output.stderr);
+                stdout.push_str(&out);
+                stderr.push_str(&err);
+                let end = batch.cases.end;
+                for index in batch.cases {
+                    let name = &matched_tests[index];
+                    if index + 1 == end && !output.status.success() {
+                        failed += 1;
+                        println!("test {name} ... FAILED");
+                        eprintln!("{out}{err}test {name} exited with {}", output.status);
+                    } else {
+                        passed += 1;
+                        println!("test {name} ... ok");
+                    }
                 }
-            }
-            if !stdout.trim().is_empty() {
-                eprintln!("{stdout}");
-            }
-            if !stderr.trim().is_empty() {
-                eprintln!("{stderr}");
-            }
-            let failed_cnt = matched_tests.len().saturating_sub(completed).max(1);
-            println!("test result: FAILED. {completed} passed; {failed_cnt} failed\n");
-            (completed, failed_cnt)
-        };
-
+            },
+        )
+        .map_err(|source| BuildError::Io {
+            action: "execute test binary",
+            path: linked.output_path.clone(),
+            source,
+        })?;
+        let result = if failed == 0 { "ok" } else { "FAILED" };
+        println!("test result: {result}. {passed} passed; {failed} failed\n");
         self.summary.total_passed += passed;
         self.summary.total_failed += failed;
         self.summary.suites.push(SuiteResult {
@@ -654,11 +578,4 @@ impl<'a> TestRunnerSession<'a> {
 
         Ok(())
     }
-}
-
-fn count_started_tests(stdout: &str) -> usize {
-    stdout
-        .lines()
-        .filter(|line| line.starts_with("test ") && line.ends_with(" ..."))
-        .count()
 }

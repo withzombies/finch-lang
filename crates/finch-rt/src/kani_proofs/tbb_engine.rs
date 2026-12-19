@@ -720,7 +720,9 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
             assert_eq!(next, cur + 1);
             assert!(next <= limit);
         }
-        None => assert!(cur >= limit),
+        None => {
+            assert!(cur >= limit);
+        }
     }
 
     // 2. Quota model driven by the production step (bounded pool).
@@ -759,9 +761,15 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
     let claimed: bool = kani::any();
     let owns: bool = kani::any();
     match sibling_decision(bounded, claimed, owns) {
-        Some(true) => assert!(!bounded || claimed),
-        Some(false) => assert!(bounded && !claimed && owns),
-        None => assert!(bounded && !claimed && !owns),
+        Some(true) => {
+            assert!(!bounded || claimed);
+        }
+        Some(false) => {
+            assert!(bounded && !claimed && owns);
+        }
+        None => {
+            assert!(bounded && !claimed && !owns);
+        }
     }
     if owns {
         assert!(sibling_decision(bounded, claimed, owns).is_some());
@@ -998,7 +1006,9 @@ pub(super) fn proof_stream_lazy_sources() {
                     assert_eq!(f, cur + 1);
                     assert!(cur != end);
                 }
-                None => assert!(cur == end),
+                None => {
+                    assert!(cur == end);
+                }
             }
         }
         None => {
@@ -1146,7 +1156,7 @@ pub(super) fn proof_stream_merge_rotation() {
     let n = bounded(4);
     let start: usize = kani::any();
     let ready = &ready_all[..n];
-    match next_ready(ready, start) {
+    match next_ready(n, start, |i| ready[i]) {
         Some(i) => {
             assert!(i < n);
             assert!(ready[i]);
@@ -1170,7 +1180,7 @@ pub(super) fn proof_stream_merge_rotation() {
     let mut rr = if n == 0 { 0 } else { start % n };
     let mut served = 0usize;
     for _ in 0..n {
-        if let Some(i) = next_ready(&slots[..n], rr) {
+        if let Some(i) = next_ready(n, rr, |i| slots[i]) {
             assert!(slots[i]);
             slots[i] = false;
             served += 1;
@@ -1178,7 +1188,7 @@ pub(super) fn proof_stream_merge_rotation() {
         }
     }
     assert_eq!(served, initially);
-    assert!(next_ready(&slots[..n], rr).is_none());
+    assert!(next_ready(n, rr, |i| slots[i]).is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1310,7 +1320,9 @@ pub(super) fn proof_array_par_grain_and_cursor() {
             assert!(lo <= hi);
             assert!(hi - lo <= cg);
         }
-        None => assert!(start >= cl),
+        None => {
+            assert!(start >= cl);
+        }
     }
 
     // Partition: repeated fetch-add claims cover `0..len` exactly once.
@@ -1697,6 +1709,126 @@ fn lifecycle_cancellation_handles() {
     }
 }
 
+/// The caller keeps its input claim. Each binding and each value read
+/// acquires exactly one claim, including a missing binding's fallback.
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(17))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_task_scoped_slots() {
+    use crate::scope::context::{capture_slot, read_slot};
+    // Keep byte-level assertions independent of the host word order and
+    // honor the eight-byte alignment required by COUNTED16_OPS.
+    #[repr(align(8))]
+    struct Slot([u8; 16]);
+    let value = Slot(kani::any());
+    let fallback = Slot(kani::any());
+    let present: bool = kani::any();
+    let mut out = Slot([0_u8; 16]);
+    let (retained, released) = (retains(), releases());
+    // SAFETY: All slots have the counted two-word layout and disjoint storage.
+    let slot = unsafe { capture_slot(value.0.as_ptr().cast(), &COUNTED16_OPS) };
+    assert_eq!(retains(), retained + 1);
+    // SAFETY: The selected slot and fallback both match the output descriptor.
+    unsafe {
+        read_slot(
+            present.then_some(&slot),
+            fallback.0.as_ptr().cast(),
+            &COUNTED16_OPS,
+            out.0.as_mut_ptr().cast(),
+        );
+    }
+    let expected = if present { value } else { fallback };
+    for i in 0..16 {
+        assert_eq!(out.0[i], expected.0[i]);
+    }
+    assert_eq!(retains(), retained + 2);
+    drop(slot);
+    assert_eq!(releases(), released + 1);
+    // SAFETY: This consumes exactly the output claim produced by read_slot.
+    unsafe { elem_release(out.0.as_mut_ptr().cast(), &COUNTED16_OPS) };
+    assert_eq!(releases(), released + 2);
+}
+
+/// The optional slot owns exactly one payload claim on success. Moving it
+/// through the production bridge preserves the payload and never releases it
+/// twice. Offset validation remains total even for out-of-range machine words.
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_stream_pull_factory() {
+    use crate::stream::pull_source::OptionalLayout;
+    let item = ElemOps {
+        release: Some(count_release),
+        ..I64_OPS
+    };
+    let offset: usize = kani::any();
+    assert_eq!(
+        OptionalLayout::new(COUNTED16_OPS, item, offset).is_some(),
+        (4..=8).contains(&offset)
+    );
+    let canonical = OptionalLayout::new(COUNTED16_OPS, item, 8);
+    assert!(canonical.is_some());
+    let Some(layout) = canonical else { return };
+    let present = kani::any::<bool>();
+    let payload: i64 = kani::any();
+    let optional = ElemBox::from_pod([i64::from(present), payload], COUNTED16_OPS);
+    let before = releases();
+    // SAFETY: This owned test slot stores a four-byte tag followed by a
+    // four-byte pad and an initialized i64 at offset eight.
+    let result = unsafe { layout.unpack(optional) };
+    assert!(!matches!(result, Pull::Cancel));
+    match result {
+        Pull::Item(value) => {
+            assert!(present);
+            assert_eq!(value.read_pod::<i64>(), Some(payload));
+            assert_eq!(releases(), before);
+            drop(value);
+        }
+        Pull::Eof => {
+            assert!(!present);
+        }
+        Pull::Cancel => {}
+    }
+    assert_eq!(releases(), before + 1);
+}
+
+/// A model of the Finch take/filter loop driven by the production range step.
+/// Every 8-position acceptance pattern and limit must leave the cursor at
+/// the first unread item, including a zero limit and an exhausted source.
+#[cfg_attr(kani, kani::unwind(10))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_resume_after_take() {
+    let mask: u8 = kani::any();
+    let limit = bounded(8);
+    let mut position = Some(0);
+    let mut emitted = 0usize;
+    let mut read = 0usize;
+    while emitted < limit {
+        let Some((item, after)) = range_step(position, 8, false) else {
+            break;
+        };
+        position = after;
+        read += 1;
+        if mask & (1 << item) != 0 {
+            emitted += 1;
+        }
+    }
+    let mut expected = 0usize;
+    let mut hits = 0usize;
+    for index in 0..8 {
+        if hits < limit {
+            expected = index + 1;
+            hits += usize::from(mask & (1 << index) != 0);
+        }
+    }
+    assert_eq!(read, expected);
+    assert_eq!(emitted, (mask.count_ones() as usize).min(limit));
+    let next = range_step(position, 8, false).map(|(n, _)| n as usize);
+    assert_eq!(next, (read < 8).then_some(read));
+}
+
 /// Smoke-runs every harness on default inputs under `--features kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
@@ -1707,6 +1839,9 @@ pub(super) fn run_smoke_proofs() {
     proof_stream_cursor_lifecycle();
     proof_stream_pipe_and_array_builder();
     proof_stream_lazy_sources();
+    proof_task_scoped_slots();
+    proof_stream_pull_factory();
+    proof_resume_after_take();
     proof_stream_par_stage_sizing();
     proof_stream_merge_rotation();
     proof_worklist_dedup_and_termination();

@@ -8,7 +8,7 @@
 /// booleans, ISO-8601 / RFC-3339 datetimes, strict duplicate-key & table/scalar
 /// conflict rejection, and compiler-synthesized `Encode` / `Decode` structs.
 
-import json
+import ranges
 
 /// Unified codec error returned by `encode(_:)` and `decode(_:)` and wrapped by
 /// `TomlError.codec(_:)`.
@@ -63,36 +63,6 @@ pub enum TomlValue {
     case table([(String, TomlValue)])
 }
 
-func tomlArraysEqual(_ lhs: [TomlValue], _ rhs: [TomlValue]) -> Bool {
-    if lhs.count != rhs.count {
-        return false
-    }
-    var i = 0
-    while i < lhs.count {
-        if !(lhs[i].equals(rhs[i])) {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
-func tomlTablesEqual(_ lhs: [(String, TomlValue)], _ rhs: [(String, TomlValue)]) -> Bool {
-    if lhs.count != rhs.count {
-        return false
-    }
-    var i = 0
-    while i < lhs.count {
-        let lp = lhs[i]
-        let rp = rhs[i]
-        if lp.0 != rp.0 || !(lp.1.equals(rp.1)) {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
-
 impl Equatable for TomlValue {
     func equals(_ other: TomlValue) -> Bool {
         return match self {
@@ -117,11 +87,11 @@ impl Equatable for TomlValue {
                 case _ => false
             }
             case let .array(a) => match other {
-                case let .array(b) => tomlArraysEqual(a, b)
+                case let .array(b) => a == b
                 case _ => false
             }
             case let .table(a) => match other {
-                case let .table(b) => tomlTablesEqual(a, b)
+                case let .table(b) => a == b
                 case _ => false
             }
         }
@@ -150,7 +120,11 @@ impl Debug for TomlValue {
             case let .string(s) => "TomlValue.string(" + formatTomlString(s) + ")"
             case let .integer(n) => "TomlValue.integer(\(n))"
             case let .float(f) => "TomlValue.float(\(f))"
-            case let .boolean(b) => if b { "TomlValue.boolean(true)" } else { "TomlValue.boolean(false)" }
+            case let .boolean(b) => if b {
+                "TomlValue.boolean(true)"
+            } else {
+                "TomlValue.boolean(false)"
+            }
             case let .datetime(dt) => "TomlValue.datetime(" + dt + ")"
             case let .array(items) => formatArrayDebug(items)
             case let .table(entries) => formatTableDebug(entries)
@@ -321,60 +295,6 @@ impl TomlValue {
 
 // ---- Low-level ASCII / Unicode helpers ----
 
-func asciiChar(_ code: Int) -> String {
-    let table = "\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\u{09}\u{0A}\u{0B}\u{0C}\u{0D}\u{0E}\u{0F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7F}"
-    return table.slice(utf8: code..<(code + 1)) ?? ""
-}
-
-func hexDigitUpper(_ nibble: Int) -> String {
-    let digits = "0123456789ABCDEF"
-    return digits.slice(utf8: nibble..<(nibble + 1)) ?? "0"
-}
-
-func hex4(_ code: Int) -> String {
-    let d3 = (code >> 12) & 15
-    let d2 = (code >> 8) & 15
-    let d1 = (code >> 4) & 15
-    let d0 = code & 15
-    return hexDigitUpper(d3) + hexDigitUpper(d2) + hexDigitUpper(d1) + hexDigitUpper(d0)
-}
-
-func hex2(_ code: Int) -> String {
-    let d1 = (code >> 4) & 15
-    let d0 = code & 15
-    return hexDigitUpper(d1) + hexDigitUpper(d0)
-}
-
-func unicodeScalarToString(_ cp: Int) -> String? {
-    if cp < 0 || cp > 1114111 {
-        return nil
-    }
-    // Reject UTF-16 surrogates U+D800..=U+DFFF.
-    if cp >= 55296 && cp <= 57343 {
-        return nil
-    }
-    if cp < 128 {
-        return .some(asciiChar(cp))
-    }
-    if cp <= 65535 {
-        let jsonLit = "\"\\u" + hex4(cp) + "\""
-        let decoded: Result<String, JsonError> = json.decode(jsonLit)
-        return match decoded {
-            case let .ok(s) => .some(s)
-            case .err(_) => nil
-        }
-    }
-    let adjusted = cp - 65536
-    let hi = 55296 + (adjusted >> 10)
-    let lo = 56320 + (adjusted & 1023)
-    let jsonLit = "\"\\u" + hex4(hi) + "\\u" + hex4(lo) + "\""
-    let decoded: Result<String, JsonError> = json.decode(jsonLit)
-    return match decoded {
-        case let .ok(s) => .some(s)
-        case .err(_) => nil
-    }
-}
-
 func isBareKeyByte(_ b: Int) -> Bool {
     if b >= 65 && b <= 90 {
         return true
@@ -474,14 +394,7 @@ enum ParsedNode {
 
 impl TableBuilder {
     func findIndex(_ key: String) -> Int? {
-        var i = 0
-        while i < self.keys.count {
-            if self.keys[i] == key {
-                return .some(i)
-            }
-            i += 1
-        }
-        return nil
+        self.keys.firstIndex(of: key)
     }
 
     func setAt(_ idx: Int, _ node: ParsedNode) {
@@ -693,10 +606,10 @@ impl TomlParser {
                 cp = (cp << 4) | d
                 i += 1
             }
-            guard let ch = unicodeScalarToString(cp) else {
+            guard let scalar = UnicodeScalar.fromInt(cp) else {
                 return .err(self.syntaxErr("invalid Unicode scalar value in escape"))
             }
-            return .ok(ch)
+            return .ok(String.fromScalars([scalar]))
         }
         return .err(self.syntaxErr("unknown escape sequence"))
     }
@@ -1722,7 +1635,7 @@ func formatTomlString(_ value: String) -> String {
         } else if b == 13 {
             esc = .some("\\r")
         } else if (b >= 0 && b <= 31) || b == 127 {
-            esc = .some("\\u00" + hex2(b))
+            esc = .some(f"\\u{b:04X}")
         }
         if let replacement = esc {
             if i > chunkStart {
@@ -1788,19 +1701,13 @@ func formatInlineValue(_ value: TomlValue) -> String {
 }
 
 func allItemsAreTables(_ items: [TomlValue]) -> Bool {
-    if items.isEmpty {
-        return false
-    }
-    for item in items {
-        let isTbl = match item {
+    if items.isEmpty { return false }
+    return ranges.all(items) { item in
+        match item {
             case .table(_) => true
             case _ => false
         }
-        if !isTbl {
-            return false
-        }
     }
-    return true
 }
 
 func isArrayOfTables(_ value: TomlValue) -> Bool {
@@ -2024,18 +1931,9 @@ pub class TomlRecordDecoder {
 
 impl TomlRecordDecoder {
     func findUnknownKey() -> String? {
+        let consumed = Set<String>.from(self.consumed)
         for entry in self.entries {
-            let key = entry.0
-            var seen = false
-            for c in self.consumed {
-                if c == key {
-                    seen = true
-                    break
-                }
-            }
-            if !seen {
-                return .some(key)
-            }
+            if !consumed.contains(entry.0) { return .some(entry.0) }
         }
         return nil
     }

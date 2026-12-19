@@ -45,7 +45,7 @@ func decodeWireError(_ wire: [UInt8]) -> sql.SqlError {
     }
     let code = Int(wire[1])
     let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    return classifySqliteError(code, sql.decodeUtf8Lossy(msgBytes))
+    return classifySqliteError(code, String.fromUtf8Lossy(msgBytes))
 }
 
 func encodeParamsWire(_ params: [sql.SqlValue]) -> [UInt8] {
@@ -108,7 +108,7 @@ func readWireValue(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> 
     if tag == SQL_TAG_TEXT {
         let len = Int(mapPack(r.readU32BE(), "truncated sqlite text length")?)
         let raw = mapPack(r.readExact(len), "truncated sqlite text payload")?
-        return .ok(.text(sql.decodeUtf8Lossy(raw)))
+        return .ok(.text(String.fromUtf8Lossy(raw)))
     }
     if tag == SQL_TAG_BLOB {
         let len = Int(mapPack(r.readU32BE(), "truncated sqlite blob length")?)
@@ -139,7 +139,7 @@ func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlEr
     while c < colCount {
         let nameLen = Int(mapPack(r.readU32BE(), "truncated sqlite column name length")?)
         let nameBytes = mapPack(r.readExact(nameLen), "truncated sqlite column name")?
-        let name = sql.decodeUtf8Lossy(nameBytes)
+        let name = String.fromUtf8Lossy(nameBytes)
         colNames = colNames.appending(name)
         cols = cols.appending(sql.SqlColumn(name: name, index: c))
         c += 1
@@ -163,7 +163,7 @@ func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlEr
 }
 
 func openRawSqlite(_ path: String, flags: Int) -> Result<Int, sql.SqlError> {
-    let wire = __rt_sqlite_open(path, flags)
+    let wire = rt_sqlite_open(path, flags)
     if wire.isEmpty {
         return .err(.connection("sqlite open returned empty response"))
     }
@@ -180,14 +180,14 @@ func openRawSqlite(_ path: String, flags: Int) -> Result<Int, sql.SqlError> {
 }
 
 func closeRawSqlite(_ dbId: Int) {
-    let _ = __rt_sqlite_close(dbId)
+    let _ = rt_sqlite_close(dbId)
 }
 
 // ---- SqliteDb ----
 
 /// A SQLite3 database connection (`Send`, backed by `SQLITE_OPEN_FULLMUTEX` and
 /// implementing `sql.SqlExecutor`).
-pub struct SqliteDb {
+pub class SqliteDb {
     let dbId: Int
     let closedFlag: Atomic<Int>
 }
@@ -229,7 +229,7 @@ impl SqliteDb {
             return .err(.closed)
         }
         let emptyWire: [UInt8] = []
-        let wire = __rt_sqlite_query(self.dbId, ddl, emptyWire)
+        let wire = rt_sqlite_query(self.dbId, ddl, emptyWire)
         let res = decodeQueryResultWire(wire)?
         return .ok(res.outcome())
     }
@@ -241,7 +241,7 @@ impl SqliteDb {
         }
         let bound = sql.bindPlaceholders(sqlText, params: params, for: .sqlite)?
         let paramsWire = encodeParamsWire(bound.1)
-        let wire = __rt_sqlite_query(self.dbId, bound.0, paramsWire)
+        let wire = rt_sqlite_query(self.dbId, bound.0, paramsWire)
         return decodeQueryResultWire(wire)
     }
 
@@ -449,7 +449,7 @@ struct PortableCounterRepo<DB: sql.SqlExecutor> {
     let db: DB
 }
 
-impl < DB: sql.SqlExecutor > PortableCounterRepo<DB> {
+impl<DB: sql.SqlExecutor> PortableCounterRepo<DB> {
     func increment(_ key: String, by delta: Int) -> Result<Int, sql.SqlError> {
         sql.withTransaction(self.db, body: { tx in
             let _ = tx.execute("UPDATE counters SET val = val + $1 WHERE k = $2", params: [.int(delta), .text(key)])?

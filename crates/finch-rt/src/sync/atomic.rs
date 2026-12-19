@@ -6,7 +6,11 @@
 //! 64-bit overflow via `checked_add` **before** committing so a wrapped value
 //! is never stored.
 
+use crate::arc::header::rt_rc_dec_acyclic;
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, module_handle, new_handle};
+use finch_abi::{ObjHeader, TypeDesc};
 use std::sync::Arc;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Error returned by fallible checked atomic addition when signed `i64`
@@ -148,19 +152,46 @@ impl AtomicInt {
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-/// Opaque C ABI handle for `Atomic<Int>`.
-pub struct RtAtomic {
-    inner: AtomicInt,
-}
+/// An owned counter and any compiler-internal borrow pins refer to a
+/// single stable object. The last release destroys the payload once.
+pub type RtAtomic = ObjHeader;
 
-/// Allocates a new `Atomic<Int>` initialized to `initial`
-/// (`finch_abi::symbols::RT_ATOMIC_NEW`).
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+static ATOMIC_DESC: TypeDesc = handle_desc(0x4649_4E43_485F_4154, destroy_boxed::<AtomicInt>);
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
-    Box::into_raw(Box::new(RtAtomic {
-        inner: AtomicInt::new(initial),
-    }))
+    new_handle(&ATOMIC_DESC, AtomicInt::new(initial))
+}
+
+/// # Safety
+/// The caller holds a live counter for the duration of the returned borrow.
+// SAFETY: Callers hold a pin on a counter created by rt_atomic_new.
+// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+unsafe fn counter<'a>(atomic: *const RtAtomic) -> &'a AtomicInt {
+    // SAFETY: The caller holds the allocation alive, including its payload.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    match unsafe { handle_ref::<AtomicInt>(atomic, &ATOMIC_DESC) } {
+        Some(counter) => counter,
+        None => std::process::abort(),
+    }
+}
+
+/// Publish the declaration's one permanent claim. Racing initializers
+/// discard the losing allocation. Each read returns its own lifetime pin.
+///
+/// # Safety
+/// The slot is a distinct, zero-initialized, pointer-aligned compiler
+/// global. It remains allocated and exclusively managed here until exit.
+// SAFETY: The compiler emits a single atomic pointer per declaration.
+// KANI: proof_module_atomic_identity
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_module_atomic(
+    slot: &AtomicPtr<RtAtomic>,
+    initial: i64,
+) -> *mut RtAtomic {
+    // SAFETY: The dedicated slot holds only fresh shared counter handles.
+    // KANI: proof_module_atomic_identity
+    unsafe { module_handle(slot, || rt_atomic_new(initial)) }
 }
 
 /// Reads the current value with `Ordering::SeqCst`
@@ -171,12 +202,9 @@ pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
-    if atomic.is_null() {
-        std::process::abort();
-    }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-    unsafe { (*atomic).inner.read() }
+    unsafe { counter(atomic).read() }
 }
 
 /// Stores `value` with `Ordering::SeqCst`
@@ -187,12 +215,9 @@ pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
-    if atomic.is_null() {
-        std::process::abort();
-    }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-    unsafe { (*atomic).inner.store(value) };
+    unsafe { counter(atomic).store(value) };
 }
 
 /// Atomically adds `delta`, aborting on signed `i64` overflow without storing
@@ -204,12 +229,9 @@ pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
-    if atomic.is_null() {
-        std::process::abort();
-    }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-    match unsafe { (*atomic).inner.try_add(delta) } {
+    match unsafe { counter(atomic).try_add(delta) } {
         Ok(next) => next,
         Err(_) => std::process::abort(),
     }
@@ -224,12 +246,9 @@ pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
-    if atomic.is_null() {
-        std::process::abort();
-    }
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-    match unsafe { (*atomic).inner.try_fetch_add(delta) } {
+    match unsafe { counter(atomic).try_fetch_add(delta) } {
         Ok(prev) => prev,
         Err(_) => std::process::abort(),
     }
@@ -238,14 +257,12 @@ pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) 
 /// Frees a C ABI `RtAtomic` handle allocated by `rt_atomic_new`.
 ///
 /// # Safety
-/// `atomic` must be null or a valid pointer from `rt_atomic_new` not yet freed.
+/// `atomic` must be null or a live handle, with one claim transferred to this call.
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
 pub unsafe fn rt_atomic_free(atomic: *mut RtAtomic) {
-    if !atomic.is_null() {
-        // SAFETY: Caller transfers ownership from `rt_atomic_new`.
-        // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-        unsafe { drop(Box::from_raw(atomic)) };
-    }
+    // SAFETY: The caller transfers one live claim or null.
+    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    unsafe { rt_rc_dec_acyclic(atomic) };
 }
 
 #[cfg(test)]

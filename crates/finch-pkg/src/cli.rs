@@ -79,9 +79,10 @@ pub struct RunArgs {
     pub app_args: Vec<String>,
 }
 
-/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--release] [--target <triple>] [--manifest-path <path>] [filter]`
+/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--target <triple>] [--manifest-path <path>] [filter]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
+    pub workers: Option<usize>,
     pub package: Option<String>,
     pub workspace: bool,
     pub lib: bool,
@@ -254,7 +255,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <triple>] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites.\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
         Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0009`) after parsing and type-checking.\n".to_string(),
@@ -606,6 +607,34 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
                 out.test = Some(take_value(args, i, "test", "--test")?);
             }
             "--release" => out.release = true,
+            "--serial" | "--jobs" | "-j" => {
+                let value = if arg == "--serial" {
+                    "1".to_owned()
+                } else {
+                    i += 1;
+                    take_value(args, i, "test", arg)?
+                };
+                finchc::testing::set_worker_count(&mut out.workers, &value).map_err(|detail| {
+                    CliError::ConflictingFlags {
+                        subcommand: "test",
+                        detail,
+                    }
+                })?;
+            }
+            _ if arg.starts_with("--jobs=") => {
+                finchc::testing::set_worker_count(&mut out.workers, &arg[7..]).map_err(
+                    |detail| CliError::ConflictingFlags {
+                        subcommand: "test",
+                        detail,
+                    },
+                )?;
+            }
+            "--filter" => {
+                i += 1;
+                out.filter = Some(take_value(args, i, "test", arg)?);
+            }
+            _ if arg.starts_with("--filter=") => out.filter = Some(arg[9..].to_owned()),
+
             "-v" | "--verbose" => out.verbose = true,
             "--target" => {
                 i += 1;

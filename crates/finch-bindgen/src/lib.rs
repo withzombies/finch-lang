@@ -55,6 +55,8 @@ pub struct GeneratedPackageBinding {
     pub shim_crate: GeneratedShimCrate,
     /// Serializable API snapshot for upgrade diff tracking (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
     pub snapshot: ApiSnapshot,
+    /// Local dependencies can try Cargo's offline mode first.
+    prefer_offline: bool,
 }
 
 /// Runs the full bindgen pipeline for a single `[rust.<pkg>]` package using a
@@ -80,6 +82,7 @@ pub fn generate_package_binding_from_inventory(
         summary,
         shim_crate,
         snapshot,
+        prefer_offline: config.version.is_none(),
     })
 }
 
