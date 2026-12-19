@@ -1,19 +1,26 @@
 <idea-plugin>
   <id>org.finchlang.jetbrains</id>
   <name>Finch</name>
-  <version>0.1.0</version>
-  <vendor url="https://github.com/finch-lang/finch">Finch Language</vendor>
+  <version>0.2.0</version>
+  <vendor>Finch Language</vendor>
   <description><![CDATA[
-    Official Finch bird file icons for <code>.finch</code> source files
-    (Project tree, editor tabs, breadcrumbs, and Goto File) plus optional
-    Language Server Protocol (LSP) integration powered by <code>finch-lsp</code>
-    in RustRover and IntelliJ IDEA Ultimate, while preserving TextMate syntax
-    highlighting from <code>finch.tmbundle</code>.
+    Write Finch in RustRover and IntelliJ IDEA. Open a <code>finch.toml</code> package
+    or workspace, edit Finch sources and follow definitions and usages with
+    <code>finch-lsp</code>.
   ]]></description>
-  <idea-version since-build="222"/>
+  <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lang</depends>
   <depends optional="true" config-file="finch-lsp.xml">com.intellij.modules.lsp</depends>
   <extensions defaultExtensionNs="com.intellij">
-    <fileIconProvider implementation="org.finchlang.jetbrains.FinchFileIconProvider" order="first"/>
+    <fileType name="Finch" language="Finch" extensions="finch" fieldName="INSTANCE"
+              implementationClass="org.finchlang.jetbrains.FinchFileType"/>
+    <lang.parserDefinition language="Finch" implementationClass="org.finchlang.jetbrains.FinchParserDefinition"/>
+    <lang.syntaxHighlighterFactory language="Finch" implementationClass="org.finchlang.jetbrains.FinchHighlighter$Factory"/>
+    <lang.commenter language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing"/>
+    <lang.braceMatcher language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing"/>
+    <lang.quoteHandler language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing$Quotes"/>
+    <lang.foldingBuilder language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing$Folding"/>
+    <projectOpenProcessor implementation="org.finchlang.jetbrains.FinchProjectOpenProcessor" order="first"/>
   </extensions>
 </idea-plugin>

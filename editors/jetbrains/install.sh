@@ -5,7 +5,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUNDLE_SRC="$SCRIPT_DIR/finch.tmbundle"
 FILETYPE_SRC="$SCRIPT_DIR/filetypes/Finch.xml"
-PLUGIN_SRC="$SCRIPT_DIR/plugin"
 
 MODE="textmate"
 INSTALL_PLUGIN=1
@@ -13,33 +12,22 @@ INSTALL_LSP=1
 
 usage() {
     cat <<'EOF'
-Install Finch syntax highlighting, official Finch bird file icons, and LSP
-integration for JetBrains IDEs (RustRover, IntelliJ IDEA).
+Build and install the native Finch plugin for RustRover and IntelliJ IDEA
+2026.3+. Older profiles receive TextMate syntax support.
 
 Usage:
   ./editors/jetbrains/install.sh [--filetype-xml] [--no-plugin] [--no-lsp] [--help]
 
 Options:
-  (default)        Install finch.tmbundle (including Icons/), register it in
-                   options/textmate.xml, build + install the companion Finch
-                   plugin (icons + Platform LSP client) into every detected
-                   RustRover*, IntelliJIdea*, and IdeaIC* profile, and build +
-                   install finch-lsp when crates/finch-lsp/Cargo.toml is present.
-  --filetype-xml   Install filetypes/Finch.xml instead of the TextMate bundle
-                   (fallback for IDEs where the TextMate Bundles plugin is
-                   disabled). Still installs the companion plugin and finch-lsp
-                   unless disabled with --no-plugin / --no-lsp.
-  --no-plugin      Skip building and installing the companion JetBrains plugin
-                   (finch-jetbrains.jar).
-  --no-lsp         Skip building and installing the finch-lsp binary even if
-                   crates/finch-lsp/Cargo.toml is present.
-  -h, --help       Show this help message.
+  (default)        Install the plugin in supported local IDE profiles and build
+                   finch-lsp. Install the Finch CLI separately for build/run.
+  --no-plugin      Register only the TextMate syntax bundle in every profile.
+  --filetype-xml   Use the custom file type fallback instead of plugin/TextMate.
+  --no-lsp         Skip the finch-lsp build and installation.
+  -h, --help       Print help.
 
-Environment:
-  FINCH_JETBRAINS_IDE_LIB
-                   Optional path to a JetBrains IDE lib/ directory containing
-                   platform JARs (overrides automatic IDE discovery when
-                   compiling the companion plugin).
+Set FINCH_JETBRAINS_IDE_LIB to choose a particular IDE lib/ directory.
+Run ./editors/jetbrains/build.py for a standalone ZIP with no profile changes.
 EOF
 }
 
@@ -47,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --filetype-xml)
             MODE="filetype-xml"
+            INSTALL_PLUGIN=0
             shift
             ;;
         --no-plugin)
@@ -116,235 +105,43 @@ cleanup() {
 trap cleanup EXIT
 
 install_jetbrains_plugin() {
-    if [[ "$INSTALL_PLUGIN" -ne 1 ]]; then
-        return 0
-    fi
-    if [[ ! -d "$PLUGIN_SRC/src" || ! -d "$PLUGIN_SRC/resources" ]]; then
-        echo "Note: Companion plugin sources not found under $PLUGIN_SRC; skipping plugin." >&2
-        return 0
-    fi
-    if [[ ${#PROFILES[@]} -eq 0 ]]; then
-        return 0
+    if [[ "$INSTALL_PLUGIN" -ne 1 || ${#PROFILES[@]} -eq 0 ]]; then
+        return
     fi
 
-    # Locate a local JetBrains IDE installation (preferring one that ships both
-    # platform icon APIs and com.intellij.platform.lsp.api.*) and a compatible
-    # javac (preferring the IDE's bundled JBR javac so bytecode versions always
-    # match the IDE's platform JARs).
-    local ide_info
-    ide_info="$(
-        python3 - "$OS_NAME" "${FINCH_JETBRAINS_IDE_LIB:-}" <<'PY'
-import glob, os, shutil, sys, zipfile
-
-os_name = sys.argv[1]
-override_lib = sys.argv[2]
-
-CORE_CLASSES = {
-    "com/intellij/ide/FileIconProvider.class",
-    "com/intellij/openapi/project/DumbAware.class",
-    "com/intellij/openapi/util/IconLoader.class",
-    "com/intellij/openapi/vfs/VirtualFile.class",
-    "com/intellij/openapi/project/Project.class",
-}
-LSP_CLASSES = {
-    "com/intellij/platform/lsp/api/LspServerSupportProvider.class",
-    "com/intellij/platform/lsp/api/ProjectWideLspServerDescriptor.class",
-    "com/intellij/platform/lsp/api/LspServerDescriptor.class",
-    "com/intellij/platform/lsp/api/lsWidget/LspServerWidgetItem.class",
-    "com/intellij/execution/configurations/GeneralCommandLine.class",
-}
-
-def inspect_lib_dir(lib_dir: str):
-    if not os.path.isdir(lib_dir):
-        return False, False
-    needed_core = set(CORE_CLASSES)
-    needed_lsp = set(LSP_CLASSES)
-    for name in sorted(os.listdir(lib_dir)):
-        if not name.endswith(".jar"):
-            continue
-        jar_path = os.path.join(lib_dir, name)
-        try:
-            with zipfile.ZipFile(jar_path) as zf:
-                names = set(zf.namelist())
-                needed_core -= names
-                needed_lsp -= names
-                if not needed_core and not needed_lsp:
-                    return True, True
-        except Exception:
-            continue
-    return (not needed_core), (not needed_lsp)
-
-def find_jbr_javac(ide_root: str) -> str:
-    for c in (
-        os.path.join(ide_root, "jbr", "Contents", "Home", "bin", "javac"),
-        os.path.join(ide_root, "jbr", "bin", "javac"),
-    ):
-        if os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    return ""
-
-def find_system_javac() -> str:
-    java_home = os.environ.get("JAVA_HOME", "")
-    if java_home:
-        c = os.path.join(java_home, "bin", "javac")
-        if os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    return shutil.which("javac") or ""
-
-candidates = []
-if override_lib:
-    abs_lib = os.path.abspath(override_lib)
-    candidates.append((os.path.dirname(abs_lib), abs_lib))
-
-home = os.path.expanduser("~")
-if os_name == "Darwin":
-    patterns = [
-        "/Applications/RustRover*.app/Contents",
-        f"{home}/Applications/RustRover*.app/Contents",
-        "/Applications/IntelliJ IDEA*.app/Contents",
-        f"{home}/Applications/IntelliJ IDEA*.app/Contents",
-        f"{home}/Applications/JetBrains Toolbox/*.app/Contents",
-        f"{home}/Library/Application Support/JetBrains/Toolbox/apps/*/*/*.app/Contents",
-    ]
-else:
-    patterns = [
-        f"{home}/.local/share/JetBrains/Toolbox/apps/*/ch-*/*",
-        f"{home}/.local/share/JetBrains/Toolbox/apps/*/*",
-        "/opt/RustRover*",
-        "/opt/rustrover*",
-        "/opt/idea*",
-        "/usr/share/idea*",
-        "/snap/rustrover/current",
-        "/snap/intellij-idea*/current",
-    ]
-
-for pat in patterns:
-    for ide_root in sorted(glob.glob(pat)):
-        candidates.append((ide_root, os.path.join(ide_root, "lib")))
-
-best = None  # (has_lsp, lib_dir, javac_bin)
-for ide_root, lib_dir in candidates:
-    has_core, has_lsp = inspect_lib_dir(lib_dir)
-    if not has_core:
-        continue
-    javac_bin = find_jbr_javac(ide_root) or find_system_javac()
-    if has_lsp and javac_bin:
-        best = (True, lib_dir, javac_bin)
-        break
-    if best is None or (has_lsp and not best[0]) or (javac_bin and not best[2]):
-        best = (has_lsp, lib_dir, javac_bin)
-
-if best is None:
-    print("\t\t0")
-else:
-    has_lsp, lib_dir, javac_bin = best
-    print(f"{lib_dir}\t{javac_bin}\t{1 if has_lsp else 0}")
-PY
-    )"
-
-    local ide_lib javac_bin has_lsp
-    IFS=$'\t' read -r ide_lib javac_bin has_lsp <<< "$ide_info"
-
-    if [[ -z "$ide_lib" ]]; then
-        echo "Note: No local JetBrains IDE installation (lib/*.jar) detected; skipping companion Finch plugin."
-        echo "      Set FINCH_JETBRAINS_IDE_LIB=/path/to/IDE/lib and re-run to build and install finch-jetbrains.jar."
-        return 0
-    fi
-    if [[ -z "$javac_bin" || ! -x "$javac_bin" ]]; then
-        echo "Note: No javac compiler found; skipping companion Finch plugin."
-        echo "      Install JDK 17+ (or ensure the IDE's bundled JBR is present) and re-run."
-        return 0
-    fi
-
-    TMP_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/finch-jetbrains-plugin.XXXXXX")"
-    local classes_dir="$TMP_BUILD_DIR/classes"
-    local jar_out="$TMP_BUILD_DIR/finch-jetbrains.jar"
-    mkdir -p "$classes_dir"
-
-    local java_sources=()
-    while IFS= read -r src; do
-        [[ -z "$src" ]] && continue
-        if [[ "$has_lsp" != "1" && "$(basename "$src")" == "FinchLspServerSupportProvider.java" ]]; then
+    local profile profile_name plugin_lib_dir jar_out target_jar
+    local fallback=()
+    for profile in "${PROFILES[@]}"; do
+        profile_name="$(basename "$profile")"
+        if [[ ! "$profile_name" =~ ([0-9]{4})\.([0-9]+) ]] ||
+           (( BASH_REMATCH[1] < 2026 || (BASH_REMATCH[1] == 2026 && BASH_REMATCH[2] < 3) )); then
+            fallback+=("$profile")
             continue
         fi
-        java_sources+=("$src")
-    done < <(find "$PLUGIN_SRC/src" -type f -name '*.java' | sort)
-
-    if [[ ${#java_sources[@]} -eq 0 ]]; then
-        echo "Note: No Java sources found under $PLUGIN_SRC/src; skipping companion plugin." >&2
-        return 0
-    fi
-
-    if ! "$javac_bin" --release 17 -encoding UTF-8 -Xlint:all,-deprecation -Werror \
-        -cp "$ide_lib/*" -d "$classes_dir" "${java_sources[@]}"; then
-        echo "Warning: Failed to compile companion Finch plugin with $javac_bin; skipping plugin install." >&2
-        return 0
-    fi
-
-    # Build a deterministic, reproducible JAR (sorted entries, fixed ZIP timestamps)
-    python3 - "$jar_out" "$PLUGIN_SRC/resources" "$classes_dir" "$has_lsp" <<'PY'
-import os, sys, zipfile
-
-jar_path, res_dir, classes_dir, has_lsp = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
-FIXED_TIME = (2026, 1, 1, 0, 0, 0)
-
-entries = {}
-for base in (res_dir, classes_dir):
-    for root, _, files in os.walk(base):
-        for fname in files:
-            full = os.path.join(root, fname)
-            arc = os.path.relpath(full, base).replace(os.sep, "/")
-            if not has_lsp and arc == "META-INF/finch-lsp.xml":
-                continue
-            with open(full, "rb") as f:
-                data = f.read()
-            if not has_lsp and arc == "META-INF/plugin.xml":
-                text = data.decode("utf-8")
-                text = text.replace(
-                    '  <depends optional="true" config-file="finch-lsp.xml">com.intellij.modules.lsp</depends>\n',
-                    "",
-                )
-                data = text.encode("utf-8")
-            entries[arc] = data
-
-manifest = (
-    b"Manifest-Version: 1.0\r\n"
-    b"Created-By: Finch JetBrains Installer\r\n"
-    b"\r\n"
-)
-
-with zipfile.ZipFile(jar_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-    mi = zipfile.ZipInfo("META-INF/MANIFEST.MF", date_time=FIXED_TIME)
-    mi.external_attr = 0o644 << 16
-    zf.writestr(mi, manifest)
-    for arc in sorted(entries):
-        if arc == "META-INF/MANIFEST.MF":
-            continue
-        zi = zipfile.ZipInfo(arc, date_time=FIXED_TIME)
-        zi.external_attr = 0o644 << 16
-        zf.writestr(zi, entries[arc])
-PY
-
-    local plugin_features="icons"
-    if [[ "$has_lsp" == "1" ]]; then
-        plugin_features="icons + LSP client"
-    fi
-
-    for profile in "${PROFILES[@]}"; do
-        local profile_name plugin_lib_dir target_jar tmp_jar
-        profile_name="$(basename "$profile")"
+        if [[ -z "$TMP_BUILD_DIR" ]]; then
+            TMP_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/finch-jetbrains-plugin.XXXXXX")"
+            jar_out="$TMP_BUILD_DIR/finch-jetbrains.jar"
+            python3 "$SCRIPT_DIR/build.py" --output "$jar_out"
+        fi
         if [[ "$OS_NAME" == "Darwin" ]]; then
             plugin_lib_dir="$profile/plugins/finch-jetbrains/lib"
         else
-            plugin_lib_dir="$JB_DATA_ROOT/$profile_name/plugins/finch-jetbrains/lib"
+            plugin_lib_dir="$JB_DATA_ROOT/$profile_name/finch-jetbrains/lib"
         fi
         mkdir -p "$plugin_lib_dir"
         target_jar="$plugin_lib_dir/finch-jetbrains.jar"
-        tmp_jar="${target_jar}.tmp.$$"
-        cp "$jar_out" "$tmp_jar"
-        mv "$tmp_jar" "$target_jar"
-        echo "Installed Finch plugin ($plugin_features): $target_jar"
+        cp "$jar_out" "$target_jar.tmp.$$"
+        mv "$target_jar.tmp.$$" "$target_jar"
+        echo "Installed Finch language plugin: $target_jar"
+        if [[ -f "$profile/filetypes/Finch.xml" ]]; then
+            echo "Note: remove the custom Finch file association if it overrides the language plugin." >&2
+        fi
     done
+    # Keep older profiles working. Never register two new associations.
+    PROFILES=()
+    if [[ ${#fallback[@]} -gt 0 ]]; then
+        PROFILES=("${fallback[@]}")
+    fi
 }
 
 install_finch_lsp() {
@@ -405,24 +202,26 @@ if [[ "$MODE" == "filetype-xml" ]]; then
         cp "$FILETYPE_SRC" "$profile/filetypes/Finch.xml"
         echo "Installed Custom FileType XML: $profile/filetypes/Finch.xml"
     done
-    install_jetbrains_plugin
     install_finch_lsp
-    echo "Done. Restart your JetBrains IDE to apply Custom FileType highlighting, Finch icons, and LSP support."
+    echo "Done. Restart your JetBrains IDE to apply Custom FileType highlighting."
     exit 0
 fi
 
-# Default mode: install finch.tmbundle and register in options/textmate.xml
+install_jetbrains_plugin
+if [[ -n "$TMP_BUILD_DIR" && ${#PROFILES[@]} -eq 0 ]]; then
+    install_finch_lsp
+    echo "Done. Restart your JetBrains IDE to load Finch."
+    exit 0
+fi
+
+# TextMate fallback for older IDEs or an explicit --no-plugin request.
 if [[ ! -d "$BUNDLE_SRC" ]]; then
     echo "Missing TextMate bundle source: $BUNDLE_SRC" >&2
     exit 1
 fi
 
-mkdir -p "$(dirname "$BUNDLE_DEST")"
-TMP_BUNDLE="${BUNDLE_DEST}.tmp.$$"
-rm -rf "$TMP_BUNDLE"
-cp -R "$BUNDLE_SRC" "$TMP_BUNDLE"
-rm -rf "$BUNDLE_DEST"
-mv "$TMP_BUNDLE" "$BUNDLE_DEST"
+mkdir -p "$BUNDLE_DEST"
+cp -R "$BUNDLE_SRC/." "$BUNDLE_DEST/"
 echo "Installed TextMate bundle: $BUNDLE_DEST"
 
 if [[ ${#PROFILES[@]} -eq 0 ]]; then
@@ -590,7 +389,6 @@ PY
     echo "Registered Finch bundle in: $TEXTMATE_XML"
 done
 
-install_jetbrains_plugin
 install_finch_lsp
 
 echo "Done. Restart your JetBrains IDE (or reload Settings > Editor > TextMate Bundles) to activate."
