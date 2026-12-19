@@ -340,6 +340,35 @@ func main() {
 
 Anything not listed in `exports` (such as internal or unsupported generic Rust helpers) is ignored cleanly and cannot be called from Finch.
 
+### Importing a public Cargo crate
+
+Give a Rust import a `version` instead of a local `path`. For example,
+the agent in `examples/finch_agent` needs one terminal capability query.
+
+```toml
+[rust.crossterm]
+crate = "crossterm"
+version = "=0.29.0"
+exports = ["style::available_color_count"]
+```
+
+```finch,ignore
+import crossterm
+
+func main() {
+    let colors: UInt16 = crossterm.availableColorCount()
+    print(colors)
+}
+```
+
+Finch asks Cargo for the selected package and features on the target
+platform. The generated wrapper builds against the exact version Finch
+inspected. An initial check may download dependencies. Set
+`CARGO_NET_OFFLINE=true` to use only previously downloaded crates.
+Use an exact requirement such as `=0.29.0` to keep the same version across
+fresh checkouts. This feature applies to Rust imports in `[rust.*]`.
+Finch library dependencies still use local paths or workspace entries.
+
 ### Whole-crate exports (`exports = "*"`)
 
 When a Rust crate's entire public API consists of bridge-compatible functions and types, you can export all of them at once:
@@ -421,7 +450,7 @@ exports = ["Screen::open", "Screen::prompt", "Screen::append"]
 "Screen::prompt" = "readLine"
 
 [rust.native.labels]
-"Screen::open" = ["model", "project"]
+"Screen::open" = ["model", "project", "trueColor"]
 "Screen::append" = ["_", "text"]
 ```
 

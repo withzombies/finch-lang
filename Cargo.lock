@@ -596,6 +596,7 @@ dependencies = [
  "finch-diagnostics",
  "finch-sema",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]

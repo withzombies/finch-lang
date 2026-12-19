@@ -9,6 +9,7 @@ pub mod inventory;
 pub mod kani_proofs;
 pub mod manifest;
 pub mod naming;
+mod registry;
 pub mod sema_bridge;
 pub mod shim_gen;
 pub mod summary;
@@ -87,8 +88,8 @@ pub fn generate_package_binding_from_inventory(
     })
 }
 
-/// Runs the full bindgen pipeline for a local-path `[rust.<pkg>]` package by
-/// scanning its Rust source directory (or adapter crate directory if configured).
+/// Scan an explicit path or adapter directly. For a registry dependency,
+/// let Cargo locate the source and select its exact version and features.
 ///
 /// Rejects unsupported target triples upfront before reading any Rust sources.
 pub fn generate_package_binding_from_dir(
@@ -100,14 +101,24 @@ pub fn generate_package_binding_from_dir(
     let target = validate_target(explicit_target)?;
     validate_rust_package_config(package_name, config)?;
 
-    let raw_dir = config.adapter.as_deref().or(config.path.as_deref()).ok_or_else(|| {
-        BindgenError::ManifestValidation {
-            package: Some(package_name.to_string()),
-            message:
-                "directory extraction requires `path` or `adapter` (or supply an explicit inventory)"
-                    .to_string(),
-        }
-    })?;
+    let Some(raw_dir) = config.adapter.as_deref().or(config.path.as_deref()) else {
+        let resolved = registry::resolve(package_name, config, options, target)?;
+        let ctx = ExtractContext::new(target, resolved.features);
+        let inventory = extract_crate_inventory(&resolved.directory, &ctx)?;
+        // Do not allow a later resolution of the shim to silently upgrade
+        // the library after we have generated calls against its source.
+        let mut pinned = config.clone();
+        pinned.version = Some(format!("={}", resolved.version));
+        let mut binding = generate_package_binding_from_inventory(
+            package_name,
+            &pinned,
+            &inventory,
+            target,
+            options,
+        )?;
+        binding.prefer_offline = true;
+        return Ok(binding);
+    };
 
     let crate_dir = if raw_dir.is_absolute() {
         raw_dir.to_path_buf()

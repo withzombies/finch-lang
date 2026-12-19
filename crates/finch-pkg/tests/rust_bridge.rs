@@ -276,3 +276,46 @@ presentation = { path = "presentation" }
         "{diagnostic}"
     );
 }
+#[test]
+fn cargo_registry_import_calls_a_public_crate_directly_offline() {
+    // This package is already in the workspace lock file. Running the
+    // regression from a normal Cargo build needs no extra registry access.
+    let temp = TempDir::new().unwrap();
+    fs::create_dir(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("finch.toml"),
+        r#"[package]
+name = "letters"
+version = "0.1.0"
+
+[rust.unicode]
+crate = "unicode-normalization"
+version = "=0.1.26"
+exports = ["is_nfc"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("src/main.finch"),
+        r#"import unicode
+func main() {
+    precondition(unicode.isNfc("é"))
+    precondition(!unicode.isNfc("e\u{301}"))
+    print("Normalized")
+}
+"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_finch"))
+        .current_dir(temp.path())
+        .arg("run")
+        .env("CARGO_NET_OFFLINE", "true")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Normalized"));
+}
