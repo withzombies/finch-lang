@@ -104,3 +104,39 @@ impl Arg {
         ArgSpec(name: name, required: false, defaultValue: defaultValue, help: help)
     }
 }
+
+// Private helpers
+
+impl Command {
+    // Validate the completed specification once per parse. Flags and options
+    // share spellings, while positional arguments use a separate name table.
+    func validateSpecs() -> Result<Void, CliError> {
+        var spellings: [String] = []
+        for flag in self.flags {
+            spellings = spellings.appending("--" + flag.long)
+            if !flag.short.isEmpty { spellings = spellings.appending("-" + flag.short) }
+        }
+        for opt in self.options {
+            if opt.kind == .intKind && opt.nonNegative && opt.defaultInt < 0 {
+                return .err(.validation("default for '--\(opt.long)' must be non-negative"))
+            }
+            spellings = spellings.appending("--" + opt.long)
+            if !opt.short.isEmpty { spellings = spellings.appending("-" + opt.short) }
+        }
+        var seen = Set.from(["-h", "--help"])
+        for option in spellings {
+            if seen.contains(option) {
+                return .err(.validation("option '\(option)' is already defined"))
+            }
+            seen = seen.inserting(option)
+        }
+        var names = Set<String>()
+        for arg in self.args {
+            if names.contains(arg.name) {
+                return .err(.validation("positional argument '\(arg.name)' is already defined"))
+            }
+            names = names.inserting(arg.name)
+        }
+        return .ok(())
+    }
+}

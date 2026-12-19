@@ -42,6 +42,35 @@ All three factory namespaces return immutable spec structs (`FlagSpec`, `OptSpec
 | `parseProcess` | `pub func parseProcess() -> Result<Matches, CliError>` | Parses `process.args()` with `argv[0]` automatically stripped. |
 | `helpText` | `pub func helpText() -> String` | Renders aligned `USAGE:`, `ARGS:`, and `OPTIONS:` sections (always including `-h, --help`). |
 
+### Optional arguments before required ones
+
+The parser reserves one value for each required argument. It assigns
+extra values to optional arguments from left to right. This lets a
+command advertise `relocate [source] <destination>` and accept both
+forms shown in its help.
+
+```finch
+import cli
+
+func main() -> Result<Void, cli.CliError> {
+    let moveFiles = cli.Command.new("relocate")
+        .arg(cli.Arg.optional("source", default: "."))
+        .arg(cli.Arg.required("destination"))
+    let one = moveFiles.parseArgs(["archive"])?
+    precondition(one.arg("source") == "." && one.arg("destination") == "archive")
+    let two = moveFiles.parseArgs(["notes", "archive"])?
+    precondition(two.arg("source") == "notes" && two.arg("destination") == "archive")
+    return .ok(())
+}
+```
+
+**Reject** duplicate flag or option spellings, including the built-in
+`-h` and `--help`. For example, assigning `-o` to both `--overwrite` and
+`--output` makes `-o` ambiguous. Both parse methods return
+`.err(.validation(message))` before consuming arguments. Positional names
+must also be unique, and a `nonNegative: true` option needs a non-negative
+default.
+
 ---
 
 ## Reading Results with `Matches`
@@ -70,7 +99,7 @@ All three factory namespaces return immutable spec structs (`FlagSpec`, `OptSpec
 | `.invalidInt(String, String)` | Integer option failed parsing or violated `nonNegative: true`. |
 | `.missingPositional(String)` | Required positional argument was omitted (and `--help` was not requested). |
 | `.unexpectedPositional(String)` | Extra positional argument passed without `.allowRest()`. |
-| `.validation(String)` | Custom command-level validation error. |
+| `.validation(String)` | Invalid command specification or a custom command-level validation error. |
 
 ---
 

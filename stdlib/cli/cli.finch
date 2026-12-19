@@ -60,8 +60,10 @@ impl Command {
         self.copy(acceptsRest: true)
     }
 
-    /// Parses an explicit list of CLI arguments (without `argv[0]`).
+    /// Parse arguments without `argv[0]`. Invalid specifications return `.validation`.
+    /// Optional positionals take values only when later required arguments can fit.
     pub func parseArgs(_ args: [String]) -> Result<Matches, CliError> {
+        self.validateSpecs()?
         let cursor = args.iter()
         let state = ParseState(
             helpRequested: false,
@@ -247,9 +249,20 @@ impl Command {
         }
         var posMap: [String: String] = [:]
         let posCursor = state.positionals.iter()
+        // Reserve one value per required argument. Give any extras to
+        // optional arguments in declaration order, even before a required one.
+        var extras = state.positionals.count
         for spec in self.args {
+            if spec.required { extras -= 1 }
+        }
+        for spec in self.args {
+            if !spec.required && extras <= 0 {
+                posMap[spec.name] = spec.defaultValue
+                continue
+            }
             if let supplied = posCursor.next() {
                 posMap[spec.name] = supplied
+                if !spec.required { extras -= 1 }
             } else if spec.required && !state.helpRequested {
                 return .err(.missingPositional(spec.name))
             } else {

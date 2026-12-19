@@ -86,3 +86,63 @@ func optionHandlersAdvanceTheLoopCursorExactlyOnce() {
         }
     }
 }
+
+@Test
+func optionalPositionalsLeaveRoomForRequiredArguments() {
+    let move = Command.new("relocate")
+        .arg(Arg.optional("source", default: "."))
+        .arg(Arg.required("destination"))
+    #expect(move.helpText().contains("[source] <destination>"))
+    #expect(move.parseArgs([]) == .err(.missingPositional("destination")))
+    guard let one = move.parseArgs(["there"]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(one.arg("source") == ".")
+    #expect(one.arg("destination") == "there")
+
+    let command = move
+        .arg(Arg.optional("prefix", default: "item"))
+        .arg(Arg.required("tag"))
+        .flag(Flag.bool("verbose", short: "v"))
+        .allowRest()
+    #expect(command.parseArgs(["there"]) == .err(.missingPositional("tag")))
+    guard let few = command.parseArgs(["here", "-v", "there", "--", "-blue"]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(few.bool("verbose"))
+    #expect(few.arg("source") == "here" && few.arg("destination") == "there")
+    #expect(few.arg("prefix") == "item" && few.arg("tag") == "-blue")
+    guard let all = command.parseArgs(["here", "there", "name", "blue", "extra"]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(all.arg("prefix") == "name" && all.arg("tag") == "blue")
+    #expect(all.rest == ["extra"])
+    #expect(command.parseArgs(["--help"]).ok()?.helpRequested == .some(true))
+}
+
+@Test
+func rejectAmbiguousOrUnusableCommandSpecs() {
+    let cmd = Command.new("export")
+    let output = cmd.option(Opt.string("output", short: "o"))
+    let collisions = [
+        output.flag(Flag.bool("overwrite", short: "o")),
+        output.option(Opt.int("other", short: "o")),
+        output.flag(Flag.bool("output")),
+        output.option(Opt.string("output")),
+        cmd.flag(Flag.bool("help")),
+        cmd.option(Opt.int("height", short: "h")),
+        cmd.arg(Arg.required("path")).arg(Arg.optional("path")),
+        cmd.option(Opt.int("limit", default: -1, nonNegative: true))
+    ]
+    for invalid in collisions {
+        match invalid.parseArgs([]) {
+            case let .err(.validation(message)) => #expect(!message.isEmpty)
+            case _ => #expect(false)
+        }
+    }
+    #expect(cmd.option(Opt.int("offset", default: -1)).parseArgs([]).ok()?.int("offset") == .some(-1))
+    #expect(output.flag(Flag.bool("overwrite")).parseArgs(["-o", "report"]).isOk)
+}
