@@ -1599,3 +1599,71 @@ fn miri_module_handles_publish_once_and_survive_borrowers() {
         rt_service_free(last_service);
     }
 }
+/// Exercise the production loop with a real early wake, a duplicate, an
+/// interrupted wait and a stale wake after the native state has been freed.
+#[test]
+fn miri_async_ffi_returns_before_park_and_destroys_on_interruption() {
+    use core::ffi::c_void;
+    use finch_abi::future::{CANCELLED, FutureStep, PENDING, READY};
+    use finch_rt::ffi::rt_ffi_call_async;
+    use finch_rt::sync::{Interruption, TaskId, run_in_fresh_task, scheduler_hooks};
+
+    struct Input {
+        cancel: bool,
+        output: usize,
+        releases: usize,
+        wake: Option<(extern "C" fn(u64, u64), u64, u64)>,
+    }
+    // SAFETY: The test passes an exclusive frame, with args a live Input.
+    unsafe extern "C" fn advance(ptr: *mut c_void) -> i32 {
+        // SAFETY: The frame is live for the invocation. Its arguments
+        // refer to a separate allocation owned by the test caller.
+        let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+        // SAFETY: Only this invocation accesses the input while polling.
+        let input = unsafe { &mut *frame.args.cast::<Input>() };
+        if frame.state.is_null() {
+            frame.state = Box::into_raw(Box::new(42usize)).cast();
+            input.wake = Some((frame.wake, frame.task, frame.generation));
+            if input.cancel {
+                scheduler_hooks()
+                    .notify_task_interrupted(TaskId(frame.task), Interruption::Cancelled);
+            } else {
+                (frame.wake)(frame.task, frame.generation);
+                (frame.wake)(frame.task, frame.generation);
+            }
+            return PENDING;
+        }
+        // SAFETY: Consume exactly once, on ready or cancellation.
+        let value = unsafe { Box::from_raw(frame.state.cast::<usize>()) };
+        frame.state = core::ptr::null_mut();
+        input.releases += 1;
+        if frame.generation == 0 {
+            return CANCELLED;
+        }
+        input.output = *value;
+        READY
+    }
+
+    for cancel in [false, true] {
+        run_in_fresh_task(|_| {
+            let mut input = Input {
+                cancel,
+                output: 0,
+                releases: 0,
+                wake: None,
+            };
+            // SAFETY: This typed frame stays exclusive through all polls.
+            let result = unsafe { rt_ffi_call_async(Some(advance), (&raw mut input).cast()) };
+            assert_eq!(result, if cancel { CANCELLED } else { READY });
+            assert_eq!(input.output, if cancel { 0 } else { 42 });
+            assert_eq!(input.releases, 1);
+            let (wake, task, generation) = input.wake.unwrap();
+            wake(task, generation);
+        });
+    }
+    // SAFETY: Null inputs are rejected before invoking the callback.
+    assert_eq!(
+        unsafe { rt_ffi_call_async(Some(advance), core::ptr::null_mut()) },
+        -libc::EINVAL
+    );
+}

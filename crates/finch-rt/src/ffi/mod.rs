@@ -1,6 +1,8 @@
 //! Foreign Function Interface (FFI) native call bridge and borrow pinning.
 
 pub mod bridge;
+pub(crate) mod future;
+pub use future::rt_ffi_call_async;
 mod buffer;
 pub(crate) use buffer::{Input, read_finch_string, write_out_slot};
 

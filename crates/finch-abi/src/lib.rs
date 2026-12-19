@@ -4,6 +4,7 @@
 pub mod builtins;
 pub mod descriptor;
 pub mod formatting;
+pub mod future;
 pub mod header;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;

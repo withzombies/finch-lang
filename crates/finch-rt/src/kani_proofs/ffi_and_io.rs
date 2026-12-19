@@ -107,6 +107,66 @@ pub(super) fn proof_ffi_thunk_dispatch_and_null_guard() {
     assert_eq!(wrapped.0, arg_ptr);
 }
 
+/// Check the actual response validator on arbitrary status words, then
+/// follow a pending native call through another poll or owner cancellation.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_ffi_async_step() {
+    use crate::ffi::future::{step, validate_step};
+    use finch_abi::future::{CANCELLED, FutureStep, PENDING, READY};
+
+    let status: i32 = kani::any();
+    let cancelling: bool = kani::any();
+    let live: bool = kani::any();
+    let result = validate_step(status, cancelling, live);
+    assert_eq!(result == READY, !cancelling && !live && status == READY);
+    assert_eq!(result == PENDING, !cancelling && live && status == PENDING);
+    assert_eq!(
+        result == CANCELLED,
+        cancelling && !live && status == CANCELLED
+    );
+    assert!(matches!(result, READY | PENDING | CANCELLED) || result < 0);
+
+    extern "C" fn wake(_: u64, _: u64) {}
+    let mut output = 0u64;
+    let mut state = 0u64;
+    let mut frame = FutureStep {
+        args: (&raw mut output).cast(),
+        state: core::ptr::null_mut(),
+        task: 13,
+        generation: 0,
+        wake,
+    };
+    let value: u64 = kani::any();
+    let first = step(&mut frame, 1, |ptr| {
+        // SAFETY: step lends this closure its one live aligned frame.
+        let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+        assert!(frame.state.is_null());
+        assert_eq!(frame.generation, 1);
+        frame.state = (&raw mut state).cast();
+        PENDING
+    });
+    assert_eq!(first, PENDING);
+    assert_eq!(output, 0);
+    let second = step(&mut frame, if cancelling { 0 } else { 2 }, |ptr| {
+        // SAFETY: step lends its frame exclusively. The two slots stay
+        // live, disjoint and correctly aligned until this closure returns.
+        let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+        assert_eq!(frame.task, 13);
+        unsafe { *frame.state.cast::<u64>() += 1 };
+        frame.state = core::ptr::null_mut();
+        if frame.generation == 0 {
+            return CANCELLED;
+        }
+        // SAFETY: Only the successful terminal call initializes this output.
+        unsafe { frame.args.cast::<u64>().write(value) };
+        READY
+    });
+    assert_eq!(second, if cancelling { CANCELLED } else { READY });
+    assert!(frame.state.is_null());
+    assert_eq!(state, 1);
+    assert_eq!(output, if cancelling { 0 } else { value });
+}
+
 /// The worker receives one record with borrowed input and output slots.
 /// Exercise the same thunk dispatcher as the joined ABI, including a
 /// zero status independent from the value written to the result.
@@ -453,6 +513,7 @@ pub(super) fn run_smoke_proofs() {
     proof_ffi_borrow_guard_pin_and_release();
     proof_ffi_thunk_dispatch_and_null_guard();
     proof_ffi_joined_record();
+    proof_ffi_async_step();
     proof_file_c_abi_slice_and_path_guards();
     proof_file_positional_and_offset_bounds();
     proof_file_single_close_and_c_abi_handle_lifecycle();

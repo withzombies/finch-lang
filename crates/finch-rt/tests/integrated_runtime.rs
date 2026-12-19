@@ -38,7 +38,7 @@ use finch_rt::core_io::{
     rt_assert_fail, rt_precondition_fail, rt_print_bool, rt_print_f64, rt_print_i64, rt_print_str,
     rt_print_u64,
 };
-use finch_rt::ffi::{rt_ffi_call, rt_ffi_call_blocking, rt_ffi_call_joined};
+use finch_rt::ffi::{rt_ffi_call, rt_ffi_call_async, rt_ffi_call_blocking, rt_ffi_call_joined};
 use finch_rt::io::{
     IoError, Listener, Socket, rt_file_close, rt_file_open, rt_file_pread, rt_file_read,
     rt_file_write, rt_listener_accept, rt_listener_bind, rt_listener_close, rt_listener_local_port,
@@ -225,6 +225,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         ),
         // FFI (4)
         (symbols::RT_FFI_CALL, rt_ffi_call as *const () as usize),
+        (
+            symbols::RT_FFI_CALL_ASYNC,
+            rt_ffi_call_async as *const () as usize,
+        ),
         (
             symbols::RT_FFI_CALL_JOINED,
             rt_ffi_call_joined as *const () as usize,
