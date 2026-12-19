@@ -75,6 +75,7 @@ standard_modules! {
         "core/option_result",
         "core/option_result_tests",
         "core/collections",
+        "core/collections_tests",
         "core/queues_and_bags",
         "core/queues_and_bags_tests",
         "core/traits",
