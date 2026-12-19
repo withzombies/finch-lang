@@ -770,16 +770,15 @@ impl SemaContext {
             ..ModuleScope::default()
         };
 
-        if ext.is_rust_binding {
-            self.rust_functions.extend(ext.rust_abi.functions.clone());
+        let rust = ext.rust_abi.as_deref().filter(|_| ext.is_rust_binding);
+        if let Some(abi) = rust {
+            self.rust_functions.extend(abi.functions.clone());
         }
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
         let mut def_remap: HashMap<DefId, DefId> = HashMap::new();
         for et in &ext.types {
             let def_id = self.def_gen.next_id();
-            if ext.is_rust_binding
-                && let Some(symbol) = ext.rust_abi.descriptors.get(&et.name)
-            {
+            if let Some(symbol) = rust.and_then(|abi| abi.descriptors.get(&et.name)) {
                 self.rust_descriptors.insert(def_id, symbol.clone());
             }
             if let Some(src_def) = et.source_def_id {

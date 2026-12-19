@@ -402,3 +402,54 @@ or use a handle after Rust has taken it by value.
 **Reject** a Rust function returning `&Widget`. An arbitrary borrowed Rust
 object has no general value conversion. Select an operation returning an
 owned `Widget`, or expose the data the caller needs, such as its name.
+
+### Designing a public Finch library around Rust
+
+Start with the smallest list of operations you need. If a name or a label
+is the only awkward part, let the manifest handle it. For example, a Rust
+method `Screen::prompt(&mut self) -> Option<String>` can be called as
+`screen.readLine()`. A two-argument method can use a label to explain its
+second argument.
+
+```toml
+[rust.native]
+crate = "agent_terminal"
+path = "../terminal"
+exports = ["Screen::open", "Screen::prompt", "Screen::append"]
+
+[rust.native.renames]
+"Screen::prompt" = "readLine"
+
+[rust.native.labels]
+"Screen::open" = ["model", "project"]
+"Screen::append" = ["_", "text"]
+```
+
+Labels describe the arguments in order. The receiver takes no slot.
+Write `_` to leave a position unlabeled. Bindgen supplies the type
+conversions, so these changes need no forwarding methods.
+
+Use a Finch package when the caller needs a different operation. In
+`examples/finch_agent/console`, a private screen reads lines. The public
+`Terminal.nextInput()` handles help locally and returns a typed command,
+an ordinary prompt or `nil` for the end of input. A caller can handle
+these cases without knowing which terminal library drew the screen.
+
+```finch,ignore
+import console
+
+func run(_ terminal: console.Terminal) {
+    while let input = terminal.nextInput() {
+        match input {
+            case .clear => terminal.show("Finch", "Ready for a new conversation.")
+            case let .ask(text) => terminal.show("You", text)
+        }
+    }
+}
+```
+
+The application declares a dependency on `console`. Its executable links
+the Rust code transitively. **Reject** `import native` in the application
+when only `console/finch.toml` declares `[rust.native]`. Each package
+chooses its own direct Rust imports. Two declarations that use the same
+alias in one executable must describe the same binding.

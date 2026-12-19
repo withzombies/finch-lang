@@ -129,7 +129,7 @@ pub fn binding_summary_to_external_module(
         package_name: summary.package_name.clone(),
         module_name: summary.package_name.clone(),
         is_rust_binding: true,
-        rust_abi: rust_abi(summary),
+        rust_abi: Some(Box::new(rust_abi(summary))),
         types,
         traits: Vec::new(),
         functions,

@@ -533,7 +533,7 @@ impl ModuleSummary {
             package_name: self.identity.package_name.clone(),
             module_name: self.identity.module_name.clone(),
             is_rust_binding: false,
-            rust_abi: Default::default(),
+            rust_abi: None,
             types,
             traits,
             functions,

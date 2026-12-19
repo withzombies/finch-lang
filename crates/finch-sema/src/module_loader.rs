@@ -102,6 +102,10 @@ pub struct ExternalTraitSummary {
 /// import or type name need not match its Rust crate or item path.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RustModuleAbi {
+    /// Package names whose own manifests declare this import. Empty for
+    /// standalone summaries passed directly to the checker by a host.
+    #[serde(default)]
+    pub importers: std::collections::BTreeSet<String>,
     pub descriptors: BTreeMap<String, String>,
     pub functions: BTreeMap<String, RustFunctionAbi>,
 }
@@ -143,11 +147,20 @@ pub struct ExternalModuleSummary {
     pub module_name: String,
     pub is_rust_binding: bool,
     #[serde(default)]
-    pub rust_abi: RustModuleAbi,
+    pub rust_abi: Option<Box<RustModuleAbi>>,
     pub types: Vec<ExternalTypeSummary>,
     pub traits: Vec<ExternalTraitSummary>,
     pub functions: Vec<ExternalFuncSummary>,
     pub unselected_hints: Vec<ExternalUnselectedHint>,
+}
+
+impl ExternalModuleSummary {
+    /// Record a direct Rust import independently of the transitive link.
+    pub fn declare_rust_import(&mut self, package: &str) {
+        if let Some(abi) = &mut self.rust_abi {
+            abi.importers.insert(package.to_owned());
+        }
+    }
 }
 
 /// Input specification for one Finch module (one directory of `.finch` files).
@@ -573,7 +586,27 @@ fn load_package_input(
             .filter(|_| include_tests)
             .map(|edge| (edge, true));
         for ((imp_name, span), test_only) in ordinary.chain(tests) {
-            if let Some(&target_id) = module_by_name.get(imp_name) {
+            let mut target = module_by_name.get(imp_name).copied();
+            if let Some(ext) = target.and_then(|id| external_modules.get(&id))
+                && ext.is_rust_binding
+                && let Some(abi) = &ext.rust_abi
+                && !abi.importers.is_empty()
+                && !abi.importers.contains(&loaded.package_name)
+            {
+                // A dependency's private Rust alias must not shadow the
+                // standard library for any other package in this graph.
+                target = stdlib_module_id(imp_name);
+                if target.is_none() {
+                    bag.emit(
+                        Diagnostic::error(format!("Rust module `{imp_name}` is private to another package"))
+                            .with_code("E0203")
+                            .with_primary_label(*span, format!("`{}` does not declare this import", loaded.package_name))
+                            .with_help(format!("use the library's public Finch API or declare `[rust.{imp_name}]` in your own finch.toml")),
+                    );
+                    continue;
+                }
+            }
+            if let Some(target_id) = target {
                 if target_id == loaded.id {
                     bag.emit(
                         Diagnostic::error(format!("module `{}` cannot import itself", loaded.name))

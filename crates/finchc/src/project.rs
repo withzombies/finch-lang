@@ -28,6 +28,42 @@ pub struct ResolvedRustDep {
 }
 
 impl ResolvedRustDep {
+    /// Link a wrapper once per program. Visibility follows the declaring
+    /// manifests, independently of which package was visited first.
+    pub fn register(
+        self,
+        importer: &str,
+        bindings: &mut Vec<Self>,
+        modules: &mut Vec<ExternalModuleSummary>,
+    ) -> Result<(), BindgenError> {
+        if let Some(other) = bindings
+            .iter()
+            .find(|d| d.package_name == self.package_name)
+        {
+            if self.binding != other.binding {
+                return Err(BindgenError::InvalidContract {
+                    package: self.package_name.clone(),
+                    message: format!(
+                        "conflicting `[rust.{}]` imports in one program. Use distinct aliases in finch.toml",
+                        self.package_name
+                    ),
+                });
+            }
+            if let Some(existing) = modules
+                .iter_mut()
+                .find(|m| m.is_rust_binding && m.module_name == self.package_name)
+            {
+                existing.declare_rust_import(importer);
+                return Ok(());
+            }
+        }
+        let mut module = self.external_module.clone();
+        module.declare_rust_import(importer);
+        modules.push(module);
+        bindings.push(self);
+        Ok(())
+    }
+
     /// Resolve once for both semantic analysis and the eventual native link.
     pub fn resolve(
         manifest_dir: &Path,
@@ -364,14 +400,12 @@ fn load_manifest_project(
 
     let mut rust_deps = Vec::new();
     let mut external_fingerprints = BTreeMap::new();
-    let mut seen_rust_pkgs = BTreeSet::new();
 
     // 1. Resolve `[rust.<pkg>]` bindings declared on the root manifest.
     collect_rust_deps(
         manifest_dir,
         &manifest,
         target,
-        &mut seen_rust_pkgs,
         &mut rust_deps,
         &mut package_input.external_modules,
         &mut external_fingerprints,
@@ -390,7 +424,6 @@ fn load_manifest_project(
         target,
         &mut stack,
         &mut visited,
-        &mut seen_rust_pkgs,
         &mut package_input.modules,
         &mut rust_deps,
         &mut package_input.external_modules,
@@ -417,19 +450,14 @@ fn collect_rust_deps(
     manifest_dir: &Path,
     manifest: &FinchManifest,
     target: SupportedTarget,
-    seen_rust_pkgs: &mut BTreeSet<String>,
     rust_deps: &mut Vec<ResolvedRustDep>,
     external_modules: &mut Vec<ExternalModuleSummary>,
     external_fingerprints: &mut BTreeMap<String, u64>,
 ) -> Result<(), ProjectError> {
     for (pkg_name, rust_cfg) in &manifest.rust {
-        if !seen_rust_pkgs.insert(pkg_name.clone()) {
-            continue;
-        }
         let dep = ResolvedRustDep::resolve(manifest_dir, pkg_name, rust_cfg, target)?;
         external_fingerprints.insert(format!("rust:{pkg_name}"), dep.binding.summary.fingerprint);
-        external_modules.push(dep.external_module.clone());
-        rust_deps.push(dep);
+        dep.register(&manifest.package.name, rust_deps, external_modules)?;
     }
     Ok(())
 }
@@ -441,7 +469,6 @@ fn resolve_finch_dependencies(
     target: SupportedTarget,
     stack: &mut Vec<PathBuf>,
     visited: &mut BTreeSet<PathBuf>,
-    seen_rust_pkgs: &mut BTreeSet<String>,
     modules_out: &mut Vec<ModuleInput>,
     rust_deps: &mut Vec<ResolvedRustDep>,
     external_modules: &mut Vec<ExternalModuleSummary>,
@@ -527,7 +554,6 @@ fn resolve_finch_dependencies(
                 &dep_dir,
                 dm,
                 target,
-                seen_rust_pkgs,
                 rust_deps,
                 external_modules,
                 external_fingerprints,
@@ -538,7 +564,6 @@ fn resolve_finch_dependencies(
                 target,
                 stack,
                 visited,
-                seen_rust_pkgs,
                 modules_out,
                 rust_deps,
                 external_modules,

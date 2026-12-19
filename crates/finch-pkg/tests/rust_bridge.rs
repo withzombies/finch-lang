@@ -201,3 +201,78 @@ fn rust_and_finch_agree_on_buffers_tags_scalars_and_handle_lifetimes() {
         assert!(String::from_utf8_lossy(&out.stdout).contains("Rust bridge OK"));
     }
 }
+#[test]
+fn libraries_choose_their_public_finch_api() {
+    let package = project();
+    let root = package.path();
+    let library = root.join("presentation");
+    fs::create_dir_all(library.join("src")).unwrap();
+    fs::write(
+        library.join("finch.toml"),
+        r#"[package]
+name = "presentation"
+version = "0.1.0"
+
+[rust.native]
+crate = "wire"
+path = "../wire"
+exports = ["join_text"]
+renames = { "join_text" = "assemble" }
+labels = { "join_text" = ["_", "with", "count"] }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        library.join("src/lib.finch"),
+        r#"import native
+
+pub func headline(_ title: String, count: Int = 1) -> String {
+    native.assemble(title, with: "new", count: count)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        r#"[package]
+name = "client"
+version = "0.1.0"
+
+[dependencies]
+presentation = { path = "presentation" }
+"#,
+    )
+    .unwrap();
+    let client = root.join("src/main.finch");
+    fs::write(
+        &client,
+        "import presentation\nfunc main() { print(presentation.headline(\"Birds\")) }\n",
+    )
+    .unwrap();
+    let run = |cmd: &str| {
+        Command::new(env!("CARGO_BIN_EXE_finch"))
+            .current_dir(root)
+            .arg(cmd)
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()
+            .unwrap()
+    };
+    let ok = run("run");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("Birds|new|1"));
+    fs::write(&client, "import native\nfunc main() { print(native.assemble(\"Birds\", with: \"new\", count: 1)) }\n").unwrap();
+    let rejected = run("check");
+    assert!(
+        !rejected.status.success(),
+        "the client imported a transitive Rust dependency"
+    );
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        diagnostic.contains("native") && diagnostic.contains("finch.toml"),
+        "{diagnostic}"
+    );
+}

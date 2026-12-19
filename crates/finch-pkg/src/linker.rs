@@ -374,7 +374,7 @@ pub fn build_single_binary(
 #[derive(Default)]
 pub(crate) struct NativeLibraries {
     runtime: Option<PathBuf>,
-    wrappers: BTreeMap<String, PathBuf>,
+    wrappers: BTreeMap<(String, u64, String), PathBuf>,
 }
 
 impl NativeLibraries {
@@ -400,7 +400,11 @@ impl NativeLibraries {
         };
         let mut options = LinkOptions::new(ws.target, output).with_runtime_lib(runtime);
         for dep in bindings {
-            let archive = match self.wrappers.entry(dep.package_name.clone()) {
+            let archive = match self.wrappers.entry((
+                dep.package_name.clone(),
+                dep.binding.summary.fingerprint,
+                dep.binding.shim_crate.cargo_toml.clone(),
+            )) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(build_generated_wrapper_staticlib(
@@ -779,7 +783,6 @@ fn assemble_package_input(
 /// `[rust.*]` external bindings across a package dependency DAG.
 pub struct DepCollector<'a> {
     rust_cache: &'a mut BTreeMap<String, ResolvedRustBinding>,
-    seen_rust: BTreeSet<String>,
     pub dep_modules: Vec<ModuleInput>,
     pub rust_bindings: Vec<ResolvedRustBinding>,
     pub external_modules: Vec<ExternalModuleSummary>,
@@ -790,7 +793,6 @@ impl<'a> DepCollector<'a> {
     pub fn new(rust_cache: &'a mut BTreeMap<String, ResolvedRustBinding>) -> Self {
         Self {
             rust_cache,
-            seen_rust: BTreeSet::new(),
             dep_modules: Vec::new(),
             rust_bindings: Vec::new(),
             external_modules: Vec::new(),
@@ -804,19 +806,20 @@ impl<'a> DepCollector<'a> {
         target: SupportedTarget,
     ) -> Result<(), BuildError> {
         for (rust_alias, rust_cfg) in &pkg.rust_deps {
-            if !self.seen_rust.insert(rust_alias.clone()) {
-                continue;
-            }
-            let resolved = if let Some(cached) = self.rust_cache.get(rust_alias) {
+            let key = format!("{}:{rust_alias}", pkg.name);
+            let resolved = if let Some(cached) = self.rust_cache.get(&key) {
                 cached.clone()
             } else {
                 let item =
                     ResolvedRustBinding::resolve(&pkg.manifest_dir, rust_alias, rust_cfg, target)?;
-                self.rust_cache.insert(rust_alias.clone(), item.clone());
+                self.rust_cache.insert(key, item.clone());
                 item
             };
-            self.external_modules.push(resolved.external_module.clone());
-            self.rust_bindings.push(resolved);
+            resolved.register(
+                &pkg.name,
+                &mut self.rust_bindings,
+                &mut self.external_modules,
+            )?;
         }
         Ok(())
     }

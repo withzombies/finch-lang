@@ -838,13 +838,11 @@ impl Workspace {
         split_dual_bin_lib_package(source_root, &pkg_name, &mut input);
 
         // Load `[rust.*]` bindings via `finch-bindgen`, recording any errors and Rust source locations.
-        let mut seen_rust = BTreeSet::new();
         load_rust_bindings(
             manifest_dir,
             manifest_path,
             &manifest,
             target,
-            &mut seen_rust,
             &mut input.external_modules,
             &mut extras,
         );
@@ -857,7 +855,6 @@ impl Workspace {
             target,
             overlays,
             visited: &mut visited_deps,
-            seen_rust: &mut seen_rust,
             modules_out: &mut input.modules,
             external_modules: &mut input.external_modules,
             extras: &mut extras,
@@ -913,13 +910,11 @@ impl Workspace {
         input.modules.extend(lib_input.modules);
 
         // Load `[rust.*]` bindings from the enclosing manifest.
-        let mut seen_rust = BTreeSet::new();
         load_rust_bindings(
             manifest_dir,
             manifest_path,
             &manifest,
             target,
-            &mut seen_rust,
             &mut input.external_modules,
             &mut extras,
         );
@@ -931,7 +926,6 @@ impl Workspace {
             target,
             overlays,
             visited: &mut visited_deps,
-            seen_rust: &mut seen_rust,
             modules_out: &mut input.modules,
             external_modules: &mut input.external_modules,
             extras: &mut extras,
@@ -966,7 +960,6 @@ struct DepLoadContext<'a> {
     target: SupportedTarget,
     overlays: &'a HashMap<String, OpenDocument>,
     visited: &'a mut BTreeSet<PathBuf>,
-    seen_rust: &'a mut BTreeSet<String>,
     modules_out: &'a mut Vec<ModuleInput>,
     external_modules: &'a mut Vec<ExternalModuleSummary>,
     extras: &'a mut PackageLoadExtras,
@@ -977,16 +970,20 @@ fn load_rust_bindings(
     manifest_path: &Path,
     manifest: &FinchManifest,
     target: SupportedTarget,
-    seen_rust: &mut BTreeSet<String>,
     external_modules: &mut Vec<ExternalModuleSummary>,
     extras: &mut PackageLoadExtras,
 ) {
     for (rust_pkg, rust_cfg) in &manifest.rust {
-        if !seen_rust.insert(rust_pkg.clone()) {
+        if let Some(existing) = external_modules
+            .iter_mut()
+            .find(|m| m.is_rust_binding && m.module_name == *rust_pkg)
+        {
+            existing.declare_rust_import(&manifest.package.name);
             continue;
         }
         match generate_rust_external_module(manifest_dir, rust_pkg, rust_cfg, target) {
-            Ok((binding, external)) => {
+            Ok((binding, mut external)) => {
+                external.declare_rust_import(&manifest.package.name);
                 extras.rust_module_locations.insert(
                     rust_pkg.clone(),
                     locate_manifest_rust_section(manifest_path, rust_pkg),
@@ -1125,7 +1122,6 @@ fn load_local_dependencies(
                 &dep_manifest_path,
                 dm,
                 dep_ctx.target,
-                dep_ctx.seen_rust,
                 dep_ctx.external_modules,
                 dep_ctx.extras,
             );
