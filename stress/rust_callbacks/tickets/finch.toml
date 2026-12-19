@@ -1,0 +1,14 @@
+[package]
+name = "tickets"
+version = "0.1.0"
+
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+send_types = ["Ticket"]
+exports = [
+    "Ticket::start", "Ticket::request", "Ticket::respond", "Ticket::completed",
+    "Ticket::off_thread", "drops", "abandoned",
+]
+# A request can wait for the callback. A response joins its worker.
+blocking = ["Ticket::request", "Ticket::respond", "Ticket::off_thread"]

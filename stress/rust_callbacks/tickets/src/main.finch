@@ -1,0 +1,65 @@
+import callback
+import process
+
+// This is the only place that invokes the Finch closure. It is an ordinary
+// call on the owner task, after the foreign operation has returned.
+func service(_ ticket: callback.Ticket, _ transform: (String) -> String) -> String {
+    guard let request = ticket.request() else { return "no request" }
+    return ticket.respond(transform(request)).unwrapOr("failed")
+}
+
+func answer(_ ticket: callback.Ticket) -> (callback.Ticket, String) {
+    var calls = 0
+    let reply = service(ticket) { text in
+        calls += 1
+        return "reply " + text
+    }
+    precondition(calls == 1)
+    return (ticket, reply)
+}
+
+func roundTrip() {
+    var original = "🐦\u{0}é"
+    let ticket = callback.Ticket.start(original)
+    original = "changed"
+    let alias = ticket
+    precondition(!alias.completed())
+    par let response = answer(move ticket)
+    let (back, value) = response
+    precondition(back.completed())
+    precondition(value == "[reply 🐦\u{0}é]")
+    precondition(original == "changed")
+    precondition(back.respond("again").isErr)
+}
+
+func abandon() {
+    let ticket = callback.Ticket.start("unanswered")
+    precondition(ticket.request() == .some("unanswered"))
+    // Return without replying while Rust is waiting on the callback.
+}
+
+// Four batches run side by side in the large test. Each has one
+// outstanding ticket, so thread count stays bounded.
+func batch() -> Bool {
+    for _ in 0..<250 { roundTrip() }
+    return true
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    if heavy {
+        par let a = batch()
+        par let b = batch()
+        par let c = batch()
+        par let d = batch()
+        precondition(a && b && c && d)
+    } else {
+        roundTrip()
+    }
+    let count = if heavy { 1000 } else { 1 }
+    precondition(Int(callback.drops()) == count)
+    abandon()
+    precondition(Int(callback.drops()) == count + 1)
+    precondition(callback.abandoned())
+    print("callbacks drained: \(count)")
+}

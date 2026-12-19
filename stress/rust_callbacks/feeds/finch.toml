@@ -1,0 +1,10 @@
+[package]
+name = "feeds"
+version = "0.1.0"
+
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+send_types = ["Feed"]
+exports = ["Feed::start", "Feed::pull", "drops"]
+blocking = ["Feed::pull"]

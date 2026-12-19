@@ -65,6 +65,38 @@ can change with compiler improvements. For a short failing case, add
 `--trace` to inspect the final 32 instructions. Use the native suites
 for parallel workloads and operating-system interactions.
 
+## Move or share a Rust callback handle
+
+These are two packages because each builds a Rust crate alongside its
+Finch program. They run separately from the single-file workloads.
+Use `-- --heavy` for 1,000 sessions per example, or omit it for one.
+
+```sh
+finch run --release --manifest-path stress/rust_callbacks/tickets/finch.toml -- --heavy
+finch run --release --manifest-path stress/rust_callbacks/feeds/finch.toml -- --heavy
+cargo test --locked -p finch-pkg --test rust_callbacks -- --include-ignored
+cargo test --locked -p finch-rt --test sched_and_io joined_foreign_calls
+```
+
+Start with [the ticket](rust_callbacks/tickets/src/main.finch). The
+[Rust worker](rust_callbacks/tickets/callbacks/src/lib.rs) calls a closure
+after registration. It owns a copy of a string containing an embedded zero
+and Unicode. One Finch task hands the ticket to a child, receives it back,
+and checks that a second reply fails. A separate unanswered ticket must
+wake its worker on final release.
+
+Then compare [the queue](rust_callbacks/feeds/src/main.finch).
+[Its Rust callback](rust_callbacks/feeds/callbacks/src/lib.rs) sends two
+chunks to a synchronized receiver. Both tasks can use the same handle.
+The check accepts either arrival order, requires one copy of each chunk
+and verifies that mutating the initial array leaves the callback data intact.
+
+The package tests also check rejected programs, run both profiles and,
+on macOS, require `leaks --atExit` to report zero leaked bytes. The runtime
+test uses one scheduler worker, one pool thread and one queue slot.
+It cancels three calls while running, queued and waiting for capacity.
+Each must finish once before the task can read the result.
+
 ## Run larger inputs and check for leaks
 
 For larger inputs, run the heavy suite. By default, each case runs three

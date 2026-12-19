@@ -526,8 +526,8 @@ be an ordinary OS thread with no Finch task. Keep the callback in Rust.
 Have it send owned data to a handle, then run the Finch code on the task
 that owns the handle.
 
-The integration test in `crates/finch-pkg/tests/rust_callbacks.rs` uses
-a Rust `Ticket`. The worker owns its input string. Its callback sends
+The example in `stress/rust_callbacks/tickets` uses a Rust `Ticket`.
+The worker owns its input string. Its callback sends
 a request through one channel and waits for a reply on another. Dropping
 an unanswered ticket closes the reply channel so the worker can exit.
 
@@ -535,9 +535,12 @@ an unanswered ticket closes the reply channel so the worker can exit.
 [rust.callback]
 crate = "callbacks"
 path = "callbacks"
-exports = ["Ticket::start", "Ticket::request", "Ticket::respond", "Ticket::completed"]
 send_types = ["Ticket"]
-blocking = ["Ticket::request", "Ticket::respond"]
+exports = [
+    "Ticket::start", "Ticket::request", "Ticket::respond", "Ticket::completed",
+    "Ticket::off_thread", "drops", "abandoned",
+]
+blocking = ["Ticket::request", "Ticket::respond", "Ticket::off_thread"]
 ```
 
 There are two independent decisions here.
@@ -590,9 +593,17 @@ its signature, even as the error in `Result<T, E>`. A handle created on
 a pool thread must be able to leave it.
 
 If a Rust library offers a thread-safe queue with only shared `&self`
-operations, the same handle can serve two tasks. The `Feed` test uses
-this arrangement to deliver two owned byte arrays. Whichever task wins
-the next read receives that array. The final release drops the queue once.
+operations, the same handle can serve two tasks. In `stress/rust_callbacks/feeds`,
+a Rust callback sends two owned byte arrays. Whichever task wins the
+next read receives that array. The final release drops the queue once.
+
+Run either example from the repository root. Each package includes the
+Rust library, the binding manifest and the Finch program.
+
+```sh
+finch run --manifest-path stress/rust_callbacks/tickets/finch.toml
+finch run --manifest-path stress/rust_callbacks/feeds/finch.toml
+```
 
 Bindgen rejects raw callback parameters such as `fn(i64) -> i64`.
 There is no guarantee a third-party library will call back on the current

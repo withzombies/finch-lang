@@ -516,11 +516,38 @@ strict provenance, symbolic alignment and leak checking. This included
 the forced mailbox handoff in both modes. The native tests cover system
 I/O calls that Miri cannot execute.
 
-Kani verified 136 harnesses. Of these, 116 exercise the runtime, 9 cover
-the ABI and 2 check MIR cursor handling. The remaining 9 cover semantic
-analysis, code generation, Rust bindings and diagnostics. Each proof
-covers the inputs, assumptions and loop bounds of its harness. The native
-tests exercise larger examples and operating-system interactions.
+Kani verified 138 harnesses. Of these, 117 exercise the runtime, 9
+cover the ABI, 5 cover semantic analysis and 2 check MIR cursor handling.
+The remaining 5 cover the interpreter, code generation, Rust bindings and
+diagnostics. Each proof covers the inputs, assumptions and loop bounds of
+its harness. Native tests exercise larger examples and operating-system
+interactions.
+
+### What happens when Rust calls back on another thread
+
+A Finch task passed a string and a handle to a Rust library. We needed
+to know whether the worker owned the bytes, which thread actually ran
+a blocking call and when it was safe for Finch to release the handle.
+
+The [callback tests](../crates/finch-pkg/tests/rust_callbacks.rs) exposed
+three gaps. The compiler rejected an exclusive transfer even when Rust
+had checked the thread-safety contract. It emitted a direct call for a
+method marked `blocking`. It also allowed an alias to be used after
+a consuming Rust method took the object. The [type checker](../crates/finch-sema/src/ownership/rust_calls.rs)
+now applies the method's ownership contract, and [native code generation](../crates/finch-codegen/src/lower/rust_bridge/dispatch.rs)
+routes a blocking binding through the bounded pool. The return type
+gets the same thread-safety check as the inputs.
+
+[The runtime](../crates/finch-rt/src/ffi/bridge.rs) keeps the caller's
+frame alive until the worker returns. One bounded proof checks how a
+thunk reads and writes the record. A separate [scheduler test](../crates/finch-rt/tests/sched_and_io.rs)
+cancels a running call, a queued call and one waiting for capacity.
+All three publish their results exactly once before cancellation is
+observed. The [stress packages](../stress/README.md#move-or-share-a-rust-callback-handle)
+ran 1,000 sessions each in debug and release. All four macOS scans
+reported zero leaked bytes. These cases pass owned messages between Rust
+and Finch. A raw call from a foreign thread into a Finch closure remains
+unsupported.
 
 ### Compare iterator behavior before and after optimization
 
@@ -556,6 +583,7 @@ explains the inputs, failure messages and time limits.
 ```sh
 cargo fmt --all -- --check
 cargo test --locked --workspace
+cargo test --locked -p finch-pkg --test rust_callbacks -- --include-ignored
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ./scripts/verify-unsafe.sh
 cargo test --locked --release -p finchc --test stress -- --include-ignored --nocapture --test-threads=1
