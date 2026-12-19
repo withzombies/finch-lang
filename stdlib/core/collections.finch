@@ -13,18 +13,13 @@ pub func count<S: Iterable>(_ items: S, where matches: (S.Item) -> Bool) -> Int 
 /// Splits `items` into consecutive non-overlapping sub-arrays of at most `size` elements.
 /// Returns `[]` when `size <= 0` or `items` is empty.
 pub func chunked<T>(_ items: [T], size: Int) -> [[T]] {
-    if size <= 0 || items.isEmpty {
-        return []
-    }
+    if size <= 0 { return [] }
     var out: [[T]] = []
-    var idx = 0
-    while idx < items.count {
-        var end = idx + size
-        if end > items.count {
-            end = items.count
-        }
-        out = out.appending(items.slice(idx..<end))
-        idx = end
+    var start = 0
+    while start < items.count {
+        let end = start + size.min(items.count - start)
+        out = out.appending(items.slice(start..<end))
+        start = end
     }
     return out
 }
@@ -36,10 +31,8 @@ pub func windowed<T>(_ items: [T], size: Int) -> [[T]] {
         return []
     }
     var out: [[T]] = []
-    var idx = 0
-    while idx + size <= items.count {
-        out = out.appending(items.slice(idx..<(idx + size)))
-        idx += 1
+    for start in 0...(items.count - size) {
+        out = out.appending(items.slice(start..<(start + size)))
     }
     return out
 }
@@ -62,14 +55,7 @@ pub func partitioned<T>(_ items: [T], by predicate: (T) -> Bool) -> ([T], [T]) {
 pub func deduped<T: Equatable>(_ items: [T]) -> [T] {
     var unique: [T] = []
     for item in items {
-        var seen = false
-        for existing in unique {
-            if existing.equals(item) {
-                seen = true
-                break
-            }
-        }
-        if !seen {
+        if !unique.contains(item) {
             unique = unique.appending(item)
         }
     }
@@ -89,24 +75,11 @@ pub func zipArrays<A, B>(_ lhs: [A], _ rhs: [B]) -> [(A, B)] {
 
 /// Searches an ascending `sorted` integer array for `target`, returning its index or `nil`.
 pub func binarySearch(_ sorted: [Int], target: Int) -> Int? {
-    var low = 0
-    var high = sorted.count
-    while low < high {
-        let mid = low + ((high - low) / 2)
-        let current = sorted[mid]
-        if current == target {
-            return .some(mid)
-        }
-        if current < target {
-            low = mid + 1
-        } else {
-            high = mid
-        }
-    }
-    return nil
+    binarySearch(sorted, target: target, by: { a, b in a.compare(to: b) })
 }
 
-/// Searches an ascending `sorted` array for `target` using comparator `compare`, returning its index or `nil`.
+/// Returns an index of `target` or `nil` if absent. Supply the same comparator
+/// used to sort the array, including for descending order.
 pub func binarySearch<T>(
     _ sorted: [T],
     target: T,
@@ -115,19 +88,11 @@ pub func binarySearch<T>(
     var low = 0
     var high = sorted.count
     while low < high {
-        let mid = low + ((high - low) / 2)
-        let step = match compare(sorted[mid], target) {
-            case .less => -1
-            case .equal => 0
-            case .greater => 1
-        }
-        if step == 0 {
-            return .some(mid)
-        }
-        if step < 0 {
-            low = mid + 1
-        } else {
-            high = mid
+        let mid = low + (high - low) / 2
+        match compare(sorted[mid], target) {
+            case .less => { low = mid + 1 }
+            case .equal => { return .some(mid) }
+            case .greater => { high = mid }
         }
     }
     return nil

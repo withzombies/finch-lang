@@ -22,6 +22,7 @@ func collectionsChunkedNormalPartialAndEdgeSizes() {
     #expect(chunks[1].count == 2 && chunks[1][0] == 3 && chunks[1][1] == 4)
     #expect(chunks[2].count == 1 && chunks[2][0] == 5)
 
+    #expect(chunked([1, 2, 3], size: Int.max) == [[1, 2, 3]])
     #expect(chunked([1, 2, 3], size: 0).isEmpty)
     #expect(chunked([1, 2, 3], size: -1).isEmpty)
     let emptyInts: [Int] = []
@@ -92,6 +93,33 @@ func collectionsBinarySearchFoundAndMissing() {
     }
     #expect(binarySearch(words, target: "cat", by: cmpStr).unwrapOr(-1) == 2)
     #expect(binarySearch(words, target: "fox", by: cmpStr).isNone)
+}
+
+@Test
+func collectionsBinarySearchUsesComparatorOrderAndHandlesExtremeValues() {
+    let bounds = [Int.min, -1, 0, Int.max]
+    for i in 0..<bounds.count {
+        #expect(binarySearch(bounds, target: bounds[i]) == .some(i))
+    }
+    let descending: (Int, Int) -> Ordering = { x, y in y.compare(to: x) }
+    let scores = [99, 90, 85, 72]
+    #expect(binarySearch(scores, target: 99, by: descending) == .some(0))
+    #expect(binarySearch(scores, target: 72, by: descending) == .some(3))
+    #expect(binarySearch(scores, target: 92, by: descending).isNone)
+}
+
+@Test
+func collectionsKeysAreComputedOnceAndKeepFirstTies() {
+    let items = ["a", "bb", "cc", "d"]
+    var calls = 0
+    let length: (String) -> Int = { value in
+        calls += 1
+        return value.count
+    }
+    #expect(minByKey(items, key: length) == .some("a"))
+    #expect(calls == items.count)
+    #expect(maxByKey(items, key: length) == .some("bb"))
+    #expect(calls == 2 * items.count)
 }
 
 @Test

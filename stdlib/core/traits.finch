@@ -31,67 +31,18 @@ pub func compareValues<T: Comparable>(_ lhs: T, _ rhs: T) -> Ordering {
 
 /// Returns the first element in `items` with the smallest key according to `Comparable`, or `nil` if empty.
 pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    if items.isEmpty {
-        return nil
-    }
-    var bestItem = items[0]
-    var bestKey = key(bestItem)
-    var idx = 1
-    while idx < items.count {
-        let candidate = items[idx]
-        let candidateKey = key(candidate)
-        let isSmaller = match candidateKey.compare(to: bestKey) {
-            case .less => true
-            case .equal => false
-            case .greater => false
-        }
-        if isSmaller {
-            bestItem = candidate
-            bestKey = candidateKey
-        }
-        idx += 1
-    }
-    return .some(bestItem)
+    extremeByKey(items, key: key, prefer: .less)
 }
 
 /// Returns the first element in `items` with the largest key according to `Comparable`, or `nil` if empty.
 pub func maxByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    if items.isEmpty {
-        return nil
-    }
-    var bestItem = items[0]
-    var bestKey = key(bestItem)
-    var idx = 1
-    while idx < items.count {
-        let candidate = items[idx]
-        let candidateKey = key(candidate)
-        let isLarger = match candidateKey.compare(to: bestKey) {
-            case .less => false
-            case .equal => false
-            case .greater => true
-        }
-        if isLarger {
-            bestItem = candidate
-            bestKey = candidateKey
-        }
-        idx += 1
-    }
-    return .some(bestItem)
+    extremeByKey(items, key: key, prefer: .greater)
 }
 
 /// Returns `true` when `items` is ordered in non-decreasing `Comparable` order.
 pub func isSorted<T: Comparable>(_ items: [T]) -> Bool {
-    var idx = 1
-    while idx < items.count {
-        let inverted = match items[idx - 1].compare(to: items[idx]) {
-            case .less => false
-            case .equal => false
-            case .greater => true
-        }
-        if inverted {
-            return false
-        }
-        idx += 1
+    for i in 1..<items.count {
+        if items[i - 1].compare(to: items[i]) == .greater { return false }
     }
     return true
 }
@@ -109,4 +60,20 @@ pub func sumIntIterable<C: Iterable>(_ source: C) -> Int where C.Iter.Item == In
         total += value
     }
     return total
+}
+
+// Evaluate each key once. Retain the first element when two keys compare equal.
+func extremeByKey<T, K: Comparable>(_ items: [T], key: (T) -> K, prefer order: Ordering) -> T? {
+    if items.isEmpty { return nil }
+    var best = items[0]
+    var bestKey = key(best)
+    for i in 1..<items.count {
+        let candidate = items[i]
+        let candidateKey = key(candidate)
+        if candidateKey.compare(to: bestKey) == order {
+            best = candidate
+            bestKey = candidateKey
+        }
+    }
+    return .some(best)
 }
