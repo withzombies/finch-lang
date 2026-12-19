@@ -172,6 +172,27 @@ func logScopedOperationTracksActiveCountWithOnExit() {
 }
 
 @Test
+func logMonotonicClockIncludesSuspendedTime() {
+    let (logger, sink) = memoryLogger(target: "clock")
+    let start = Instant.now()
+    #expect(start.micros >= 0)
+    var end = start
+    scoped {
+        #expect(Instant.now().micros >= start.micros)
+    } onExit: {
+        end = Instant.now()
+    }
+    #expect(end.micros >= start.micros)
+    #expect(start.elapsedMicros(since: start) == 0)
+    logger.info("before")
+    tasks.sleep(milliseconds: 8)
+    logger.info("after")
+    let records = sink.records()
+    #expect(records[1].elapsedMicros - records[0].elapsedMicros >= 1000)
+    #expect(Instant.now().elapsedMillis(since: start) >= 1)
+}
+
+@Test
 func logSequenceMonotonicityAndDurationConversion() {
     let sink = MemorySink.create()
     let logger = makeLogger(sink: sink, target: "clock", minLevel: .info)

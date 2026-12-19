@@ -172,6 +172,30 @@ func traceDisplayImplementationsForEnumsErrorsAndAttrs() {
 }
 
 @Test
+func traceMonotonicClockIncludesSuspendedTime() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "worker")
+    let start = Instant.now()
+    #expect(start.micros >= 0)
+    var end = start
+    scoped {
+        #expect(Instant.now().micros >= start.micros)
+    } onExit: {
+        end = Instant.now()
+    }
+    #expect(end.micros >= start.micros)
+    #expect(start.elapsedMicros(since: start) == 0)
+    tracer.withSpan(name: "wait") { span in
+        tasks.sleep(milliseconds: 8)
+        span.addEvent("resumed")
+    }
+    let completed = exporter.spans()[0]
+    #expect(completed.startMicros >= start.micros)
+    #expect(completed.events[0].offsetMicros >= 1000)
+    #expect(completed.durationMicros >= completed.events[0].offsetMicros)
+    #expect(completed.durationMillis() >= 1)
+}
+
+@Test
 func traceInstantAndCompletedSpanDurationConversion() {
     let t0 = Instant.fromMicros(-10)
     #expect(t0.micros == 0)

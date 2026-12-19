@@ -7,7 +7,9 @@ pub struct LogRecord: Equatable, Debug {
     pub let target: String
     pub let message: String
     pub let attrs: [Attr]
+    /// Order assigned by the logger, including when two records share a clock reading.
     pub let sequence: Int
+    /// Time since this logger was created, including time spent waiting.
     pub let elapsedMicros: Int
 }
 
@@ -77,15 +79,17 @@ impl Level {
     }
 }
 
-/// A monotonic point-in-time snapshot measured in microseconds for structured log timing.
+/// A sample of the monotonic clock shared by `log` and `trace` in this process.
 pub struct Instant: Equatable, Hashable, Debug {
+    /// Whole microseconds since the clock's first use in this process.
     pub let micros: Int
 }
 
 impl Instant {
-    /// Captures the next monotonic timestamp tick (lock-free and `onExit`-safe).
+    /// Read the clock without suspending, including during `onExit`.
+    /// Two reads in the same microsecond can return the same value.
     pub static func now() -> Instant {
-        Instant(micros: logClockCounter.add(1))
+        Instant(micros: rt_monotonic_micros())
     }
 
     /// Creates an `Instant` at an explicit microsecond offset (clamped to `>= 0`).
@@ -125,7 +129,3 @@ impl Display for Level {
         self.shortName()
     }
 }
-
-// Private helpers
-
-let logClockCounter: Atomic<Int> = Atomic(0)

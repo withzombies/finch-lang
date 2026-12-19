@@ -120,6 +120,7 @@ impl TraceAttr {
 /// A timestamped annotation recorded during an active span's execution.
 pub struct SpanEvent: Equatable, Debug {
     pub let name: String
+    /// Microseconds since the span began.
     pub let offsetMicros: Int
     pub let attrs: [TraceAttr]
 }
@@ -130,7 +131,9 @@ pub struct CompletedSpan: Equatable, Debug {
     pub let context: SpanContext
     pub let parentSpanId: SpanId?
     pub let kind: SpanKind
+    /// Process-relative clock reading when this span began.
     pub let startMicros: Int
+    /// Time in the span body, including time spent waiting.
     pub let durationMicros: Int
     pub let status: SpanStatus
     pub let attrs: [TraceAttr]
@@ -144,15 +147,17 @@ impl CompletedSpan {
     }
 }
 
-/// A monotonic point-in-time snapshot measured in microseconds for span timing.
+/// A sample of the monotonic clock shared by `log` and `trace` in this process.
 pub struct Instant: Equatable, Hashable, Debug {
+    /// Whole microseconds since the clock's first use in this process.
     pub let micros: Int
 }
 
 impl Instant {
-    /// Captures the next monotonic microsecond timestamp tick (lock-free and `onExit`-safe).
+    /// Read the clock without suspending, including during `onExit`.
+    /// Two reads in the same microsecond can return the same value.
     pub static func now() -> Instant {
-        Instant(micros: traceClockCounter.add(1))
+        Instant(micros: rt_monotonic_micros())
     }
 
     /// Creates an `Instant` at an explicit microsecond offset (clamped to `>= 0`).
@@ -217,5 +222,3 @@ struct ActiveSpanBuffer {
     let events: [SpanEvent]
     let status: SpanStatus
 }
-
-let traceClockCounter: Atomic<Int> = Atomic(0)

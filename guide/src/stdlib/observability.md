@@ -1,13 +1,43 @@
 # Structured Logging & Distributed Tracing (`log`, `trace`)
 
+Use `log` to record individual events and `trace` to measure a sequence
+of operations. A logger sends records to a sink. A tracer sends completed
+spans to an exporter. Both can keep results in memory during tests.
+
+## Measuring elapsed time
+
+`log.Instant.now()` and `trace.Instant.now()` read the same monotonic
+clock. The first observation starts a clock specific to this process.
+Values count whole microseconds. Two nearby readings can be equal.
+Use the log record’s `sequence` to order entries from the same logger.
+
 ```finch
 import log
+import tasks
 import trace
+
+func main() {
+    let (logger, sink) = log.memoryLogger(target: "worker")
+    let (tracer, exporter) = trace.inMemoryTracer(serviceName: "worker")
+    tracer.withSpan(name: "poll") { span in
+        logger.info("waiting")
+        tasks.sleep(milliseconds: 8)
+        span.addEvent("resumed")
+        logger.info("ready")
+    }
+    let records = sink.records()
+    let completed = exporter.spans()[0]
+    precondition(records[1].sequence > records[0].sequence)
+    precondition(records[1].elapsedMicros > records[0].elapsedMicros)
+    precondition(completed.durationMicros >= completed.events[0].offsetMicros)
+}
 ```
 
-Finch provides structured, sink-decoupled logging (`log`) and W3C Trace Context distributed tracing (`trace`) with zero global mutable state requirements.
-
----
+A record’s `elapsedMicros` starts at logger creation. A span’s
+`startMicros` uses the process clock directly. Each event’s
+`offsetMicros` starts at the beginning of its span. These intervals
+include time the task spent waiting. Use [`datetime.Instant`](time.md)
+when you need a calendar timestamp.
 
 ## Structured Logging (`import log`)
 
