@@ -253,6 +253,16 @@ func splitPreservesUnicodeAndEmptyParts() {
 }
 
 @Test
+func escapeHandlesEveryMetaByteAndCombiningMarks() {
+    #expect(escape("") == "")
+    #expect(escape("plain 🚀") == "plain 🚀")
+    #expect(escape("名.\u{301}") == "名\\.\u{301}")
+    for meta in "\\.+*?()|[]{}^$#&-~" {
+        #expect(escape(meta) == "\\" + meta)
+    }
+}
+
+@Test
 func escapeMatchesLiteralMetacharactersVerbatim() {
     let literal = "a+b*(c)?[0-9]{2}^$.|\\"
     let escaped = escape(literal)

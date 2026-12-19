@@ -176,13 +176,15 @@ impl Regex {
 
 /// Escapes all regular expression metacharacters in `literal` so it matches verbatim.
 pub func escape(_ literal: String) -> String {
-    let raw = literal.utf8.toArray()
+    // Look for ASCII bytes so a following combining mark cannot hide a metacharacter.
+    let metacharacters = "\\.+*?()|[]{}^$#&-~".utf8
+    let backslash = "\\".utf8[0]
     var out: [UInt8] = []
-    for b in raw {
-        if isRegexMetaByte(Int(b)) {
-            out = out.appending(UInt8(92))
+    for byte in literal.utf8 {
+        if metacharacters.firstIndex(of: byte) != nil {
+            out = out.appending(backslash)
         }
-        out = out.appending(b)
+        out = out.appending(byte)
     }
     return String.fromUtf8Lossy(out)
 }
@@ -265,11 +267,6 @@ impl Display for RegexError {
 }
 
 // Private helpers
-
-func isRegexMetaByte(_ b: Int) -> Bool {
-    // \ . + * ? ( ) | [ ] { } ^ $ # & - ~
-    return b == 92 || b == 46 || b == 43 || b == 42 || b == 63 || b == 40 || b == 41 || b == 124 || b == 91 || b == 93 || b == 123 || b == 125 || b == 94 || b == 36 || b == 35 || b == 38 || b == 45 || b == 126
-}
 
 func parseValidateWire(_ wire: [UInt8]) -> Result<(Int, [String?]), RegexError> {
     if wire.isEmpty {
