@@ -30,10 +30,10 @@ use finch_rt::arc::{
 use finch_rt::codec::{
     RtCodecHandle, rt_codec_dec_boolean, rt_codec_dec_check_unknown, rt_codec_dec_free,
     rt_codec_dec_integer, rt_codec_dec_is_null, rt_codec_dec_record, rt_codec_dec_string,
-    rt_codec_enc_begin_record, rt_codec_enc_boolean, rt_codec_enc_end_record,
-    rt_codec_enc_field_end, rt_codec_enc_field_key, rt_codec_enc_finish, rt_codec_enc_integer,
-    rt_codec_enc_new, rt_codec_enc_null, rt_codec_enc_string, rt_codec_parse_json,
-    rt_codec_parse_tiny, rt_codec_rec_field_decoder,
+    rt_codec_dec_unsigned, rt_codec_enc_begin_record, rt_codec_enc_boolean,
+    rt_codec_enc_end_record, rt_codec_enc_field_end, rt_codec_enc_field_key, rt_codec_enc_finish,
+    rt_codec_enc_integer, rt_codec_enc_new, rt_codec_enc_null, rt_codec_enc_string,
+    rt_codec_enc_unsigned, rt_codec_parse_json, rt_codec_parse_tiny, rt_codec_rec_field_decoder,
 };
 use finch_rt::collections::array::array_new_cyclic;
 use finch_rt::collections::{
@@ -943,6 +943,31 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
 
         // --- Codec (Json & Tiny) encode + decode arena roundtrip (verifies zero leaks!) ---
         for is_tiny in [0u8, 1u8] {
+            // Exercise the full unsigned range with both parsers. Reject
+            // signed narrowing without writing the destination or leaking.
+            let numbers = rt_codec_enc_new(is_tiny);
+            let mut err = EMPTY_BUFFER_HANDLE;
+            assert_eq!(rt_codec_enc_unsigned(numbers, u64::MAX, &mut err), -1);
+            let text = rt_codec_enc_finish(numbers);
+            assert_eq!(string_as_str(text), "18446744073709551615");
+            let mut number = core::ptr::null_mut();
+            let parse = if is_tiny == 0 {
+                rt_codec_parse_json
+            } else {
+                rt_codec_parse_tiny
+            };
+            assert_eq!(parse(text, &mut number, &mut err), -1);
+            let mut unsigned = 0;
+            let mut signed = 42;
+            assert_eq!(rt_codec_dec_unsigned(number, &mut unsigned, &mut err), -1);
+            assert_eq!(unsigned, u64::MAX);
+            assert_eq!(rt_codec_dec_integer(number, &mut signed, &mut err), 3);
+            assert_eq!(signed, 42);
+            assert_eq!(string_as_str(err), "Int");
+            rt_rc_dec(err.cast::<ObjHeader>());
+            rt_codec_dec_free(number);
+            rt_rc_dec(text.cast::<ObjHeader>());
+
             let rec_name = string_from_str("Item");
             let k_id = string_from_str("id");
             let k_name = string_from_str("name");

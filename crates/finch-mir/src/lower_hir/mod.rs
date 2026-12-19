@@ -14,6 +14,7 @@ mod equality;
 pub(crate) mod expr;
 pub(crate) mod fn_lower;
 mod formatting;
+mod integer_codecs;
 mod iteration;
 mod keys;
 pub(crate) mod monomorphize;

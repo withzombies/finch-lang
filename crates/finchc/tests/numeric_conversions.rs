@@ -233,3 +233,36 @@ fn integer_limits_are_read_only_and_require_explicit_conversions() {
         );
     }
 }
+#[test]
+fn json_integer_widths_round_trip_without_truncation_or_floats() {
+    let mut source = String::from("import json\n");
+    let mut main = String::from("func main() {\n");
+    for (name, low, high) in kinds() {
+        writeln!(main, "    check{name}()").expect("dispatch");
+        writeln!(source, "func check{name}() {{").expect("helper");
+        for (index, number) in [low - 1, low, 0, high, high + 1].into_iter().enumerate() {
+            let label = format!("v{name}{index}");
+            writeln!(
+                source,
+                "    let {label}: Result<{name}, JsonError> = json.decode(\"{number}\")"
+            )
+            .expect("decode");
+            if (low..=high).contains(&number) {
+                writeln!(source, "    precondition({label} == .ok({number}))\n    precondition(json.encode({label}.unwrapOr(0)) == .ok(\"{number}\"))").expect("round trip");
+            } else {
+                writeln!(source, "    precondition({label}.isErr)").expect("overflow");
+            }
+        }
+        source.push_str("}\n");
+    }
+    source.push_str(&main);
+    source.push_str("}\n");
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("json_integers", &source, release);
+        let out = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(15),
+        );
+        assert!(out.status.success(), "release={release}, {out:?}");
+    }
+}

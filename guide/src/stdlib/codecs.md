@@ -179,6 +179,32 @@ import json
 | `json.decodeInt` | `pub func decodeInt(_ text: String) -> Result<Int, JsonError>` | Strictly decodes a standalone JSON integer literal. |
 | `json.quote` | `pub func quote(_ text: String) -> String` | Escapes and wraps `text` as a valid JSON string literal (`"..."`). |
 
+### Integer widths
+
+`json.encode` writes every integer width as decimal digits. `json.decode`
+checks those digits against the destination type before narrowing. The same
+rules apply inside arrays, optionals and record fields.
+
+```finch
+import json
+
+func main() {
+    let text = json.encode(UInt64.max).unwrapOr("")
+    precondition(text == "18446744073709551615")
+    let id: Result<UInt64, JsonError> = json.decode(text)
+    precondition(id == .ok(UInt64.max))
+    let byte: Result<UInt8, JsonError> = json.decode("256")
+    precondition(byte.isErr)
+}
+```
+
+A custom `Encoder` or `Decoder` exchanges signed `Int` values through
+`integer`. Passing a larger unsigned value to a custom writer returns
+`EncodeError.failed`. Reading an out-of-range value returns
+`DecodeError.invalidValue`. Neither conversion wraps.
+
+### Decoding a record with a default
+
 ```finch
 import json
 

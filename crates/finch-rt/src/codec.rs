@@ -241,6 +241,31 @@ pub unsafe extern "C" fn rt_codec_enc_integer(
     value: i64,
     _out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
+    // SAFETY: The encoder is null or exclusively borrowed through this call.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    unsafe { encode_integer(enc, value) }
+}
+
+/// Encode a nonnegative integer without passing its high bit through `i64`.
+///
+/// # Safety
+/// `enc` must be null or a live, exclusively borrowed codec encoder.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+pub unsafe extern "C" fn rt_codec_enc_unsigned(
+    enc: *mut RtCodecEncoder,
+    value: u64,
+    _out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The encoder is null or exclusively borrowed through this call.
+    // KANI: proof_codec_encoder_lifecycle_and_null_guards
+    unsafe { encode_integer(enc, value) }
+}
+
+/// # Safety
+/// `enc` must be null or a live, exclusively borrowed codec encoder.
+// KANI: proof_codec_encoder_lifecycle_and_null_guards
+unsafe fn encode_integer(enc: *mut RtCodecEncoder, value: impl ToString) -> i32 {
     if enc.is_null() {
         return 0;
     }
@@ -458,7 +483,8 @@ const DEC_ERR_INVALID_VALUE: i32 = 3;
 enum CodecNode {
     Null,
     Bool(bool),
-    Int(i64),
+    // One exact representation for every signed and unsigned Finch integer.
+    Int(i128),
     Float(f64),
     Str(String),
     Array(Vec<usize>),
@@ -758,7 +784,7 @@ impl<'a> JsonParser<'a> {
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| ParseErr::Syntax("invalid number bytes".to_owned()))?;
-        if !is_float && let Ok(i) = text.parse::<i64>() {
+        if !is_float && let Ok(i) = text.parse::<i128>() {
             return Ok(self.push_node(CodecNode::Int(i)));
         }
         let f = text
@@ -951,7 +977,7 @@ impl<'a> TinyParser<'a> {
                 let text = std::str::from_utf8(&self.bytes[start..self.pos])
                     .map_err(|_| ParseErr::Syntax("invalid Tiny integer".to_owned()))?;
                 let n = text
-                    .parse::<i64>()
+                    .parse::<i128>()
                     .map_err(|_| ParseErr::Syntax(format!("invalid Tiny integer: {text}")))?;
                 Ok(self.push_node(CodecNode::Int(n)))
             }
@@ -1158,29 +1184,69 @@ pub unsafe extern "C" fn rt_codec_dec_integer(
     out_val: *mut i64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
-    if dec.is_null() {
-        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-        unsafe { write_err_msg(out_err_msg, "Int") };
-        return DEC_ERR_INVALID_VALUE;
-    }
-    // SAFETY: Caller guarantees `dec` is a live `RtCodecHandle`.
+    // SAFETY: The caller keeps the handle live and provides valid optional output slots.
     // KANI: proof_codec_decoder_null_guards_and_handle_ownership
-    let h = unsafe { &*dec };
-    let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
-    match doc.nodes.get(h.index) {
-        Some(CodecNode::Int(n)) => {
-            // SAFETY: Caller guarantees `out_val` is writable when non-null.
-            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
-            unsafe { write_out_slot(out_val, *n) };
-            DEC_OK
+    unsafe { decode_integer(dec, out_val, out_err_msg, "Int") }
+}
+
+/// Decode an unsigned word. The compiler checks narrower target widths.
+///
+/// # Safety
+/// `dec` must be null or a live decoder. Non-null output slots must be
+/// writable, correctly aligned and disjoint from the decoder.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+pub unsafe extern "C" fn rt_codec_dec_unsigned(
+    dec: *mut RtCodecHandle,
+    out_val: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller keeps the handle live and provides valid optional output slots.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    unsafe { decode_integer(dec, out_val, out_err_msg, "UInt") }
+}
+
+/// # Safety
+/// Same handle and slot contract as `rt_codec_dec_unsigned`.
+// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+unsafe fn decode_integer<T: Copy + TryFrom<i128>>(
+    dec: *mut RtCodecHandle,
+    out_val: *mut T,
+    out_err_msg: *mut *mut BufferHeader,
+    name: &str,
+) -> i32 {
+    // SAFETY: The caller keeps a non-null handle alive throughout this read.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    let handle = unsafe { dec.as_ref() };
+    let number = handle.and_then(|h| {
+        let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
+        match doc.nodes.get(h.index) {
+            Some(CodecNode::Int(n)) => Some(*n),
+            _ => None,
         }
-        _ => {
-            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-            // KANI: proof_codec_decoder_null_guards_and_handle_ownership
-            unsafe { write_err_msg(out_err_msg, "Int") };
-            DEC_ERR_INVALID_VALUE
-        }
+    });
+    // SAFETY: The output is null or a valid writable slot.
+    // KANI: proof_codec_integer_slot_preserves_range
+    if unsafe { write_integer(number, out_val) } {
+        return DEC_OK;
     }
+    // SAFETY: The optional error slot is writable when present.
+    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
+    unsafe { write_err_msg(out_err_msg, name) };
+    DEC_ERR_INVALID_VALUE
+}
+
+/// # Safety
+/// `out` is null or a valid aligned writable slot. Failure leaves it intact.
+// KANI: proof_codec_integer_slot_preserves_range
+pub(crate) unsafe fn write_integer<T: Copy + TryFrom<i128>>(n: Option<i128>, out: *mut T) -> bool {
+    let Some(value) = n.and_then(|n| T::try_from(n).ok()) else {
+        return false;
+    };
+    // SAFETY: Non-null output slots are writable and aligned by contract.
+    // KANI: proof_codec_integer_slot_preserves_range
+    unsafe { write_out_slot(out, value) };
+    true
 }
 
 /// Decodes a string from `dec` (`Decoder.string`).

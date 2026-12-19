@@ -472,3 +472,41 @@ func ignoringUnknownKeysStillChecksSyntaxDuplicatesAndDeclaredFields() {
     let short = #"{"messages":[]}"#
     #expect(decodeResponse(short + " trailing", allowExtras: true).isErr)
 }
+struct PacketIds: Encode, Decode, Equatable {
+    let id: UInt64
+    let flags: [UInt8]
+    let offset: Int16?
+}
+
+@Test
+func fixedWidthNumbersKeepTheirWidthInsideRecordsAndArrays() {
+    let packet = PacketIds(id: UInt64.max, flags: [0, 255], offset: .some(Int16.min))
+    let wire = #"{"id":18446744073709551615,"flags":[0,255],"offset":-32768}"#
+    #expect(json.encode(packet) == .ok(wire))
+    let decoded: Result<PacketIds, JsonError> = json.decode(wire)
+    #expect(decoded == .ok(packet))
+    for bad in [
+        #"{"id":-1,"flags":[],"offset":0}"#,
+        #"{"id":1,"flags":[256],"offset":null}"#,
+        #"{"id":1,"flags":[0],"offset":32768}"#
+    ] {
+        let rejected: Result<PacketIds, JsonError> = json.decode(bad)
+        #expect(rejected.isErr)
+    }
+}
+
+struct ByteRecord: Encode, Decode, Equatable {
+    let flag: UInt8
+}
+
+@Test
+func customIntegerCodecsRejectUnrepresentableNumbers() {
+    #expect(encodeWithJsonWriter(ByteRecord(flag: 255)) == .ok(#"{"flag":255}"#))
+    #expect(encodeWithJsonWriter(UInt64.max).isErr)
+    let legal = MemoryReader(value: .record(["flag": .integer(255)]))
+    #expect(ByteRecord.decode(from: legal) == .ok(ByteRecord(flag: 255)))
+    let tooLarge = MemoryReader(value: .record(["flag": .integer(256)]))
+    #expect(ByteRecord.decode(from: tooLarge).isErr)
+    let negative = MemoryReader(value: .record(["flag": .integer(-1)]))
+    #expect(ByteRecord.decode(from: negative).isErr)
+}

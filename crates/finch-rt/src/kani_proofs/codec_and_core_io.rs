@@ -176,6 +176,14 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         let null_enc = core::ptr::null_mut();
         rt_codec_enc_field_end(null_enc);
         assert_eq!(
+            crate::codec::rt_codec_enc_unsigned(null_enc, u64::MAX, core::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            crate::codec::rt_codec_enc_integer(null_enc, i64::MIN, core::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
             rt_codec_enc_boolean(null_enc, flag, core::ptr::null_mut()),
             0
         );
@@ -272,6 +280,15 @@ pub(super) fn proof_codec_decoder_null_guards_and_handle_ownership() {
     let fake_handle: *mut BufferHeader = core::ptr::without_provenance_mut(0x1000);
     // SAFETY: Null pointers are explicitly guarded by `write_out_slot`; non-null slots are valid stack locals.
     unsafe {
+        let null = core::ptr::null_mut();
+        assert_eq!(
+            crate::codec::rt_codec_dec_unsigned(null, core::ptr::null_mut(), core::ptr::null_mut()),
+            3
+        );
+        assert_eq!(
+            crate::codec::rt_codec_dec_integer(null, out_i64, core::ptr::null_mut()),
+            3
+        );
         write_out_slot(out_i64, val_i64);
         write_out_slot(out_u8, val_u8);
         write_out_slot(out_ptr, fake_handle);
@@ -315,8 +332,40 @@ pub(super) fn proof_codec_decoder_null_guards_and_handle_ownership() {
     }
 }
 
+/// Optional slots, rejection without a write, and both edges of the signed
+/// and unsigned ABI for every possible integer parsed into the document.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_codec_integer_slot_preserves_range() {
+    let n: i128 = kani::any();
+    let present: bool = kani::any();
+    let skip: bool = kani::any();
+    let number = present.then_some(n);
+    let mut signed = 7i64;
+    let mut unsigned = 9u64;
+    let out_i = if skip {
+        core::ptr::null_mut()
+    } else {
+        &mut signed
+    };
+    let out_u = if skip {
+        core::ptr::null_mut()
+    } else {
+        &mut unsigned
+    };
+    let fits_i = present && n >= i128::from(i64::MIN) && n <= i128::from(i64::MAX);
+    let fits_u = present && n >= 0 && n <= i128::from(u64::MAX);
+    // SAFETY: Both pointers are null or refer to distinct live stack slots.
+    unsafe {
+        assert_eq!(crate::codec::write_integer(number, out_i), fits_i);
+        assert_eq!(crate::codec::write_integer(number, out_u), fits_u);
+    }
+    assert_eq!(i128::from(signed), if fits_i && !skip { n } else { 7 });
+    assert_eq!(i128::from(unsigned), if fits_u && !skip { n } else { 9 });
+}
+
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_codec_integer_slot_preserves_range();
     proof_test_case_selector();
     proof_core_io_decode_diag_str_null_and_bounds();
     proof_core_io_print_c_abi_null_and_primitives();

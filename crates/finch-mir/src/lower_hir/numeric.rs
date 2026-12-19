@@ -6,8 +6,10 @@ use finch_sema::{HirExpr, IntKind, NumericConversion, Ty};
 
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_kind_to_mir};
+use crate::builder::MirBuilder;
 use crate::ir::{
-    AggregateKind, BinaryOp, EnumId, MirConst, MirType, Operand, Rvalue, TrapReason, UnaryOp,
+    AggregateKind, BinaryOp, BlockId, EnumId, MirConst, MirType, Operand, Rvalue, TrapReason,
+    UnaryOp,
 };
 
 impl FnLowerer<'_, '_> {
@@ -80,15 +82,7 @@ impl FnLowerer<'_, '_> {
     }
 
     fn integer_bits(&mut self, value: Operand, to: IntKind, span: Span) -> Operand {
-        self.scalar_cast(
-            value,
-            UnaryOp::IntCast {
-                to_bits: to.bits(),
-                to_signed: to.is_signed(),
-            },
-            int_kind_to_mir(to),
-            span,
-        )
+        integer_bits(&mut self.b, value, to, span)
     }
 
     /// Both checked spellings compare in the source type, evaluating the
@@ -101,44 +95,7 @@ impl FnLowerer<'_, '_> {
         optional: Option<EnumId>,
         span: Span,
     ) -> Operand {
-        let check_low = from.min_i128() < to.min_i128();
-        let check_high = from.max_i128() > to.max_i128();
-        if !check_low && !check_high && optional.is_none() {
-            return self.integer_bits(value, to, span);
-        }
-        let src = self.b.new_temp(int_kind_to_mir(from), None, span);
-        self.b.assign(src, Rvalue::Use(value), span);
-        let failure = (check_low || check_high).then(|| self.b.new_block());
-        if let Some(bad) = failure {
-            for (needed, op, bound) in [
-                (check_low, BinaryOp::Ge, to.min_i128()),
-                (check_high, BinaryOp::Le, to.max_i128()),
-            ] {
-                if !needed {
-                    continue;
-                }
-                let passed = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    passed,
-                    Rvalue::BinaryOp {
-                        op,
-                        lhs: Operand::copy_local(src),
-                        rhs: Operand::Const(MirConst::Int {
-                            value: bound,
-                            bits: from.bits(),
-                            signed: from.is_signed(),
-                        }),
-                    },
-                    span,
-                );
-                let next = self.b.new_block();
-                self.b
-                    .switch_int(Operand::move_local(passed), vec![(1, next)], bad, span);
-                self.b.switch_to_block(next);
-            }
-        }
-
-        let converted = self.integer_bits(Operand::move_local(src), to, span);
+        let (converted, failure) = checked_integer_bits(&mut self.b, value, from, to, span);
         let Some(enum_id) = optional else {
             if let Some(bad) = failure {
                 let success = self.b.current_block();
@@ -167,4 +124,72 @@ impl FnLowerer<'_, '_> {
         }
         Operand::move_local(result)
     }
+}
+
+fn integer_bits(b: &mut MirBuilder, value: Operand, to: IntKind, span: Span) -> Operand {
+    let out = b.new_temp(int_kind_to_mir(to), None, span);
+    b.assign(
+        out,
+        Rvalue::UnaryOp {
+            op: UnaryOp::IntCast {
+                to_bits: to.bits(),
+                to_signed: to.is_signed(),
+            },
+            operand: value,
+        },
+        span,
+    );
+    Operand::move_local(out)
+}
+
+/// Continue in the success block. Only the caller knows whether an
+/// unrepresentable number should trap, produce `nil` or return a codec error.
+pub(super) fn checked_integer_bits(
+    b: &mut MirBuilder,
+    value: Operand,
+    from: IntKind,
+    to: IntKind,
+    span: Span,
+) -> (Operand, Option<BlockId>) {
+    if from == to {
+        return (value, None);
+    }
+    let check_low = from.min_i128() < to.min_i128();
+    let check_high = from.max_i128() > to.max_i128();
+    if !check_low && !check_high {
+        return (integer_bits(b, value, to, span), None);
+    }
+    let src = b.new_temp(int_kind_to_mir(from), None, span);
+    b.assign(src, Rvalue::Use(value), span);
+    let bad = b.new_block();
+    for (needed, op, bound) in [
+        (check_low, BinaryOp::Ge, to.min_i128()),
+        (check_high, BinaryOp::Le, to.max_i128()),
+    ] {
+        if !needed {
+            continue;
+        }
+        let passed = b.new_temp(MirType::Bool, None, span);
+        b.assign(
+            passed,
+            Rvalue::BinaryOp {
+                op,
+                lhs: Operand::copy_local(src),
+                rhs: Operand::Const(MirConst::Int {
+                    value: bound,
+                    bits: from.bits(),
+                    signed: from.is_signed(),
+                }),
+            },
+            span,
+        );
+        let next = b.new_block();
+        b.switch_int(Operand::move_local(passed), vec![(1, next)], bad, span);
+        b.switch_to_block(next);
+    }
+
+    (
+        integer_bits(b, Operand::move_local(src), to, span),
+        Some(bad),
+    )
 }

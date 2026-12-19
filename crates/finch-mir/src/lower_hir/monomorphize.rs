@@ -1639,9 +1639,11 @@ impl<'pkg> LowerCtx<'pkg> {
             &Ty::well_known_enum(WellKnown::EncodeError, vec![]),
         );
 
-        // Primitives: Int, String, Bool
+        if let Ty::Int(kind) = target_ty {
+            self.emit_integer_encode(b, *kind, enc_ty, res_eid, span);
+            return;
+        }
         let prim_method = match target_ty {
-            Ty::Int(_) => Some(WellKnown::EncoderIntegerMethod.def_id()),
             Ty::String => Some(WellKnown::EncoderStringMethod.def_id()),
             Ty::Bool => Some(WellKnown::EncoderBooleanMethod.def_id()),
             _ => None,
@@ -2225,9 +2227,11 @@ impl<'pkg> LowerCtx<'pkg> {
         let dec_err_ty = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
         let res_eid = self.ensure_result_enum(target_ty, &dec_err_ty);
 
-        // Primitives: Int, String, Bool
+        if let Ty::Int(kind) = target_ty {
+            self.emit_integer_decode(b, *kind, dec_ty, res_eid, span);
+            return;
+        }
         let prim_method = match target_ty {
-            Ty::Int(_) => Some(WellKnown::DecoderIntegerMethod.def_id()),
             Ty::String => Some(WellKnown::DecoderStringMethod.def_id()),
             Ty::Bool => Some(WellKnown::DecoderBooleanMethod.def_id()),
             _ => None,
@@ -3305,7 +3309,7 @@ impl<'pkg> LowerCtx<'pkg> {
         self.check_res_or_return_err_into(b, res_local, res_eid, res_eid, span);
     }
 
-    fn check_res_or_return_err_into(
+    pub(super) fn check_res_or_return_err_into(
         &self,
         b: &mut MirBuilder,
         res_local: LocalId,

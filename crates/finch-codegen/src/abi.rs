@@ -702,12 +702,15 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         | "rt_codec_enc_end_list"
         | "rt_codec_enc_null"
         | "rt_codec_dec_check_unknown" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
-        "rt_codec_enc_integer" => make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I32]),
+        "rt_codec_enc_integer" | "rt_codec_enc_unsigned" => {
+            make(&[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE], &[types::I32])
+        }
         "rt_codec_enc_float" => make(&[PTR_CLIF_TYPE, types::F64, PTR_CLIF_TYPE], &[types::I32]),
         "rt_codec_enc_boolean" => make(&[PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE], &[types::I32]),
         "rt_codec_parse_json"
         | "rt_codec_parse_tiny"
         | "rt_codec_dec_integer"
+        | "rt_codec_dec_unsigned"
         | "rt_codec_dec_float"
         | "rt_codec_dec_string"
         | "rt_codec_dec_boolean"
