@@ -1,4 +1,4 @@
-/// Actors with `Service<State>`, `Atomic<Int>`, `Mutex<T>`, and `sync.withLocks`
+/// Sharing an `actor`, `Atomic<Int>`, `Mutex<T>`, and `sync.withLocks`
 /// (`guide/src/actors-locks-and-cleanup.md`, `guide/src/stdlib/sync.md`).
 
 import sync
@@ -8,11 +8,11 @@ pub struct Profile: Equatable, Debug {
     pub let name: String
 }
 
-class ProfileCache {
+actor Profiles {
     var entries: [Int: Profile]
 }
 
-impl ProfileCache {
+impl Profiles {
     func lookup(for id: Int) -> Profile? {
         self.entries[id]
     }
@@ -27,35 +27,6 @@ impl ProfileCache {
             return true
         }
         return false
-    }
-}
-
-func makeCache() -> Result<ProfileCache, Never> {
-    .ok(ProfileCache(entries: [:]))
-}
-
-pub struct Profiles {
-    let owner: Service<ProfileCache>
-}
-
-impl Profiles {
-    pub static func start(in scope: Scope)
-        -> Result<Profiles, StartupError<Never>> {
-        let owner = Service<ProfileCache>()
-        scope.serve(owner, makeCache)?
-        return .ok(Profiles(owner: owner))
-    }
-
-    pub func lookup(for id: Int) -> Result<Profile?, ServiceError> {
-        self.owner.call { cache in cache.lookup(for: id) }
-    }
-
-    pub func update(_ profile: Profile) -> Result<Void, ServiceError> {
-        self.owner.call { cache in cache.update(profile) }
-    }
-
-    pub func invalidate(_ id: Int) -> Result<Bool, ServiceError> {
-        self.owner.call { cache in cache.invalidate(id) }
     }
 }
 
@@ -94,15 +65,14 @@ func moveAndRecord(
     }
 }
 
-func exerciseProfiles(_ profiles: Profiles, profile: Profile)
-    -> Result<String, ServiceError> {
-    let reader = profiles
-    profiles.update(profile)?
-    let saved = reader.lookup(for: profile.id)?
-    let removed = profiles.invalidate(profile.id)?
+func exerciseProfiles(_ profiles: Profiles, profile: Profile) -> String {
+    profiles.update(profile)
+    par let lookup = profiles.lookup(for: profile.id)
+    let saved = lookup
+    let removed = profiles.invalidate(profile.id)
     assert(removed)
     assert(saved == .some(profile))
-    let current = reader.lookup(for: profile.id)?
+    let current = profiles.lookup(for: profile.id)
     assert(current == nil)
     let savedName = match saved {
         case let .some(p) => p.name
@@ -112,26 +82,13 @@ func exerciseProfiles(_ profiles: Profiles, profile: Profile)
         case let .some(p) => p.name
         case .none => "nil"
     }
-    return .ok("saved=\(savedName) removed=\(removed) current=\(currentTag)")
+    return "saved=\(savedName) removed=\(removed) current=\(currentTag)"
 }
 
 func main() {
-    // 1. Service<ProfileCache> actor wrapper
-    let actorStatus: Result<String, StartupError<Never>> = withScope { scope in
-        let profiles = Profiles.start(in: scope)?
-        let ada = Profile(id: 42, name: "Ada")
-        let summary = match exerciseProfiles(profiles, profile: ada) {
-            case let .ok(text) => text
-            case .err(.unavailable) => "err(unavailable)"
-            case .err(.closed) => "err(closed)"
-            case .err(.outcomeUnknown) => "err(outcomeUnknown)"
-        }
-        return .ok(summary)
-    }
-    let actorLine = match actorStatus {
-        case let .ok(text) => text
-        case .err(.service(_)) => "startup-service-err"
-    }
+    // 1. A shared actor serializes the cache operations.
+    let profiles = Profiles(entries: [:])
+    let actorLine = exerciseProfiles(profiles, profile: Profile(id: 42, name: "Ada"))
     print("actor: \(actorLine)")
 
     // 2. Atomic<Int> add vs fetchAdd vs read
@@ -144,9 +101,8 @@ func main() {
 
     // 3. Mutex<Int> read, update, withLock
     let count = Mutex(10)
-    let alias = count
     let initial = count.read()
-    let prev = alias.update { value in value + 1 }
+    let prev = count.update { value in value + 1 }
     let afterUpdate = count.read()
     let drained = count.withLock { value in (0, value) }
     print("mutex: initial=\(initial) prev=\(prev) afterUpdate=\(afterUpdate) drained=\(drained) final=\(count.read())")

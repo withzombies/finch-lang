@@ -1,0 +1,24 @@
+// Run with /usr/bin/time -l to compare resident memory across input sizes.
+import ranges
+import iter
+
+class Meter {
+    var pulls: Int = 0
+}
+
+func main() {
+    let meter = Meter()
+    let next: (Int) -> (Int, Int)? = { n in
+        if n >= 1_000_000 { return nil }
+        meter.pulls += 1
+        return .some((n, n + 1))
+    }
+    let source = iter.pullUnfold(initial: 0, next: next)
+    let preview = source.view().map { x in x * x }.take(5)
+    precondition(meter.pulls == 0)
+    let result = preview.toArray()
+    precondition(result == [0, 1, 4, 9, 16])
+    precondition(meter.pulls == 5)
+    print(meter.pulls)
+    precondition(source.next() == .some(5))
+}

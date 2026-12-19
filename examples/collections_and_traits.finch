@@ -1,4 +1,4 @@
-/// Generic traits with default methods & `any Trait`, custom `Iterable`/`Cursor`,
+/// Generic traits with default methods & `any Trait`, custom `Sequence`/`Cursor`,
 /// UTF-8 `String` equality/NFC/graphemes/checked byte slicing, `Array`,
 /// `Dictionary`/`Map`, `Set`, `Hasher()`, `.stream()`, `.parReduce`, and
 /// `sync.ConcurrentMap<K, V>.new()` (`guide/src/traits-and-generics.md`, `guide/src/strings-and-collections.md`).
@@ -69,14 +69,13 @@ struct Scores {
     let values: [Int]
 }
 
-impl Iterable for Scores {
-    func cursor(in scope: Scope) -> ScoreCursor {
-        let _ = scope
+impl Sequence for Scores {
+    func iter() -> ScoreCursor {
         return ScoreCursor(values: self.values, index: 0)
     }
 }
 
-func sumIterable<C: Iterable>(_ items: C) -> Int where C.Iter.Item == Int {
+func sumIterable<C: Iterable>(_ items: C) -> Int where C.Item == Int {
     var total = 0
     for item in items {
         total += item
@@ -99,7 +98,7 @@ func main() {
     print("any Scored bonus: \(pointsOf(bonus)) / \(labelOf(bonus))")
     print("any Scored medal: \(pointsOf(medal)) / \(labelOf(medal))")
 
-    // 2. Custom Iterable & class Cursor
+    // 2. Custom Sequence and class Cursor
     let board = Scores(values: [10, 12, 20])
     print("Scores sum: \(sumIterable(board))")
 

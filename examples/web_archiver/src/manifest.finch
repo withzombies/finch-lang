@@ -2,6 +2,9 @@ import sql
 
 /// A single archived page or asset recorded in both `manifest.sqlite` and `manifest.json`.
 pub struct ArchivedEntry: Equatable, Debug, Encode, Decode {
+    // Keep both names so a reader can trace a local file back to
+    // its source. Check ok before using the path. The manifest also
+    // records failed requests, which may have no file at all.
     pub let url: String
     pub let localPath: String
     pub let status: Int

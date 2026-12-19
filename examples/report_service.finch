@@ -14,13 +14,12 @@ enum Report: Equatable, Debug {
 }
 
 class Connection {
-    let failOnId: Int
-    let releases: Atomic<Int>
+    let pool: Pool
 }
 
 impl Connection {
     func previousScore(for id: Int) -> Result<Int?, DbError> {
-        if id == self.failOnId {
+        if id == self.pool.failOnId {
             return .err(.unavailable)
         }
         if id == 7 {
@@ -32,11 +31,11 @@ impl Connection {
 
 impl Drop for Connection {
     func drop() {
-        _ = self.releases.add(1)
+        _ = self.pool.releases.add(1)
     }
 }
 
-struct Pool {
+class Pool {
     let failOnId: Int
     let checkouts: Atomic<Int>
     let releases: Atomic<Int>
@@ -45,7 +44,7 @@ struct Pool {
 impl Pool {
     func checkout() -> Result<Connection, DbError> {
         _ = self.checkouts.add(1)
-        return .ok(Connection(failOnId: self.failOnId, releases: self.releases))
+        return .ok(Connection(pool: self))
     }
 
     func previousScore(for id: Int) -> Result<Int?, DbError> {
@@ -55,11 +54,7 @@ impl Pool {
 }
 
 func sum(_ samples: [Int]) -> Int {
-    var total = 0
-    for sample in samples {
-        total += sample
-    }
-    return total
+    samples.reduce(0) { total, sample in total + sample }
 }
 
 func report(for id: Int, samples: [Int], pool: Pool)

@@ -1,6 +1,12 @@
+// Start here. We turn one URL into a folder you can browse offline.
+// Follow runCli into runArchiver in crawler.finch, then look at crawl
+// to see how a single page supplies the rest of the work.
+// For a tiny site you can read in full, see
+// testArchiverEndToEndOfflineWithMemFsAndMocks in archiver_test.finch.
 import fs
 import http
 import log
+import path
 import process
 import sqlite
 import trace
@@ -10,10 +16,12 @@ func resolveOutputDir(_ requested: String) -> String {
         return requested
     }
     let tmpBase = fs.tempDir().unwrapOr("/tmp")
-    return joinPath(tmpBase, "finch-web-archive-\(process.currentPid())-\(nowEpochMillis())")
+    return path.join(tmpBase, "finch-web-archive-\(process.currentPid())-\(nowEpochMillis())")
 }
 
 func runCli() -> Result<Void, String> {
+    // mapError turns a CLI error into text with usage instructions.
+    // The final ? returns that error from runCli or gives us the config.
     let parsed = parseProcessArgs().mapError { err in err.message() + "\n\n" + usageText() }?
     if parsed.showHelp {
         print(usageText())
@@ -24,15 +32,21 @@ func runCli() -> Result<Void, String> {
     let config = parsed.copy(outDir: outDir, showHelp: false)
 
     print("================================================================================")
-    print("  FINCH WEB ARCHIVER — Concurrent HTTPS/HTTP2 Site Snapshot & Trace Waterfall   ")
+    print("  FINCH WEB ARCHIVER — Streaming Site Snapshot & Trace Waterfall                ")
     print("================================================================================")
     print("")
 
     fs.createDirAll(outDir).mapError { e in "failed to create output directory '\(outDir)': \(e)" }?
-    let dbPath = joinPath(outDir, "manifest.sqlite")
+    let dbPath = path.join(outDir, "manifest.sqlite")
     let db = sqlite.open(dbPath).mapError { e in "failed to open manifest database '\(dbPath)': \(e)" }?
 
-    let client = http.resilientClient(userAgent: "finch-web-archiver/0.1")
+    // Choose the real network, storage and reporting tools here. The
+    // offline test passes a scripted HTTP client and an in-memory file
+    // system to the same crawler. The pairs below let us send events
+    // during the crawl and read them back when we print the report.
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        .withUserAgent("finch-web-archiver/0.1")
+        .withRetries()
     let (logger, auditSink) = log.auditedLogger(
         formatter: ArchiverLogFormatter.color(),
         target: "web_archiver",
@@ -41,21 +55,22 @@ func runCli() -> Result<Void, String> {
     let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
 
     let options = ArchiveRunOptions(config: config, manifestDbPath: dbPath)
-    let report = runArchiver(
-        client: client,
-        filesystem: fs.OsFs.default(),
-        store: ManifestStore(db: db),
-        options: options,
-        logger: logger,
-        tracer: tracer
-    )?
+    // Ctrl-C signals the crawler to stop taking new work. It can finish
+    // active downloads and record the last batch before we print totals.
+    let report = process.withSignalCancel([.interrupt, .terminate]) { stop in
+        runArchiver(
+            client: client,
+            filesystem: fs.OsFs.default(),
+            store: ManifestStore(db: db),
+            options: options,
+            telemetry: ArchiveTelemetry(logger: logger, tracer: tracer),
+            until: .some(stop)
+        )
+    }.mapError { error in error.description() }?
     printArchiveReport(report, config: config, auditCount: auditSink.count(), spans: exporter.spans())
     return .ok(())
 }
 
-func main() {
-    match runCli() {
-        case .ok(_) => {}
-        case let .err(msg) => print("error: \(msg)")
-    }
+func main() -> Result<Void, String> {
+    runCli()
 }

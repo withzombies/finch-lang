@@ -73,11 +73,7 @@ impl TagSet {
     }
 
     pub func adding(_ tag: String) -> TagSet {
-        for existing in self.tags {
-            if existing == tag {
-                return self
-            }
-        }
+        if self.tags.contains(tag) { return self }
         return TagSet(tags: self.tags.appending(tag))
     }
 
@@ -92,11 +88,7 @@ impl TagSet {
 
 /// Generic weighted sum over any `MetricValue` implementation.
 pub func weightedTotal<T: MetricValue>(_ items: [T]) -> Int {
-    var total = 0
-    for item in items {
-        total += item.numericValue() * item.weight()
-    }
-    return total
+    items.reduce(0) { total, item in total + item.numericValue() * item.weight() }
 }
 
 /// Module-private helper (inaccessible to downstream packages).

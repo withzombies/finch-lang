@@ -119,6 +119,7 @@ func main() {
         case .ok(_) => {}
         case .err(.closed) => print("tcp_err=closed")
         case .err(.unsupported) => print("tcp_err=unsupported")
+        case .err(.limitExceeded) => print("tcp_err=limitExceeded")
         case .err(.notFound) => print("tcp_err=notFound")
         case let .err(.other(msg)) => print("tcp_err=other:\(msg)")
     }
@@ -127,6 +128,7 @@ func main() {
         case .ok(_) => {}
         case .err(.closed) => print("file_err=closed")
         case .err(.unsupported) => print("file_err=unsupported")
+        case .err(.limitExceeded) => print("file_err=limitExceeded")
         case .err(.notFound) => print("file_err=notFound")
         case let .err(.other(msg)) => print("file_err=other:\(msg)")
     }

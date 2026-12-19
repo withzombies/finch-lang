@@ -1,0 +1,31 @@
+import fs
+import io
+import path
+import tempfile
+
+func copyUpTo(_ source: String, to destination: String, limit: Int) -> Result<Int, IOError> {
+    return io.withReader(source) { input in
+        let limited = io.limitReader(input, maxBytes: limit)
+        return io.withWriter(destination, mode: .atomicReplace) { output in
+            io.pumpBytes(from: limited, to: output)
+        }
+    }
+}
+
+func main() -> Result<Void, fs.FsError> {
+    return tempfile.withTempDir { dir in
+        let source = path.join(dir.path(), "new")
+        let destination = path.join(dir.path(), "current")
+        fs.writeString(source, "Finch")?
+        fs.writeString(destination, "Old")?
+
+        let short = copyUpTo(source, to: destination, limit: 4)
+        precondition(short == .err(.limitExceeded))
+        precondition(fs.readString(destination)? == "Old")
+
+        let exact = copyUpTo(source, to: destination, limit: 5)
+        precondition(exact == .ok(5))
+        precondition(fs.readString(destination)? == "Finch")
+        return .ok(())
+    }
+}

@@ -1,0 +1,24 @@
+import fs
+import tempfile
+import watch
+
+func main() -> Result<Void, fs.FsError> {
+    return tempfile.withTempDir(prefix: "finch-watch-") { dir in
+        let file = dir.childPath("notes.txt")
+        fs.write(file, "first\n")?
+        return watch.withSubscription([file], capacity: 64) { changes in
+            // Registration is already active, even before the first poll.
+            fs.append(file, "next\n")?
+            let events = changes.poll(timeoutMs: 1000)?
+            for event in events {
+                if event.kind == .rescan {
+                    print("Re-read all watched paths")
+                    print(fs.readString(file)?)
+                } else {
+                    print("\(event.kind) \(event.path)")
+                }
+            }
+            return .ok(())
+        }
+    }
+}

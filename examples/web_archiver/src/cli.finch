@@ -69,6 +69,9 @@ func mapCliError(_ err: cli.CliError) -> CliError {
 
 func configFromMatches(_ matches: cli.Matches) -> Result<ArchiveConfig, CliError> {
     let seedUrl = matches.arg("seed_url")
+    // A crawl needs an absolute HTTP(S) URL. We use its host to decide
+    // which links belong to the site and its path to set the crawl root.
+    // Someone asking for help can skip that check.
     if !matches.helpRequested {
         let parsed = uri.parse(seedUrl).mapError { _ in CliError.invalidUrl(seedUrl) }?
         if !parsed.isHttp() || parsed.host.isEmpty {

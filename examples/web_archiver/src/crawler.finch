@@ -1,11 +1,18 @@
+// Follow one page through crawl. fetchOnce downloads it and discovers
+// links. preparePage changes the links to local paths. writeStage saves
+// the result. Meanwhile the newly discovered pages can already be in flight.
+import bytes
 import compress
 import datetime
 import fmt
 import fs
 import hash
 import http
+import io
 import json
 import log
+import path
+import ranges
 import sql
 import streams
 import strings
@@ -18,6 +25,14 @@ import uri
 pub struct ArchiveRunOptions: Equatable, Debug {
     pub let config: ArchiveConfig
     pub let manifestDbPath: String
+}
+
+/// A log record describes an event, such as saving a page. A span measures
+/// the work that led to it. The trace ID connects those two views of a run.
+/// S chooses where records go and E chooses where completed spans go.
+pub struct ArchiveTelemetry<S: log.LogSink, E: trace.SpanExporter> {
+    pub let logger: log.Logger<S>
+    pub let tracer: trace.Tracer<E, trace.AlwaysOnSampler>
 }
 
 /// Final report returned by `runArchiver`.
@@ -40,6 +55,66 @@ struct FrontierItem {
     let isAsset: Bool
 }
 
+/// A nil path permits a lookup only. An existing link can still be rewritten.
+struct Candidate {
+    let item: FrontierItem
+    let path: String?
+}
+
+/// The writer and every referring document use this same path.
+struct PlannedFetch {
+    let item: FrontierItem
+    let localPath: String
+}
+
+struct Discovery {
+    let toFetch: [PlannedFetch]
+    let urlToLocal: [String: String]
+}
+
+// Two pages can discover /about at the same time. This actor gives
+// one caller at a time a turn to check the budget and reserve a path.
+// The second caller gets the same path for its link without scheduling
+// a second download. Workers do all network and file I/O outside admit.
+actor Frontier {
+    let maxPages: Int
+    var pages: Int = 1 // The seed uses the first slot.
+    var paths: [String: String]
+}
+
+impl Frontier {
+    init(seed: String, path: String, maxPages: Int) {
+        self.maxPages = maxPages
+        self.paths = [urlDedupKey(seed): path]
+    }
+
+    func admit(_ candidates: [Candidate], rewrite: Bool) -> Discovery {
+        var toFetch: [PlannedFetch] = []
+        var urlToLocal: [String: String] = [:]
+
+        for candidate in candidates {
+            let item = candidate.item
+            let key = urlDedupKey(item.url)
+            if let known = self.paths[key] {
+                if rewrite { urlToLocal[item.url] = known }
+                continue
+            }
+
+            // Even a page at the depth limit can link back to the seed.
+            // That's why we checked known paths before unwrapping this optional.
+            guard let path = candidate.path else { continue }
+            if !item.isAsset {
+                if self.maxPages > 0 && self.pages >= self.maxPages { continue }
+                self.pages += 1
+            }
+            self.paths[key] = path
+            toFetch = toFetch.appending(PlannedFetch(item: item, localPath: path))
+            if rewrite { urlToLocal[item.url] = path }
+        }
+        return Discovery(toFetch: toFetch, urlToLocal: urlToLocal)
+    }
+}
+
 enum ResourceKind: Equatable {
     case html
     case css
@@ -47,7 +122,33 @@ enum ResourceKind: Equatable {
     case binary
 }
 
-/// Stage 1 -> Stage 2 payload for a valid 2xx HTTP response.
+// Keep text until its links have been rewritten. A binary download
+// leaves this callback as a receipt and never enters the text stages.
+struct Download {
+    let response: http.Response
+    let saved: SavedBytes?
+}
+
+func receiveDownload(
+    _ head: http.ResponseHead, _ body: http.BodyReader,
+    job: PlannedFetch, output: fs.Root, gzip: Bool
+) -> Result<Download, String> {
+    let empty = http.Response(status: head.status, version: head.version, headers: head.headers, body: [])
+    if !empty.isSuccess() || job.localPath.isEmpty {
+        return .ok(Download(response: empty, saved: nil))
+    }
+    let contentType = head.headers.contentType() ?? "application/octet-stream"
+    let input = io.limitReader(body, maxBytes: 50_000_000)
+    if classifyKind(job.item, contentType: contentType) == .binary {
+        let saved = saveBinary(input, output: output, name: job.localPath, gzip: gzip)?
+        return .ok(Download(response: empty, saved: .some(saved)))
+    }
+    let text = bytes.ByteWriter.empty()
+    _ = io.pumpBytes(from: input, to: text).mapError { e in "cannot read '\(job.localPath)': \(io.errorMessage(e))" }?
+    return .ok(Download(response: empty.copy(body: text.toBytes()), saved: nil))
+}
+
+/// Stage 1 -> Stage 2 payload for a valid 2xx text response.
 struct FetchedPage {
     let item: FrontierItem
     let base: uri.Uri
@@ -73,28 +174,28 @@ struct PreparedPage {
     let fetched: FetchedPage
 }
 
-/// Carries either an in-flight stage value or an already-finalized non-2xx/failed entry.
+/// Completed binary downloads and failed requests bypass the text stages.
 enum StageItem<T> {
     case ready(T)
-    case skipped(ArchivedEntry)
+    case finished(ArchivedEntry)
 }
 
-struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter> {
+// Workers share one set of tools. The type parameters let callers
+// choose a transport, a log sink and a span exporter. For instance,
+// T must support streaming HTTP and be safe to send to workers.
+class CrawlContext<
+T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter
+> {
     let client: http.Client<T>
-    let filesystem: FS
-    let seenDirs: sync.ConcurrentSet<String>
-    let acceptedPaths: sync.ConcurrentMap<String, String>
-    let pagesScheduled: sync.Atomic<Int>
-    let maxPages: Int
-    let outDir: String
-    let gzip: Bool
+    let output: fs.Root
+    let config: ArchiveConfig
     let logger: log.Logger<S>
     let tracer: trace.Tracer<E, trace.AlwaysOnSampler>
-    let parent: trace.SpanContext
+    let stop: tasks.Cancellation
     let seedUri: uri.Uri
     let webRoot: String
-    let maxDepth: Int
     let rx: CrawlRegexes
+    let frontier: Frontier
     let activeFetches: sync.Atomic<Int>
     let peakInFlight: Mutex<Int>
 }
@@ -102,14 +203,6 @@ struct CrawlContext<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: l
 func elapsedSince(_ startMs: Int) -> Int {
     let now = nowEpochMillis()
     return if now >= startMs { now - startMs } else { 0 }
-}
-
-func joinPath(_ dir: String, _ rel: String) -> String {
-    let cleanDir = if dir.hasSuffix("/") && dir != "/" { dir.dropLast(1) } else { dir }
-    let cleanRel = if rel.hasPrefix("/") { rel.dropFirst(1) } else { rel }
-    if cleanDir.isEmpty { return cleanRel }
-    if cleanDir == "/" { return "/\(cleanRel)" }
-    return "\(cleanDir)/\(cleanRel)"
 }
 
 func formatHttpVersion(_ version: http.HttpVersion) -> String {
@@ -156,106 +249,42 @@ func compressPayload(_ bytes: [UInt8], localPath: String, enabled: Bool) -> Resu
     return .ok(.some(gz))
 }
 
-func writeRawFile<FS: fs.FileSystem & Send>(_ fs: FS, fullPath: String, bytes: [UInt8]) -> Result<Void, String> {
-    fs.writeBytes(fullPath, bytes).mapError { e in "failed to write '\(fullPath)': \(e)" }
-}
-
-func writeGzipSidecar<FS: fs.FileSystem & Send>(_ fs: FS, fullPath: String, gzBytes: [UInt8]?) -> Result<Void, String> {
-    guard let gz = gzBytes else { return .ok(()) }
-    return fs.writeBytes("\(fullPath).gz", gz).mapError { e in "failed to write '\(fullPath).gz': \(e)" }
-}
-
-func writeFiles<FS: fs.FileSystem & Send>(
-    _ filesystem: FS,
-    seenDirs: sync.ConcurrentSet<String>,
-    fullPath: String,
-    bytes: [UInt8],
-    gzBytes: [UInt8]?
-) -> Result<Int, String> {
-    let diskStart = nowEpochMillis()
-    let parent = parentDir(fullPath)
-    if !parent.isEmpty && seenDirs.insert(parent) {
-        filesystem.createDirAll(parent).mapError { e in "failed to create dir '\(parent)': \(e)" }?
-    }
-    par let rawOk = writeRawFile(filesystem, fullPath: fullPath, bytes: bytes)?
-    par let gzOk = writeGzipSidecar(filesystem, fullPath: fullPath, gzBytes: gzBytes)?
-    let _ = rawOk
-    let _ = gzOk
-    return .ok(elapsedSince(diskStart))
-}
-
-impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter> CrawlContext<T, FS, S, E> {
-    func localPath(for urlStr: String, isHtml: Bool) -> String {
-        guard let parsed = uri.parse(urlStr).ok() else { return "_assets/unknown.bin" }
-        return localPathForUrl(parsed, webRoot: self.webRoot, isHtml: isHtml)
-    }
-
-    func tryAdmit(_ item: FrontierItem) -> Bool {
-        let key = urlDedupKey(item.url)
-        if self.acceptedPaths.containsKey(key) { return false }
-        let limited = !item.isAsset && self.maxPages > 0
-        if limited && self.pagesScheduled.fetchAdd(1) >= self.maxPages {
-            let _ = self.pagesScheduled.add(-1)
-            return false
+impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> CrawlContext<T, S, E> {
+    func candidate(_ link: ExtractedLink, depth: Int) -> Candidate {
+        let item = FrontierItem(url: link.resolved, depth: depth, isAsset: link.isAsset)
+        let lookup = Candidate(item: item, path: nil)
+        guard let url = uri.parse(item.url).ok() else { return lookup }
+        guard self.seedUri.isSameOrigin(url) else { return lookup }
+        // A page under /docs/ can depend on /css/site.css. Keep the
+        // origin check for every link, but apply the directory and
+        // depth limits only when following a link to another page.
+        if !item.isAsset {
+            guard depth <= self.config.maxDepth else { return lookup }
+            guard isWithinWebRoot(webRoot: self.webRoot, candidate: url) else { return lookup }
         }
-        let lp = self.localPath(for: item.url, isHtml: !item.isAsset)
-        if !self.acceptedPaths.insertIfAbsent(key, lp) {
-            if limited { let _ = self.pagesScheduled.add(-1) }
-            return false
-        }
-        let _ = self.acceptedPaths.insertIfAbsent(item.url, lp)
-        if !item.url.contains("?") {
-            if item.url.hasSuffix("/") {
-                let _ = self.acceptedPaths.insertIfAbsent("\(item.url)index.html", lp)
-            } else if item.url.hasSuffix("/index.html") {
-                let _ = self.acceptedPaths.insertIfAbsent("\(strings.trimSuffix(item.url, suffix: "/index.html"))/", lp)
-            }
-        }
-        return true
+        let path = localPathForUrl(url, webRoot: self.webRoot, isHtml: !item.isAsset)
+        return Candidate(item: item, path: .some(path))
     }
 
-    func inScope(_ url: String, isAsset: Bool, depth: Int) -> Bool {
-        if !isAsset && depth >= self.maxDepth { return false }
-        guard let candidate = uri.parse(url).ok() else { return false }
-        if !self.seedUri.isSameOrigin(candidate) { return false }
-        return isAsset || isWithinWebRoot(webRoot: self.webRoot, candidate: candidate)
+    func htmlLinks(_ body: String, base: uri.Uri) -> [ExtractedLink] {
+        let rx = self.rx
+        // Both searches read the same HTML. Each par let starts a child
+        // task. Joining their results here waits for both searches.
+        par let links = extractLinks(body, base: base, rx: rx)
+        par let index = extractSearchIndexLinks(body, base: base, rx: rx)
+        return links.appending(contentsOf: index)
     }
 
-    func discoverAndPush(
-        item: FrontierItem,
-        base: uri.Uri,
-        bodyText: String,
-        kind: ResourceKind,
-        feeder: streams.Feeder<FrontierItem>
-    ) -> [String: String] {
+    func plan(_ body: String, base: uri.Uri, depth: Int, kind: ResourceKind) -> Discovery {
         let links = match kind {
-            case .html => extractLinks(bodyText, base: base, rx: self.rx)
-                .appending(contentsOf: extractSearchIndexLinks(bodyText, base: base, rx: self.rx))
-            case .css => extractCssUrls(bodyText, base: base, rx: self.rx)
-            case .tocJs => extractTocJsLinks(bodyText, base: base, rx: self.rx)
+            case .html => self.htmlLinks(body, base: base)
+            case .css => extractCssUrls(body, base: base, rx: self.rx)
+            case .tocJs => extractTocJsLinks(body, base: base, rx: self.rx)
             case .binary => []
         }
-        let collectMap = kind == .html || kind == .css
-        var admitted: [FrontierItem] = []
-        var urlToLocal: [String: String] = [:]
-        for link in links {
-            if self.inScope(link.resolved, isAsset: link.isAsset, depth: item.depth) {
-                let next = FrontierItem(url: link.resolved, depth: item.depth + 1, isAsset: link.isAsset)
-                if self.tryAdmit(next) {
-                    admitted = admitted.appending(next)
-                }
-            }
-            guard collectMap else { continue }
-            if let lp = self.acceptedPaths.get(link.resolved) {
-                urlToLocal[link.resolved] = lp
-            } else if let lp = self.acceptedPaths.get(urlDedupKey(link.resolved)) {
-                urlToLocal[link.resolved] = lp
-            }
-        }
-        if !admitted.isEmpty {
-            feeder.pushAll(admitted)
-        }
-        return urlToLocal
+        if self.stop.isCancelled() || links.isEmpty { return Discovery(toFetch: [], urlToLocal: [:]) }
+        let candidates = links.map { link in self.candidate(link, depth: depth + 1) }
+        return self.frontier.admit(candidates, rewrite: kind == .html || kind == .css)
     }
 
     func finishSpan(
@@ -277,7 +306,7 @@ impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: 
         self.tracer.exporter.exportSpan(trace.CompletedSpan(
             name: "get \(shortSpanLabel(item.url))",
             context: context,
-            parentSpanId: .some(self.parent.spanId),
+            parentSpanId: self.tracer.currentContext()?.spanId,
             kind: .client,
             startMicros: startMs * 1000,
             durationMicros: durMs * 1000,
@@ -298,34 +327,53 @@ impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: 
         ])
     }
 
-    func fetchOnce(_ item: FrontierItem, feeder: streams.Feeder<FrontierItem>) -> StageItem<FetchedPage> {
+    func fetchOnce(_ job: PlannedFetch, feeder: streams.Feeder<PlannedFetch>) -> Result<StageItem<FetchedPage>, String> {
+        let item = job.item
         let startMs = nowEpochMillis()
-        let spanCtx = trace.SpanContext(traceId: self.parent.traceId, spanId: self.tracer.nextSpanId(), sampled: self.parent.sampled)
+        // All requests in this crawl share the root trace ID. Each gets
+        // its own span ID so we can time overlapping downloads separately.
+        // The traceparent header lets a server continue the same trace.
+        let parent = self.tracer.currentContext()
+        let spanCtx = trace.SpanContext(
+            traceId: parent?.traceId ?? self.tracer.nextTraceId(),
+            spanId: self.tracer.nextSpanId(),
+            sampled: parent?.sampled ?? true
+        )
         let req = http.Request.get(item.url)
             .withHeader("traceparent", spanCtx.toTraceparent())
             .withTimeoutMs(10000)
-        let result = self.client.send(req)
+        let result: Result<Download, http.BodyError<String>> = self.client.withResponseBody(req) { head, body in
+            receiveDownload(head, body, job: job, output: self.output, gzip: self.config.gzip)
+        }
         let netMs = elapsedSince(startMs)
         let archivedAt = datetime.Instant.now().toRfc3339()
 
+        // If the body reader or writer fails, propagate the error up the
+        // pipeline. A request failure still gives us something to report.
+        // Record a failed entry and keep crawling the other URLs.
         match result {
-            case let .err(err) => {
+            case let .err(.consumer(message)) => {
+                self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: [], status: .error(message))
+                return .err(message)
+            }
+            case let .err(.request(err)) => {
                 let msg = "\(err)"
                 self.logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
                     log.Attr.int("depth", item.depth), log.Attr.str("error", msg), log.Attr.str("net", "\(netMs)ms"),
                 ])
                 self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: [], status: .error(msg))
-                return .skipped(ArchivedEntry(
+                return .ok(.finished(ArchivedEntry(
                     url: item.url, localPath: "", status: 0, httpVersion: "ERROR", contentType: "",
                     depth: item.depth, bytes: 0, sha256: "", latencyMs: netMs, netMs: netMs,
                     archivedAt: archivedAt, gzipped: false, ok: false
-                ))
+                )))
             }
-            case let .ok(resp) => {
+            case let .ok(download) => {
+                let resp = download.response
                 let proto = formatHttpVersion(resp.version)
                 let contentType = resp.headers.contentType() ?? "application/octet-stream"
                 let kind = classifyKind(item, contentType: contentType)
-                let lp = self.localPath(for: item.url, isHtml: kind == .html)
+                let lp = job.localPath
                 if !resp.isSuccess() || lp.isEmpty {
                     let entry = ArchivedEntry(
                         url: item.url, localPath: lp, status: resp.status, httpVersion: proto, contentType: contentType,
@@ -335,42 +383,60 @@ impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: 
                     self.logEntry(.warn, label: shortSpanLabel(item.url), entry: entry)
                     let attrs = [trace.TraceAttr.int("http.status_code", resp.status), trace.TraceAttr.str("http.protocol", proto)]
                     self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .error("HTTP \(resp.status)"))
-                    return .skipped(entry)
+                    return .ok(.finished(entry))
                 }
-                let isText = kind != .binary
-                let bodyText = if isText { resp.text().unwrapOr("") } else { "" }
+                if let saved = download.saved {
+                    let elapsed = if netMs > saved.diskMs { netMs - saved.diskMs } else { 0 }
+                    let entry = ArchivedEntry(
+                        url: item.url, localPath: lp, status: resp.status, httpVersion: proto,
+                        contentType: contentType, depth: item.depth, bytes: saved.count, sha256: saved.digest,
+                        latencyMs: elapsedSince(startMs), netMs: elapsed, diskMs: saved.diskMs,
+                        archivedAt: archivedAt, gzipped: saved.gzipDigest.isSome, ok: true
+                    )
+                    self.logEntry(.info, label: lp, entry: entry)
+                    let attrs = [trace.TraceAttr.int("http.status_code", resp.status), trace.TraceAttr.str("http.protocol", proto)]
+                    self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .ok)
+                    return .ok(.finished(entry))
+                }
+                let bodyText = resp.text().unwrapOr("")
                 let base = uri.parse(item.url).unwrapOr(self.seedUri)
-                let urlToLocal: [String: String] = if isText {
-                    self.discoverAndPush(item: item, base: base, bodyText: bodyText, kind: kind, feeder: feeder)
-                } else {
-                    [:]
-                }
-                return .ready(FetchedPage(
+                let plan = self.plan(bodyText, base: base, depth: item.depth, kind: kind)
+                // The plan has two audiences. Feed new jobs back into the
+                // worklist now. Carry the path map forward so the next stage
+                // can rewrite this page before those downloads finish.
+                if !self.stop.isCancelled() && !plan.toFetch.isEmpty { feeder.pushAll(plan.toFetch) }
+                return .ok(.ready(FetchedPage(
                     item: item, base: base, response: resp, proto: proto, contentType: contentType,
-                    bodyText: bodyText, kind: kind, localPath: lp, urlToLocal: urlToLocal,
+                    bodyText: bodyText, kind: kind, localPath: lp, urlToLocal: plan.urlToLocal,
                     netMs: netMs, startMs: startMs, archivedAt: archivedAt, spanContext: spanCtx
-                ))
+                )))
             }
         }
     }
 
-    /// Stage 1 — Network & Immediate Discovery.
-    func fetchStage(_ item: FrontierItem, feeder: streams.Feeder<FrontierItem>) -> Result<StageItem<FetchedPage>, String> {
-        let active = self.activeFetches.add(1)
-        if active > self.peakInFlight.read() {
+    /// Stage 1 fetches a response and schedules its new links.
+    func fetchStage(
+        _ job: PlannedFetch,
+        feeder: streams.Feeder<PlannedFetch>
+    ) -> Result<StageItem<FetchedPage>, String>? {
+        // Drain active downloads, but skip jobs still waiting in the frontier.
+        if self.stop.isCancelled() { return nil }
+        // Count this fetch even if it fails. onExit balances the increment
+        // on every exit. The mutex keeps comparing and updating the peak
+        // together so a slower worker cannot overwrite a higher peak.
+        let result: Result<StageItem<FetchedPage>, String> = scoped(acquire: { self.activeFetches.add(1) }) { active in
             let _ = self.peakInFlight.update { old in if active > old { active } else { old } }
-        }
-        return .ok(scoped {
-            self.fetchOnce(item, feeder: feeder)
-        } onExit: {
+            return self.fetchOnce(job, feeder: feeder)
+        } onExit: { _ in
             let _ = self.activeFetches.add(-1)
-        })
+        }
+        return .some(result)
     }
 
     /// Stage 2 — CPU Transform: link rewrite, plus parallel SHA-256 hashing and gzip compression.
     func prepareStage(_ stage: StageItem<FetchedPage>) -> Result<StageItem<PreparedPage>, String> {
         return match stage {
-            case let .skipped(entry) => .ok(.skipped(entry))
+            case let .finished(entry) => .ok(.finished(entry))
             case let .ready(page) => self.preparePage(page)
         }
     }
@@ -383,8 +449,10 @@ impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: 
             case .tocJs => page.response.body
             case .binary => page.response.body
         }
+        // Hash the rewritten bytes a reader will open. The optional gzip
+        // copy is independent, so both tasks can read those bytes at once.
         par let digest = hash.sha256Hex(bytes)
-        par let gz = compressPayload(bytes, localPath: page.localPath, enabled: self.gzip)
+        par let gz = compressPayload(bytes, localPath: page.localPath, enabled: self.config.gzip)
         match gz {
             case let .err(msg) => {
                 self.finishSpan(item: page.item, context: page.spanContext, startMs: page.startMs, extraAttrs: [], status: .error(msg))
@@ -397,45 +465,91 @@ impl<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: 
             }
         }
     }
-}
 
-/// Stage 3 — Storage: creates parent dir once, writes raw + `.gz` files in parallel, and logs completion.
-func writeStage<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, S: log.LogSink, E: trace.SpanExporter>(
-    _ ctx: CrawlContext<T, FS, S, E>,
-    stage: StageItem<PreparedPage>
-) -> Result<ArchivedEntry, String> {
-    let current = stage
-    match current {
-        case let .skipped(entry) => {
-            return .ok(entry)
-        }
-        case let .ready(page) => {
-            let f = page.fetched
-            let fullPath = joinPath(ctx.outDir, f.localPath)
-            let attrs = [trace.TraceAttr.int("http.status_code", f.response.status), trace.TraceAttr.str("http.protocol", f.proto)]
-            match writeFiles(ctx.filesystem, seenDirs: ctx.seenDirs, fullPath: fullPath, bytes: page.bytes, gzBytes: page.gzBytes) {
-                case let .err(msg) => {
-                    ctx.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .error(msg))
-                    return .err(msg)
-                }
-                case let .ok(diskMs) => {
-                    let entry = ArchivedEntry(
-                        url: f.item.url, localPath: f.localPath, status: f.response.status, httpVersion: f.proto,
-                        contentType: f.contentType, depth: f.item.depth, bytes: page.bytes.count, sha256: page.sha256,
-                        latencyMs: elapsedSince(f.startMs), netMs: f.netMs, cpuMs: page.cpuMs, diskMs: diskMs,
-                        archivedAt: f.archivedAt, gzipped: page.gzBytes != nil, ok: true
-                    )
-                    ctx.logEntry(.info, label: f.localPath, entry: entry)
-                    ctx.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .ok)
-                    return .ok(entry)
+    /// Write raw and compressed files outside the frontier turn.
+    func writeStage(_ stage: StageItem<PreparedPage>) -> Result<ArchivedEntry, String> {
+        let current = stage
+        match current {
+            case let .finished(entry) => {
+                return .ok(entry)
+            }
+            case let .ready(page) => {
+                let f = page.fetched
+                let attrs = [trace.TraceAttr.int("http.status_code", f.response.status), trace.TraceAttr.str("http.protocol", f.proto)]
+                match writeFiles(self.output, name: f.localPath, bytes: page.bytes, digest: page.sha256, gzBytes: page.gzBytes) {
+                    case let .err(msg) => {
+                        self.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .error(msg))
+                        return .err(msg)
+                    }
+                    case let .ok(diskMs) => {
+                        let entry = ArchivedEntry(
+                            url: f.item.url, localPath: f.localPath, status: f.response.status, httpVersion: f.proto,
+                            contentType: f.contentType, depth: f.item.depth, bytes: page.bytes.count, sha256: page.sha256,
+                            latencyMs: elapsedSince(f.startMs), netMs: f.netMs, cpuMs: page.cpuMs, diskMs: diskMs,
+                            archivedAt: f.archivedAt, gzipped: page.gzBytes != nil, ok: true
+                        )
+                        self.logEntry(.info, label: f.localPath, entry: entry)
+                        self.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .ok)
+                        return .ok(entry)
+                    }
                 }
             }
         }
     }
+
+    func crawl<DB: sql.SqlExecutor>(
+        _ seed: PlannedFetch,
+        store: ManifestStore<DB>
+    ) -> Result<([ArchivedEntry], Int), String> {
+        // Read this stream from the bottom up. The loop below asks for
+        // batches, which pulls results through write, prepare and fetch.
+        // The worklist starts with one job and grows as pages add links.
+        // The pool limits parallel work across the stages.
+        return tasks.withPool(limit: self.config.concurrency) {
+            // A skipped job yields nil. compactMap removes those jobs while
+            // keeping failures. The two tryParMap stages can finish pages in
+            // a different order than we found them.
+            let pipeline = streams.worklist(
+                seeds: [seed],
+                dedupBy: { job in urlDedupKey(job.item.url) }
+            ) { job, feeder in
+                self.fetchStage(job, feeder: feeder)
+            }
+                .compactMap { page in page }
+                .tryParMap { page in self.prepareStage(page) }
+                .tryParMap { page in self.writeStage(page) }
+
+            var entries: [ArchivedEntry] = []
+            var inserted = 0
+            // One consumer owns the database writes. Group up to 50 results
+            // to share a transaction. The timer lets a small batch through
+            // while the next slow page is still downloading.
+            for batch in pipeline.batched(size: 50, flushAfterMs: 100) {
+                var rows: [ArchivedEntry] = []
+                for result in batch {
+                    let entry = result?
+                    rows = rows.appending(entry)
+                }
+                guard !rows.isEmpty else { continue }
+                let count = store.insertBatch(rows).mapError { error in
+                    "failed to insert manifest rows: \(error)"
+                }?
+                guard count == rows.count else { return .err("failed to insert all manifest rows") }
+                inserted += count
+                // The database now accounts for these files. Until this point
+                // the markers let recovery identify interrupted publications.
+                for row in rows {
+                    if row.ok { removeIfPresent(self.output, publicationMarker(row.localPath))? }
+                }
+                entries = entries.appending(contentsOf: rows)
+            }
+            return .ok((entries, inserted))
+        }
+    }
 }
 
-func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
-    filesystem: FS,
+func recordManifest<DB: sql.SqlExecutor>(
+    output: fs.Root,
     store: ManifestStore<DB>,
     options: ArchiveRunOptions,
     seedUrl: String,
@@ -445,6 +559,8 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
     let (startMs, peakConcurrency) = stats
     var pagesSaved = 0
     var assetsSaved = 0
+    // Different URLs can serve identical bytes. Count these matches
+    // separately from links that Frontier skipped before downloading.
     var seenDigests: [String: Bool] = [:]
     var deduplicatedCount = 0
     var totalBytes = 0
@@ -473,8 +589,8 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
         uniqueDigests: seenDigests.count, totalBytes: totalBytes, entries: entries
     )
     let jsonText = json.encode(manifest).mapError { e in "failed to encode manifest.json: \(e)" }?
-    let jsonPath = joinPath(options.config.outDir, "manifest.json")
-    filesystem.atomicWriteString(jsonPath, jsonText).mapError { e in "failed to write manifest.json: \(e)" }?
+    let jsonPath = path.join(options.config.outDir, "manifest.json")
+    output.atomicWriteString("manifest.json", jsonText).mapError { e in "failed to write manifest.json: \(e)" }?
 
     return .ok(ArchiveReport(
         entries: entries, summary: summary, wallClockMs: elapsedSince(startMs),
@@ -487,15 +603,17 @@ func recordManifest<FS: fs.FileSystem & Send, DB: sql.SqlExecutor>(
 /// Runs a 3-stage streaming archive pipeline (`worklist` -> `tryParMap` -> `tryParMap` -> `batched`),
 /// rewrites HTML/CSS links for offline browsing in parallel, saves optional `.gz` sidecars,
 /// and persists every entry to SQLite and `manifest.json`.
-pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
+pub func runArchiver<T: http.StreamingTransport & Send, FS: fs.FileSystem & Send, DB: sql.SqlExecutor, S: log.LogSink, E: trace.SpanExporter>(
     client: http.Client<T>,
     filesystem: FS,
     store: ManifestStore<DB>,
     options: ArchiveRunOptions,
-    logger: log.Logger<S>,
-    tracer: trace.Tracer<E, trace.AlwaysOnSampler>
+    telemetry: ArchiveTelemetry<S, E>,
+    until signal: tasks.Cancellation? = nil
 ) -> Result<ArchiveReport, String> {
     let config = options.config
+    let logger = telemetry.logger
+    let tracer = telemetry.tracer
     let parsedSeed = uri.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
     if !parsedSeed.isHttp() || parsedSeed.host.isEmpty {
         return .err("invalid seed URL: \(config.seedUrl)")
@@ -506,9 +624,15 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
     let rx = CrawlRegexes.compile().mapError { e in "failed to compile crawl regexes: \(e)" }?
 
     filesystem.createDirAll(config.outDir).mapError { e in "failed to create output directory '\(config.outDir)': \(e)" }?
+    let output = filesystem.openRoot(config.outDir).mapError { e in "failed to open archive directory: \(e)" }?
     store.initSchema().mapError { e in "failed to initialize manifest schema: \(e)" }?
+    recoverPublications(output, store: store)?
 
     let startMs = nowEpochMillis()
+    // A span records the start, duration and outcome of an operation.
+    // This root span surrounds the crawl. A page's child span travels
+    // with it across stages until finishSpan records its outcome, so
+    // the waterfall can include time spent rewriting and saving it.
     let crawlResult: Result<([ArchivedEntry], Int), String> = tracer.withSpan(name: "archive.crawl") { root in
         root.addAttr(trace.TraceAttr.int("start_ms", startMs))
         root.addAttr(trace.TraceAttr.str("seed_url", canonicalSeed))
@@ -520,40 +644,25 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
             log.Attr.str("trace_id", root.context.traceId.toHex().prefix(16)),
         ])
 
-        let seenDirs = sync.ConcurrentSet<String>.new()
-        let acceptedPaths = sync.ConcurrentMap<String, String>.new()
+        let start = FrontierItem(url: canonicalSeed, depth: 0, isAsset: false)
+        let seedPath = localPathForUrl(seedUri, webRoot: webRoot, isHtml: true)
+        let seed = PlannedFetch(item: start, localPath: seedPath)
+        let frontier = Frontier(seed: canonicalSeed, path: seedPath, maxPages: config.maxPages)
+        // Group log records by crawl. withContext tells the logger where
+        // to look for attributes. withValue below sets them for this call
+        // and its child tasks. When the call ends the previous value returns.
+        // The trace_id lets us find the spans for the same run.
+        let context = tasks.Scoped<[log.Attr]>(default: [])
         let ctx = CrawlContext(
-            client: client, filesystem: filesystem, seenDirs: seenDirs, acceptedPaths: acceptedPaths,
-            pagesScheduled: sync.Atomic(0), maxPages: config.maxPages, outDir: config.outDir, gzip: config.gzip,
-            logger: logger, tracer: tracer, parent: root.context, seedUri: seedUri, webRoot: webRoot,
-            maxDepth: config.maxDepth, rx: rx, activeFetches: sync.Atomic(0), peakInFlight: Mutex(0)
+            client: client, output: output, config: config,
+            logger: logger.withContext(context), tracer: tracer, stop: signal ?? tasks.Cancellation(),
+            seedUri: seedUri, webRoot: webRoot, rx: rx, frontier: frontier,
+            activeFetches: sync.Atomic(0), peakInFlight: Mutex(0)
         )
-        let seedItem = FrontierItem(url: canonicalSeed, depth: 0, isAsset: false)
-        let _ = ctx.tryAdmit(seedItem)
-
-        let outcome: Result<([ArchivedEntry], Int), String> = tasks.withPool(limit: config.concurrency) {
-            let pipeline = streams.worklist(
-                seeds: [seedItem],
-                dedupBy: { item in urlDedupKey(item.url) }
-            ) { item, feeder in
-                ctx.fetchStage(item, feeder: feeder)
-            }
-                .tryParMap { page in ctx.prepareStage(page) }
-                .tryParMap { page in writeStage(ctx, stage: page) }
-
-            var all: [ArchivedEntry] = []
-            var insertedRows = 0
-            for batch in pipeline.batched(size: 50, flushAfterMs: 100) {
-                var rows: [ArchivedEntry] = []
-                for item in batch {
-                    let entry = item?
-                    all = all.appending(entry)
-                    rows = rows.appending(entry)
-                }
-                guard !rows.isEmpty else { continue }
-                insertedRows += store.insertBatch(rows).mapError { e in "failed to insert manifest rows: \(e)" }?
-            }
-            return .ok((all, insertedRows))
+        // Keep the database writer outside any cancelled scope. A failed
+        // final transaction must still propagate as an archive failure.
+        let outcome = context.withValue([log.Attr.str("trace_id", root.context.traceId.toHex())]) {
+            ctx.crawl(seed, store: store)
         }
 
         let peakInFlight = ctx.peakInFlight.read()
@@ -562,9 +671,15 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
         match outcome {
             case let .err(msg) => {
                 root.setStatus(.error(msg))
+                // The pipeline has drained here. A failed SQL batch can
+                // already have committed some entries, so consult SQLite.
+                if case let .err(cleanup) = recoverPublications(output, store: store) {
+                    return .err("\(msg) (cleanup failed: \(cleanup))")
+                }
                 return .err(msg)
             }
             case let .ok(pair) => {
+                recoverPublications(output, store: store)?
                 root.setStatus(.ok)
                 logger.info("archive complete", attrs: [
                     log.Attr.int("entries", pair.0.count), log.Attr.int("inserted_rows", pair.1),
@@ -577,7 +692,7 @@ pub func runArchiver<T: http.HttpTransport & Send, FS: fs.FileSystem & Send, DB:
     let (entries, peak) = crawlResult?
 
     return recordManifest(
-        filesystem: filesystem, store: store, options: options,
+        output: output, store: store, options: options,
         seedUrl: canonicalSeed, entries: entries, stats: (startMs, peak)
     )
 }

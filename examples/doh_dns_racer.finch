@@ -104,7 +104,7 @@ pub struct RaceSuiteReport: Equatable, Debug {
 }
 
 /// Lock-striped concurrent DNS cache backed by `sync.ConcurrentMap`.
-pub struct DnsCache {
+pub class DnsCache {
     let store: sync.ConcurrentMap<String, CachedDnsEntry>
     let hits: Atomic<Int>
     let misses: Atomic<Int>
@@ -545,38 +545,48 @@ func parseCliArgs(_ args: [String]) -> Result<CliConfig, String> {
     ))
 }
 
-func styleWinner(_ label: String, color: Bool) -> String {
-    if label == "cloudflare" {
-        return term.yellow(label, enabled: color)
-    }
-    if label == "google" {
-        return term.green(label, enabled: color)
-    }
-    if label == "cache" {
-        return term.cyan(label, enabled: color)
-    }
-    return term.red(label, enabled: color)
+func winnerSpan(_ label: String) -> term.Span {
+    var color: term.Color = .red
+    if label == "cloudflare" { color = .yellow }
+    if label == "google" { color = .green }
+    if label == "cache" { color = .cyan }
+    return term.Span.text(label, style: term.Style.new().fg(color))
 }
 
-func printLeaderboard(_ report: RaceSuiteReport, spans: Int, color: Bool) {
+func leaderboardRow(_ result: RaceResult) -> term.Line {
+    let row = term.LineBuilder.new()
+    let host = term.Line.from([term.Span.text(result.hostname)]).truncated(to: 18)
+    row.append(line: host.paddedRight(to: 18))
+    let winner = if result.fromCache { "cache" } else { result.winner }
+    row.append(line: term.Line.from([winnerSpan(winner)]).paddedRight(to: 12))
+    let cf = if result.fromCache { "-" } else { fmt.durationMs(result.cloudflareMs) }
+    let google = if result.fromCache { "-" } else { fmt.durationMs(result.googleMs) }
+    row.append(line: term.Line.from([term.Span.text(cf)]).paddedLeft(to: 8))
+    row.append(line: term.Line.from([term.Span.text(google)]).paddedLeft(to: 8))
+    row.append("  ")
+    if result.ips.isEmpty {
+        row.append(result.error ?? "(none)", style: term.Style.new().fg(.red))
+    } else {
+        row.append(result.ips.join(", "))
+    }
+    return row.build()
+}
+
+func printLeaderboard(_ report: RaceSuiteReport, spans: Int, mode: term.ColorMode) {
     var cfWins = 0
     var gWins = 0
     var cacheHits = 0
-    let divider = term.rule(74)
-
+    let divider = term.Line.from([term.ruleSpan(74, style: term.Style.new().dim())])
+    let heading = term.Style.new().bold()
     print("")
-    print(term.bold("Race Leaderboard", enabled: color))
-    print(term.dim(divider, enabled: color))
-    let header = fmt.padRight("HOSTNAME", width: 18) +
-        fmt.padRight("WINNER", width: 12) +
-        fmt.padLeft("CF", width: 8) +
-        fmt.padLeft("GOOG", width: 8) +
-        "  IP ADDRESSES"
-    print(term.bold(header, enabled: color))
-    print(term.dim(divider, enabled: color))
+    _ = term.Line.from([term.Span.text("Race Leaderboard", style: heading)])
+        .write(mode: mode, to: .stdout)
+    _ = divider.write(mode: mode, to: .stdout)
+    let header = f"{"HOSTNAME":<18}{"WINNER":<12}{"CF":>8}{"GOOG":>8}  IP ADDRESSES"
+    _ = term.Line.from([term.Span.text(header, style: heading)]).write(mode: mode, to: .stdout)
+    _ = divider.write(mode: mode, to: .stdout)
 
     for r in report.results {
-        let winnerLabel = if r.fromCache { "cache" } else { r.winner }
         if r.fromCache {
             cacheHits += 1
         } else if r.winner == "cloudflare" {
@@ -584,23 +594,10 @@ func printLeaderboard(_ report: RaceSuiteReport, spans: Int, color: Bool) {
         } else if r.winner == "google" {
             gWins += 1
         }
-        let cfStr = if r.fromCache { "-" } else { fmt.durationMs(r.cloudflareMs) }
-        let gStr = if r.fromCache { "-" } else { fmt.durationMs(r.googleMs) }
-        let ipStr = if r.ips.isEmpty {
-            term.red(r.error ?? "(none)", enabled: color)
-        } else {
-            fmt.joinMapped(r.ips, separator: ", ") { ip in ip }
-        }
-        let row = fmt.column(r.hostname, width: 18) +
-            term.padVisibleRight(styleWinner(winnerLabel, color: color), width: 12) +
-            fmt.padLeft(cfStr, width: 8) +
-            fmt.padLeft(gStr, width: 8) +
-            "  " +
-            ipStr
-        print(row)
+        _ = leaderboardRow(r).write(mode: mode, to: .stdout)
     }
 
-    print(term.dim(divider, enabled: color))
+    _ = divider.write(mode: mode, to: .stdout)
     print(
         "Wins: cloudflare=\(cfWins)  google=\(gWins)  cache_hits=\(cacheHits)  " +
             "cached_entries=\(report.stats.entries)  misses=\(report.stats.misses)  spans=\(spans)"
@@ -612,7 +609,8 @@ func main() {
     let parsed = cmd.parseProcess()
     guard let matches = parsed.ok() else {
         if let err = parsed.err() {
-            print("error: \(err.message())")
+            let problem = term.Span.text("error: \(err.message())", style: term.Style.new().fg(.red))
+            _ = term.Line.from([problem]).write(mode: .never, to: .stderr)
         }
         return
     }
@@ -620,14 +618,17 @@ func main() {
         print(cmd.helpText())
         return
     }
-    let color = !matches.bool("no-color")
+    let mode: term.ColorMode = if matches.bool("no-color") { .never } else { .auto }
     let concurrency = matches.int("concurrency")
     let defaultHosts = ["example.com", "rust-lang.org", "github.com", "cloudflare.com", "example.com"]
     let hosts = if matches.rest.isEmpty { defaultHosts } else { matches.rest }
 
-    print(term.dim(term.rule(74, glyph: "="), enabled: color))
-    print(term.bold("  FINCH DoH DNS RACER — Cloudflare vs Google (par let + ConcurrentMap)", enabled: color))
-    print(term.dim(term.rule(74, glyph: "="), enabled: color))
+    let bannerRule = term.Line.from([term.ruleSpan(74, style: term.Style.new().dim(), glyph: "=")])
+    let title = "  FINCH DoH DNS RACER — Cloudflare vs Google (par let + ConcurrentMap)"
+    _ = bannerRule.write(mode: mode, to: .stdout)
+    _ = term.Line.from([term.Span.text(title, style: term.Style.new().bold())])
+        .write(mode: mode, to: .stdout)
+    _ = bannerRule.write(mode: mode, to: .stdout)
     print("")
 
     let logger = log.consoleLogger(target: "doh_racer", minLevel: .info)
@@ -646,9 +647,12 @@ func main() {
         tracer: tracer,
         concurrency: concurrency
     ) {
-        case let .err(msg) => print(term.red("error: \(msg)", enabled: color))
+        case let .err(msg) => {
+            let problem = term.Span.text("error: \(msg)", style: term.Style.new().fg(.red))
+            _ = term.Line.from([problem]).write(mode: mode, to: .stderr)
+        }
         case let .ok(report) => {
-            printLeaderboard(report, spans: exporter.count(), color: color)
+            printLeaderboard(report, spans: exporter.count(), mode: mode)
             if matches.bool("race-first") {
                 if let firstHost = hosts.first {
                     let probe: ResolverReply = tracer.withSpan(name: "doh.par_race_probe") { span in
@@ -659,7 +663,8 @@ func main() {
                             hostname: firstHost
                         )
                     }
-                    print("parRace first-wins (\(firstHost)): \(probe.provider) (\(fmt.durationMs(probe.latencyMs)))")
+                    let message = "parRace first-wins (\(firstHost)): \(probe.provider) (\(fmt.durationMs(probe.latencyMs)))"
+                    _ = term.Line.from([term.Span.text(message)]).write(mode: mode, to: .stdout)
                 }
             }
         }
@@ -745,4 +750,20 @@ func testDohRaceFallbackParRaceAndCli() {
     }
     assert(!cfg.useColor && cfg.concurrency == 8 && cfg.raceFirst)
     assert(cfg.hosts == ["example.com"])
+}
+
+@Test
+func leaderboardMeasuresStyledCellsAndQuotesControls() {
+    let cached = RaceResult(
+        hostname: "例.example", fromCache: true, winner: "cloudflare", winnerMs: 0,
+        cloudflareMs: 0, googleMs: 0, ips: ["192.0.2.1"], ttl: 10, error: nil
+    )
+    let row = leaderboardRow(cached)
+    #expect(row.columns() == 48 + 9)
+    #expect(row.plain().hasPrefix("例.example        cache"))
+    #expect(row.render(mode: .never) == row.plain())
+    #expect(row.render(mode: .always).contains("\u{1B}[36mcache"))
+    let failed = leaderboardRow(cached.copy(hostname: "a\nb", ips: [], error: .some("\u{1B}[1m")))
+    #expect(!failed.plain().contains("\n"))
+    #expect(!failed.plain().contains("\u{1B}"))
 }

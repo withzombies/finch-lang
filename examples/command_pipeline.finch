@@ -1,0 +1,36 @@
+import process
+import shlex
+
+// Run with finchc run examples/command_pipeline.finch
+func main() -> Result<Void, process.ProcessError> {
+    let title = "May's notes; work && play (100%)"
+    let prefix = process.Command.parse("printf '%s'")?
+    let upper = process.Command.new("tr").args(["a-z", "A-Z"])
+    let result = process.pipeline([prefix.arg(title), upper], timeoutMs: 3000)?
+    let checked = result.checkOk()?
+    print(checked.stdoutText()?)
+
+    let mock = process.MockProcessRunner.create()
+    let rejected = mock.runLine("echo first && echo second")
+    precondition(rejected.isErr && mock.recordedCommands().isEmpty)
+
+    // A fixed script can use shell syntax. Only data goes in $1.
+    let script = #"printf '%s' "$1" && printf '%s' ' done'"#
+    let out = process.shellChecked(script, args: [title])?
+    precondition(out.stdoutText()? == title + " done")
+
+    let missing = process.Command.new("cat").arg("/dev/null/missing.csv")
+    let count = process.Command.new("wc").arg("-c")
+    let measured = process.pipeline([missing, count])?
+    precondition(measured.lastStatus.success() && !measured.success())
+    match measured.checkOk() {
+        case let .err(.stageFailed(i, _, _)) => print("Stage \(i) failed. Ignoring the count.")
+        case _ => precondition(false)
+    }
+
+    let words = ["printf", "%s", title]
+    if let text = shlex.join(words).ok() {
+        precondition(shlex.split(text) == .ok(words))
+    }
+    return .ok(())
+}

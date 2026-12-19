@@ -1,0 +1,22 @@
+// Count stdout without retaining it. Set FINCH_LARGE_STREAM=1 for 128 MiB.
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let chunks = if process.envVar("FINCH_LARGE_STREAM") == .some("1") { "2048" } else { "32" }
+    let cmd = process.Command.new("dd").args(["if=/dev/zero", "bs=65536", "count=" + chunks])
+    var total = 0
+    var biggest = 0
+    let status = process.stream(cmd) { event in
+        match event {
+            case let .stdout(data) => {
+                total += data.count
+                if data.count > biggest { biggest = data.count }
+            }
+            case .stderr(_) => {}
+        }
+        return .ok(())
+    }?
+    precondition(status.success())
+    print("Read \(total) bytes, largest chunk \(biggest) bytes")
+    return .ok(())
+}

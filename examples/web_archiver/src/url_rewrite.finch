@@ -1,4 +1,5 @@
 import hash
+import path
 import regex
 import strings
 import uri
@@ -83,6 +84,8 @@ func baseDirectory(_ path: String) -> String {
     return if parent.isEmpty || parent == "/" { "/" } else { "\(parent)/" }
 }
 
+// A fragment like #intro points inside a document. Leave it out of
+// the fetch URL. Keep the query because ?page=2 can change the body.
 func canonicalizeUri(_ u: uri.Uri) -> String {
     let base = "\(u.origin())\(normalizePath(u.path))"
     guard let q = u.query else { return base }
@@ -232,6 +235,9 @@ func extractCapturedLinks(
     return out
 }
 
+// Walk the original document once, alternating untouched text with
+// transformed matches. Regex offsets count UTF-8 bytes, so slicing by
+// character count would shift every link after a word like “café”.
 func rewriteMatches(_ text: String, re: regex.Regex, _ transform: (String) -> String) -> String {
     let matches = re.findAll(text)
     if matches.isEmpty {
@@ -279,6 +285,9 @@ pub func extractSearchIndexLinks(_ html: String, base: uri.Uri, rx: CrawlRegexes
 
 /// Maps `u` to a collision-safe archive-relative file path, placing out-of-root assets under `_root/`.
 pub func localPathForUrl(_ u: uri.Uri, webRoot: String, isHtml: Bool) -> String {
+    // For a crawl rooted at /, save /about as about/index.html.
+    // A shared asset outside a narrower crawl root goes under _root.
+    // A query gets a short hash so variants can use separate filenames.
     let norm = normalizePath(u.path)
     let inRoot = webRoot == "/" || norm.hasPrefix(webRoot) || "\(norm)/" == webRoot
     let trimmed = if !inRoot || webRoot == "/" {
@@ -313,21 +322,14 @@ func appendQueryHash(_ rel: String, query: String?) -> String {
         return rel
     }
     let tag = hash.sha256Hex(q.utf8.toArray()).prefix(8)
-    guard let dot = rel.byteOffset(of: ".") else { return "\(rel)_q_\(tag)" }
-    let stem = rel.slice(utf8: 0..<dot) ?? rel
-    let ext = rel.slice(utf8: dot..<rel.utf8.count) ?? ""
-    return "\(stem)_q_\(tag)\(ext)"
+    let parts = path.parse(rel)
+    return path.join(parts.dir, "\(parts.stem)_q_\(tag)\(parts.ext)")
 }
 
-/// Computes a relative link path from `fromFile` to `toFile`.
+/// Both archive names are relative to the same output directory.
 pub func relativePath(from fromFile: String, to toFile: String) -> String {
-    let rel = uri.relativePath(from: fromFile, to: toFile)
+    let rel = path.relative(from: path.parse(fromFile).dir, to: toFile) ?? toFile
     return if rel.isEmpty || rel == "." { "index.html" } else { rel }
-}
-
-/// Returns the parent directory of `path`, or `""` when `path` has no slash.
-pub func parentDir(_ path: String) -> String {
-    uri.parentPath(path)
 }
 
 /// Rewrites `href`/`src` attributes pointing to archived URLs into relative local paths.
@@ -343,6 +345,10 @@ pub func rewriteHtmlLinks(
         if tag.lowercased().hasPrefix("<link") && !shouldFollowLinkTag(tag, rawHref: attr.value, rx: rx) {
             return tag
         }
+        // First resolve the link as a browser would on the live site.
+        // Only rewrite targets with a reserved archive path. On the saved
+        // about/index.html page, a link to / becomes ../index.html.
+        // An external link falls through the guard with its tag intact.
         guard let resolved = resolveUrl(attr.value, base: base) else { return tag }
         guard let targetLocal = urlToLocal[resolved] else { return tag }
         let rel = relativePath(from: currentLocalPath, to: targetLocal)

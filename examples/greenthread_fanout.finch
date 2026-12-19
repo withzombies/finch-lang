@@ -28,15 +28,17 @@ enum RebalanceOutcome: Equatable, Debug {
     case insufficient
 }
 
-struct ShardContext {
+class ShardContext {
     let histogram: sync.ConcurrentMap<String, Int>
     let grouped: sync.ConcurrentMap<String, [Int]>
     let shards: [sync.ConcurrentSet<String>]
     let idSum: tasks.Combinable<Int>
     let completed: Atomic<Int>
+    // The lazy parMap callback retains this owner for its full traversal.
+    let mapped: Atomic<Int> = Atomic(0)
 }
 
-struct VaultCluster {
+class VaultCluster {
     let a: Mutex<Int>
     let b: Mutex<Int>
     let c: Mutex<Int>
@@ -45,42 +47,12 @@ struct VaultCluster {
     let ops: Atomic<Int>
 }
 
-func countClusters(_ text: String) -> Int {
-    var total = 0
-    for cluster in text {
-        if !cluster.isEmpty {
-            total += 1
-        }
-    }
-    return total
-}
-
 func shardName(_ shard: Int) -> String {
     return "shard-\(shard)"
 }
 
 func formatIntList(_ items: [Int]) -> String {
     return fmt.joinMapped(items, separator: ",") { n in "\(n)" }
-}
-
-func stringLess(_ a: String, _ b: String) -> Bool {
-    let ab = a.utf8.toArray()
-    let bb = b.utf8.toArray()
-    let limit = if ab.count < bb.count { ab.count } else { bb.count }
-    var i = 0
-    while i < limit {
-        let av = Int(ab[i])
-        let bv = Int(bb[i])
-        if av != bv {
-            return av < bv
-        }
-        i += 1
-    }
-    return ab.count < bb.count
-}
-
-func sortedStrings(_ items: [String]) -> [String] {
-    return items.sorted(by: { a, b in stringLess(a, b) })
 }
 
 func runShardWorker(workerId: Int, ctx: ShardContext) {
@@ -130,7 +102,7 @@ func processParMapItem(_ id: Int, counter: Atomic<Int>) -> WorkItem {
     let parts = rawLine.trimmed().split(separator: ",")
     let normLabel = parts[0].trimmed().normalized(.nfc)
     let region = parts[1].trimmed()
-    let clusters = countClusters(parts[2].trimmed())
+    let clusters = parts[2].trimmed().count
 
     let base = WorkItem(
         id: id,
@@ -248,7 +220,7 @@ func main() {
     assert(ctx.completed.read() == 120)
 
     let histSnap = ctx.histogram.snapshot()
-    let sortedHistKeys = sortedStrings(histSnap.keys())
+    let sortedHistKeys = histSnap.keys().sorted()
     assert(sortedHistKeys.count == 4)
     let histParts = sortedHistKeys.map { k in "\(k)=\(histSnap.get(k, default: 0))" }
     assert(histSnap.get("shard-0", default: 0) == 30)
@@ -282,9 +254,21 @@ func main() {
     let tags2 = ctx.shards[2].toSet()
     let tags3 = ctx.shards[3].toSet()
 
-    let unionSorted = sortedStrings(tags0.union(tags1).union(tags2).union(tags3).toArray())
-    let commonSorted = sortedStrings(tags0.intersection(tags1).intersection(tags2).intersection(tags3).toArray())
-    let onlyZeroSorted = sortedStrings(tags0.subtracting(tags1).subtracting(tags2).subtracting(tags3).toArray())
+    let unionSorted = tags0.union(tags1)
+        .union(tags2)
+        .union(tags3)
+        .toArray()
+        .sorted()
+    let commonSorted = tags0.intersection(tags1)
+        .intersection(tags2)
+        .intersection(tags3)
+        .toArray()
+        .sorted()
+    let onlyZeroSorted = tags0.subtracting(tags1)
+        .subtracting(tags2)
+        .subtracting(tags3)
+        .toArray()
+        .sorted()
 
     // `shard0` and `shard2` contain only even worker IDs; `shard1` and `shard3` only odd.
     // Common across all 4 shards: `caf\u{E9}` (NFC) and `shared`.
@@ -293,16 +277,15 @@ func main() {
     assert(onlyZeroSorted.count == 1 && onlyZeroSorted[0] == "only-0")
 
     // --- Stage 2: 96 concurrent `tasks.withPool` + `.parMap(limit: 32)` + `.parReduce` jobs ---
-    let parMapDone = Atomic(0)
     let results = tasks.withPool(limit: 32) {
         return (0..<96)
             .stream()
             .parMap(limit: 32) { id in
-                processParMapItem(id, counter: parMapDone)
+                processParMapItem(id, counter: ctx.mapped)
             }
             .toArray()
     }
-    assert(parMapDone.read() == 96)
+    assert(ctx.mapped.read() == 96)
     assert(results.count == 96)
 
     // Verify UTF-8 exact vs NFC normalization and grapheme cluster counts on processed items.
@@ -357,7 +340,7 @@ func main() {
     assert(totalVaults == 400)
     assert(finalA == 68 && finalB == 132 && finalC == 132 && finalD == 68)
 
-    let totalGreenThreads = ctx.completed.read() + parMapDone.read() + vaults.ops.read() + 2
+    let totalGreenThreads = ctx.completed.read() + ctx.mapped.read() + vaults.ops.read() + 2
     assert(totalGreenThreads == 250)
 
     print("greenthreads_total=\(totalGreenThreads)")

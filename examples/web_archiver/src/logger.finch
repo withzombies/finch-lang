@@ -9,16 +9,13 @@ pub func nowEpochMillis() -> Int {
     datetime.Instant.now().toEpochMillis().unwrapOr(0)
 }
 
-func levelBadge(_ level: log.Level, useColor: Bool) -> String {
+func levelBadge(_ level: log.Level) -> term.Span {
     match level {
-        case .trace => term.Style.new()
-            .dim()
-            .fg(.white)
-            .paint("[· TRACE]", enabled: useColor)
-        case .debug => term.badge("◆ DEBUG", color: .cyan, enabled: useColor)
-        case .info => term.badge("● INFO ", color: .green, enabled: useColor)
-        case .warn => term.badge("▲ WARN ", color: .yellow, enabled: useColor)
-        case .error => term.badge("✖ ERROR", color: .red, enabled: useColor)
+        case .trace => term.Span.text("[· TRACE]", style: term.Style.new().dim().fg(.white))
+        case .debug => term.badgeSpan("◆ DEBUG", color: .cyan)
+        case .info => term.badgeSpan("● INFO ", color: .green)
+        case .warn => term.badgeSpan("▲ WARN ", color: .yellow)
+        case .error => term.badgeSpan("✖ ERROR", color: .red)
     }
 }
 
@@ -48,27 +45,56 @@ impl ArchiverLogFormatter {
     pub static func plain() -> ArchiverLogFormatter {
         ArchiverLogFormatter(useColor: false)
     }
+
+    /// Keep one record for plain logs and colored console output.
+    pub func line(_ record: log.LogRecord) -> term.Line {
+        let row = term.LineBuilder.new()
+        let dim = term.Style.new().dim()
+        if self.showTimestamp {
+            let ts = self.fixedTimestamp ?? datetime.Instant.now().toRfc3339()
+            row.append(ts, style: dim)
+            row.append(" ")
+        }
+        row.append(span: levelBadge(record.level))
+        row.append(" ")
+        row.append("[\(record.target)]", style: dim)
+        row.append(" ")
+        row.append(record.message, style: term.Style.new().bold())
+        for attr in record.attrs {
+            row.append(" ")
+            row.append("\(attr.key)=", style: dim)
+            row.append(formatAttrValue(attr.value))
+        }
+        return row.build()
+    }
 }
 
 impl log.LogFormatter for ArchiverLogFormatter {
     func format(_ record: log.LogRecord) -> String {
-        let useColor = self.useColor
-        var parts: [String] = []
-        if self.showTimestamp {
-            let ts = self.fixedTimestamp ?? datetime.Instant.now().toRfc3339()
-            parts = parts.appending(term.dim(ts, enabled: useColor))
-        }
-        parts = parts.appending(levelBadge(record.level, useColor: useColor))
-        parts = parts.appending(term.dim("[\(record.target)]", enabled: useColor))
-        parts = parts.appending(term.bold(record.message, enabled: useColor))
-        if !record.attrs.isEmpty {
-            let attrs = fmt.joinMapped(record.attrs, separator: " ") { attr in
-                term.dim("\(attr.key)=", enabled: useColor) + formatAttrValue(attr.value)
-            }
-            parts = parts.appending(attrs)
-        }
-        return parts.join(" ")
+        let mode: term.ColorMode = if self.useColor { .auto } else { .never }
+        return self.line(record).render(mode: mode, to: .stdout)
     }
+}
+
+func plainCell(_ value: String) -> term.Line {
+    term.Line.from([term.Span.text(value)])
+}
+
+func printRow(_ row: term.Line) {
+    print(row.render(mode: .auto, to: .stdout))
+}
+
+func printHeading(_ title: String) {
+    printRow(term.Line.from([term.Span.text(title, style: term.Style.new().bold())]))
+}
+
+func summaryRow(_ key: String, _ value: String) -> term.Line {
+    let label = term.Span.text(key, style: term.Style.new().dim())
+    let row = term.LineBuilder.new()
+    row.append("  ")
+    row.append(line: term.Line.from([label]).paddedRight(to: 16))
+    row.append(value)
+    return row.build()
 }
 
 /// Prints the archived resource table, manifest summary, stage breakdown, and concurrency waterfall.
@@ -78,45 +104,45 @@ pub func printArchiveReport(
     auditCount: Int,
     spans: [trace.CompletedSpan]
 ) {
-    let divider = term.rule(80)
-    let rows: [[String]] = report.entries.map { entry in
+    let rows: [[term.Line]] = report.entries.map { entry in
         let gz = if entry.gzipped { " [gz]" } else { "" }
-        let path = if entry.localPath.isEmpty {
-            "(not saved)"
-        } else {
-            fmt.column(entry.localPath, width: 34)
-        }
+        let path = if entry.localPath.isEmpty { "(not saved)" } else { entry.localPath }
+        let color: term.Color = if entry.ok { .green } else { .red }
+        let status = term.Span.text(if entry.ok { "OK" } else { "ERR" }, style: term.Style.new().fg(color).bold())
         return [
-            if entry.ok { "OK" } else { "ERR" },
-            "\(entry.status)",
-            entry.httpVersion,
-            "d\(entry.depth)",
-            fmt.bytes(entry.bytes),
-            fmt.durationMs(entry.latencyMs),
-            "\(path)\(gz)",
+            term.Line.from([status]),
+            plainCell("\(entry.status)"),
+            plainCell(entry.httpVersion),
+            plainCell("d\(entry.depth)"),
+            plainCell(fmt.bytes(entry.bytes)),
+            plainCell(fmt.durationMs(entry.latencyMs)),
+            plainCell(path)
+                .truncated(to: 34, ellipsis: "...")
+                .appending(term.Span.text(gz)),
         ]
     }
     print("")
-    print(term.bold("Archived Resources"))
-    print(fmt.renderTable(
+    printHeading("Archived Resources")
+    let table = fmt.terminalTable(
         headers: ["ST", "CODE", "PROTO", "D", "SIZE", "TIME", "PATH"],
         rows: rows,
         alignments: [.left, .right, .left, .right, .right, .right, .left]
-    ))
+    )
+    for line in table { printRow(line) }
 
     let s = report.summary
     let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
     print("")
-    print(term.bold("Archive Summary (SQLite + JSON Manifest)"))
-    print(divider)
-    print("  \(term.padVisibleRight(term.dim("output_dir:"), width: 16))\(report.outDir)")
-    print("  \(term.padVisibleRight(term.dim("manifest_db:"), width: 16))\(report.manifestDbPath)")
-    print("  \(term.padVisibleRight(term.dim("manifest_json:"), width: 16))\(report.manifestJsonPath)")
-    print("  \(term.padVisibleRight(term.dim("entries:"), width: 16))total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)")
-    print("  \(term.padVisibleRight(term.dim("payload:"), width: 16))total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)")
-    print("  \(term.padVisibleRight(term.dim("latency:"), width: 16))avg=\(fmt.durationMs(s.avgLatencyMs))  min=\(fmt.durationMs(s.minLatencyMs))  max=\(fmt.durationMs(s.maxLatencyMs))  wall=\(fmt.durationMs(report.wallClockMs))")
-    print("  \(term.padVisibleRight(term.dim("concurrency:"), width: 16))limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)")
-    print("  \(term.padVisibleRight(term.dim("audit_logs:"), width: 16))\(auditCount) records captured (redacted fanout)")
+    printHeading("Archive Summary (SQLite + JSON Manifest)")
+    printRow(term.Line.from([term.ruleSpan(80, style: term.Style.new().dim())]))
+    printRow(summaryRow("output_dir:", report.outDir))
+    printRow(summaryRow("manifest_db:", report.manifestDbPath))
+    printRow(summaryRow("manifest_json:", report.manifestJsonPath))
+    printRow(summaryRow("entries:", "total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)"))
+    printRow(summaryRow("payload:", "total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)"))
+    printRow(summaryRow("latency:", "avg=\(fmt.durationMs(s.avgLatencyMs))  min=\(fmt.durationMs(s.minLatencyMs))  max=\(fmt.durationMs(s.maxLatencyMs))  wall=\(fmt.durationMs(report.wallClockMs))"))
+    printRow(summaryRow("concurrency:", "limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)"))
+    printRow(summaryRow("audit_logs:", "\(auditCount) records captured (redacted fanout)"))
 
     var totalNetMs = 0
     var totalCpuMs = 0
@@ -144,13 +170,16 @@ pub func printArchiveReport(
         ["storage (disk I/O)", fmt.durationMs(totalDiskMs), fmt.percent(totalDiskMs, totalStageMs), fmt.durationMs(totalDiskMs / fileDenom)],
     ]
     print("")
-    print(term.bold("Pipeline Stage Breakdown (task-ms summed across all green threads)"))
+    printHeading("Pipeline Stage Breakdown (task-ms summed across all green threads)")
     print(fmt.renderTable(
         headers: ["STAGE", "TOTAL", "SHARE", "AVG"],
         rows: stageRows,
         alignments: [.left, .right, .right, .right]
     ))
-    print("  bottleneck: \(term.bold(bottleneck))")
+    printRow(term.Line.from([
+        term.Span.text("  bottleneck: "),
+        term.Span.text(bottleneck, style: term.Style.new().bold()),
+    ]))
     print("")
     print(renderSpanWaterfall(spans, width: 42, useUnicode: true))
 }
@@ -198,6 +227,9 @@ pub func renderSpanWaterfall(
     }
     let unitLabel = if hasWallMs { "ms" } else { "us" }
 
+    // Draw every bar on one time axis. Side-by-side tasks can overlap,
+    // so adding their durations can exceed the root's elapsed time.
+    // The chart shows where that overlap happened.
     var rawRows: [SpanRow] = []
     var minStart = 0
     var maxEnd = 0
@@ -267,11 +299,30 @@ pub func renderSpanWaterfall(
             startCol: clampedStart, spanCols: spanCols, width: barWidth,
             fill: if row.isError { errChar } else { fillChar }, track: trackChar
         )
-        let label = fmt.column("\(if row.isChild { childPrefix } else { rootPrefix })\(row.name)", width: 32)
-        lines = lines.appending("\(label) │\(bar)│ \(fmt.padLeft("\(row.durationUnit)\(unitLabel)", width: 8))  \(row.spanHex.prefix(8))")
+        let name = plainCell("\(if row.isChild { childPrefix } else { rootPrefix })\(row.name)")
+        let label = name.truncated(to: 32, ellipsis: "...")
+            .paddedRight(to: 32)
+            .plain()
+        let elapsed = f"{row.durationUnit}{unitLabel}"
+        lines = lines.appending(f"{label} │{bar}│ {elapsed:>8}  {row.spanHex.prefix(8)}")
     }
     let speedup = if wallClock > 0 { fmt.ratio(childSum, wallClock) } else { "1.00" }
     lines = lines.appending("\(term.rule(32))─┴\(term.rule(barWidth))┴\(term.rule(20))")
     lines = lines.appending("Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)")
     return lines.join("\n")
+}
+
+@Test
+func archiveLogLineEscapesControlsAndPreservesStructuredData() {
+    let record = log.LogRecord(
+        level: .info, target: "archiver", message: "saved\n\u{1b}[2J",
+        attrs: [log.Attr.str("url", "a\tb")], sequence: 0, elapsedMicros: 0
+    )
+    let formatter = ArchiverLogFormatter(useColor: false, showTimestamp: false)
+    let row = formatter.line(record)
+    #expect(row.plain() == "[● INFO ] [archiver] saved\\n\\x1B[2J url=a\\tb")
+    #expect(formatter.format(record) == row.plain())
+    #expect(term.stripAnsi(row.render(mode: .always)) == row.plain())
+    #expect(record.message == "saved\n\u{1b}[2J")
+    #expect(summaryRow("鳥", "ok").columns() == 20)
 }

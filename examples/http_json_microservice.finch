@@ -1,17 +1,15 @@
 /// Concurrent loopback HTTP/1.1 + strict `json` telemetry microservice showcase.
 ///
-/// Architecture:
-/// - `io.Listener.bind("127.0.0.1:0")` accepted via `listener.connections()` and
-///   wrapped in `scoped { ... } onExit: { listener.close() }`.
-/// - Real HTTP/1.1 request/response framing (`POST /ingest`, `GET /stats`, `GET /query?tag=...`)
-///   with `uri.parse` query extraction, `Content-Length`, `Content-Type: application/json`,
-///   and per-connection green threads over `kqueue`-backed `Socket`s.
+/// - One immutable HTTP router for JSON ingestion, aggregate stats and tag queries.
+/// - A bounded server on an ephemeral loopback port. The stop token ends
+///   admission once the clients return and drains active exchanges.
 /// - Strict `json.decode` / `json.encode` on synthesized `: Encode, Decode, Debug, Equatable`
 ///   structs, including `[T]`, `[String: V]`, and `Float64` snapshot payloads.
 /// - 32-shard lock-striped `sync.ConcurrentMap` indexed state plus in-memory SQLite
 ///   verification using `sql.execBatch`, `sql.queryAllDecoded`, and `sql.queryOneDecoded`.
 
 import fmt
+import http
 import io
 import json
 import sql
@@ -74,7 +72,6 @@ struct EventRow: Decode, Debug, Equatable {
 
 struct JsonReply {
     let statusCode: Int
-    let reason: String
     let body: String
 }
 
@@ -84,18 +81,12 @@ struct ClientReport {
     let prod: QueryResponse
 }
 
-struct HttpRequest {
-    let method: String
-    let target: String
-    let body: String
-}
-
 struct HttpResponse {
     let statusCode: Int
     let body: String
 }
 
-struct TelemetryStore {
+class TelemetryStore {
     let events: sync.ConcurrentMap<Int, TelemetryEvent>
     let tagIndex: sync.ConcurrentMap<String, Set<Int>>
     let serviceCounts: sync.ConcurrentMap<String, Int>
@@ -117,44 +108,8 @@ impl TelemetryStore {
     }
 }
 
-func stringLess(_ a: String, _ b: String) -> Bool {
-    let ab = a.utf8.toArray()
-    let bb = b.utf8.toArray()
-    let limit = if ab.count < bb.count { ab.count } else { bb.count }
-    var i = 0
-    while i < limit {
-        let av = Int(ab[i])
-        let bv = Int(bb[i])
-        if av != bv {
-            return av < bv
-        }
-        i += 1
-    }
-    return ab.count < bb.count
-}
-
-func sortedStrings(_ items: [String]) -> [String] {
-    return items.sorted(by: { a, b in stringLess(a, b) })
-}
-
 func formatIntList(_ items: [Int]) -> String {
     return fmt.joinMapped(items, separator: ",") { n in "\(n)" }
-}
-
-func parseNonNegInt(_ text: String) -> Int? {
-    let trimmed = text.trimmed()
-    guard !trimmed.isEmpty else {
-        return nil
-    }
-    var value = 0
-    for byte in trimmed.utf8.toArray() {
-        let b = Int(byte)
-        if b < 48 || b > 57 {
-            return nil
-        }
-        value = value * 10 + (b - 48)
-    }
-    return .some(value)
 }
 
 func jsonErrorCode(_ err: JsonError) -> String {
@@ -168,97 +123,29 @@ func jsonErrorCode(_ err: JsonError) -> String {
     }
 }
 
-func readHttpRequest(_ socket: Socket) -> Result<HttpRequest, IOError> {
-    let requestLine = socket.readLine()?
-    let parts = requestLine.split(separator: " ")
-    let method = if parts.count >= 1 { parts[0] } else { "" }
-    let target = if parts.count >= 2 { parts[1] } else { "/" }
-
-    var contentLength = 0
-    var readingHeaders = true
-    while readingHeaders {
-        let header = socket.readLine()?
-        if header.isEmpty {
-            readingHeaders = false
-        } else if header.lowercased().hasPrefix("content-length:") {
-            let rawLen = header.dropFirst(15).trimmed()
-            contentLength = parseNonNegInt(rawLen) ?? 0
-        }
-    }
-
-    var body = ""
-    if contentLength > 0 {
-        body = socket.readLine()?
-    }
-    return .ok(HttpRequest(method: method, target: target, body: body))
-}
-
-func writeHttpJsonResponse(_ socket: Socket, reply: JsonReply) -> Result<Void, IOError> {
-    let payload = "\(reply.body)\n"
-    let header = "HTTP/1.1 \(reply.statusCode) \(reply.reason)\r\n" +
-        "Content-Type: application/json\r\n" +
-        "Content-Length: \(payload.utf8.count)\r\n" +
-        "Connection: close\r\n\r\n"
-    socket.writeAll(header)?
-    socket.writeAll(payload)?
-    return .ok(())
-}
-
 func sendHttpRequest(
     port: Int,
     method: String,
     target: String,
     jsonBody: String
 ) -> Result<HttpResponse, IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
-    var statusCode = 0
-    var respBody = ""
-    let res: Result<Void, IOError> = scoped {
-        if jsonBody.isEmpty {
-            let req = "\(method) \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-            socket.writeAll(req)?
-        } else {
-            let payload = "\(jsonBody)\n"
-            let req = "\(method) \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
-                "Content-Type: application/json\r\n" +
-                "Content-Length: \(payload.utf8.count)\r\n" +
-                "Connection: close\r\n\r\n"
-            socket.writeAll(req)?
-            socket.writeAll(payload)?
-        }
-
-        let statusLine = socket.readLine()?
-        let statusParts = statusLine.split(separator: " ")
-        if statusParts.count >= 2 {
-            statusCode = parseNonNegInt(statusParts[1]) ?? 0
-        }
-
-        var contentLength = 0
-        var readingHeaders = true
-        while readingHeaders {
-            let header = socket.readLine()?
-            if header.isEmpty {
-                readingHeaders = false
-            } else if header.lowercased().hasPrefix("content-length:") {
-                let rawLen = header.dropFirst(15).trimmed()
-                contentLength = parseNonNegInt(rawLen) ?? 0
-            }
-        }
-
-        if contentLength > 0 {
-            respBody = socket.readLine()?
-        }
-        return .ok(())
-    } onExit: {
-        socket.close()
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let url = "http://127.0.0.1:\(port)\(target)"
+    let request = if method == "POST" {
+        Request.post(url)
+            .withHeader("Content-Type", "application/json")
+            .withText(jsonBody)
+    } else {
+        Request.get(url)
     }
-    res?
-    return .ok(HttpResponse(statusCode: statusCode, body: respBody))
+    let response = client.send(request).mapError { e in IOError.other(e.description()) }?
+    let body = response.text().mapError { e in IOError.other(e.description()) }?
+    return .ok(HttpResponse(statusCode: response.status, body: body))
 }
 
-func errorReply(_ code: String, detail: String, status: Int = 400, reason: String = "Bad Request") -> JsonReply {
+func errorReply(_ code: String, detail: String, status: Int = 400) -> JsonReply {
     let errJson = json.encode(ErrorResponse(error: code, detail: detail)).ok() ?? "{}"
-    return JsonReply(statusCode: status, reason: reason, body: errJson)
+    return JsonReply(statusCode: status, body: errJson)
 }
 
 func handleIngest(_ body: String, store: TelemetryStore) -> JsonReply {
@@ -290,7 +177,7 @@ func handleIngest(_ body: String, store: TelemetryStore) -> JsonReply {
             _ = store.acceptedCount.add(1)
 
             let ack = IngestAck(status: "accepted", id: event.id, tagCount: cleanTags.count)
-            return JsonReply(statusCode: 200, reason: "OK", body: json.encode(ack).ok() ?? "{}")
+            return JsonReply(statusCode: 200, body: json.encode(ack).ok() ?? "{}")
         }
         case let .err(err) => {
             _ = store.rejectedCount.add(1)
@@ -312,7 +199,7 @@ func handleStats(_ store: TelemetryStore) -> JsonReply {
         totalLatencyMs += ev.latencyMs
     }
 
-    let sortedServices = sortedStrings(serviceSnap.keys())
+    let sortedServices = serviceSnap.keys().sorted()
     let servicesSummary = fmt.joinMapped(sortedServices, separator: ",") { svc in
         "\(svc)=\(serviceSnap.get(svc, default: 0))"
     }
@@ -325,7 +212,7 @@ func handleStats(_ store: TelemetryStore) -> JsonReply {
         uniqueTags: store.tagIndex.count(),
         servicesSummary: servicesSummary
     )
-    return JsonReply(statusCode: 200, reason: "OK", body: json.encode(stats).ok() ?? "{}")
+    return JsonReply(statusCode: 200, body: json.encode(stats).ok() ?? "{}")
 }
 
 func extractTagQuery(_ target: String) -> String {
@@ -364,59 +251,32 @@ func handleQuery(_ target: String, store: TelemetryStore) -> JsonReply {
         idsCsv: formatIntList(sortedIds),
         avgLatencyMs: avgLatency
     )
-    return JsonReply(statusCode: 200, reason: "OK", body: json.encode(reply).ok() ?? "{}")
+    return JsonReply(statusCode: 200, body: json.encode(reply).ok() ?? "{}")
 }
 
-func handleHttpConnection(
-    _ socket: Socket,
-    store: TelemetryStore,
-    handledConns: Atomic<Int>
-) -> Result<Void, IOError> {
-    let res: Result<Void, IOError> = scoped {
-        let req = readHttpRequest(socket)?
-        _ = store.totalRequests.add(1)
-
-        let reply = if req.method == "POST" && req.target == "/ingest" {
-            handleIngest(req.body, store: store)
-        } else if req.method == "GET" && req.target == "/stats" {
-            handleStats(store)
-        } else if req.method == "GET" && req.target.hasPrefix("/query?") {
-            handleQuery(req.target, store: store)
-        } else {
-            errorReply("notFound", detail: req.target, status: 404, reason: "Not Found")
-        }
-        writeHttpJsonResponse(socket, reply: reply)?
-        return .ok(())
-    } onExit: {
-        socket.close()
-        _ = handledConns.add(1)
-    }
-    return res
+func response(_ reply: JsonReply) -> Response {
+    Response.bytes(reply.statusCode, reply.body.utf8.toArray(), contentType: "application/json")
 }
 
-func runHttpServer(
-    _ listener: Listener,
-    expectedConnections: Int,
-    store: TelemetryStore,
-    serverErrors: Atomic<Int>
-) -> Result<Int, IOError> {
-    let handledConns = Atomic(0)
-    withScope { connScope in
-        var accepted = 0
-        for socket in listener.connections() {
-            accepted += 1
-            connScope.spawn {
-                match handleHttpConnection(socket, store: store, handledConns: handledConns) {
-                    case .ok(_) => {}
-                    case .err(_) => { _ = serverErrors.add(1) }
-                }
+func telemetryRoutes(_ store: TelemetryStore) -> Result<Router, HttpError> {
+    Router.builder()
+        .post("/ingest") { route in
+            _ = store.totalRequests.add(1)
+            guard let body = String.fromUtf8(route.request.body) else {
+                _ = store.rejectedCount.add(1)
+                return response(errorReply("invalidSyntax", detail: "invalid UTF-8"))
             }
-            if accepted >= expectedConnections {
-                break
-            }
+            return response(handleIngest(body, store: store))
         }
-    }
-    return .ok(handledConns.read())
+        .get("/stats") { _ in
+            _ = store.totalRequests.add(1)
+            return response(handleStats(store))
+        }
+        .get("/query") { route in
+            _ = store.totalRequests.add(1)
+            return response(handleQuery(route.request.url, store: store))
+        }
+        .build()
 }
 
 func buildEventForClient(_ cid: Int) -> TelemetryEvent {
@@ -465,7 +325,9 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         tasks.yieldNow()
     }
     let event = buildEventForClient(cid)
-    let body = json.encode(event).ok() ?? "{}"
+    let encoded = json.encode(event).ok() ?? "{}"
+    // A deliberately multiline JSON request exercises byte-counted framing.
+    let body = if cid == 0 { "{\n" + encoded.dropFirst(1) + "\n" } else { encoded }
     let resp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: body)?
     assert(resp.statusCode == 200)
     let ackRes: Result<IngestAck, JsonError> = json.decode(resp.body)
@@ -540,7 +402,7 @@ func runAllClients(port: Int) -> Result<ClientReport, IOError> {
 /// `sql.queryAllDecoded`, `sql.queryOneDecoded`, and `term` styling helpers.
 func verifyRichCodecsAndSql(_ store: TelemetryStore) {
     let snapshot = ServiceSnapshot(
-        services: sortedStrings(store.serviceCounts.keys()),
+        services: store.serviceCounts.keys().sorted(),
         counts: store.serviceCounts.snapshot(),
         avgLatencyMs: 37.5,
         okRatio: 0.75
@@ -551,7 +413,8 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
     }
     let decodedRes: Result<ServiceSnapshot, JsonError> = json.decode(encoded)
     assert(decodedRes.ok() == .some(snapshot))
-    assert(term.stripAnsi(term.green("ok")) == "ok")
+    let status = term.Line.from([term.Span.text("ok", style: term.Style.new().fg(.green))])
+    assert(status.plain() == "ok" && status.columns() == 2)
 
     guard let db = sqlite.SqliteDb.openInMemory().ok() else {
         assert(false)
@@ -598,27 +461,24 @@ func verifyRichCodecsAndSql(_ store: TelemetryStore) {
 }
 
 func runMicroserviceShowcase() -> Result<Void, IOError> {
-    let listener = io.Listener.bind("127.0.0.1:0")?
+    let store = TelemetryStore.new()
+    let router = telemetryRoutes(store).mapError { e in IOError.other(e.description()) }?
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 4)
+        .mapError { e in IOError.other(e.description()) }?
+    let stop = tasks.Cancellation()
     let res: Result<Void, IOError> = scoped {
-        let port = listener.localPort()
+        let port = server.localPort()
         assert(port > 0)
-
-        let store = TelemetryStore.new()
-        let serverErrors = Atomic(0)
-
-        // 12 valid ingest + 3 invalid ingest + 3 GET verification requests = 18 HTTP connections.
-        par let handled = runHttpServer(
-            listener,
-            expectedConnections: 18,
-            store: store,
-            serverErrors: serverErrors
-        )?
-        par let report = runAllClients(port: port)?
-
+        par let serving = server.serve(router, until: stop)
+        let clients = runAllClients(port: port)
+        stop.cancel()
+        serving.mapError { e in IOError.other(e.description()) }?
+        let report = clients?
+        let handled = store.totalRequests.read()
         let stats = report.stats
         let criticalQuery = report.critical
         let prodQuery = report.prod
-        assert(handled == 18 && serverErrors.read() == 0 && store.totalRequests.read() == 18)
+        precondition(handled == 18)
         assert(stats.accepted == 12 && stats.rejected == 3 && stats.okEvents == 9)
         assert(stats.totalLatencyMs == 450 && stats.uniqueTags == 4)
         assert(stats.servicesSummary == "auth=4,billing=4,search=4")
@@ -637,7 +497,7 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
         print("query_prod=count:\(prodQuery.matchCount) ids:\(prodQuery.idsCsv) avg:\(prodQuery.avgLatencyMs)")
         return .ok(())
     } onExit: {
-        listener.close()
+        server.close()
     }
     return res
 }
@@ -651,6 +511,10 @@ func main() {
         }
         case .err(.unsupported) => {
             print("http_error=unsupported")
+            assert(false)
+        }
+        case .err(.limitExceeded) => {
+            print("http_error=limitExceeded")
             assert(false)
         }
         case .err(.notFound) => {

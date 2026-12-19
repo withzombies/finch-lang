@@ -15,26 +15,6 @@ import io
 import sync
 import tasks
 
-func stringLess(_ a: String, _ b: String) -> Bool {
-    let ab = a.utf8.toArray()
-    let bb = b.utf8.toArray()
-    let limit = if ab.count < bb.count { ab.count } else { bb.count }
-    var i = 0
-    while i < limit {
-        let av = Int(ab[i])
-        let bv = Int(bb[i])
-        if av != bv {
-            return av < bv
-        }
-        i += 1
-    }
-    return ab.count < bb.count
-}
-
-func sortedStrings(_ items: [String]) -> [String] {
-    return items.sorted(by: { a, b in stringLess(a, b) })
-}
-
 struct StoreStats: Equatable, Debug {
     let keys: Int
     let totalTags: Int
@@ -70,7 +50,7 @@ impl KvStore {
 
     func sortedTags(for key: String) -> [String] {
         let set: Set<String> = self.tags[key] ?? Set<String>()
-        return sortedStrings(set.toArray())
+        return set.toArray().sorted()
     }
 
     func delete(key: String) -> Bool {
@@ -100,7 +80,7 @@ func makeStore() -> Result<KvStore, Never> {
     return .ok(KvStore(values: [:], tags: [:], auditLog: []))
 }
 
-struct KvActor {
+class KvActor {
     let owner: Service<KvStore>
     let readCache: sync.ConcurrentMap<String, String>
     let touchedKeys: sync.ConcurrentSet<String>
@@ -271,12 +251,7 @@ func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
 /// reader and writer green threads (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`).
 func readPipelinedResponses(_ reader: Socket, count: Int) -> Result<[String], IOError> {
     var replies: [String] = []
-    var i = 0
-    while i < count {
-        let line = reader.readLine()?
-        replies = replies.appending(line)
-        i += 1
-    }
+    for _ in 0..<count { replies = replies.appending(reader.readLine()?) }
     return .ok(replies)
 }
 
@@ -453,6 +428,10 @@ func main() {
         }
         case .err(.unsupported) => {
             print("kv_error=unsupported")
+            assert(false)
+        }
+        case .err(.limitExceeded) => {
+            print("kv_error=limitExceeded")
             assert(false)
         }
         case .err(.notFound) => {
