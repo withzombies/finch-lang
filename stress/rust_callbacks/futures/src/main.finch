@@ -1,0 +1,44 @@
+import callback
+import process
+import tasks
+
+// Cancel only after Rust holds the borrowed string, byte slice and
+// consumed receiver. This exercises the race on both sides of parking.
+func interrupt(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let result = withScope { scope in
+        scope.spawn {
+            while !callback.entered() { tasks.yieldNow() }
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<String, String> in
+            let label = "🐦\u{0}round \(n)"
+            let local = callback.Local.new("start")
+            local.change(label)
+            precondition(local.read() == label)
+            let bytes: [UInt8] = [0, 255, 26]
+            return local.wait(label, bytes)
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(Int(callback.drops()) == n)
+    precondition(Int(callback.borrowChecks()) == n)
+    // Simulate late notifications from a library that saved the waker.
+    callback.notifyLate()
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 1000 } else { 1 }
+    for n in 1...count {
+        interrupt(n)
+        par let a = callback.reply("🐦\u{0}é")
+        par let b = callback.reply("second")
+        precondition(a == "[🐦\u{0}é]" && b == "[second]")
+    }
+    let bytes: [UInt8] = [0, 255, 26]
+    let copy = callback.echo(.some(bytes))
+    precondition(copy.isOk && copy.unwrapOr(nil) == .some(bytes))
+    precondition(callback.echo(nil).isOk)
+    precondition(callback.echo(.some([])).isErr)
+    print("futures drained: \(count)")
+}

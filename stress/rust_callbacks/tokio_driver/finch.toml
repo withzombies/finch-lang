@@ -1,0 +1,9 @@
+[package]
+name = "tokio_driver"
+version = "0.1.0"
+
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+runtime = "tokio"
+exports = ["double", "entered", "waiting", "never", "drops"]

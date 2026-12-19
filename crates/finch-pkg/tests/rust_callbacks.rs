@@ -8,6 +8,9 @@ use std::fs;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "rust_callbacks/async_cases.rs"]
+mod async_cases;
+
 // Run the same packages a reader can open in stress/rust_callbacks.
 // Use a private copy for each negative test and its Cargo build products.
 fn fixture(name: &str) -> TempDir {
@@ -335,6 +338,7 @@ fn stress_callback_handoffs_and_final_release() {
     for (binary, expected) in [
         ("tickets", "callbacks drained: 1000"),
         ("feeds", "feeds drained: 1000"),
+        ("futures", "futures drained: 1000"),
     ] {
         let project = fixture(binary);
         for profile in ["debug", "release"] {

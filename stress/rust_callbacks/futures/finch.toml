@@ -1,0 +1,13 @@
+[package]
+name = "futures"
+version = "0.1.0"
+
+# Async exports are detected automatically. Local uses Rc, so we keep it
+# on its original Finch worker throughout the call, including cancellation.
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+exports = [
+    "Local::new", "Local::read", "Local::change", "Local::wait",
+    "reply", "echo", "entered", "notify_late", "drops", "borrow_checks",
+]

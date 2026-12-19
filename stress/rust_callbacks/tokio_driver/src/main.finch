@@ -1,0 +1,25 @@
+import callback
+import tasks
+
+func main() {
+    precondition(!callback.entered())
+    par let left = callback.double(20)
+    par let right = callback.double(1)
+    precondition(left + right == 42)
+
+    let stop = tasks.Cancellation()
+    let result = withScope { scope in
+        scope.spawn {
+            while !callback.waiting() { tasks.yieldNow() }
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Int, String> in
+            return callback.never()
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(Int(callback.drops()) == 1)
+    precondition(!callback.entered())
+    print(callback.double(21))
+    precondition(!callback.entered())
+}
