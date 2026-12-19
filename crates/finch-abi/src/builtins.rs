@@ -397,6 +397,17 @@ registry! {
     rt_process_finish_child ["process"] (Int) -> Bytes, Release;
     rt_process_spawn ["process"] (Bytes) -> Bytes, Blocking;
 
+    rt_endian_widen_f32 ["endian"] (UInt) -> Float64, Pure;
+    rt_endian_narrow_f32 ["endian"] (Float64) -> UInt, Pure;
+    rt_endian_read_u16 ["endian"] (Bytes, Int as at, Bool as little) -> Optional(&UInt), Pure;
+    rt_endian_append_u16 ["endian"] (Bytes, UInt, Bool as little) -> Bytes, Allocate;
+    rt_endian_write_u16 ["endian"] (Bytes, Int as at, UInt, Bool as little) -> Optional(&Bytes), Allocate;
+    rt_endian_read_u32 ["endian"] (Bytes, Int as at, Bool as little) -> Optional(&UInt), Pure;
+    rt_endian_append_u32 ["endian"] (Bytes, UInt, Bool as little) -> Bytes, Allocate;
+    rt_endian_write_u32 ["endian"] (Bytes, Int as at, UInt, Bool as little) -> Optional(&Bytes), Allocate;
+    rt_endian_read_u64 ["endian"] (Bytes, Int as at, Bool as little) -> Optional(&UInt), Pure;
+    rt_endian_append_u64 ["endian"] (Bytes, UInt, Bool as little) -> Bytes, Allocate;
+    rt_endian_write_u64 ["endian"] (Bytes, Int as at, UInt, Bool as little) -> Optional(&Bytes), Allocate;
     rt_math_sqrt ["math"] (Float64) -> Float64, Pure;
     rt_math_sin ["math"] (Float64) -> Float64, Pure;
     rt_math_cos ["math"] (Float64) -> Float64, Pure;

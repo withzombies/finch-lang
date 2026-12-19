@@ -65,86 +65,82 @@ impl RegexFlags {
 // Buffer Allocation Kernels (Verified Directly by Kani & Miri)
 // ---------------------------------------------------------------------------
 
-/// Copies `prefix` followed by `payload` into a freshly allocated, uniquely owned
-/// `Array<UInt8>` buffer and sets `(*bh).len = prefix.len() + payload.len()`.
+/// Copy up to three slices into a new Finch byte array. An append needs
+/// two slices, an in-place replacement in a value copy also keeps a suffix.
 ///
 /// # Safety
-/// - `bh` must be a freshly allocated, non-null, uniquely owned `Array<UInt8>`
-///   (`elem_size == 1`) with `(*bh).cap >= prefix.len() + payload.len()`.
+/// `bh` is a fresh, uniquely owned u8 array with capacity at least the
+/// checked total length. None of the inputs aliases that allocation.
 // KANI: proof_batteries_wire_read_and_alloc_u8_array
-pub(crate) unsafe fn fill_u8_array_from_parts(
-    bh: *mut BufferHeader,
-    prefix: &[u8],
-    payload: &[u8],
-) {
-    let total = prefix.len() + payload.len();
-    // SAFETY: Caller guarantees `bh` is a valid `Array<UInt8>` with capacity `>= total`.
+unsafe fn fill_u8_array_from_parts(bh: *mut BufferHeader, parts: [&[u8]; 3]) {
+    // SAFETY: `bh` has u8 layout. Each successive destination begins
+    // inside the new allocation and fits in the remaining capacity.
     // KANI: proof_batteries_wire_read_and_alloc_u8_array
     unsafe {
         let meta = *array_meta_ptr(bh);
         let dst = array_elem_ptr(bh, &meta, 0);
-        if !prefix.is_empty() {
-            core::ptr::copy_nonoverlapping(prefix.as_ptr(), dst, prefix.len());
+        let mut used = 0;
+        for part in parts {
+            if !part.is_empty() {
+                core::ptr::copy_nonoverlapping(part.as_ptr(), dst.add(used), part.len());
+                used += part.len();
+            }
         }
-        if !payload.is_empty() {
-            core::ptr::copy_nonoverlapping(payload.as_ptr(), dst.add(prefix.len()), payload.len());
-        }
-        (*bh).len = total;
+        (*bh).len = used;
     }
 }
 
-/// Pure `Once`-free allocation kernel for an RC=1 `Array<UInt8>` holding `prefix || payload`.
-///
-/// Used directly by Kani proofs (avoiding global `std::sync::Once` hook registries)
-/// and shares `fill_u8_array_from_parts` with production [`alloc_u8_array_from_parts`].
+fn array_len(parts: &[&[u8]; 3]) -> Option<usize> {
+    let total = parts[0]
+        .len()
+        .checked_add(parts[1].len())?
+        .checked_add(parts[2].len())?;
+    (total != 0).then_some(total)
+}
+
+/// Exercise the same allocation layout and copy kernel without touching
+/// the host process's global free-hook registry.
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) fn alloc_u8_array_raw_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
+    let Some(total) = array_len(&parts) else {
+        return EMPTY_BUFFER_HANDLE.cast();
+    };
+    let bh = alloc_array_buffer_raw(total, array_elem_ops_copy::<u8>(), &ARRAY_ACYCLIC_DESC);
+    if !bh.is_null() {
+        // SAFETY: A fresh u8 array has capacity for every part.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe { fill_u8_array_from_parts(bh, parts) };
+    }
+    bh.cast()
+}
+
 #[cfg(any(kani, feature = "kani-check"))]
 pub(crate) fn alloc_u8_array_raw_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
-    let Some(total) = prefix.len().checked_add(payload.len()) else {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
-    };
-    if total == 0 {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
-    }
-    let ops = array_elem_ops_copy::<u8>();
-    let bh = alloc_array_buffer_raw(total, ops, &ARRAY_ACYCLIC_DESC);
-    if bh.is_null() {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
-    }
-    // SAFETY: `bh` was just allocated with capacity `total` and `u8` element layout.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    unsafe {
-        fill_u8_array_from_parts(bh, prefix, payload);
-    }
-    bh.cast::<ObjHeader>()
+    alloc_u8_array_raw_parts([prefix, payload, &[]])
 }
 
-/// Allocates a production RC=1 Finch `[UInt8]` (`BufferHeader`, `elem_size = 1`,
-/// variable-storage free hook registered) containing `prefix || payload`.
-///
-/// Returns `EMPTY_BUFFER_HANDLE` (`null`) when `prefix.len() + payload.len() == 0`.
-pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
-    let Some(total) = prefix.len().checked_add(payload.len()) else {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
+/// Allocate one RC=1 byte array without an intermediate Rust vector.
+pub(crate) fn alloc_u8_array_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
+    let Some(total) = array_len(&parts) else {
+        return EMPTY_BUFFER_HANDLE.cast();
     };
-    if total == 0 {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
-    }
     let ops = array_elem_ops_copy::<u8>();
-    // SAFETY: `&ops` points to a valid `ElemOps` table for `u8`.
+    // SAFETY: The operation table describes unpadded u8 elements.
     // KANI: proof_batteries_wire_ok_and_err_encoding
     let bh = unsafe { rt_array_new(total, &ops) };
-    if bh.is_null() {
-        return EMPTY_BUFFER_HANDLE.cast::<ObjHeader>();
+    if !bh.is_null() {
+        // SAFETY: A fresh u8 array has capacity for every part.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe { fill_u8_array_from_parts(bh, parts) };
     }
-    // SAFETY: `bh` was freshly allocated with capacity `total` and `u8` element layout.
-    // KANI: proof_batteries_wire_ok_and_err_encoding
-    unsafe {
-        fill_u8_array_from_parts(bh, prefix, payload);
-    }
-    bh.cast::<ObjHeader>()
+    bh.cast()
 }
 
-/// Allocates a raw Finch `[UInt8]` buffer containing `bytes` (no wire tag).
+pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
+    alloc_u8_array_parts([prefix, payload, &[]])
+}
+
+/// Allocate a Finch byte array by copying a single slice.
 pub(crate) fn alloc_u8_array(bytes: &[u8]) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[], bytes)
 }

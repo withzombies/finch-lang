@@ -177,6 +177,22 @@ pub(super) fn proof_battery_input_adapter() {
     }
 }
 
+/// Check the production load with every signed offset, including both
+/// unaligned starts and offsets too large for offset + width.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_endian_word_offset() {
+    let data: [u8; 10] = kani::any();
+    let at: i64 = kani::any();
+    let word = crate::batteries::endian_rt::word_at::<8>(&data, at);
+    assert_eq!(word.is_some(), (0..=2).contains(&at));
+    if let Some(word) = word {
+        for i in 0..8 {
+            assert_eq!(word[i], data[at as usize + i]);
+        }
+    }
+}
+
 /// Proves `Input::bytes`, `Input::text`, `fill_u8_array_from_parts`, and
 /// `alloc_u8_array_raw_from_parts` handle null handles, live `Array<UInt8>` buffers,
 /// live `String` buffers, and non-`u8` `Array<i64>` buffers with strict provenance
@@ -213,6 +229,20 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
         assert_eq!(got[1], b0);
         assert_eq!(got[2], b1);
         array_free_storage_only(arr_obj);
+
+        let replacement = crate::batteries::wire::alloc_u8_array_raw_parts([
+            &prefix,
+            &payload[..1],
+            &payload[1..],
+        ]);
+        assert!(!replacement.is_null());
+        let slot = replacement.cast_const();
+        let result = Input::from_slot(&slot).bytes();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], p0);
+        assert_eq!(result[1], b0);
+        assert_eq!(result[2], b1);
+        array_free_storage_only(replacement);
 
         // 4. Non-u8 array (`elem_size == 8`) must safely return empty slice, never OOB.
         let i64_ops = array_elem_ops_copy::<i64>();
@@ -659,6 +689,7 @@ pub(super) fn proof_batteries_bignum_validation_and_encoding() {
 /// Clippy/Miri smoke coverage.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_endian_word_offset();
     proof_battery_input_adapter();
     proof_battery_output_adapter();
     proof_batteries_wire_read_and_alloc_u8_array();
