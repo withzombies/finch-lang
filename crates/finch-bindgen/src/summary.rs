@@ -17,7 +17,7 @@ use crate::naming::{MappedFunction, MappedPackage};
 pub enum ExecutionMode {
     /// Runs directly on the worker's native OS stack trampoline (`rt_ffi_call`).
     Direct,
-    /// Dispatched with owned inputs onto the bounded blocking thread pool.
+    /// Dispatched to the bounded pool. The caller joins before releasing its borrows.
     Blocking,
 }
 
@@ -380,19 +380,20 @@ impl BindingPackageSummary {
                 ExecutionMode::Direct
             };
 
-            // Determine thread affinity: if the receiver or any parameter is a
-            // non-`Send` opaque handle, the call requires creator-thread affinity.
-            let affinity = compute_call_affinity(func, &send_by_rust_type);
-
-            if execution_mode == ExecutionMode::Blocking && affinity == Affinity::CreatorThread {
-                return Err(BindgenError::InvalidContract {
-                    package: pkg.clone(),
-                    message: format!(
-                        "blocking function `{}` takes a task-local (non-`Send`) opaque handle; add the handle type to `[rust.{pkg}].send_types` or remove it from `blocking`",
-                        func.rust.rust_path
-                    ),
-                });
-            }
+            // Both arguments and results cross threads for a pool call.
+            let affinity = match task_local_type(func, &send_by_rust_type) {
+                None => Affinity::Unrestricted,
+                Some(ty) if execution_mode == ExecutionMode::Blocking => {
+                    return Err(BindgenError::InvalidContract {
+                        package: pkg.clone(),
+                        message: format!(
+                            "blocking function `{}` uses task-local Rust handle `{ty}` in an argument or result. Add `{ty}` to `[rust.{pkg}].send_types` if it implements `Send + Sync` or remove the function from `blocking`",
+                            func.rust.rust_path
+                        ),
+                    });
+                }
+                Some(_) => Affinity::CreatorThread,
+            };
 
             functions.push(ExportedFunctionSummary {
                 finch_name: func.finch_name.clone(),
@@ -446,6 +447,9 @@ impl BindingPackageSummary {
     /// Recomputes the deterministic 64-bit FNV-1a fingerprint of this summary.
     pub fn recompute_fingerprint(&self) -> u64 {
         let mut h = Fnv1a64::new();
+        // Invalidate callers compiled before generated bindings dispatched
+        // through the runtime's native stack and joined worker entry points.
+        h.write_str("finch-rust-call-v2");
         h.write_u32(self.abi_version);
         h.write_str(&self.package_name);
         h.write_str(&self.crate_name);
@@ -785,27 +789,24 @@ fn classify_return_ownership(
     }
 }
 
-fn compute_call_affinity(
+fn task_local_type(
     func: &MappedFunction,
     send_by_rust_type: &BTreeMap<String, bool>,
-) -> Affinity {
+) -> Option<String> {
+    // A constructor creates a handle on the worker. Its result needs the
+    // same proof as an argument, even inside Result or Option.
+    let mut refs = std::collections::BTreeSet::new();
     if func.rust.receiver != ReceiverKind::None
         && let Some(owner) = &func.rust.owner_type
-        && !send_by_rust_type.get(owner).copied().unwrap_or(false)
     {
-        return Affinity::CreatorThread;
+        refs.insert(owner.clone());
     }
-
+    func.rust.return_type.collect_opaque_types(&mut refs);
     for p in &func.rust.params {
-        let mut refs = std::collections::BTreeSet::new();
         p.ty.collect_opaque_types(&mut refs);
-        for ty_name in refs {
-            if !send_by_rust_type.get(&ty_name).copied().unwrap_or(false) {
-                return Affinity::CreatorThread;
-            }
-        }
     }
-    Affinity::Unrestricted
+    refs.into_iter()
+        .find(|name| !send_by_rust_type.get(name).copied().unwrap_or(false))
 }
 
 /// Deterministic 64-bit FNV-1a hasher (independent of `std::hash::RandomState`).

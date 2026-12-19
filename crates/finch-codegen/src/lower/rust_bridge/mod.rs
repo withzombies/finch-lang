@@ -3,6 +3,7 @@
 //! foreign declarations retain their declared calling convention.
 
 mod arguments;
+mod dispatch;
 mod results;
 
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Type, Value, types};
@@ -91,6 +92,10 @@ fn call(
     {
         return Err(invalid());
     }
+    if let Some(abi) = fl.cg.mir.rust_functions.get(name) {
+        return dispatch::invoke(fl, fb, name, id, abi, args, ret);
+    }
+    // The only remaining call is the generated, bounded buffer deallocator.
     let inst = fb.ins().call(fref, args);
     Ok(fb.inst_results(inst).first().copied())
 }

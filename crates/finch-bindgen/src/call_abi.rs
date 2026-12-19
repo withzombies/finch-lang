@@ -9,7 +9,10 @@ use crate::summary::{
 use finch_sema::module_loader::{RustFunctionAbi, RustSlot as Slot};
 
 pub(crate) fn signature(function: &ExportedFunctionSummary) -> RustFunctionAbi {
-    let mut call = RustFunctionAbi::default();
+    let mut call = RustFunctionAbi {
+        blocking: function.execution_mode == crate::summary::ExecutionMode::Blocking,
+        ..Default::default()
+    };
     if let Some(receiver) = function.receiver_ownership {
         call.params.push(Slot::Pointer);
         match receiver {

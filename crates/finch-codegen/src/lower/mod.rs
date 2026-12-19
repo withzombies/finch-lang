@@ -141,6 +141,8 @@ pub struct ModuleCodegen<'a> {
     // Cranelift owns the signature and checks redeclarations. Keep only
     // the ID needed to reference an import while emitting function bodies.
     extern_funcs: HashMap<String, ClifFuncId>,
+    /// One fixed-signature native trampoline per imported Rust symbol.
+    rust_thunks: HashMap<String, ClifFuncId>,
     pub descriptors: DescriptorTable,
     pub string_literals: HashMap<String, DataId>,
     pub par_thunk_entries: HashMap<FuncId, ParThunkEntry>,
@@ -181,6 +183,7 @@ impl<'a> ModuleCodegen<'a> {
             source_map: options.source_map.as_ref(),
             func_abis: HashMap::new(),
             extern_funcs: HashMap::new(),
+            rust_thunks: HashMap::new(),
             descriptors: DescriptorTable::default(),
             string_literals: HashMap::new(),
             par_thunk_entries: HashMap::new(),

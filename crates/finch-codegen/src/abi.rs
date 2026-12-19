@@ -627,7 +627,9 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         ),
 
         // FFI bridge
-        symbols::RT_FFI_CALL => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32]),
+        symbols::RT_FFI_CALL | symbols::RT_FFI_CALL_JOINED => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32])
+        }
         symbols::RT_BUFFER_BORROW_PIN | symbols::RT_BUFFER_BORROW_UNPIN => {
             make(&[PTR_CLIF_TYPE], &[])
         }

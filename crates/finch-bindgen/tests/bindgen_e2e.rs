@@ -337,7 +337,7 @@ exports = [
 ]
 renames = {{ "Matcher::new" = "compile" }}
 blocking = ["slow_lookup"]
-send_types = ["Matcher"]
+send_types = ["Matcher", "MatchError"]
 "#,
             crate_dir.display()
         ),
@@ -367,7 +367,15 @@ send_types = ["Matcher"]
         }
     );
 
-    // `Matcher` is `is_send = true`; `LocalCounter` and `MatchError` default to `is_send = false`.
+    // The blocking lookup may return a MatchError on a pool thread.
+    // LocalCounter is local, while Matcher and MatchError have Rust proofs.
+    assert!(
+        binding
+            .summary
+            .types
+            .iter()
+            .any(|t| t.finch_name == "MatchError" && t.is_send)
+    );
     assert!(
         binding
             .summary

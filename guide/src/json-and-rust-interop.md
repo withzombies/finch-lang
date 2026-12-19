@@ -485,23 +485,58 @@ alias in one executable must describe the same binding.
 
 ### When a Rust library calls back on another thread
 
-A Rust library can invoke a callback long after the original call has
-returned. The thread running that callback might have no Finch task.
-Keep the callback in Rust and let it send owned data to a handle. A Finch
-task reads the request, calls a regular Finch closure and hands back its
-answer. No pointer into a Finch stack or string needs to stay alive.
+Suppose a Rust library starts a worker and calls you later. A pointer
+into the original Finch call would have expired. The worker might also
+be an ordinary OS thread with no Finch task. Keep the callback in Rust.
+Have it send owned data to a handle, then run the Finch code on the task
+that owns the handle.
 
-For example, the native callback test uses a Rust `Ticket`. Its selected
-methods receive a request and deliver one reply. Dropping an unanswered
-ticket closes the reply channel, so the worker can exit.
+The integration test in `crates/finch-pkg/tests/rust_callbacks.rs` uses
+a Rust `Ticket`. The worker owns its input string. Its callback sends
+a request through one channel and waits for a reply on another. Dropping
+an unanswered ticket closes the reply channel so the worker can exit.
+
+```toml
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+exports = ["Ticket::start", "Ticket::request", "Ticket::respond", "Ticket::completed"]
+send_types = ["Ticket"]
+blocking = ["Ticket::request", "Ticket::respond"]
+```
+
+There are two independent decisions here.
+
+- `send_types` lets an instance cross a thread boundary. Rust checks
+  `Send + Sync`. Because the selected `request` and `respond` methods
+  take `&mut self`, Finch requires one owner at a time.
+- `blocking` puts particular calls on the runtime’s bounded pool.
+  Finch parks the calling task until the operation finishes. Other
+  calls run on the current worker’s native stack. A blocking call
+  borrows its inputs through the join, so cancellation can stay pending
+  until Rust returns. Use a timeout or a way to close the operation
+  when a worker could wait forever.
+
+Here the parent gives the ticket to a child. The child calls the
+ordinary Finch closure once, replies to the worker, then returns the
+ticket alongside the reply. The worker wraps the reply in brackets.
 
 ```finch,ignore
 import callback
 
+func service(_ ticket: callback.Ticket, _ transform: (String) -> String) -> String {
+    guard let request = ticket.request() else { return "no request" }
+    return ticket.respond(transform(request)).unwrapOr("failed")
+}
+
 func answer(_ ticket: callback.Ticket) -> (callback.Ticket, String) {
-    guard let text = ticket.request() else { return (ticket, "closed") }
-    let result = ticket.respond("reply " + text)
-    return (ticket, result.unwrapOr("worker closed"))
+    var calls = 0
+    let reply = service(ticket) { text in
+        calls += 1
+        return "reply " + text
+    }
+    precondition(calls == 1)
+    return (ticket, reply)
 }
 
 func main() {
@@ -513,12 +548,17 @@ func main() {
 }
 ```
 
-The package lists `Ticket` in `send_types`, so Rust checks `Send + Sync`.
-The selected methods include a mutable borrow. Finch allows one task to
-own the ticket at a time. The parent can use `back` once the child returns.
-
 **Reject** `answer(ticket)` in the child or a read through an old alias
-after `move ticket`. **Reject** even the move when the Rust type has no
-thread-safety proof. Bindgen also rejects raw callback parameters such as
-`fn(i64) -> i64`. A generated wrapper cannot assume a third-party library
-will call back on the current task or finish before its caller returns.
+after `move ticket`. The parent uses `back` once the child returns.
+**Reject** a blocking call with a task-local Rust object anywhere in
+its signature, even as the error in `Result<T, E>`. A handle created on
+a pool thread must be able to leave it.
+
+If a Rust library offers a thread-safe queue with only shared `&self`
+operations, the same handle can serve two tasks. The `Feed` test uses
+this arrangement to deliver two owned byte arrays. Whichever task wins
+the next read receives that array. The final release drops the queue once.
+
+Bindgen rejects raw callback parameters such as `fn(i64) -> i64`.
+There is no guarantee a third-party library will call back on the current
+task or finish before the original Finch call returns.

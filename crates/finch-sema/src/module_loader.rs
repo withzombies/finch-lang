@@ -132,6 +132,9 @@ pub enum RustSlot {
 /// Argument positions include the receiver for instance methods.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RustFunctionAbi {
+    /// Use a pool thread, joining before the caller releases its borrows.
+    #[serde(default)]
+    pub blocking: bool,
     pub params: Vec<RustSlot>,
     pub result: Option<RustSlot>,
     pub free_buffer: Option<String>,

@@ -1686,11 +1686,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 dest.map_or_else(Operand::const_void, Operand::move_local)
             }
 
-            CallTarget::ExternalFfi {
-                c_symbol,
-                is_blocking,
-                ..
-            } => self.lower_external_ffi_call(eval_rec, c_symbol, *is_blocking, args, ret_ty, span),
+            CallTarget::ExternalFfi { c_symbol, .. } => {
+                self.lower_external_ffi_call(eval_rec, c_symbol, args, ret_ty, span)
+            }
 
             CallTarget::StructInit {
                 struct_def: def,
@@ -1941,7 +1939,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         &mut self,
         eval_rec: Option<(Operand, Ty)>,
         c_symbol: &str,
-        is_blocking: bool,
         args: &[HirExpr],
         ret_ty: &Ty,
         span: Span,
@@ -1994,12 +1991,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
 
         let bb_after = self.b.new_block();
-        let callee = if is_blocking {
-            // Blocking FFI calls route through `rt_ffi_call_blocking` or `Foreign` symbol.
-            MirCallee::foreign(c_symbol)
-        } else {
-            MirCallee::foreign(c_symbol)
-        };
+        // The module carries the execution mode alongside the wrapper's
+        // exact ABI. Both paths return before the unpin calls below.
+        let callee = MirCallee::foreign(c_symbol);
         self.b.call(
             callee,
             eval_args,
