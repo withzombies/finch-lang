@@ -356,3 +356,49 @@ If any public item in the Rust crate cannot cross the C ABI boundary (for exampl
 For complete `json`, `codec`, `Field<T>`, `Encode`, `Decode`, and round-trip/patch helper signatures, see [Codecs (`json` & `codec`)](stdlib/codecs.md).
 
 You are ready for the final chapter covering tests, formatting, the language server, and editor setup: [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).
+### Values that cross the boundary
+
+Call a Rust function with the same Finch values you use elsewhere. For
+example, a Rust helper can return part of the text it borrowed.
+
+```rust
+pub fn first_word(line: &str) -> Option<&str> {
+    line.split_whitespace().next()
+}
+```
+
+With `first_word` selected in `[rust.words]`, that signature appears to
+Finch as `firstWord(_ line: String) -> String?`.
+
+```finch,ignore
+import words
+
+func main() {
+    let bird = words.firstWord("  green finch") ?? "unknown"
+    precondition(bird == "green")
+    precondition(words.firstWord("   ") == nil)
+}
+```
+
+The wrapper copies the returned word while the borrow is still valid.
+The Finch caller can keep the word even when the original string or Rust
+object goes away. Empty text and `nil` remain distinct.
+
+| Rust declaration | Finch value | What happens during a call |
+| --- | --- | --- |
+| `&str` or `&[u8]` parameter | `String` or `[UInt8]` | Borrow a read-only pointer and byte count until the wrapper returns. Embedded zero bytes count as data. |
+| `String` or `Vec<u8>` parameter | `String` or `[UInt8]` | Give Rust its own copy. The caller keeps its original value. |
+| String or byte slice returned by value or by reference | `String` or `[UInt8]` | Copy into Finch storage and release the temporary Rust buffer once. |
+| `Option<T>` | `T?` | Translate a presence flag. Pass `nil` or `.some(value)` as usual. |
+| `Result<T, E>` or `Result<Option<T>, E>` returned | `Result<T, E>` or `Result<T?, E>` | Read only the active payload. Use `match` or `?` in Finch. |
+| Owned Rust object | Opaque handle | Aliases refer to one Rust object. The last Finch release drops it unless a by-value call already consumed it. |
+
+Rust object handles are task-local by default. `send_types` requires the
+Rust compiler to establish `Send + Sync`. If the selected operations also
+take mutable or consuming access, use an exclusive transfer between tasks.
+Do not pass the same handle twice to a call that needs exclusive access,
+or use a handle after Rust has taken it by value.
+
+**Reject** a Rust function returning `&Widget`. An arbitrary borrowed Rust
+object has no general value conversion. Select an operation returning an
+owned `Widget`, or expose the data the caller needs, such as its name.

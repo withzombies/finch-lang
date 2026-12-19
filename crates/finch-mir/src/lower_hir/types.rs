@@ -823,14 +823,16 @@ impl<'pkg> LowerCtx<'pkg> {
             _ => (false, facts.is_send, facts.has_drop),
         };
 
+        let rust_descriptor = self.package.rust_descriptors.get(&def);
         let oid = self.module.add_opaque(
             display_name,
-            needs_arc,
+            needs_arc || rust_descriptor.is_some(),
             is_send,
             facts.can_cycle,
             facts.reaches_cycle,
             has_drop,
         );
+        self.module.opaques[oid.index()].rust_descriptor = rust_descriptor.cloned();
         self.module.opaques[oid.index()].is_storage = def == WellKnown::Atomic.def_id();
         self.opaque_cache.insert(key, oid);
         oid

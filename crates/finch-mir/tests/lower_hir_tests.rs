@@ -2160,6 +2160,7 @@ func main() {
             package_name: "stats".to_string(),
             module_name: "stats".to_string(),
             is_rust_binding: true,
+            rust_abi: Default::default(),
             types: Vec::new(),
             traits: Vec::new(),
             unselected_hints: Vec::new(),

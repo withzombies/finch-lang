@@ -265,6 +265,8 @@ pub struct OpaqueDef {
     pub name: String,
     /// Whether this handle participates in ARC retain/release.
     pub needs_arc: bool,
+    /// Imported descriptor for a Rust box held inside a Finch ARC object.
+    pub rust_descriptor: Option<String>,
     /// Single-owner storage, independently of task shareability.
     pub is_storage: bool,
     /// Whether this handle conforms to `Send`.

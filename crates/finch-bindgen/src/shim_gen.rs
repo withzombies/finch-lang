@@ -5,11 +5,12 @@ use core::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::call_abi::WrapperParams;
 use crate::error::BindgenError;
 use crate::inventory::{ReceiverKind, RustType};
 use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
-use crate::summary::{BindingPackageSummary, sanitize_symbol_segment};
+use crate::summary::{BindingPackageSummary, ExportedFunctionSummary, sanitize_symbol_segment};
 
 /// Classification of an incoming C-ABI `(ptr, len)` byte/string span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,13 +463,28 @@ fn emit_lib_rs(
     }
 
     // Emit C-ABI function/method shims.
+    if mapped.functions.len() != summary.functions.len() {
+        return Err(BindgenError::InvalidContract {
+            package: summary.package_name.clone(),
+            message: "Rust wrapper and Finch binding have different export counts".into(),
+        });
+    }
     for (mapped_fn, summary_fn) in mapped.functions.iter().zip(summary.functions.iter()) {
+        if mapped_fn.rust.rust_path != summary_fn.rust_path {
+            return Err(BindgenError::InvalidContract {
+                package: summary.package_name.clone(),
+                message: format!(
+                    "Rust export `{}` does not match its binding",
+                    mapped_fn.rust.rust_path
+                ),
+            });
+        }
         emit_function_shim(
             &mut out,
             &summary.package_name,
             target_ident,
             mapped_fn,
-            &summary_fn.c_symbol,
+            summary_fn,
         )?;
     }
 
@@ -665,10 +681,11 @@ fn emit_function_shim(
     package_name: &str,
     target_ident: &str,
     mapped_fn: &crate::naming::MappedFunction,
-    c_symbol: &str,
+    summary: &ExportedFunctionSummary,
 ) -> Result<(), BindgenError> {
+    let c_symbol = &summary.c_symbol;
     let func = &mapped_fn.rust;
-    let mut c_params: Vec<String> = Vec::new();
+    let mut c_params = WrapperParams::default();
     let mut prelude_stmts: Vec<String> = Vec::new();
     let mut call_args: Vec<String> = Vec::new();
 
@@ -689,7 +706,7 @@ fn emit_function_shim(
         ReceiverKind::None => {}
         ReceiverKind::SharedRef => {
             let owner = require_owner()?;
-            c_params.push("self_ptr: *const u8".to_string());
+            c_params.push("self_ptr", "*const u8");
             prelude_stmts.push(format!(
                 "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -702,7 +719,7 @@ fn emit_function_shim(
         }
         ReceiverKind::MutRef => {
             let owner = require_owner()?;
-            c_params.push("self_ptr: *mut u8".to_string());
+            c_params.push("self_ptr", "*mut u8");
             prelude_stmts.push(format!(
                 "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -715,7 +732,7 @@ fn emit_function_shim(
         }
         ReceiverKind::ByValue => {
             let owner = require_owner()?;
-            c_params.push("self_ptr: *mut u8".to_string());
+            c_params.push("self_ptr", "*mut u8");
             prelude_stmts.push(format!(
                 "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -783,7 +800,7 @@ fn emit_function_shim(
     let _ = writeln!(
         out,
         "pub unsafe extern \"C\" fn {c_symbol}({}){ret_sig} {{",
-        c_params.join(", ")
+        c_params.checked_declaration(package_name, summary, &c_ret_ty)?
     );
     let _ = writeln!(
         out,
@@ -812,7 +829,7 @@ fn emit_param_marshaling(
     target_ident: &str,
     cname: &str,
     ty: &RustType,
-    c_params: &mut Vec<String>,
+    c_params: &mut WrapperParams,
     prelude_stmts: &mut Vec<String>,
     call_args: &mut Vec<String>,
 ) {
@@ -829,12 +846,12 @@ fn emit_param_marshaling(
         | RustType::Usize
         | RustType::F64
         | RustType::Bool => {
-            c_params.push(format!("{cname}: {ty}"));
+            c_params.push(cname, ty);
             call_args.push(cname.to_string());
         }
         RustType::StrRef => {
-            c_params.push(format!("{cname}_ptr: *const u8"));
-            c_params.push(format!("{cname}_len: usize"));
+            c_params.push(format!("{cname}_ptr"), "*const u8");
+            c_params.push(format!("{cname}_len"), "usize");
             prelude_stmts.push(
                 "// SAFETY: Caller guarantees `(ptr, len)` is valid for the duration of this call."
                     .to_string(),
@@ -845,8 +862,8 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::StringOwned => {
-            c_params.push(format!("{cname}_ptr: *const u8"));
-            c_params.push(format!("{cname}_len: usize"));
+            c_params.push(format!("{cname}_ptr"), "*const u8");
+            c_params.push(format!("{cname}_len"), "usize");
             prelude_stmts.push(
                 "// SAFETY: Caller guarantees `(ptr, len)` is valid for copying into an owned `String`."
                     .to_string(),
@@ -857,8 +874,8 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::ByteSliceRef => {
-            c_params.push(format!("{cname}_ptr: *const u8"));
-            c_params.push(format!("{cname}_len: usize"));
+            c_params.push(format!("{cname}_ptr"), "*const u8");
+            c_params.push(format!("{cname}_len"), "usize");
             prelude_stmts.push(
                 "// SAFETY: Caller guarantees `(ptr, len)` is valid for the duration of this call."
                     .to_string(),
@@ -869,8 +886,8 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::VecU8 => {
-            c_params.push(format!("{cname}_ptr: *const u8"));
-            c_params.push(format!("{cname}_len: usize"));
+            c_params.push(format!("{cname}_ptr"), "*const u8");
+            c_params.push(format!("{cname}_len"), "usize");
             prelude_stmts.push(
                 "// SAFETY: Caller guarantees `(ptr, len)` is valid for copying into an owned `Vec<u8>`."
                     .to_string(),
@@ -881,7 +898,7 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::OpaqueRef(name) => {
-            c_params.push(format!("{cname}: *const u8"));
+            c_params.push(cname, "*const u8");
             prelude_stmts.push(format!(
                 "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -894,7 +911,7 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::OpaqueMutRef(name) => {
-            c_params.push(format!("{cname}: *mut u8"));
+            c_params.push(cname, "*mut u8");
             prelude_stmts.push(format!(
                 "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -907,7 +924,7 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::Opaque(name) => {
-            c_params.push(format!("{cname}: *mut u8"));
+            c_params.push(cname, "*mut u8");
             prelude_stmts.push(format!(
                 "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
             ));
@@ -921,7 +938,7 @@ fn emit_param_marshaling(
             call_args.push(cname.to_string());
         }
         RustType::Option(inner) => {
-            c_params.push(format!("{cname}_has: u8"));
+            c_params.push(format!("{cname}_has"), "u8");
             let mut inner_prelude = Vec::new();
             let mut inner_args = Vec::new();
             let inner_name = format!("{cname}_val");
@@ -946,7 +963,7 @@ fn emit_param_marshaling(
         }
         _ => {
             // Unreachable after `inventory::resolve_exports` validation.
-            c_params.push(format!("{cname}: *mut u8"));
+            c_params.push(cname, "*mut u8");
             call_args.push(cname.to_string());
         }
     }
@@ -967,7 +984,9 @@ fn leaf_c_type(ty: &RustType) -> Option<String> {
         | RustType::Usize
         | RustType::F64
         | RustType::Bool => Some(ty.to_string()),
-        RustType::StringOwned | RustType::VecU8 => Some("FinchOwnedBuf".to_string()),
+        RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
+            Some("FinchOwnedBuf".to_string())
+        }
         RustType::Opaque(_) => Some("*mut u8".to_string()),
         _ => Some("*mut u8".to_string()),
     }
@@ -975,6 +994,8 @@ fn leaf_c_type(ty: &RustType) -> Option<String> {
 
 fn marshal_leaf_expr(ty: &RustType, val_expr: &str) -> String {
     match ty {
+        RustType::StrRef => format!("__finch_into_owned_buf(({val_expr}).as_bytes().to_vec())"),
+        RustType::ByteSliceRef => format!("__finch_into_owned_buf(({val_expr}).to_vec())"),
         RustType::StringOwned => format!("__finch_into_owned_buf(({val_expr}).into_bytes())"),
         RustType::VecU8 => format!("__finch_into_owned_buf({val_expr})"),
         RustType::Opaque(_) => {
@@ -998,7 +1019,10 @@ fn emit_out_write(out_ptr: &str, ty: &RustType, val_expr: &str) -> Vec<String> {
     ]
 }
 
-fn emit_return_marshaling(ret_ty: &RustType, c_params: &mut Vec<String>) -> (String, Vec<String>) {
+fn emit_return_marshaling(
+    ret_ty: &RustType,
+    c_params: &mut WrapperParams,
+) -> (String, Vec<String>) {
     match ret_ty {
         RustType::Unit => ("()".to_string(), vec!["__finch_res".to_string()]),
         RustType::I8
@@ -1013,8 +1037,8 @@ fn emit_return_marshaling(ret_ty: &RustType, c_params: &mut Vec<String>) -> (Str
         | RustType::Usize
         | RustType::F64
         | RustType::Bool => (ret_ty.to_string(), vec!["__finch_res".to_string()]),
-        RustType::StringOwned | RustType::VecU8 => {
-            c_params.push("out_ret: *mut FinchOwnedBuf".to_string());
+        RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
+            c_params.push("out_ret", "*mut FinchOwnedBuf");
             let body = emit_out_write("out_ret", ret_ty, "__finch_res");
             ("()".to_string(), body)
         }
@@ -1024,7 +1048,7 @@ fn emit_return_marshaling(ret_ty: &RustType, c_params: &mut Vec<String>) -> (Str
         ),
         RustType::Option(inner) => {
             if let Some(c_ty) = leaf_c_type(inner) {
-                c_params.push(format!("out_some: *mut {c_ty}"));
+                c_params.push("out_some", format!("*mut {c_ty}"));
             }
             let mut body = vec!["match __finch_res {".to_string()];
             body.push("    ::core::option::Option::Some(v) => {".to_string());
@@ -1039,12 +1063,12 @@ fn emit_return_marshaling(ret_ty: &RustType, c_params: &mut Vec<String>) -> (Str
         }
         RustType::Result { ok, err } => match ok.as_ref() {
             RustType::Option(ok_inner) => {
-                c_params.push("out_ok_has: *mut u8".to_string());
+                c_params.push("out_ok_has", "*mut u8");
                 if let Some(c_ty) = leaf_c_type(ok_inner) {
-                    c_params.push(format!("out_ok: *mut {c_ty}"));
+                    c_params.push("out_ok", format!("*mut {c_ty}"));
                 }
                 if let Some(e_ty) = leaf_c_type(err) {
-                    c_params.push(format!("out_err: *mut {e_ty}"));
+                    c_params.push("out_err", format!("*mut {e_ty}"));
                 }
                 let mut body = vec!["match __finch_res {".to_string()];
                 body.push("    ::core::result::Result::Ok(opt_v) => {".to_string());
@@ -1083,10 +1107,10 @@ fn emit_return_marshaling(ret_ty: &RustType, c_params: &mut Vec<String>) -> (Str
             }
             _ => {
                 if let Some(ok_ty) = leaf_c_type(ok) {
-                    c_params.push(format!("out_ok: *mut {ok_ty}"));
+                    c_params.push("out_ok", format!("*mut {ok_ty}"));
                 }
                 if let Some(err_ty) = leaf_c_type(err) {
-                    c_params.push(format!("out_err: *mut {err_ty}"));
+                    c_params.push("out_err", format!("*mut {err_ty}"));
                 }
                 let mut body = vec!["match __finch_res {".to_string()];
                 body.push("    ::core::result::Result::Ok(v) => {".to_string());
@@ -1211,6 +1235,22 @@ send_types = ["Handle"]
         let resolved = resolve_exports("demo", &m.rust["demo"], &inv).unwrap();
         let mapped = map_package_names(&resolved, &m.rust["demo"]).unwrap();
         let summary = BindingPackageSummary::build(&resolved, &mapped, target).unwrap();
+
+        let mut wrong = summary.clone();
+        // One scalar in place of a string's pointer and length must fail
+        // before the wrapper crate is written, even when the name matches.
+        let first_word = wrong
+            .functions
+            .iter_mut()
+            .find(|f| f.rust_path == "first_word")
+            .unwrap();
+        first_word.params[0].finch_type = crate::inventory::FinchType::Int;
+        let mismatch =
+            generate_shim_crate(&m.rust["demo"], &mapped, &wrong, &ShimGenOptions::default());
+        assert!(matches!(
+            mismatch,
+            Err(crate::BindgenError::InvalidContract { .. })
+        ));
 
         let generated = generate_shim_crate(
             &m.rust["demo"],

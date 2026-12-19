@@ -38,6 +38,9 @@ pub struct MirModule {
     pub classes: Vec<ClassDef>,
     /// Opaque runtime / FFI handle definitions.
     pub opaques: Vec<OpaqueDef>,
+    /// C-ABI symbols associated with generated Rust imports only.
+    pub rust_functions:
+        std::collections::BTreeMap<String, finch_sema::module_loader::RustFunctionAbi>,
     /// Object-safe requirements per trait in declaration order.
     pub witness_signatures: std::collections::HashMap<TraitId, Vec<WitnessSignature>>,
     /// Static trait witness tables for `any Trait` dynamic dispatch.
@@ -152,6 +155,7 @@ impl MirModule {
             id,
             name: name.into(),
             needs_arc,
+            rust_descriptor: None,
             is_storage: false,
             is_send,
             can_cycle,

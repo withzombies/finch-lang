@@ -716,6 +716,17 @@ fn lower_call(
         }
         MirCallee::Runtime(name) | MirCallee::Foreign(name) => {
             let dest_ty = destination_ty();
+            if matches!(callee, MirCallee::Foreign(_))
+                && let Some(abi) = mir.rust_functions.get(name)
+            {
+                let result =
+                    super::rust_bridge::lower(fl, fb, name, abi, &lowered_args, &dest_ty, span)?;
+                if let Some(dest) = dest {
+                    fl.write_place(fb, dest, result, span)?;
+                }
+                fb.ins().jump(ok_bb, &[]);
+                return Ok(());
+            }
             let dest_layout = fl.type_layout(&dest_ty);
             if let MirCallee::Runtime(rt_name) = callee
                 && lower_specialized_runtime_call(

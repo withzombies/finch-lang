@@ -658,10 +658,11 @@ exports = "*"
 }
 
 #[test]
-fn rejects_callbacks_and_borrowed_returns_with_helpful_diagnostics() {
+fn rejects_callbacks_and_borrowed_handles_with_helpful_diagnostics() {
     let src = r#"
 pub fn with_cb(f: fn(i64) -> i64) -> i64 { f(1) }
-pub fn borrowed_str(s: &str) -> &str { s }
+pub struct Record;
+pub fn borrowed_record(s: &Record) -> &Record { s }
 "#;
     let toml_src = r#"
 [package]
@@ -685,7 +686,7 @@ exports = "*"
             assert!(cb.reason.contains("callback"));
             let bor = items
                 .iter()
-                .find(|i| i.rust_path == "borrowed_str")
+                .find(|i| i.rust_path == "borrowed_record")
                 .unwrap();
             assert!(bor.reason.contains("borrowed return"));
         }

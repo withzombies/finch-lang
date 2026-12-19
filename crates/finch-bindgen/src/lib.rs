@@ -2,6 +2,7 @@
 //! inventory extractor, Finch naming/label mapper, C-ABI `staticlib` shim
 //! generator, and versioned `.meta` binding summary builder (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
+mod call_abi;
 pub mod error;
 pub mod inventory;
 #[cfg(any(kani, feature = "kani-check"))]

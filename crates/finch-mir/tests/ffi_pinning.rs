@@ -41,6 +41,7 @@ func main() {
         package_name: "stats".into(),
         module_name: "stats".into(),
         is_rust_binding: true,
+        rust_abi: Default::default(),
         functions: vec![ExternalFuncSummary {
             name: "measure".into(),
             owner_type: None,

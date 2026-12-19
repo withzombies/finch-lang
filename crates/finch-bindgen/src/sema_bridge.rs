@@ -41,12 +41,22 @@ pub fn binding_summary_to_external_module(
         let synthetic_def = synthetic_opaque_def_id(ty.type_id);
         opaque_def_ids.insert(ty.finch_name.clone(), synthetic_def);
 
-        let non_send_reason = (!ty.is_send).then(|| {
-            format!(
+        // Send + Sync permits sharing &T. A selected &mut T or T method
+        // also needs exclusive access, which a shared Finch alias cannot
+        // promise. Such handles can still be moved to another task.
+        let non_send_reason = if !ty.is_send {
+            Some(format!(
                 "opaque Rust handle `{}` is task-local by default (add `{}` to `[rust.{}].send_types` if `Send + Sync`)",
                 ty.finch_name, ty.rust_path, summary.package_name
-            )
-        });
+            ))
+        } else if requires_exclusive_handle(summary, &ty.finch_name) {
+            Some(format!(
+                "Rust handle `{}` has mutable or consuming operations. Transfer exclusive ownership with `move`",
+                ty.finch_name
+            ))
+        } else {
+            None
+        };
 
         types.push(ExternalTypeSummary {
             name: ty.finch_name.clone(),
@@ -56,7 +66,7 @@ pub fn binding_summary_to_external_module(
             facts: TypeFacts {
                 is_actor: false,
                 can_transfer: ty.is_send,
-                is_send: ty.is_send,
+                is_send: non_send_reason.is_none(),
                 send_conditional_params: Vec::new(),
                 can_cycle: false,
                 reaches_cycle: false,
@@ -119,11 +129,53 @@ pub fn binding_summary_to_external_module(
         package_name: summary.package_name.clone(),
         module_name: summary.package_name.clone(),
         is_rust_binding: true,
+        rust_abi: rust_abi(summary),
         types,
         traits: Vec::new(),
         functions,
         unselected_hints,
     }
+}
+
+fn requires_exclusive_handle(summary: &BindingPackageSummary, name: &str) -> bool {
+    use crate::summary::ReceiverOwnership;
+    summary.functions.iter().any(|f| {
+        (f.owner_type.as_deref() == Some(name)
+            && matches!(
+                f.receiver_ownership,
+                Some(ReceiverOwnership::BorrowedMut | ReceiverOwnership::Consumed)
+            ))
+            || f.params.iter().any(|p| {
+                let leaf = match &p.finch_type {
+                    FinchType::Optional(inner) => inner.as_ref(),
+                    value => value,
+                };
+                matches!(leaf, FinchType::Opaque(ty) if ty == name)
+                    && matches!(
+                        p.ownership,
+                        ParamOwnership::BorrowedHandleMut
+                            | ParamOwnership::OptionalBorrowedHandleMut
+                            | ParamOwnership::ConsumedHandle
+                            | ParamOwnership::OptionalConsumedHandle
+                    )
+            })
+    })
+}
+
+fn rust_abi(summary: &BindingPackageSummary) -> finch_sema::module_loader::RustModuleAbi {
+    use finch_sema::module_loader::RustModuleAbi;
+
+    let mut abi = RustModuleAbi::default();
+    for ty in &summary.types {
+        abi.descriptors
+            .insert(ty.finch_name.clone(), ty.type_desc_symbol.clone());
+    }
+    for function in &summary.functions {
+        let mut call = crate::call_abi::signature(function);
+        call.free_buffer = summary.free_buf_symbol.clone();
+        abi.functions.insert(function.c_symbol.clone(), call);
+    }
+    abi
 }
 
 /// Converts a `finch-bindgen` [`FinchType`] into a `finch-sema` [`Ty`].

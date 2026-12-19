@@ -383,6 +383,7 @@ func bad() {
         package_name: "clib".to_string(),
         module_name: "clib".to_string(),
         is_rust_binding: true,
+        rust_abi: Default::default(),
         types: vec![],
         traits: vec![],
         functions: vec![ExternalFuncSummary {
@@ -975,6 +976,7 @@ fn external_module_function_with_audited_exit_summary() {
         package_name: "queue".to_string(),
         module_name: "queue".to_string(),
         is_rust_binding: false,
+        rust_abi: Default::default(),
         types: vec![],
         traits: vec![],
         functions: vec![ExternalFuncSummary {

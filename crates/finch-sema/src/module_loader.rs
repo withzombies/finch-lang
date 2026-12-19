@@ -98,6 +98,43 @@ pub struct ExternalTraitSummary {
     pub methods: Vec<ExternalFuncSummary>,
 }
 
+/// Linkage supplied by bindgen. Keep the original symbols because a Finch
+/// import or type name need not match its Rust crate or item path.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RustModuleAbi {
+    pub descriptors: BTreeMap<String, String>,
+    pub functions: BTreeMap<String, RustFunctionAbi>,
+}
+
+/// One machine argument or return register in a generated Rust wrapper.
+/// Finch targets only 64-bit platforms. Keep signedness for the calling
+/// convention, even when the IR stores both values in the same width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RustSlot {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F64,
+    Bool,
+    Pointer,
+}
+
+/// Additional information that cannot be inferred from Finch value types.
+/// Argument positions include the receiver for instance methods.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RustFunctionAbi {
+    pub params: Vec<RustSlot>,
+    pub result: Option<RustSlot>,
+    pub free_buffer: Option<String>,
+    pub consumed: Vec<usize>,
+    pub exclusive: Vec<usize>,
+}
+
 /// Summary of an externally compiled Finch module or Rust FFI crate importable
 /// via `import <module_name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,6 +142,8 @@ pub struct ExternalModuleSummary {
     pub package_name: String,
     pub module_name: String,
     pub is_rust_binding: bool,
+    #[serde(default)]
+    pub rust_abi: RustModuleAbi,
     pub types: Vec<ExternalTypeSummary>,
     pub traits: Vec<ExternalTraitSummary>,
     pub functions: Vec<ExternalFuncSummary>,

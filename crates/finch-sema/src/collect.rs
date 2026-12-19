@@ -424,6 +424,9 @@ pub struct SemaContext {
     pub type_facts: HashMap<DefId, TypeFacts>,
     /// Compiler-owned declarations seeded only into trusted scopes.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
+    /// The bridge supplies these symbols independently of the source spelling.
+    pub rust_functions: std::collections::BTreeMap<String, crate::module_loader::RustFunctionAbi>,
+    pub rust_descriptors: HashMap<DefId, String>,
     /// Inferred per-parameter callback summaries keyed by function/method [`DefId`].
     pub callback_summaries: HashMap<DefId, Vec<ParamSummary>>,
     /// Inferred receiver, argument and result ownership across module boundaries.
@@ -462,6 +465,8 @@ impl SemaContext {
             conformances: Vec::new(),
             type_facts: HashMap::new(),
             runtime_builtins: HashMap::new(),
+            rust_functions: Default::default(),
+            rust_descriptors: HashMap::new(),
             callback_summaries: HashMap::new(),
             ownership_summaries: HashMap::new(),
             exit_summaries: HashMap::new(),
@@ -765,10 +770,18 @@ impl SemaContext {
             ..ModuleScope::default()
         };
 
+        if ext.is_rust_binding {
+            self.rust_functions.extend(ext.rust_abi.functions.clone());
+        }
         let mut type_defs: HashMap<String, DefId> = HashMap::new();
         let mut def_remap: HashMap<DefId, DefId> = HashMap::new();
         for et in &ext.types {
             let def_id = self.def_gen.next_id();
+            if ext.is_rust_binding
+                && let Some(symbol) = ext.rust_abi.descriptors.get(&et.name)
+            {
+                self.rust_descriptors.insert(def_id, symbol.clone());
+            }
             if let Some(src_def) = et.source_def_id {
                 def_remap.insert(src_def, def_id);
             }

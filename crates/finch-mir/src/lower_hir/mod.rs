@@ -174,7 +174,10 @@ impl<'pkg> LowerCtx<'pkg> {
         Self {
             package,
             options,
-            module: MirModule::new(package.package_name.clone()),
+            module: MirModule {
+                rust_functions: package.rust_functions.clone(),
+                ..MirModule::new(package.package_name.clone())
+            },
             diagnostics: DiagnosticBag::new(),
             structs,
             classes,

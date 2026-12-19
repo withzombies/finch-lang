@@ -293,6 +293,9 @@ pub struct TypedPackage {
     pub def_names: HashMap<DefId, String>,
     /// Trusted compiler-private declarations. Never inferred from a source spelling.
     pub runtime_builtins: HashMap<DefId, finch_abi::builtins::BuiltinId>,
+    /// The bridge supplies these symbols independently of the source spelling.
+    pub rust_functions: std::collections::BTreeMap<String, crate::module_loader::RustFunctionAbi>,
+    pub rust_descriptors: HashMap<DefId, String>,
     /// Derived sharing & cycle facts keyed by nominal type [`DefId`].
     pub type_facts: HashMap<DefId, TypeFacts>,
     /// Trait bounds on implementations that can accept erased arguments.

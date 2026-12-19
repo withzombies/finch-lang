@@ -726,7 +726,7 @@ fn classify_leaf_return(
 ) -> (LeafReturnOwnership, bool) {
     match ty {
         RustType::Unit => (LeafReturnOwnership::Unit, false),
-        RustType::StringOwned | RustType::VecU8 => (
+        RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => (
             LeafReturnOwnership::OwnedBuffer {
                 free_symbol: free_sym.to_string(),
             },

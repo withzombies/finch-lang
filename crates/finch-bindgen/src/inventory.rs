@@ -318,11 +318,13 @@ impl RustType {
             | Self::Unit
             | Self::StringOwned
             | Self::VecU8
+            // A returned string or byte slice is copied while the Rust
+            // borrow is live. No Rust lifetime appears in Finch.
+            | Self::StrRef
+            | Self::ByteSliceRef
             | Self::Opaque(_)
             | Self::SelfVal => Ok(()),
-            Self::StrRef
-            | Self::ByteSliceRef
-            | Self::OpaqueRef(_)
+            Self::OpaqueRef(_)
             | Self::OpaqueMutRef(_)
             | Self::SelfRef
             | Self::SelfMutRef => Err(format!(

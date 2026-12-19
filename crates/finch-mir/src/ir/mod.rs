@@ -8,6 +8,7 @@ pub mod stmt;
 pub mod term;
 pub mod types;
 
+pub use finch_sema::module_loader::{RustFunctionAbi, RustSlot};
 pub use func::{
     BasicBlock, ExitActionMeta, HandoffArg, HandoffMeta, HandoffMode, LocalDecl, LocalKind,
     MirFunction, ScopeData,

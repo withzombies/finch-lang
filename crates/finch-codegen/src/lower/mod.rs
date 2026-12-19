@@ -11,6 +11,7 @@ mod actor;
 mod builtins;
 pub(crate) mod emit;
 pub mod func;
+mod rust_bridge;
 pub mod rvalue;
 pub mod stmt;
 pub mod term;
@@ -496,6 +497,10 @@ impl<'a> ModuleCodegen<'a> {
                                 return Err(CodegenError::Module(format!(
                                     "private builtin {name} requires a trusted declaration"
                                 )));
+                            }
+                            if !runtime && let Some(abi) = self.mir.rust_functions.get(name) {
+                                rust_bridge::declare(self, name, abi)?;
+                                continue;
                             }
                             let sig =
                                 match known_runtime_signature(name, default_call_conv(self.target))
