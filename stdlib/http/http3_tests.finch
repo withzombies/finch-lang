@@ -23,7 +23,7 @@ func quicVarintRfc9000AppendixA1Vectors() {
     #expect(quicVarintDecode(h2FromHex("4025"), offset: 0) == .ok((37, 2)))
 
     // Boundary values across 1/2/4/8 byte forms
-    let boundaries = [0, 63, 64, 16383, 16384, 1073741823, 1073741824, 4611686018427387903]
+    let boundaries = [0, 63, 64, 16383, 16384, 1073741823, 1073741824, 0x3FFF_FFFF_FFFF_FFFF]
     for b in boundaries {
         let enc = quicVarintEncode(b)
         #expect(quicVarintDecode(enc, offset: 0) == .ok((b, enc.count)))

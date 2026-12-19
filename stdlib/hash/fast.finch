@@ -8,7 +8,7 @@ pub func crc32(_ data: [UInt8]) -> UInt32 {
 
 /// Extend an IEEE CRC-32 checksum. Use zero before the first chunk.
 pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
-    var crc = prior ^ UInt32(0xFFFFFFFF)
+    var crc = prior ^ UInt32.max
     let poly = UInt32(0xEDB88320)
     for b in data {
         crc = crc ^ UInt32(b)
@@ -22,7 +22,7 @@ pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
             bit += 1
         }
     }
-    return crc ^ UInt32(0xFFFFFFFF)
+    return crc ^ UInt32.max
 }
 
 /// Computes the IEEE 802.3 CRC-32 checksum of `data` formatted as 8 lowercase hex characters.

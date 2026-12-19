@@ -31,8 +31,8 @@ func termAnsiAwareLayoutAndBars() {
 
 @Test
 func barsClampExtremeCoordinatesAndKeepFullWidthProgressExact() {
-    let high = 9223372036854775807
-    let low = -9223372036854775807 - 1
+    let high = Int.max
+    let low = Int.min
     #expect(bar(startCol: 1, spanCols: high, width: 5) == "·████")
     #expect(bar(startCol: low, spanCols: -1, width: 5) == "·····")
     #expect(progressBar(completed: high - 1, total: high, width: 5) == "████░")

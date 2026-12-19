@@ -127,8 +127,8 @@ func syncActorCellLifecycleAndPostScopeClosed() {
 
 @Test
 func syncShardMaskHandlesNegativeAndMinInt() {
-    let minInt = -9223372036854775807 - 1
-    let maxInt = 9223372036854775807
+    let minInt = Int.min
+    let maxInt = Int.max
     #expect(shardMask(0) == 0)
     #expect(shardMask(1) == 1)
     #expect(shardMask(31) == 31)

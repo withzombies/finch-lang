@@ -92,7 +92,7 @@ impl BigInt {
         guard let u = self.mag.toUInt64() else {
             return nil
         }
-        let maxPos: UInt64 = 9_223_372_036_854_775_807
+        let maxPos: UInt64 = UInt64(Int.max)
         if self.sign > 0 {
             if u <= maxPos {
                 return .some(Int(u))
@@ -102,9 +102,9 @@ impl BigInt {
         if u <= maxPos {
             return .some(-Int(u))
         }
-        let minMag: UInt64 = 9_223_372_036_854_775_808
+        let minMag: UInt64 = 0x8000_0000_0000_0000
         if u == minMag {
-            return .some(-9_223_372_036_854_775_807 - 1)
+            return .some(Int.min)
         }
         return nil
     }

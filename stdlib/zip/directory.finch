@@ -48,7 +48,7 @@ func directory<R: SeekableByteReader>(_ source: R, _ limits: Limits) -> Result<D
             guard short(tail, i + 4) == 0 && short(tail, i + 6) == 0 && short(tail, i + 8) == count else {
                 return .err(ArchiveError(entry: label, issue: .unsupported("multiple disks")))
             }
-            guard count < 65535 && size < 0xffffffff && offset < 0xffffffff else {
+            guard count < Int(UInt16.max) && size < 0xFFFF_FFFF && offset < 0xFFFF_FFFF else {
                 return .err(ArchiveError(entry: label, issue: .unsupported("ZIP64")))
             }
             guard count <= limits.maxEntries else {
@@ -124,7 +124,7 @@ func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Li
         let stored = word(head, 20)
         let size = word(head, 24)
         let offset = word(head, 42)
-        guard short(head, 34) == 0 && short(head, 6) <= 20 && stored != 0xffffffff && size != 0xffffffff && offset != 0xffffffff else {
+        guard short(head, 34) == 0 && short(head, 6) <= 20 && stored != 0xFFFF_FFFF && size != 0xFFFF_FFFF && offset != 0xFFFF_FFFF else {
             return .err(ArchiveError(entry: name, issue: .unsupported("ZIP version, disk or size")))
         }
         guard method == 0 || method == 8 else {

@@ -42,8 +42,8 @@ func randomBytesU64HexAndRejectNegative() {
 
 @Test
 func randomBoundsPreserveBothHalvesOfTheSignedRange() {
-    let low = -9_223_372_036_854_775_808
-    let high = 9_223_372_036_854_775_807
+    let low = Int.min
+    let high = Int.max
     let sign: UInt64 = 0x8000_0000_0000_0000
     guard let all = RandomIntBounds.checked(low, high, closed: true) else {
         #expect(false)

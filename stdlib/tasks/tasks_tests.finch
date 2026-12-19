@@ -243,7 +243,7 @@ func tasksCombinableEmptyCombineRecordAtAndReset() {
     let emptyTotal: Int = acc.combine { (a: Int, b: Int) in a + b }
     #expect(emptyTotal == 10)
 
-    let minInt = -9223372036854775807 - 1
+    let minInt = Int.min
     acc.recordAt(minInt, { (v: Int) in v + 2 })
     acc.recordAt(0, { (v: Int) in v + 3 })
     acc.recordAt(-1, { (v: Int) in v + 7 })

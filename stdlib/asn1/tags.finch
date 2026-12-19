@@ -247,7 +247,7 @@ impl ObjectIdentifier {
             while idx < bytes.count {
                 let b = Int(bytes[idx])
                 idx += 1
-                if acc > 72057594037927935 {
+                if acc > (Int.max >> 7) {
                     return .err(.invalidOid("OID subidentifier overflow"))
                 }
                 acc = (acc << 7) | (b & 127)

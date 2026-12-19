@@ -96,7 +96,7 @@ func rejectSpecialFilesDisagreementsAndDescriptorCorruption() {
     #expect(verify(offset).err() != nil)
     let encrypted = endian.writeU16(1, into: data, at: central + 8, order: .little) ?? []
     #expect(verify(encrypted).err() != nil)
-    let zip64 = endian.writeU32(0xffffffff, into: data, at: central + 24, order: .little) ?? []
+    let zip64 = endian.writeU32(0xFFFF_FFFF, into: data, at: central + 24, order: .little) ?? []
     #expect(verify(zip64).err() != nil)
 }
 

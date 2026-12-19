@@ -38,7 +38,7 @@ pub func socks5ConnectRequest(host: String, port: Int) -> Result<[UInt8], IOErro
             .appending(UInt8(name.count))
             .appending(contentsOf: name)
     }
-    if port < 1 || port > 65535 {
+    if port < 1 || port > Int(UInt16.max) {
         return .err(.other("socks5: port out of range"))
     }
     return .ok(endian.appendU16(UInt16(port), to: req, order: .big))

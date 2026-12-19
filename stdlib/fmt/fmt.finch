@@ -289,8 +289,8 @@ func fmtQuantitiesAndNumbers() {
 
 @Test
 func fmtFullWidthQuantitiesAndExactRounding() {
-    let hi = 9223372036854775807
-    let lo = -9223372036854775808
+    let hi = Int.max
+    let lo = Int.min
     #expect(bytes(hi) == "8388608.0 TB")
     #expect(bytes(lo) == "-8388608.0 TB")
     #expect(bytes(-1048576) == "-1.0 MB")

@@ -6,8 +6,8 @@ func stringsParseIntDecimalAndSigns() {
     #expect(parseInt("42") == .ok(42))
     #expect(parseInt("+12345") == .ok(12345))
     #expect(parseInt("-98765") == .ok(-98765))
-    #expect(parseInt("9223372036854775807") == .ok(9223372036854775807))
-    #expect(parseInt("-9223372036854775808") == .ok(-9223372036854775807 - 1))
+    #expect(parseInt("9223372036854775807") == .ok(Int.max))
+    #expect(parseInt("-9223372036854775808") == .ok(Int.min))
 }
 
 @Test

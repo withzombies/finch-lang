@@ -52,7 +52,7 @@ impl DerCursor {
         var more = (firstCont & 128) != 0
         while more {
             let nextB = self.readByte()?
-            if num > 72057594037927935 {
+            if num > (Int.max >> 7) {
                 return .err(.codec(.invalidValue("high-tag number overflow")))
             }
             num = (num << 7) | (nextB & 127)

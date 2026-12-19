@@ -78,10 +78,10 @@ func bulkList(_ items: [String]) -> [RespValue] {
 }
 
 func checkedAdd(_ a: Int, _ b: Int) -> Int? {
-    if b > 0 && a > 9223372036854775807 - b {
+    if b > 0 && a > Int.max - b {
         return nil
     }
-    if b < 0 && a < -9223372036854775807 - 1 - b {
+    if b < 0 && a < Int.min - b {
         return nil
     }
     return .some(a + b)
@@ -214,7 +214,7 @@ func applyKv(
             delta = d
         }
         if name == "decr" || name == "decrby" {
-            if delta == -9223372036854775807 - 1 {
+            if delta == Int.min {
                 return (data, .serverError("ERR decrement would overflow"))
             }
             delta = -delta

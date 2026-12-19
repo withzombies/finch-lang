@@ -17,7 +17,7 @@ impl HostPort {
     pub static func of(_ host: String, port: Int) -> Result<HostPort, AddrParseError> {
         if host.isEmpty { return .err(.emptyHost) }
         if !rt_ip_valid_host(host) { return .err(.invalidHost(host)) }
-        if port < 1 || port > 65535 { return .err(.portOutOfRange(port)) }
+        if port < 1 || port > Int(UInt16.max) { return .err(.portOutOfRange(port)) }
         return .ok(HostPort(host: host, port: port))
     }
 
@@ -181,7 +181,7 @@ func parsePortDigits(_ text: String) -> Result<Int, AddrParseError> {
         }
         acc = next
     }
-    if acc < 1 || acc > 65535 {
+    if acc < 1 || acc > Int(UInt16.max) {
         return .err(.portOutOfRange(acc))
     }
     return .ok(acc)

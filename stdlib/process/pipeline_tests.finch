@@ -180,8 +180,8 @@ func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
 func processFieldLengthIsCheckedBeforeNarrowing() {
     #expect(!fitsProcessField(-1))
     #expect(fitsProcessField(0))
-    #expect(fitsProcessField(4294967295))
-    #expect(!fitsProcessField(4294967296))
+    #expect(fitsProcessField(Int(UInt32.max)))
+    #expect(!fitsProcessField(Int(UInt32.max) + 1))
 }
 
 @Test

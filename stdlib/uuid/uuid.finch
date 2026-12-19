@@ -98,7 +98,7 @@ func assemble(_ entropy: Result<[UInt8], CryptoError>, millis: Int?) -> Result<U
     let raw = Uuid.fromBytes(data)?
     let low = (raw.low & ((UInt64(1) << 62) - 1)) | (UInt64(1) << 63)
     if let time = millis {
-        if time < 0 || time > 0xffffffffffff { return .err(.timestampOutOfRange) }
+        if time < 0 || time > 0xFFFF_FFFF_FFFF { return .err(.timestampOutOfRange) }
         let high = (UInt64(time) << 16) | 0x7000 | (raw.high & 0xfff)
         return .ok(Uuid(high: high, low: low))
     }

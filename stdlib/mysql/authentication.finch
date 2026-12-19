@@ -92,7 +92,7 @@ func sha1Digest(_ input: [UInt8]) -> [UInt8] {
             var f: UInt32 = 0
             var k: UInt32 = 0
             if t < 20 {
-                f = (b & c) | ((b ^ UInt32(0xFFFFFFFF)) & d)
+                f = (b & c) | ((b ^ UInt32.max) & d)
                 k = 0x5A827999
             } else if t < 40 {
                 f = b ^ c ^ d

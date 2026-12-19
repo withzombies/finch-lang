@@ -51,7 +51,7 @@ impl<W: io.ByteWriter> ZipWriter<W> {
     }
 
     func emit(_ bytes: [UInt8], _ name: String) -> Result<Void, ArchiveError> {
-        guard bytes.count < 0xffffffff - self.offset else {
+        guard bytes.count < 0xFFFF_FFFF - self.offset else {
             return .err(ArchiveError(entry: name, issue: .limit("ZIP32 archive size")))
         }
         archive.write(self.output, bytes, entry: name)?
@@ -103,7 +103,7 @@ impl<W: io.ByteWriter> ZipWriter<W> {
         if self.closed { return .err(ArchiveError(entry: name, issue: .closed)) }
         self.closed = true
         let path = if kind == .directory && !name.hasSuffix("/") { name + "/" } else { name }
-        guard self.records.count < 65534 && size < 0xffffffff && path.utf8.count <= 65535 else {
+        guard self.records.count < 65534 && size < 0xFFFF_FFFF && path.utf8.count <= Int(UInt16.max) else {
             return .err(ArchiveError(entry: name, issue: .limit("ZIP32 header fields")))
         }
         let entry = self.index.accept(path, kind: kind, size: size)?

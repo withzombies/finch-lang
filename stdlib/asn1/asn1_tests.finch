@@ -15,8 +15,8 @@ struct CertMeta: Equatable, Debug, Encode, Decode {
 
 @Test
 func asn1MinimalDerIntegerEncodingAndRoundTrip() {
-    let intMax = 9223372036854775807
-    let intMin = -9223372036854775807 - 1
+    let intMax = Int.max
+    let intMin = Int.min
 
     let v0 = Asn1Value.fromInt(0)
     #expect(v0 == .integer([UInt8(0)]))

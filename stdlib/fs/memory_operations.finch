@@ -327,7 +327,7 @@ impl FileSystem for MemFs {
                         updated = updated.inserting(.dir(448, clock), forKey: target)
                     }
                     case let .file(data, permissions, _) => {
-                        if bytes > 9223372036854775807 - data.count {
+                        if bytes > Int.max - data.count {
                             return (st, .err(.invalidInput("copy byte count overflow")))
                         }
                         files += 1

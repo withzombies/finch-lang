@@ -230,8 +230,8 @@ func mathNativeLibmTranscendentalsAndRounding() {
 
 @Test
 func mathFloorDivisionAndRemainderAtLimits() {
-    let low = -9223372036854775808
-    let high = 9223372036854775807
+    let low = Int.min
+    let high = Int.max
     #expect(divModFloor(-1, by: 86400) == .ok((-1, 86399)))
     #expect(divModFloor(7, by: -3) == .ok((-3, -2)))
     #expect(divModFloor(-7, by: -3) == .ok((2, -1)))
@@ -247,8 +247,8 @@ func mathFloorDivisionAndRemainderAtLimits() {
 
 @Test
 func mathModulusNormalizesBeforeMultiplication() {
-    let low = -9223372036854775808
-    let high = 9223372036854775807
+    let low = Int.min
+    let high = Int.max
     #expect(Modulus.of(-1).isNone && Modulus.of(0).isNone)
     guard let one = Modulus.of(1) else { #expect(false)
         return }
@@ -262,7 +262,7 @@ func mathModulusNormalizesBeforeMultiplication() {
     #expect(large.add(high - 1, high - 1) == high - 2)
     #expect(large.subtract(low, 1) == high - 2)
     #expect(large.multiply(low, low) == 1)
-    #expect(large.pow(-1, exponent: 18446744073709551615) == high - 1)
+    #expect(large.pow(-1, exponent: UInt.max) == high - 1)
 }
 
 @Test

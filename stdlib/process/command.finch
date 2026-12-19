@@ -209,7 +209,7 @@ impl Command {
 // All variable-size fields are counted in bytes in the v1 job format.
 // Validate before building an argument array or narrowing the count to UInt32.
 func fitsProcessField(_ count: Int) -> Bool {
-    count >= 0 && count <= 4294967295
+    count >= 0 && count <= Int(UInt32.max)
 }
 
 func validKey(_ key: String) -> Bool {

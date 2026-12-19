@@ -89,9 +89,9 @@ pub func quicVarintEncode(_ v: Int) -> [UInt8] {
         return endian.encodeU16(UInt16(v) | 0x4000, order: .big)
     }
     if v < 1073741824 {
-        return endian.encodeU32(UInt32(v) | 0x80000000, order: .big)
+        return endian.encodeU32(UInt32(v) | 0x8000_0000, order: .big)
     }
-    return endian.encodeU64(UInt64(v) | 0xc000000000000000, order: .big)
+    return endian.encodeU64(UInt64(v) | 0xC000_0000_0000_0000, order: .big)
 }
 
 /// Decodes a QUIC variable-length integer starting at `offset`, returning `(value, nextOffset)`.

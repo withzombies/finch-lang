@@ -87,7 +87,7 @@ func parsePortText(_ portText: String) -> Result<Int?, UriError> {
         return .err(.invalidPort(portText))
     }
     let parsed = strings.parseInt(portText).unwrapOr(-1)
-    if parsed < 0 || parsed > 65535 {
+    if parsed < 0 || parsed > Int(UInt16.max) {
         return .err(.invalidPort(portText))
     }
     return .ok(.some(parsed))

@@ -84,7 +84,7 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
             var num = 0
             while j < n && isDigitByte(Int(raw[j])) {
                 num = num * 10 + (Int(raw[j]) - 48)
-                if num > 65535 {
+                if num > Int(UInt16.max) {
                     return .err(.syntax("placeholder number too large at byte \(i)"))
                 }
                 j += 1

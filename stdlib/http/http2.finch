@@ -35,7 +35,7 @@ impl H2Frame {
         out = h2AppendBe24(out, len)
         out = out.appending(UInt8(self.frameType & 255))
         out = out.appending(UInt8(self.flags & 255))
-        out = h2AppendBe32(out, self.streamId & 2147483647)
+        out = h2AppendBe32(out, self.streamId & 0x7FFF_FFFF)
         return out.appending(contentsOf: self.payload)
     }
 }
@@ -55,7 +55,7 @@ pub func h2DecodeFrame(_ bytes: [UInt8], offset: Int) -> Result<(H2Frame, Int), 
     }
     let frameType = Int(bytes[offset + 3])
     let flags = Int(bytes[offset + 4])
-    let streamId = h2ReadBe32(bytes, offset + 5)? & 2147483647
+    let streamId = h2ReadBe32(bytes, offset + 5)? & 0x7FFF_FFFF
     let payload = bytes.slice(payloadStart..<(payloadStart + length))
     let frame = H2Frame(frameType: frameType, flags: flags, streamId: streamId, payload: payload)
     return .ok((frame, payloadStart + length))
@@ -87,7 +87,7 @@ pub func h2HeadersFrame(streamId: Int, block: [UInt8], endStream: Bool) -> H2Fra
     return H2Frame(
         frameType: H2_FRAME_HEADERS,
         flags: flags,
-        streamId: streamId & 2147483647,
+        streamId: streamId & 0x7FFF_FFFF,
         payload: block,
     )
 }
@@ -98,7 +98,7 @@ pub func h2DataFrame(streamId: Int, payload: [UInt8], endStream: Bool) -> H2Fram
     return H2Frame(
         frameType: H2_FRAME_DATA,
         flags: flags,
-        streamId: streamId & 2147483647,
+        streamId: streamId & 0x7FFF_FFFF,
         payload: payload,
     )
 }
@@ -122,11 +122,11 @@ pub func h2PingFrame(_ opaque8: [UInt8], ack: Bool) -> H2Frame {
 /// Builds an HTTP/2 WINDOW_UPDATE frame.
 pub func h2WindowUpdateFrame(streamId: Int, increment: Int) -> H2Frame {
     let empty: [UInt8] = []
-    let payload = h2AppendBe32(empty, increment & 2147483647)
+    let payload = h2AppendBe32(empty, increment & 0x7FFF_FFFF)
     return H2Frame(
         frameType: H2_FRAME_WINDOW_UPDATE,
         flags: 0,
-        streamId: streamId & 2147483647,
+        streamId: streamId & 0x7FFF_FFFF,
         payload: payload,
     )
 }
@@ -134,7 +134,7 @@ pub func h2WindowUpdateFrame(streamId: Int, increment: Int) -> H2Frame {
 /// Builds an HTTP/2 GOAWAY frame.
 pub func h2GoawayFrame(lastStreamId: Int, errorCode: Int, debug: [UInt8]) -> H2Frame {
     var payload: [UInt8] = []
-    payload = h2AppendBe32(payload, lastStreamId & 2147483647)
+    payload = h2AppendBe32(payload, lastStreamId & 0x7FFF_FFFF)
     payload = h2AppendBe32(payload, errorCode)
     payload = payload.appending(contentsOf: debug)
     return H2Frame(frameType: H2_FRAME_GOAWAY, flags: 0, streamId: 0, payload: payload)
@@ -147,7 +147,7 @@ pub func h2RstStreamFrame(streamId: Int, errorCode: Int) -> H2Frame {
     return H2Frame(
         frameType: H2_FRAME_RST_STREAM,
         flags: 0,
-        streamId: streamId & 2147483647,
+        streamId: streamId & 0x7FFF_FFFF,
         payload: payload,
     )
 }
@@ -192,7 +192,7 @@ pub func h2ParseGoaway(_ f: H2Frame) -> Result<H2Goaway, HttpError> {
     if f.payload.count < 8 {
         return .err(.protocolError("HTTP/2 GOAWAY payload must be at least 8 bytes"))
     }
-    let lastStreamId = h2ReadBe32(f.payload, 0)? & 2147483647
+    let lastStreamId = h2ReadBe32(f.payload, 0)? & 0x7FFF_FFFF
     let errorCode = h2ReadBe32(f.payload, 4)?
     let debug = f.payload.slice(8..<f.payload.count)
     return .ok(H2Goaway(lastStreamId: lastStreamId, errorCode: errorCode, debug: debug))
@@ -206,7 +206,7 @@ pub func h2ParseWindowUpdate(_ f: H2Frame) -> Result<Int, HttpError> {
     if f.payload.count != 4 {
         return .err(.protocolError("HTTP/2 WINDOW_UPDATE payload must be 4 bytes"))
     }
-    let inc = h2ReadBe32(f.payload, 0)? & 2147483647
+    let inc = h2ReadBe32(f.payload, 0)? & 0x7FFF_FFFF
     if inc == 0 {
         return .err(.protocolError("HTTP/2 WINDOW_UPDATE increment must be non-zero"))
     }

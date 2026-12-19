@@ -311,14 +311,14 @@ func publishedZeroSeedVectorsAndAliasSharing() {
 
 @Test
 func boundsRetryAndBothSignedExtremes() {
-    let max: UInt64 = 0xffffffffffffffff
+    let max: UInt64 = UInt64.max
     let sign = UInt64(1) << 63
     let words = ScriptedWords(words: [3, 4, 0, max, sign, sign - 1, sign])
     // 2^64 % 6 = 4. Three must be rejected, four is accepted.
     #expect(words.int(in: 1..<7) == .ok(5))
     #expect(words.draws == 2)
-    let lo = -9223372036854775808
-    let hi = 9223372036854775807
+    let lo = Int.min
+    let hi = Int.max
     #expect(words.int(through: lo...hi) == .ok(lo))
     #expect(words.int(through: lo...hi) == .ok(hi))
     #expect(words.int(through: lo...hi) == .ok(0))
@@ -351,7 +351,7 @@ func validationAndSingletonsNeedNoDraws() {
     #expect(source.bytes(0).unwrapOr([42]).isEmpty)
     #expect(source.draws == 0)
     #expect(int(in: 1..<1) == .err(.emptyRange))
-    #expect(int(through: 9223372036854775807...9223372036854775807) == .ok(9223372036854775807))
+    #expect(int(through: Int.max...Int.max) == .ok(Int.max))
     #expect(choice(empty) == .err(.emptyPopulation))
     #expect(sample(empty, count: 0).unwrapOr([1]).isEmpty)
     #expect(bytes(0).unwrapOr([1]).isEmpty)
@@ -364,7 +364,7 @@ func validationAndSingletonsNeedNoDraws() {
 
 @Test
 func scriptedPartialBlocksAndUnitEndpoints() {
-    let high: UInt64 = 0xffffffffffffffff
+    let high: UInt64 = UInt64.max
     let source = ScriptedWords(words: [0, high, 0, high, 0x0807060504030201, 0x0b0a09, 42])
     #expect(!source.coin())
     #expect(source.coin())

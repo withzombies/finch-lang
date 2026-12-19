@@ -248,7 +248,7 @@ func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool) -> R
     let framing = http1Framing(head.headers)?
     let empty = isHead || head.status == 204 || head.status == 304
     let remaining = if empty || framing.0 { 0 } else { framing.1 ?? -1 }
-    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: 9223372036854775807))
+    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: Int.max))
 }
 
 func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {

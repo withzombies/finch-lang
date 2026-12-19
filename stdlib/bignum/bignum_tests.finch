@@ -29,7 +29,7 @@ func bignumUIntZeroOneConstructorsAndConversions() {
     #expect(BigUInt.fromInt(0) == .ok(z))
     #expect(BigUInt.fromInt(42).isOk)
 
-    let maxU64: UInt64 = 18_446_744_073_709_551_615
+    let maxU64: UInt64 = UInt64.max
     let bigMax = BigUInt.fromUInt64(maxU64)
     #expect(bigMax.toString() == "18446744073709551615")
     #expect(bigMax.toHex() == "ffffffffffffffff")
@@ -219,8 +219,8 @@ func bignumUIntRsaDiffieHellman256BitModPow() {
 
 @Test
 func bignumIntMinBoundaryAndCanonicalZero() {
-    let intMin = -9_223_372_036_854_775_807 - 1
-    let intMax = 9_223_372_036_854_775_807
+    let intMin = Int.min
+    let intMax = Int.max
 
     let bMin = BigInt.fromInt(intMin)
     let bMax = BigInt.fromInt(intMax)

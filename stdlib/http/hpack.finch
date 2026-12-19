@@ -217,7 +217,7 @@ pub func hpackDecodeInt(
             return .err(.protocolError("HPACK integer overflow"))
         }
         let chunk = (b & 127) << shift
-        if value > 4611686018427387903 - chunk {
+        if value > 0x3FFF_FFFF_FFFF_FFFF - chunk {
             return .err(.protocolError("HPACK integer overflow"))
         }
         value += chunk

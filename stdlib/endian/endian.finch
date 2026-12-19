@@ -50,9 +50,9 @@ impl Float32 {
     /// payload bits and keep at least one set bit to distinguish infinity.
     pub static func fromFloat64(_ value: Float64) -> Float32 {
         let bits = value.toBits()
-        let sign = UInt32((bits >> 32) & 0x80000000)
+        let sign = UInt32((bits >> 32) & 0x8000_0000)
         let exponent = Int((bits >> 52) & 2047)
-        let fraction = bits & 0xfffffffffffff
+        let fraction = bits & 0x000F_FFFF_FFFF_FFFF
         if exponent == 2047 {
             var payload = UInt32(fraction >> 29)
             if fraction != 0 && payload == 0 { payload = 1 }
@@ -313,7 +313,7 @@ func oddOffsetsAndTruncatedWords() {
     #expect(readU32(frame, at: 1, order: .little) == .some(UInt32(0x04030201)))
     #expect(readU32(frame, at: 2, order: .little) == nil)
     #expect(writeU32(UInt32(0), into: frame, at: -1, order: .big) == nil)
-    #expect(writeU16(UInt16(0), into: frame, at: 9223372036854775807, order: .little) == nil)
+    #expect(writeU16(UInt16(0), into: frame, at: Int.max, order: .little) == nil)
     let copy = writeU16(UInt16(0xbbaa), into: frame, at: 1, order: .little).unwrapOr([])
     let expected: [UInt8] = [255, 170, 187, 3, 4]
     #expect(frame[1] == UInt8(1))
@@ -322,7 +322,7 @@ func oddOffsetsAndTruncatedWords() {
 
 @Test
 func signedWritesPreserveHighBitsAtOddOffsets() {
-    let low: Int64 = -9_223_372_036_854_775_808
+    let low: Int64 = Int64.min
     let frame: [UInt8] = [42, 0, 0, 0, 0, 0, 0, 0, 0, 99]
     let a = writeI64(low, into: frame, at: 1, order: .big).unwrapOr([])
     let b = writeI32(-1, into: a, at: 3, order: .little).unwrapOr([])
@@ -336,7 +336,7 @@ func signedWritesPreserveHighBitsAtOddOffsets() {
 
 @Test
 func preserveFloatingPointWords() {
-    let words: [UInt32] = [0, 0x80000000, 1, 0x7fffff, 0x800000, 0x7f800000, 0xff800000, 0x7fc12345, 0xff800001]
+    let words: [UInt32] = [0, 0x8000_0000, 1, 0x7fffff, 0x800000, 0x7f800000, 0xff800000, 0x7fc12345, 0xff800001]
     for word in words {
         let v = Float32.fromBits(word)
         let wire = encodeF32(v, order: .little)

@@ -154,7 +154,7 @@ pub func pumpBytes<A: ByteReader, B: ByteWriter>(from source: A, to sink: B) -> 
             return .ok(total)
         }
         guard chunk.count <= 16384 else { return .err(.other("reader exceeded requested size")) }
-        guard total <= 9223372036854775807 - chunk.count else { return .err(.limitExceeded) }
+        guard total <= Int.max - chunk.count else { return .err(.limitExceeded) }
         sink.writeAll(chunk)?
         total += chunk.count
     }

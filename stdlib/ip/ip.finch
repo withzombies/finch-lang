@@ -69,8 +69,8 @@ impl IpAddress {
 
     /// Convert exactly the IPv4-mapped IPv6 range ::ffff:0:0/96.
     pub func unmapped() -> IpAddress {
-        if !self.v4 && self.high == UInt(0) && (self.low >> UInt(32)) == UInt(65535) {
-            return IpAddress(v4: true, high: UInt(0), low: self.low & UInt(0xFFFFFFFF))
+        if !self.v4 && self.high == UInt(0) && (self.low >> UInt(32)) == UInt(0xFFFF) {
+            return IpAddress(v4: true, high: UInt(0), low: self.low & UInt(0xFFFF_FFFF))
         }
         return self
     }
@@ -153,14 +153,14 @@ impl SocketAddress {
 
     /// Build an endpoint without a zone. Ports must be in `0...65535`.
     pub static func of(_ address: IpAddress, port: Int) -> Result<SocketAddress, AddressError> {
-        if port < 0 || port > 65535 { return .err(.invalidPort(port)) }
+        if port < 0 || port > Int(UInt16.max) { return .err(.invalidPort(port)) }
         return .ok(SocketAddress(ip: address, number: port, scope: nil))
     }
 
     /// Build an IPv6 endpoint with a scope identifier. Reject zones on IPv4
     /// addresses.
     pub static func of(_ address: IpAddress, port: Int, zone: String) -> Result<SocketAddress, AddressError> {
-        if port < 0 || port > 65535 { return .err(.invalidPort(port)) }
+        if port < 0 || port > Int(UInt16.max) { return .err(.invalidPort(port)) }
         if address.v4 { return .err(.invalidZone(zone)) }
         let text = "[\(address.description())%\(zone)]:\(port)"
         guard case let .ok(endpoint) = SocketAddress.parse(text) else { return .err(.invalidZone(zone)) }
