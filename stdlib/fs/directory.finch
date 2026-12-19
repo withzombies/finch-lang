@@ -10,8 +10,9 @@ pub class PendingDirectory {
 }
 
 impl Root {
-    /// A rename preserves identity. Deletion can eventually recycle a
-    /// token, so check the expected contents when recovering old writes.
+    /// Identify a file across renames, appends and in-place writes. Atomic
+    /// replacement changes the token. Check contents too when recovering
+    /// old writes because deletion can eventually recycle a token.
     pub func fileToken(_ name: String) -> Result<String, FsError> {
         let relative = relativeName(name, directory: false)?
         match self.storage {
@@ -22,7 +23,7 @@ impl Root {
                 match st.nodes[key] {
                     case .none => { return .err(.notFound(key)) }
                     case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
-                    case let .some(.file(_, _, birth)) => { return .ok("memory-\(birth)") }
+                    case let .some(.file(file)) => { return .ok("memory-\(file.birth)") }
                 }
             }
         }
@@ -46,9 +47,9 @@ impl Root {
                             match st.nodes[path] {
                                 case .none => { return (st, .err(.notFound(path))) }
                                 case .some(.dir(_, _)) => { return (st, .err(.isDirectory(path))) }
-                                case let .some(.file(_, _, birth)) => {
+                                case let .some(.file(file)) => {
                                     if let expected = token {
-                                        if expected != "memory-\(birth)" { return (st, .err(.invalidInput("file replaced before removal"))) }
+                                        if expected != "memory-\(file.birth)" { return (st, .err(.invalidInput("file replaced before removal"))) }
                                     }
                                     let next = MemFsState(nodes: st.nodes.removing(path), clock: st.clock + 1)
                                     return (next, .ok(()))
@@ -163,7 +164,7 @@ func memPublishDirectory(
         clock += 1
         let copied: MemNode = match node {
             case let .dir(mode, _) => .dir(mode, clock)
-            case let .file(data, mode, _) => .file(data, mode, clock)
+            case let .file(file) => .file(file.copy(birth: clock, modified: clock))
         }
         nodes = nodes.inserting(copied, forKey: key)
     }

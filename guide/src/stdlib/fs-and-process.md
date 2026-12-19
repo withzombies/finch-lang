@@ -179,7 +179,12 @@ separately, since they can still change its contents.
 
 A staged writer's `fileToken()` identifies the file before publication.
 After a successful rename, `root.fileToken(name)` reports the same
-token. Pass `matching: .some(token)` to `root.removeFile(name, matching:)`
+token. Appending to a log, truncating it with `writeString` or copying
+data into it with `copyFile` keeps that token even as the contents
+change. Publishing a replacement with `atomicWriteString` changes the
+token. Both `OsFs` and `MemFs` follow these rules.
+
+Pass `matching: .some(token)` to `root.removeFile(name, matching:)`
 to check it before removing a file. A different token means a
 replacement has taken the name. Tokens can eventually be recycled.
 For recovery after an interruption, verify the contents too. On disk

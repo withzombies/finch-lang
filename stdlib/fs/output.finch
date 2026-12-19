@@ -57,14 +57,14 @@ impl Root {
                     return .err(.notFound(memParentPath(key)))
                 }
                 match node {
-                    case .file(_, _, _) => { return .err(.notDirectory(memParentPath(key))) }
+                    case .file(_) => { return .err(.notDirectory(memParentPath(key))) }
                     case .dir(_, _) => {}
                 }
                 if let entry = st.nodes[key] {
                     if !replace { return .err(.alreadyExists(name)) }
                     match entry {
                         case .dir(_, _) => { return .err(.isDirectory(name)) }
-                        case .file(_, _, _) => {}
+                        case .file(_) => {}
                     }
                 }
                 // Reserve a distinct identity before publication, even

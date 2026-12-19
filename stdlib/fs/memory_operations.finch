@@ -7,7 +7,7 @@ impl FileSystem for MemFs {
         let st = self.state.read()
         return match st.nodes[name] {
             case let .some(.dir(_, born)) => .ok(Root(storage: .memory(self, born)))
-            case .some(.file(_, _, _)) => .err(.notDirectory(name))
+            case .some(.file(_)) => .err(.notDirectory(name))
             case .none => .err(.notFound(name))
         }
     }
@@ -17,8 +17,8 @@ impl FileSystem for MemFs {
         return self.state.withLock { st in
             var res: Result<[UInt8], FsError> = .err(.notFound(norm))
             match st.nodes[norm] {
-                case let .some(.file(data, _, _)) => {
-                    res = .ok(data)
+                case let .some(.file(file)) => {
+                    res = .ok(file.data)
                 }
                 case .some(.dir(_, _)) => {
                     res = .err(.isDirectory(norm))
@@ -44,25 +44,7 @@ impl FileSystem for MemFs {
     }
 
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        let norm = memNormalizePath(path)?
-        if norm == "/" {
-            return .err(.isDirectory("/"))
-        }
-        return self.state.withLock { st in
-            match memCheckAncestorsAreDirs(st.nodes, norm) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
-            var perms = 420
-            match st.nodes[norm] {
-                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(norm))) }
-                case let .some(.file(_, existingPerms, _)) => { perms = existingPerms }
-                case .none => {}
-            }
-            let nextClock = st.clock + 1
-            let updated = st.nodes.inserting(.file(data, perms, nextClock), forKey: norm)
-            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
-        }
+        self.writeFile(path, data, using: .truncate)
     }
 
     func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -70,34 +52,7 @@ impl FileSystem for MemFs {
     }
 
     func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        let norm = memNormalizePath(path)?
-        if norm == "/" {
-            return .err(.isDirectory("/"))
-        }
-        return self.state.withLock { st in
-            match memCheckAncestorsAreDirs(st.nodes, norm) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
-            let nextClock = st.clock + 1
-            match st.nodes[norm] {
-                case .some(.dir(_, _)) => {
-                    let res: Result<Void, FsError> = .err(.isDirectory(norm))
-                    return (st, res)
-                }
-                case let .some(.file(existing, perms, _)) => {
-                    let combined = concatBytes(existing, data)
-                    let updated = st.nodes.inserting(.file(combined, perms, nextClock), forKey: norm)
-                    let res: Result<Void, FsError> = .ok(())
-                    return (MemFsState(nodes: updated, clock: nextClock), res)
-                }
-                case .none => {
-                    let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: norm)
-                    let res: Result<Void, FsError> = .ok(())
-                    return (MemFsState(nodes: updated, clock: nextClock), res)
-                }
-            }
-        }
+        self.writeFile(path, data, using: .append)
     }
 
     func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -105,7 +60,7 @@ impl FileSystem for MemFs {
     }
 
     func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        self.writeBytes(path, data)
+        self.writeFile(path, data, using: .replace)
     }
 
     func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
@@ -113,22 +68,7 @@ impl FileSystem for MemFs {
     }
 
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
-        let norm = memNormalizePath(path)?
-        if norm == "/" {
-            return .err(.alreadyExists("/"))
-        }
-        return self.state.withLock { st in
-            match memCheckAncestorsAreDirs(st.nodes, norm) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
-            if st.nodes.containsKey(norm) {
-                return (st, .err(.alreadyExists(norm)))
-            }
-            let nextClock = st.clock + 1
-            let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: norm)
-            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
-        }
+        self.writeFile(path, data, using: .exclusive)
     }
 
     func metadata(_ path: String) -> Result<Metadata, FsError> {
@@ -144,13 +84,13 @@ impl FileSystem for MemFs {
             )
             match st.nodes[norm] {
                 case .none => {}
-                case let .some(.file(data, perms, mtime)) => {
+                case let .some(.file(file)) => {
                     meta = Metadata(
                         exists: true,
                         kind: .file,
-                        size: data.count,
-                        permissions: perms,
-                        modifiedEpochSeconds: mtime,
+                        size: file.data.count,
+                        permissions: file.mode,
+                        modifiedEpochSeconds: file.modified,
                         modifiedNanos: 0
                     )
                 }
@@ -206,7 +146,7 @@ impl FileSystem for MemFs {
                 case .ok(_) => {}
             }
             let nextClock = st.clock + 1
-            let updated = st.nodes.inserting(.dir(493, nextClock), forKey: norm)
+            let updated = st.nodes.inserting(.dir(0o755, nextClock), forKey: norm)
             return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
         }
     }
@@ -231,7 +171,7 @@ impl FileSystem for MemFs {
                 case .some(.dir(_, _)) => {
                     res = .err(.isDirectory(norm))
                 }
-                case .some(.file(_, _, _)) => {
+                case .some(.file(_)) => {
                     let updated = st.nodes.removing(norm)
                     nextSt = MemFsState(nodes: updated, clock: st.clock + 1)
                 }
@@ -249,7 +189,7 @@ impl FileSystem for MemFs {
         return self.state.withLock { st in
             match st.nodes[norm] {
                 case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(norm))) }
+                case .some(.file(_)) => { return (st, .err(.notDirectory(norm))) }
                 case .some(.dir(_, _)) => {}
             }
             for k in st.nodes.keys() {
@@ -271,7 +211,7 @@ impl FileSystem for MemFs {
         return self.state.withLock { st in
             match st.nodes[norm] {
                 case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(norm))) }
+                case .some(.file(_)) => { return (st, .err(.notDirectory(norm))) }
                 case .some(.dir(_, _)) => {}
             }
             var updated = st.nodes.removing(norm)
@@ -295,7 +235,7 @@ impl FileSystem for MemFs {
         return self.state.withLock { st in
             match st.nodes[src] {
                 case .none => { return (st, .err(.notFound(src))) }
-                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(src))) }
+                case .some(.file(_)) => { return (st, .err(.notDirectory(src))) }
                 case .some(.dir(_, _)) => {}
             }
             if st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
@@ -304,7 +244,7 @@ impl FileSystem for MemFs {
                 case .ok(_) => {}
             }
             var clock = st.clock + 1
-            var updated = st.nodes.inserting(MemNode.dir(448, clock), forKey: dst)
+            var updated = st.nodes.inserting(MemNode.dir(0o700, clock), forKey: dst)
             var files = 0
             var directories = 0
             var bytes = 0
@@ -324,15 +264,17 @@ impl FileSystem for MemFs {
                 match node {
                     case .dir(_, _) => {
                         directories += 1
-                        updated = updated.inserting(.dir(448, clock), forKey: target)
+                        updated = updated.inserting(.dir(0o700, clock), forKey: target)
                     }
-                    case let .file(data, permissions, _) => {
-                        if bytes > Int.max - data.count {
+                    case let .file(file) => {
+                        if bytes > Int.max - file.data.count {
                             return (st, .err(.invalidInput("copy byte count overflow")))
                         }
                         files += 1
-                        bytes += data.count
-                        updated = updated.inserting(.file(data, 384 | (permissions & 64), clock), forKey: target)
+                        bytes += file.data.count
+                        let mode = 0o600 | (file.mode & 0o100)
+                        let copied = file.copy(mode: mode, birth: clock, modified: clock)
+                        updated = updated.inserting(.file(copied), forKey: target)
                     }
                 }
             }
@@ -356,19 +298,11 @@ impl FileSystem for MemFs {
             return .err(.isDirectory("/"))
         }
         return self.state.withLock { st in
-            var data: [UInt8] = []
+            let source: MemFile
             match st.nodes[src] {
-                case .none => {
-                    let res: Result<Int, FsError> = .err(.notFound(src))
-                    return (st, res)
-                }
-                case .some(.dir(_, _)) => {
-                    let res: Result<Int, FsError> = .err(.isDirectory(src))
-                    return (st, res)
-                }
-                case let .some(.file(d, _, _)) => {
-                    data = d
-                }
+                case .none => { return (st, .err(.notFound(src))) }
+                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(src))) }
+                case let .some(.file(file)) => { source = file }
             }
             if src == dst {
                 return (st, .err(.invalidInput("source and destination identify the same file")))
@@ -377,13 +311,17 @@ impl FileSystem for MemFs {
                 case let .err(e) => { return (st, .err(e)) }
                 case .ok(_) => {}
             }
+            // Like the OS backend, copyFile truncates an existing destination.
+            let tick = st.clock + 1
+            var birth = tick
             match st.nodes[dst] {
                 case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
-                case _ => {}
+                case let .some(.file(file)) => { birth = file.birth }
+                case .none => {}
             }
-            let nextClock = st.clock + 1
-            let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: dst)
-            return (MemFsState(nodes: updated, clock: nextClock), .ok(data.count))
+            let copied = source.copy(birth: birth, modified: tick)
+            let updated = st.nodes.inserting(.file(copied), forKey: dst)
+            return (MemFsState(nodes: updated, clock: tick), .ok(source.data.count))
         }
     }
 

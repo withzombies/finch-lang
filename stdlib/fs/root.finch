@@ -26,7 +26,7 @@ impl Root {
                 return match st.nodes[key] {
                     case .none => .err(.notFound(name))
                     case .some(.dir(_, _)) => .err(.isDirectory(name))
-                    case let .some(.file(data, _, _)) => .ok(data)
+                    case let .some(.file(file)) => .ok(file.data)
                 }
             }
         }
@@ -62,10 +62,11 @@ impl Root {
                 match st.nodes[key] {
                     case .none => { return .err(.notFound(name)) }
                     case .some(.dir(_, _)) => { return .err(.isDirectory(name)) }
-                    case let .some(.file(data, _, birth)) => {
+                    case let .some(.file(file)) => {
                         if let token {
-                            if token != "memory-\(birth)" { return .err(.invalidInput("file identity changed")) }
+                            if token != "memory-\(file.birth)" { return .err(.invalidInput("file identity changed")) }
                         }
+                        let data = file.data
                         var offset = 0
                         while offset < data.count {
                             let left = data.count - offset
@@ -195,7 +196,7 @@ func memRootName(_ st: MemFsState, _ identity: Int, _ relative: String) -> Resul
             case let .dir(_, born) => {
                 if born == identity { return .ok(path.join(key, relative)) }
             }
-            case .file(_, _, _) => {}
+            case .file(_) => {}
         }
     }
     return .err(.notFound("open directory has been removed"))
@@ -206,11 +207,11 @@ func memCreateDirectories(_ st: MemFsState, _ directory: String) -> Result<MemFs
     var clock = st.clock
     for name in memAncestorPrefixes(directory) {
         match nodes[name] {
-            case .some(.file(_, _, _)) => { return .err(.notDirectory(name)) }
+            case .some(.file(_)) => { return .err(.notDirectory(name)) }
             case .some(.dir(_, _)) => {}
             case .none => {
                 clock += 1
-                nodes = nodes.inserting(.dir(493, clock), forKey: name)
+                nodes = nodes.inserting(.dir(0o755, clock), forKey: name)
             }
         }
     }
@@ -220,7 +221,7 @@ func memCreateDirectories(_ st: MemFsState, _ directory: String) -> Result<MemFs
 func memList(_ st: MemFsState, directory: String, prefix: String) -> Result<[DirEntry], FsError> {
     match st.nodes[directory] {
         case .none => { return .err(.notFound(directory)) }
-        case .some(.file(_, _, _)) => { return .err(.notDirectory(directory)) }
+        case .some(.file(_)) => { return .err(.notDirectory(directory)) }
         case .some(.dir(_, _)) => {}
     }
     var entries: [DirEntry] = []
@@ -248,12 +249,14 @@ func memWriteBelow(
     }
     match ready.nodes[key] {
         case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
-        case .some(.file(_, _, _)) => {
+        case .some(.file(_)) => {
             if exclusive { return .err(.alreadyExists(key)) }
         }
         case .none => {}
     }
     let clock = ready.clock + 1
-    let updated = ready.nodes.inserting(.file(data, 384, if birth == 0 { clock } else { birth }), forKey: key)
+    let created = if birth == 0 { clock } else { birth }
+    let file = MemFile(data: data, mode: 0o600, birth: created, modified: clock)
+    let updated = ready.nodes.inserting(.file(file), forKey: key)
     return .ok(MemFsState(nodes: updated, clock: clock))
 }

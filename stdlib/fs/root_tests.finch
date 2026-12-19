@@ -234,3 +234,71 @@ func fsPendingDirectoryPublishesOnceOrRollsBack() {
         checkPendingDirectory(files, base)
     }
 }
+
+// Run the same log rotation on both backends. A token identifies the
+// file even while another operation changes its contents.
+func checkLogIdentity<F: FileSystem>(_ files: F, _ folder: String) {
+    guard let root = files.openRoot(folder).ok() else {
+        #expect(false)
+        return
+    }
+    let log = path.join(folder, "requests.log")
+    let seed = path.join(folder, "seed.log")
+    precondition(files.writeString(log, "first\n").isOk)
+    guard let token = root.fileToken("requests.log").ok() else {
+        #expect(false)
+        return
+    }
+    precondition(files.appendString(log, "second\n").isOk)
+    var bytes: [UInt8] = []
+    let read = root.readChunks("requests.log", matching: .some(token)) { chunk in
+        bytes = bytes.appending(contentsOf: chunk)
+        return .ok(())
+    }
+    #expect(read.isOk && String.fromUtf8(bytes) == .some("first\nsecond\n"))
+    precondition(files.writeString(log, "").isOk)
+    #expect(root.fileToken("requests.log") == .ok(token))
+    precondition(files.writeString(seed, "copied").isOk)
+    #expect(files.copyFile(from: seed, to: log) == .ok(6))
+    #expect(root.fileToken("requests.log") == .ok(token))
+    #expect(root.fileToken("seed.log") != .ok(token))
+    precondition(files.atomicWriteString(log, "rotated").isOk)
+    #expect(root.fileToken("requests.log") != .ok(token))
+    #expect(root.removeFile("requests.log", matching: .some(token)).isErr)
+    #expect(root.readString("requests.log") == .ok("rotated"))
+}
+
+@Test
+func fsFileTokensIdentifyFilesAcrossInPlaceWrites() {
+    checkLogIdentity(MemFs.empty(), "/")
+    withOsTestDir("log-identity") { files, base in checkLogIdentity(files, base) }
+}
+
+@Test
+func fsMemoryModificationTimeIsIndependentOfIdentity() {
+    let files = MemFs.empty()
+    guard let root = files.openRoot("/").ok() else {
+        #expect(false)
+        return
+    }
+    precondition(files.writeString("/report", "rows").isOk)
+    let original = root.fileToken("report")
+    guard let before = files.metadata("/report").ok() else {
+        #expect(false)
+        return
+    }
+    precondition(files.setPermissions("/report", mode: 0o640).isOk)
+    #expect(root.fileToken("report") == original)
+    #expect(files.metadata("/report").ok()?.modifiedEpochSeconds == .some(before.modifiedEpochSeconds))
+    precondition(files.appendString("/report", "\n").isOk)
+    guard let after = files.metadata("/report").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(after.modifiedEpochSeconds > before.modifiedEpochSeconds)
+    #expect(after.permissions == 0o640)
+    #expect(root.fileToken("report") == original)
+    #expect(files.copyFile(from: "/report", to: "/clone").isOk)
+    #expect(files.metadata("/clone").ok()?.permissions == .some(0o640))
+    #expect(root.fileToken("clone") != original)
+}

@@ -13,7 +13,7 @@ pub class MemFs {
 impl MemFs {
     /// Creates an empty in-memory filesystem containing only the root directory `"/"`.
     pub static func empty() -> MemFs {
-        let initial: Map<String, MemNode> = ["/": MemNode.dir(493, 1)]
+        let initial: Map<String, MemNode> = ["/": MemNode.dir(0o755, 1)]
         return MemFs(state: Mutex(MemFsState(nodes: initial, clock: 1)))
     }
 
@@ -38,7 +38,7 @@ impl MemFs {
         if mode < 0 {
             return .err(.invalidInput("negative permissions mode"))
         }
-        let masked = mode & 4095
+        let masked = mode & 0o7777
         return self.state.withLock { st in
             var nextSt = st
             var res: Result<Void, FsError> = .ok(())
@@ -46,10 +46,9 @@ impl MemFs {
                 case .none => {
                     res = .err(.notFound(norm))
                 }
-                case let .some(.file(data, _, _)) => {
-                    let nextClock = st.clock + 1
-                    let updated = st.nodes.inserting(.file(data, masked, nextClock), forKey: norm)
-                    nextSt = MemFsState(nodes: updated, clock: nextClock)
+                case let .some(.file(file)) => {
+                    let updated = st.nodes.inserting(.file(file.copy(mode: masked)), forKey: norm)
+                    nextSt = MemFsState(nodes: updated, clock: st.clock + 1)
                 }
                 case let .some(.dir(_, born)) => {
                     let nextClock = st.clock + 1
@@ -80,7 +79,7 @@ impl MemFs {
                 case .ok(_) => {}
             }
             match srcNode {
-                case .file(_, _, _) => {
+                case .file(_) => {
                     match st.nodes[dst] {
                         case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
                         case _ => {}
@@ -94,7 +93,7 @@ impl MemFs {
                         return (st, .err(.invalidInput("cannot move directory into itself")))
                     }
                     match st.nodes[dst] {
-                        case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(dst))) }
+                        case .some(.file(_)) => { return (st, .err(.notDirectory(dst))) }
                         case .some(.dir(_, _)) => {
                             let dstPrefix = dst + "/"
                             for k in st.nodes.keys() {
@@ -126,8 +125,55 @@ impl MemFs {
 // Private helpers
 
 enum MemNode {
-    case file([UInt8], Int, Int)
+    case file(MemFile)
     case dir(Int, Int)
+}
+
+// A token follows the same file across edits and renames. Only a new
+// file takes a fresh birth tick. Its last content change is independent.
+struct MemFile {
+    let data: [UInt8]
+    let mode: Int
+    let birth: Int
+    let modified: Int
+}
+
+enum MemWrite: Equatable {
+    case truncate
+    case append
+    case exclusive
+    case replace
+}
+
+impl MemFs {
+    func writeFile(_ path: String, _ data: [UInt8], using action: MemWrite) -> Result<Void, FsError> {
+        let name = memNormalizePath(path)?
+        return self.state.withLock { st in
+            match memCheckAncestorsAreDirs(st.nodes, name) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            let current = st.nodes[name]
+            if action == .exclusive && current.isSome {
+                return (st, .err(.alreadyExists(name)))
+            }
+            let tick = st.clock + 1
+            let mode = if action == .replace { 0o600 } else { 0o644 }
+            var file = MemFile(data: data, mode: mode, birth: tick, modified: tick)
+            match current {
+                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(name))) }
+                case let .some(.file(existing)) => {
+                    if action != .replace {
+                        let bytes = if action == .append { existing.data.appending(contentsOf: data) } else { data }
+                        file = existing.copy(data: bytes, modified: tick)
+                    }
+                }
+                case .none => {}
+            }
+            let nodes = st.nodes.inserting(.file(file), forKey: name)
+            return (MemFsState(nodes: nodes, clock: tick), .ok(()))
+        }
+    }
 }
 
 struct MemFsState {
@@ -183,7 +229,7 @@ func memCheckAncestorsAreDirs(_ nodes: Map<String, MemNode>, _ normalized: Strin
         let anc = prefixes[i]
         match nodes[anc] {
             case .none => { return .err(.notFound(anc)) }
-            case .some(.file(_, _, _)) => { return .err(.notDirectory(anc)) }
+            case .some(.file(_)) => { return .err(.notDirectory(anc)) }
             case .some(.dir(_, _)) => {}
         }
         i += 1
@@ -246,17 +292,9 @@ func sortStrings(_ items: [String]) -> [String] {
     return out
 }
 
-func concatBytes(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
-    var out = a
-    for byte in b {
-        out = out.appending(byte)
-    }
-    return out
-}
-
 func memNodeKind(_ node: MemNode) -> EntryKind {
     match node {
-        case .file(_, _, _) => .file
+        case .file(_) => .file
         case .dir(_, _) => .directory
     }
 }
