@@ -10,13 +10,102 @@ Finch models iteration and streaming uniformly around **pull-based `Iterable` / 
 
 ---
 
+[Ranges and lazy views](ranges.md) covers sequential operations such as
+`take`, `drop`, `stepBy`, `chunked` and `windows` on streams and sequences.
+
 ## The Pull Model (`Iterable.cursor(in:)`)
 
-Every standard collection (`[T]`, `[K: V]`, `Set<T>`, `String`, `Range<T>`, `ClosedRange<T>`, `Utf8View`, `ScalarView`) and every `Stream<T>` conforms to [`Iterable`](prelude.md#iterable-and-cursor):
+A `for` loop can read any [`Iterable`](prelude.md#iterable-and-cursor).
+Pass a collection to start at the beginning, or pass a cursor to resume.
+Arrays, sets, dictionaries, strings, UTF-8 views, scalar views, ranges,
+queues, stacks and ring buffers are all `Sequence` types. Their `iter()`
+methods open independent cursors. An array cursor keeps its original
+snapshot if you later assign a different array to the variable.
 
-- **`for item in source`** creates an implicit traversal `Scope`, calls `source.cursor(in: scope)`, pulls items with `cursor.next()`, and **cancels and drains** all producer tasks on normal exit, `break`, `return`, `?`, or cancellation.
-- **Manual traversal** uses `withScope { scope in let c = source.cursor(in: scope) ... }` so the compiler guarantees the cursor and its producers never outlive `scope`.
-- Cursors are task-local `class` instances and never `Send`.
+```finch
+func first<S: Iterable>(_ source: S) -> S.Item? {
+    for item in source { return .some(item) }
+    return nil
+}
+
+func main() {
+    let values = [10, 20, 30, 40]
+    let it = values.iter()
+    let alias = it.iter()
+    assert(it.next() == .some(10))
+    for n in alias {
+        assert(n == 20)
+        break
+    }
+    assert(first(it) == .some(30))
+    assert(alias.next() == .some(40))
+    assert(it.next().isNone && alias.next().isNone)
+    assert(first(values) == .some(10))
+}
+```
+
+The two cursor names share one position. Neither the loop's `break` nor
+the helper's `return` closes or rewinds it. Calling `first(values)` starts
+a separate traversal.
+
+### Manual reads and cleanup
+
+A `Stream<T>` may start workers when opened. `withCursor` opens one
+traversal and lends its cursor to the body, which can suspend during a
+read. The body may call helpers and run several loops over that cursor.
+
+```finch
+func main() {
+    let buffered = [10, 20, 30, 40].stream().buffer(capacity: 1)
+    let second = buffered.withCursor { it in
+        for value in it {
+            assert(value == 10)
+            break
+        }
+        return it.next()
+    }
+    assert(second == .some(20))
+}
+```
+
+The inner loop leaves the producer running. The enclosing `withCursor`
+stops and drains it on exit. A `for` loop that opens the stream itself
+has the same responsibility on exhaustion, `break`, `return`, `?` and
+cancellation. Code that already owns a scope can use
+`source.cursor(in: scope)` explicitly.
+
+```finch,compile_fail
+func main() {
+    let stream = [1, 2].stream()
+    let saved = stream.withCursor { it in it.iter() }
+    print(saved.next().unwrapOr(0))
+}
+```
+
+**Reject** returning a borrowed cursor. The producer belongs to the
+traversal and may have stopped by the time the caller reads it. Returning
+an independent item is fine. **Reject** `stream.iter()` for the same
+reason. Use `for` or `withCursor` to bound the traversal.
+
+### Closure-backed cursors
+
+`iter.pullFromArray` opens a `PullSource<T>` that implements `Cursor`.
+`iter.lazyIterable` creates a `PullIterable<T>` sequence from a factory.
+Here the first cursor resumes, and the factory supplies another that
+starts over.
+
+```finch
+import iter
+
+func main() {
+    let source = iter.lazyIterable { iter.pullFromArray(["a", "b"]) }
+    let it = source.iter()
+    assert(it.next() == .some("a"))
+    for word in it { assert(word == "b") }
+    assert(it.next().isNone)
+    assert(source.iter().next() == .some("a"))
+}
+```
 
 ---
 

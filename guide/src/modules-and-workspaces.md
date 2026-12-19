@@ -41,6 +41,17 @@ import json
 import metrics
 ```
 
+For a module used only in inline tests, write
+[`@Test import`](testing-formatting-and-editors.md#test-only-imports).
+An import is local to its module. Consumers declare their own imports.
+
+A compiled module’s `.meta` file records [ownership requirements](isolation-and-sending.md)
+for public calls. It also records whether a method can save its receiver
+or return an alias. If a library starts keeping a reference to an object,
+a client that previously passed that object with `move` may need to change.
+Version 3 includes these facts in the module fingerprint so the compiler
+can invalidate a client even when the written signature stays the same.
+
 ## Packages: binaries and libraries
 
 A Finch package has a `finch.toml` manifest at its root and source files under `src/`:
@@ -83,6 +94,11 @@ test_fixtures = { path = "../test_fixtures" }
 ```
 
 Packages listed under `[dev-dependencies]` are linked **only** during `finch test`, keeping production binaries lean.
+
+An inline test can use `@Test import test_fixtures` anywhere in the
+package's module. An integration suite in `tests/` has its own imports.
+`finch check`, `finch build` and `finch run` skip development dependencies.
+Testing a package never loads its dependencies’ private test suites.
 
 > **Note:** Local `{ path = "..." }` and `{ workspace = true }` Finch dependencies and `[rust.<pkg>]` crate imports are supported today. Remote third-party registry dependencies are not yet enabled; specifying a bare version string produces a diagnostic directing you to `{ path = "..." }` or `{ workspace = true }`.
 

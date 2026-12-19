@@ -4,12 +4,123 @@
 import term
 ```
 
-The `term` module provides ANSI SGR colors (`Color`), an immutable fluent `Style` builder, shorthand styling helpers, ANSI-escape-aware width and padding utilities, horizontal rules, span bars, and progress bars.
+Build a line from literal spans, lay it out in terminal cells and choose
+a color policy at the output destination. Use `term.Span` when another
+import also defines `Span`, such as `datetime`.
 
-- **`Send`**: `Color` and `Style` are immutable value types (`Equatable`, `Debug`) and automatically `Send`.
-- **`onExit` safety**: All functions and methods in `term` are pure value transformations (they return styled `String`s without performing terminal I/O).
+## Spans, lines and builders
 
----
+`Span.text(_:)` makes an unstyled value. `Span.text(_:style:)` applies
+one `Style` to its content. `Line.from(_:)` takes an array of spans,
+discards empty spans and combines adjacent equal styles. `line.appending(_:)`
+returns a new line. Styles never carry into a plain append.
+
+```finch
+import term
+
+func fetched(_ path: String, status: Int) -> term.Line {
+    let color: Color = if status < 400 { .green } else { .red }
+    let row = LineBuilder.new()
+    row.append("GET ")
+    row.append(path, style: Style.new().dim())
+    row.append(" ")
+    row.append("\(status)", style: Style.new().fg(color).bold())
+    return row.build()
+}
+
+func main() {
+    let line = fetched("/birds", status: 200)
+    assert(line.plain() == "GET /birds 200")
+    assert(line.render(mode: .never) == line.plain())
+    assert(term.stripAnsi(line.render(mode: .always)) == line.plain())
+    print(line.render(mode: .auto, to: .stdout))
+}
+```
+
+`LineBuilder.new()` is a task-local class. `append(_:)` and
+`append(_:style:)` add literal strings. `append(span:)` and
+`append(line:)` keep supplied styles. Each `build()` returns an
+immutable snapshot. You can append again or `clear()` the builder
+without changing previous lines. A finished line can cross tasks.
+
+**Reject** an unlabeled span. `append(_:)` takes a `String`. Call
+`builder.append(span: aSpan)` to preserve the span's style.
+
+```finch,compile_fail
+import term
+let builder = LineBuilder.new()
+let aSpan = term.Span.text("ok")
+builder.append(aSpan)
+```
+
+**Reject** sharing the mutable builder with parallel workers. Build
+a line first or let each worker use its own builder.
+
+```finch,compile_fail
+import term
+let builder = LineBuilder.new()
+[1, 2].parEach { n in builder.append("\(n)") }
+```
+
+## Rendering and output
+
+Literal input cannot introduce terminal controls. CR, LF and tab appear
+as `\r`, `\n` and `\t`. Other C0 controls, DEL and C1 controls become
+printable hexadecimal escapes such as `\x1B` for ESC. Markup-like text
+such as `[red]` stays literal. `plain()` returns that printable line.
+Keep original input separately for structured logging.
+
+- `render(mode: .never)` returns the same text as `plain()`.
+- `render(mode: .always)` forces truecolor, even for redirected output.
+- `render(mode: .auto, to: .stdout)` and the `.stderr` form check the
+  selected stream independently. Redirected output, failed detection,
+  `TERM=dumb` and a nonempty `NO_COLOR` request plain text. Explicit
+  modes take priority. Omitting `to:` selects stdout.
+- `Capabilities.detect(to:)` performs the same check. Pass `.plain`,
+  `.basic`, `.indexed` or `.truecolor` to `render(capabilities:)` for
+  deterministic rendering without I/O. Color components are clamped
+  to 0 through 255. Unsupported colors use the nearest palette entry
+  by squared RGB distance, favoring the lowest index on ties.
+- `line.write(mode: .auto, to: .stderr)` builds the record before
+  taking the output lock. It writes the complete line and a newline,
+  then flushes. It returns `false` if the write or flush fails.
+
+Do detection and output outside `onExit`. Rendering emits controls
+only for styled text. Dropping an attribute resets the old style
+and reapplies the next one. The last active style closes once.
+
+## Terminal cells
+
+`columns()` measures the printable line with Unicode 18 grapheme
+segmentation and the `unicode-width` 0.2.3 width tables. A combining
+mark and its base share a cell. Many emoji sequences and East Asian
+characters use two cells. Ambiguous characters default to one cell.
+Pass `wideAmbiguous: true` to use the wide policy for measurement,
+padding or clipping. An emulator's actual widths may vary.
+
+Style boundaries never divide a grapheme. The first code point's
+style applies across the cluster. `paddedLeft(to:)` and `paddedRight(to:)`
+add plain spaces. `truncated(to:ellipsis:)` clips at a cluster boundary,
+reserving room for the ellipsis (default `"…"`) if it fits. A negative
+width means zero. Use `ellipsis: ""` for a hard limit without a marker.
+
+```finch
+import term
+let key = term.Span.text("鳥", style: Style.new().fg(.cyan))
+let row = term.Line.from([key, term.Span.text(" 12")])
+assert(row.columns() == 5)
+assert(row.paddedRight(to: 7).plain() == "鳥 12  ")
+assert(row.truncated(to: 3).plain() == "鳥…")
+assert(row.truncated(to: 1, ellipsis: "").plain() == "")
+let alert = term.Line.from([term.Span.text("stop\n\u{1B}[2J")])
+assert(alert.plain() == "stop\\n\\x1B[2J")
+```
+
+For a status line, use `badgeSpan(_:color:bold:)`, `ruleSpan(_:style:glyph:)`,
+`barSpan(startCol:spanCols:width:style:fill:track:)` or
+`progressBarSpan(completed:total:style:width:useUnicode:)`.
+Supply the resulting span to `append(span:)`. For multiple columns,
+see [terminal tables](fmt.md#joining--auto-sized-tables).
 
 ## `Color`
 
@@ -67,6 +178,10 @@ Renders `"[label]"` styled with `color` and optional bold weight.
 | `bar` | `pub func bar(startCol: Int, spanCols: Int, width: Int, fill: String = "█", track: String = "·") -> String` | Renders a single-line span bar of total `width` where `[startCol, startCol + spanCols)` uses `fill` (clamped to `0...width`). |
 | `progressBar` | `pub func progressBar(completed: Int, total: Int, width: Int = 30, useUnicode: Bool = true) -> String` | Renders a progress bar for `completed / total` (`█`/`░` when Unicode, `#`/`-` when ASCII). |
 
+Both bars return an empty string for a nonpositive width. Progress rounds
+down to the number of complete columns. It uses integer arithmetic even
+when the counters are too large to multiply by the width directly.
+
 ---
 
 ## Example
@@ -91,5 +206,7 @@ func main() {
     assert(term.bar(startCol: 2, spanCols: 3, width: 8) == "··███···")
     assert(term.progressBar(completed: 5, total: 10, width: 10) == "█████░░░░░")
     assert(term.progressBar(completed: 1, total: 4, width: 8, useUnicode: false) == "##------")
+    let total = 9223372036854775807
+    assert(term.progressBar(completed: total - 1, total: total, width: 5) == "████░")
 }
 ```

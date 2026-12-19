@@ -137,6 +137,30 @@ Defines value equality (`==` and `!=`).
 - **Synthesis**: Supported on `struct` and `enum` (`: Equatable`).
 - **Existentials**: Not object-safe for `any Equatable` because `equals(_:)` mentions `Self`; use a generic parameter `<T: Equatable>`.
 
+The operators `==` and `!=` and an array's `contains(_:)` use the same
+equality rule. `UnicodeScalar` compares by scalar value. For an enum,
+equality checks the case first and then each payload. A class can
+implement `Equatable` to choose what equality means for its instances.
+
+```finch
+enum Reply: Equatable {
+    case accepted(Int)
+    case rejected(String)
+}
+
+func main() {
+    let replies: [Reply] = [.accepted(7), .rejected("closed")]
+    assert(replies.contains(.accepted(7)))
+    assert(!replies.contains(.accepted(8)))
+    assert(replies[1] != .rejected("busy"))
+}
+```
+
+**Reject** `a == b` for two instances of `class Ticket { let rank: Int }`.
+The class declares no equality rule. Comparing `ticket == nil` for a
+`Ticket?` only tests whether there is a ticket, so that check is valid
+even without `Equatable`.
+
 ### `Hashable` and `Hasher`
 
 ```finch
@@ -150,6 +174,9 @@ Feeds a value's salient components into a `Hasher` so the value can serve as a `
 - **Supertrait**: `Equatable`. Equal values must feed the same sequence of values into `hasher`.
 - **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `String` (exact UTF-8 bytes), plus `Optional<T>`, `[T]`, and `Set<T>` when their elements conform to `Hashable`. (`Float64` does **not** conform to `Hashable`.)
 - **Synthesis**: Supported on `struct` and `enum` (`: Hashable`; requires `Equatable`).
+
+Arrays hash their elements in index order. Sets with the same members
+produce the same hash regardless of insertion or iteration order.
 
 #### `Hasher`
 
@@ -197,11 +224,17 @@ pub trait Comparable: Equatable {
 }
 ```
 
-Defines a total ordering (`<`, `<=`, `>`, `>=`) and powers `Array.sorted()`.
+`compare(to:)` returns `.less`, `.equal`, or `.greater`. The result gives
+generic code a total order.
 
 - **Supertrait**: `Equatable`.
 - **Standard conformances**: All integer types, `Float64`, and `String` (lexicographic UTF-8 byte order).
 - **Existentials**: Not object-safe (`Self` in signature); use `<T: Comparable>`.
+
+For `Float64`, `compare(to:)` places NaNs after all numbers. Two NaNs
+compare as `.equal`, as do `-0.0` and `0.0`. The operators still follow
+IEEE floating-point rules. A NaN is neither less than, greater than, nor
+equal to any value, including itself. The two signed zeros satisfy `==`.
 
 ```finch
 struct Version: Equatable {
@@ -228,6 +261,10 @@ impl Comparable for Version {
 }
 ```
 
+On a user-defined `Comparable` type, `<`, `<=`, `>`, `>=` and `sorted()`
+all use `compare(to:)`. With the `Version` implementation above,
+`Version(major: 2, minor: 0) > Version(major: 1, minor: 9)` is true.
+
 ### `Display`
 
 ```finch
@@ -250,6 +287,12 @@ pub trait Debug {
 ```
 
 Formats a value for diagnostics, logs, and test failure output.
+A string's debug description adds double quotes and escapes quotes,
+backslashes, tabs, newlines and other control characters. The same
+rule applies inside collections and synthesized values, in
+[formatted fields](../strings-and-collections.md#formatting-with-f-strings)
+with `!r` or `{value=}`, and in `collections.formatDebug`. Use
+`Display` to keep the original text.
 
 - **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Debug`).
@@ -282,10 +325,24 @@ Provides a canonical empty or zero value via a static trait method.
 
 ### `Iterable` and `Cursor`
 
+The prelude has three related traversal traits. Choose the least
+restrictive bound that gives your helper the operations it uses.
+
+| Bound | Operation | What the caller supplies |
+| --- | --- | --- |
+| `S: Iterable` | `for x in source`, `source.withCursor { it in ... }`, `source.cursor(in: scope)` | A source such as a collection, a cursor or a stream |
+| `S: Sequence` | All of the above plus `source.iter()` | A source that can supply a cursor without starting scoped producers |
+| `C: Cursor` | All of the above plus `it.next()` | An existing position on this task |
+
 ```finch
 pub trait Cursor {
     associatedtype Item
     func next() -> Item?
+}
+
+pub trait Sequence {
+    associatedtype Iter: Cursor
+    func iter() -> Iter
 }
 
 pub trait Iterable {
@@ -294,11 +351,21 @@ pub trait Iterable {
 }
 ```
 
-Powers `for x in source` loops and [`streams`](streams.md) pipelines.
+Only a class can implement the standard `Cursor` trait. Its `next()`
+returns `.some(item)` for one item, then `nil` forever after exhaustion.
+An optional item can be `.some(nil)` before exhaustion. A cursor always
+stays on its task, even when the class has only immutable fields.
 
-- **Class requirement for `Cursor`**: Only a `class` may implement `Cursor`. Cursors are mutable and **task-local** (never `Send`).
-- **Scoped traversal**: `for item in source` supplies the traversal `Scope` implicitly and drains any producer tasks started in that scope on normal exit, `break`, `return`, `?`, or cancellation. Manual traversal passes an explicit `Scope` from `withScope`.
-- **Standard `Iterable` types**:
+Finch supplies `Sequence` for each cursor. Its `iter()` returns the same
+object. Finch supplies `Iterable` for each sequence, delegating
+`cursor(in:)` to `iter()` once. **Reject** providing a second
+`iter()` for a cursor or a second `cursor(in:)` for a sequence. Define
+a separate collection type to open fresh positions.
+
+The standard method `func withCursor<R>(_ body: (Self.Iter) -> R) -> R`
+runs the callback once on the calling task. See
+[manual reads and cleanup](streams.md#manual-reads-and-cleanup).
+For `S: Iterable`, `S.Item` names the item type `S.Iter.Item`.
 
 | Type | Yielded `Item` | Order |
 | :--- | :--- | :--- |
@@ -309,6 +376,8 @@ Powers `for x in source` loops and [`streams`](streams.md) pipelines.
 | `Utf8View` (`s.utf8`) | `UInt8` | Raw UTF-8 bytes |
 | `ScalarView` (`s.scalars`) | `UnicodeScalar` | Unicode scalar values |
 | `Range<T>` / `ClosedRange<T>` | `T` | Ascending |
+| `Queue<T>`, `RingBuffer<T>` | `T` | First in, first out |
+| `Stack<T>` | `T` | Last in, first out |
 | `Stream<T>` | `T` | Stage-defined (see [`streams`](streams.md)) |
 
 ### `Drop`
@@ -336,7 +405,9 @@ Marker trait indicating that a value can safely cross task boundaries without in
 
 - **Compiler-derived only**: Manual `impl Send for T` is forbidden.
 - **Derived automatically** for primitives, `String`, tuples, `struct`s, and `enum`s whose fields are all `Send`, as well as `Array`/`Dictionary`/`Set`/`Optional`/`Result`/`Stream`/`Feeder` of `Send` types, `Mutex<T>` (where `T: Send`), `Atomic<Int>`, `Semaphore`, `Service<State>` (for any `State`), `Pool`, `Cancellation`, `Socket`, and `Listener`.
-- **Never `Send`**: User `class`es, unrestricted closure types `(A) -> B`, `Scope`, `Hasher`, `File`, `Reader`, and `Cursor`s.
+- Actors and classes whose stored fields are all fixed, strong and shareable can cross tasks. A class that implements `Cursor` stays task-local.
+- Unrestricted closure types `(A) -> B`, `Scope`, `Hasher`, `File`, `Reader` and cursors do not conform to `Send`.
+- `Send` permits concurrent use. [Mutexes and atomic counters](sync.md#owning-and-borrowing-synchronization-storage) can be borrowed across tasks but still have one owner.
 
 ---
 

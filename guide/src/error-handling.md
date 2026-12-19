@@ -99,6 +99,44 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 If `hotel(trip)` fails while `flight(trip)` is still running, `?` immediately requests cancellation of the sibling task and wakes the parent — even before `air` is read — and waits for all sibling cleanup to finish before returning the error. Without `?`, `par let` leaves the `Result` as ordinary data for you to inspect later.
 
+## Returning an error from `main`
+
+A command can use `?` all the way up to `main`. At the program boundary,
+Finch translates `Result<T, E>` into an exit status. Success gives the
+shell status `0`. Failure writes the error to standard error and gives
+the shell status `1`. A script can check the status while reading ordinary
+output from stdout.
+
+```finch
+func reserve(_ seats: Int) -> Result<Void, String> {
+    if seats < 1 { return .err("Choose at least one seat") }
+    return .ok(())
+}
+
+func main() -> Result<Void, String> {
+    reserve(2)?
+    print("Reserved")
+    return .ok(())
+}
+```
+
+This prints `Reserved` and succeeds. Change the argument to `0` and
+the command writes `Choose at least one seat` to stderr. The `?` ends
+`main` before it can print `Reserved`. For a domain error, implement
+`Display` to choose the message. Finch uses the same conversion as
+string interpolation, including the `Debug` fallback.
+
+**Reject** propagating a `String` error into a function that promises
+`IOError`. The entry point follows the ordinary error type rules.
+
+```finch,compile_fail
+func reserve() -> Result<Void, String> { .err("Sold out") }
+func main() -> Result<Void, IOError> {
+    reserve()?
+    return .ok(())
+}
+```
+
 ## Transforming results with standard methods
 
 `Result<T, E>` provides four combinators in the standard library for concise, readable error pipelines:

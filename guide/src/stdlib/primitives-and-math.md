@@ -63,6 +63,10 @@ Every integer type (`Int`, `Int8`..`Int64`, `UInt`, `UInt8`..`UInt64`) exposes c
 | `saturatingAdd` | `func saturatingAdd(_ other: Self) -> Self` | Adds, clamping to `[MIN, MAX]`. |
 | `saturatingSubtract` | `func saturatingSubtract(_ other: Self) -> Self` | Subtracts, clamping to `[MIN, MAX]`. |
 | `saturatingMultiply` | `func saturatingMultiply(_ other: Self) -> Self` | Multiplies, clamping to `[MIN, MAX]`. |
+| `saturatingNegate` | `func saturatingNegate() -> Self` | Signed integers only. Maps the minimum to the maximum. |
+| `saturatingAbs` | `func saturatingAbs() -> Self` | Signed integers only. Clamps the magnitude of the minimum. |
+| `saturatingDivide` | `func saturatingDivide(_ other: Self) -> Self` | Truncates toward zero and clamps overflow. A zero divisor still traps. |
+| `saturatingPow` | `func saturatingPow(exponent: UInt) -> Self` | Clamps each power at the integer limits. Exponent zero gives one. |
 | `abs` | `func abs() -> Self` | Absolute value (traps on signed `MIN`). |
 | `min` | `func min(_ other: Self) -> Self` | Smaller of `self` and `other`. |
 | `max` | `func max(_ other: Self) -> Self` | Larger of `self` and `other`. |
@@ -78,20 +82,46 @@ assert(safeSum == nil)
 
 ## Explicit Numeric Conversions
 
-Finch never performs implicit widening or narrowing conversions between distinct numeric types. Use explicit type constructors:
+Finch requires an explicit conversion between distinct numeric types. Choose
+what should happen when converting an integer that might be out of range.
 
-| Form | Return Type | Behavior |
-| :--- | :--- | :--- |
-| `TargetInt(value)` | `TargetInt` | Checked conversion; traps if `value` does not fit in `TargetInt`. |
-| `TargetInt(exactly: value)` | `TargetInt?` | Fallible checked conversion; returns `nil` if `value` is out of range. |
-| `Float64(value)` | `Float64` | Converts an integer or float to IEEE-754 `Float64`. |
+| Form | Result when converting `300` to `UInt8` | When to use it |
+| --- | --- | --- |
+| `UInt8(value)` | Traps | The value must fit. A failure means the program broke an invariant. |
+| `UInt8(exactly: value)` | `nil` | The value could be outside the range, as with user input. |
+| `UInt8(truncatingIfNeeded: value)` | `44` | The low eight bits are the intended answer. |
+
+For example, a port number must fit in a `UInt16`. Splitting that port into
+two bytes deliberately keeps only the low eight bits of each shifted value.
 
 ```finch
 let port: Int = 8080
-let small: UInt16? = UInt16(exactly: port)   // .some(8080)
-let tooBig: UInt8? = UInt8(exactly: port)    // nil
-let ratio: Float64 = Float64(port) / 100.0   // 80.8
+let small = UInt16(exactly: port)
+precondition(small == .some(8080))
+precondition(UInt8(exactly: port) == nil)
+let high = UInt8(port >> 8)
+let low = UInt8(truncatingIfNeeded: port)
+precondition(high == 31 && low == 144)
+precondition(UInt8(truncatingIfNeeded: -1) == 255)
 ```
+
+When widening, `truncatingIfNeeded:` extends the sign of a signed input
+and fills with zeros for an unsigned input. At equal widths it keeps every
+bit. Use this form for a deliberate change of signedness in a binary codec.
+
+`Float64(value)` accepts an integer or a float. An ordinary conversion
+from a float to an integer discards the fractional part toward zero, then
+traps if the result is out of range. NaN and infinity also trap.
+
+```finch
+precondition(Float64(8080) / 100.0 == 80.8)
+precondition(Int8(-12.75) == -12)
+```
+
+**Reject** `Int()` supplies no value. Both `exactly:` and
+`truncatingIfNeeded:` require integer inputs and integer targets.
+Consequently `Int(exactly: 1.5)`, `Int(truncatingIfNeeded: 2.5)` and
+`Float64(exactly: 2)` fail at compile time.
 
 ---
 
@@ -150,6 +180,9 @@ pub enum MathError: Equatable, Debug {
 | `gcd` | `pub func gcd(_ lhs: Int, _ rhs: Int) -> Int` | Non-negative greatest common divisor of `lhs` and `rhs`. |
 | `lcm` | `pub func lcm(_ lhs: Int, _ rhs: Int) -> Int` | Non-negative least common multiple (`0` if either input is `0`). |
 | `checkedPow` | `pub func checkedPow(_ base: Int, exp: Int) -> Result<Int, MathError>` | Exponentiation by squaring; returns `.err(.negativeExponent(exp))` if `exp < 0` or `.err(.overflow)` on overflow. |
+| `divFloor` | `pub func divFloor(_ lhs: Int, by rhs: Int) -> Result<Int, MathError>` | Quotient rounded toward negative infinity. |
+| `modFloor` | `pub func modFloor(_ lhs: Int, by rhs: Int) -> Result<Int, MathError>` | Zero or a remainder of the divisor's sign. |
+| `divModFloor` | `pub func divModFloor(_ lhs: Int, by rhs: Int) -> Result<(Int, Int), MathError>` | Floor quotient and remainder together. |
 | `divEuclid` | `pub func divEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError>` | Euclidean quotient where the remainder is always in `0..<abs(rhs)`. Returns `.err(.divisionByZero)` if `rhs == 0`. |
 | `remEuclid` | `pub func remEuclid(_ lhs: Int, by rhs: Int) -> Result<Int, MathError>` | Non-negative Euclidean remainder in `0..<abs(rhs)`. Returns `.err(.divisionByZero)` if `rhs == 0`. |
 | `isEven` | `pub func isEven(_ value: Int) -> Bool` | Returns `true` when `value % 2 == 0`. |
@@ -159,6 +192,63 @@ pub enum MathError: Equatable, Debug {
 | `midpoint` | `pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int` | Overflow-safe midpoint between `lhs` and `rhs`. |
 | `sumInts` | `pub func sumInts(_ values: [Int]) -> Int` | Sum of all elements in `values` (`0` for empty array). |
 | `productInts` | `pub func productInts(_ values: [Int]) -> Int` | Product of all elements in `values` (`1` for empty array). |
+
+### Splitting a signed interval
+
+Use floor division to find a day and the second within that day. The
+instant one second before midnight falls on the previous day.
+
+```finch
+import math
+func main() {
+    precondition(math.divModFloor(-1, by: 86400) == .ok((-1, 86399)))
+    precondition(math.divModFloor(7, by: -3) == .ok((-3, -2)))
+    precondition(math.remEuclid(7, by: -3) == .ok(1))
+    precondition(7 / -3 == -2 && 7 % -3 == 1)
+}
+```
+
+A zero divisor gives `.err(.divisionByZero)` in these math functions.
+Dividing the minimum integer by `-1` gives `.err(.overflow)` for a
+quotient or pair. The remainder alone is representable, so both
+`modFloor` and `remEuclid` give `.ok(0)`.
+
+### Wrapping a clock and clamping a channel
+
+`Modulus.of(m)` returns an immutable modulus for a positive `Int`, or
+`nil` for zero and negative inputs. Each result lies in `0..<m`.
+Multiplication and exponentiation work even when the unreduced product
+would overflow. For modulus one every result is zero, including a power
+with exponent zero. These methods are intended for clocks and counters.
+Use the cryptography library for secret-key operations.
+
+```finch
+import math
+func main() {
+    guard let clock = math.Modulus.of(24) else { return }
+    precondition(clock.reduce(-1) == 23)
+    precondition(clock.add(23, 3) == 2)
+    precondition(clock.subtract(1, 4) == 21)
+    precondition(clock.multiply(11, 18) == 6)
+    precondition(clock.pow(2, exponent: 3) == 8)
+    let low: Int8 = -128
+    precondition(low.saturatingDivide(-1) == 127)
+    precondition(UInt8(200).saturatingPow(exponent: 2) == 255)
+}
+```
+
+**Reject** a missing `by:` label, a negative exponent, or negation of
+an unsigned integer. The exponent is a `UInt`. Signed negation requires a
+type that can represent negative values.
+
+```finch,ignore
+import math
+func main() {
+    let pair = math.divModFloor(7, 3)
+    let result = 2.saturatingPow(exponent: -1)
+    let negative = UInt8(2).saturatingNegate()
+}
+```
 
 ### Floating-Point Functions
 

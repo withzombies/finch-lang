@@ -4,7 +4,7 @@ Finch ships with built-in testing (`@Test` and `#expect`), a Markdown documentat
 
 ## Writing tests with `@Test` and `#expect`
 
-Mark any zero-parameter test function with `@Test` and assert conditions with `#expect(...)`:
+Mark a test function with `@Test` and use `#expect(...)` to check a condition. A test without arguments takes no parameters.
 
 ```finch
 func clampPort(_ port: Int) -> Int {
@@ -18,6 +18,65 @@ func clampsOutOfRangePorts() {
     #expect(clampPort(0) == 1)
     #expect(clampPort(443) == 443)
     #expect(clampPort(99999) == 65535)
+}
+```
+
+### Explaining a failed comparison
+
+A failed `#expect` prints the source location and expression. If both
+operands implement [`Debug`](stdlib/prelude.md#debug), Finch also
+shows their values. For `let n = 41` the failure includes
+
+```text
+#expect(n == 42) failed
+  n was 41
+  expected 42
+```
+
+Each operand is saved as it is evaluated, left to right. Finch
+compares those values once and calls `debugDescription()` only on
+failure. Each displayed value is limited to 256 UTF-8 bytes. If
+either type lacks `Debug`, only the location and expression appear.
+Short-circuit operators `&&` and `||` keep their usual evaluation rules.
+
+### Running tests with different arguments
+
+Put the rows in `@Test(arguments: [...])`. Write one expression per
+case for a single parameter and a tuple in declaration order for
+multiple parameters. Each row is type-checked at its source location.
+
+```finch
+@Test import http
+
+@Test(arguments: [(199, false), (200, true), (299, true), (300, false)])
+func successStatus(_ status: Int, _ expected: Bool) {
+    #expect(http.Response.statusOnly(status).isSuccess() == expected)
+}
+```
+
+The runner lists four cases with zero-based indices. Run only the
+third case with `finch test 'successStatus[2]'`. In a standalone file,
+use `finchc test status.finch --filter 'successStatus[2]'`.
+
+By default, tests in a suite run serially in one process. Use
+`--serial` to make this explicit. A failed `#expect` or runtime trap ends
+that process. The runner reports the failing case and starts the remaining
+cases together in a fresh process. Earlier cases never run twice, and the
+new process starts with fresh module state. Test output never determines
+which cases ran. In serial mode, `finchc test` inherits the terminal and
+any redirections. The package runner captures each suite’s output.
+
+For independent cases, add `--jobs 4` to either command. Up to four
+processes run at a time, each with its own case. Both modes report
+results in declaration order and count only cases that failed.
+
+**Reject** a row with the wrong argument type. The second value of
+the last row must be a `Bool`.
+
+```finch,compile_fail
+@Test(arguments: [(200, true), (300, 0)])
+func checkStatus(_ status: Int, _ expected: Bool) {
+    #expect((status < 300) == expected)
 }
 ```
 
@@ -38,6 +97,60 @@ func aggregatesPublicSamples() {
     #expect(sample.value == 42)
 }
 ```
+
+### Test-only imports
+
+Use `@Test import` when only the inline tests need a module. All `@Test`
+functions in the same directory can use that import, even in another file.
+For example, the following test encodes a duration as JSON and checks that
+decoding it gives back the same duration.
+
+```finch
+import time
+@Test import json
+
+@Test
+func durationRoundTrip() {
+    let original = Duration.milliseconds(4500)
+    match json.encode(original) {
+        case let .ok(text) => {
+            #expect(text == "{\"millis\":4500}")
+            let decoded: Result<Duration, JsonError> = json.decode(text)
+            match decoded {
+                case let .ok(back) => #expect(back == original)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+```
+
+`finch test` runs the test. Production builds and consumers of this module
+omit its test functions and their imports. An application that imports
+`time` alone can use `Duration` without loading JSON for this round trip.
+
+**Reject.** The helper below is an ordinary function. Even when only
+a test calls it, the compiler reports `E0214` at `json.encode` and points
+to the test-only import.
+
+```finch,compile_fail
+@Test import json
+
+func helper() -> Bool {
+    json.encode(2).isOk
+}
+
+@Test
+func encodes() {
+    #expect(helper())
+}
+```
+
+Keep the operation inside a test or move the helper into an integration
+suite. If ordinary code needs JSON, write `import json` once. Tests share
+that import. For a test helper package, also declare it in
+[`[dev-dependencies]`](modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
 
 ### Running and filtering tests
 
@@ -140,6 +253,7 @@ finchc lint --deny-warnings src/main.finch
 | `L0010` | `deep-nesting` | Control-flow or closure nesting depth exceeding 4; flatten with `guard let`, `?`, or helper functions. |
 | `L0011` | `prefer-guard-early-return` | Trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`. |
 | `L0012` | `single-line-if-else-statement` | Statement-level `if`/`else` written on a single line; format across multiple lines or bind a value with `let x = if ...`. |
+| `L0013` | `redundant-test-import` | Remove `@Test import` when the same module already has an ordinary import of that dependency. |
 
 ### Suppressing lints inline
 

@@ -18,17 +18,27 @@
     }
 
     function finchLanguage(hljs) {
-        // Exact 35 Finch keywords from crates/finch-syntax/src/lexer/token.rs
-        // (32 keywords + 3 literals). Non-Finch words such as async, await,
+        // Reserved Finch keywords from crates/finch-syntax/src/lexer/token.rs.
+        // Non-Finch words such as async, await,
         // try, catch, throw, throws, defer, mutating, newtype, and type are
         // intentionally excluded.
         var KEYWORDS = {
             keyword:
                 "import pub func static init struct class enum case trait impl " +
                 "for associatedtype typealias where let var weak return if else " +
-                "guard while in match break continue par self Self any sending",
+                "guard while in match break continue par self Self any",
             literal: "true false nil",
             built_in: "print assert precondition scoped withScope",
+        };
+
+        // Keep ordinary identifiers and calls named actor and move uncolored.
+        var CONTEXTUAL_KEYWORD = {
+            className: "keyword",
+            variants: [
+                { begin: /(?<!\.)\bactor(?=\s+[A-Z][A-Za-z0-9_]*)/ },
+                { begin: /(?<!\.)\bmove(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:[,)]|$))/ },
+            ],
+            relevance: 0,
         };
 
         var COMMENT_TAG = {
@@ -137,6 +147,16 @@
             contains: [],
         };
 
+        var INTERP_FIELD = {
+            className: "subst",
+            begin: /\{/,
+            end: /\}/,
+            keywords: KEYWORDS,
+            contains: [],
+        };
+
+        var FIELD_ESCAPE = { className: "escape", begin: /\{\{|\}\}/ };
+
         var INTERP_STD = {
             className: "subst",
             begin: /\\\(/,
@@ -176,6 +196,11 @@
                     contains: [INTERP_RAW1, ESCAPE_RAW1],
                 },
                 {
+                    begin: /\bf"""/,
+                    end: /"""/,
+                    contains: [ESCAPE_STD, FIELD_ESCAPE, INTERP_FIELD],
+                },
+                {
                     begin: /"""/,
                     end: /"""/,
                     contains: [INTERP_STD, ESCAPE_STD],
@@ -193,6 +218,12 @@
                     contains: [INTERP_RAW1, ESCAPE_RAW1],
                 },
                 {
+                    begin: /\bf"/,
+                    end: /"/,
+                    illegal: /\n/,
+                    contains: [ESCAPE_STD, FIELD_ESCAPE, INTERP_FIELD],
+                },
+                {
                     begin: /"/,
                     end: /"/,
                     illegal: /\n/,
@@ -206,6 +237,7 @@
             STRING,
             NUMBER,
             ATTRIBUTE_OR_DIRECTIVE,
+            CONTEXTUAL_KEYWORD,
             TYPE_NAME,
             ARGUMENT_LABEL,
             ENUM_CASE,
@@ -213,6 +245,7 @@
         ];
         INTERP_PARENS.contains = INTERP_INNER;
         INTERP_STD.contains = INTERP_INNER;
+        INTERP_FIELD.contains = [INTERP_FIELD].concat(INTERP_INNER);
         INTERP_RAW1.contains = INTERP_INNER;
         INTERP_RAW2.contains = INTERP_INNER;
 
@@ -228,6 +261,7 @@
                 NUMBER,
                 ATTRIBUTE_OR_DIRECTIVE,
                 FUNC_DECL,
+                CONTEXTUAL_KEYWORD,
                 TYPE_NAME,
                 ARGUMENT_LABEL,
                 ENUM_CASE,

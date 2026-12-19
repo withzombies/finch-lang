@@ -19,6 +19,11 @@ These modules pair misuse-resistant Finch trait APIs with battle-tested Rust cry
 | Fast non-cryptographic (`FastHasher64`) | `Crc32` (IEEE `0xCBF43926`), `Fnv1a64`, `XxHash64` |
 | Message authentication (`MacAlgorithm`) | `hmacSha256(key:data:)`, `hmacSha512(key:data:)`, `blake3Keyed(key:data:)`, constant-time `verifyHmacSha256` / `verifyMacWith` |
 
+For incremental IEEE CRC-32, start at `UInt32(0)` and pass each chunk to
+`hash.crc32Update(previous, with: chunk)`. The result matches `hash.crc32`
+on the concatenated bytes. The [ZIP reader](archives.md) uses the same
+operation as it expands an entry.
+
 ```finch
 import hash
 
@@ -73,6 +78,58 @@ func roundTripGzip(_ data: [UInt8]) -> Result<[UInt8], compress.CompressError> {
     return compress.gunzip(compressed)
 }
 ```
+
+### Hashing and compressing a stream
+
+`hash.Sha256.streaming()` creates a task-local `io.ByteWriter`.
+`finalize()` seals it and returns 32 bytes. `finalizeHex()` returns
+the same digest in lowercase hexadecimal. Both methods can be repeated.
+Further writes return `.err(.closed)`.
+
+`compress.gzipWriter(sink)` is another byte writer. Call `finish()` to
+forward the remaining bytes and the gzip trailer. A full disk can still
+fail this last write. Cleanup releases the encoder without calling the
+sink. A successful `finish()` can be repeated without adding another
+trailer. A failed write closes the writer and must be reported.
+
+```finch
+import bytes
+import compress
+import hash
+import io
+
+func main() -> Result<Void, IOError> {
+    let source = bytes.ByteReader.fromBytes("abc".utf8.toArray())
+    let raw = bytes.ByteWriter.empty()
+    let packed = bytes.ByteWriter.empty()
+    let sha = hash.Sha256.streaming()
+    let gzip = compress.gzipWriter(packed)
+    let sinks = io.teeWriter(raw, io.teeWriter(sha, gzip))
+    let n = io.pumpBytes(from: source, to: sinks)?
+    gzip.finish()?
+    assert(n == 3)
+    assert(sha.finalizeHex() == hash.sha256Hex(raw.toBytes()))
+
+    let decoder = compress.gzipReader(bytes.ByteReader.fromBytes(packed.toBytes()))
+    let limited = io.limitReader(decoder, maxBytes: n)
+    let restored = bytes.ByteWriter.empty()
+    let count = io.pumpBytes(from: limited, to: restored)?
+    assert(count == n && restored.toBytes() == raw.toBytes())
+    return .ok(())
+}
+```
+
+`compress.gzipReader(source)` pulls compressed bytes only when needed.
+Each read returns at most the requested count and at most 64 KiB.
+Read through EOF to validate the checksums and lengths of all members.
+Invalid headers, truncated input or a corrupt trailer return an `IOError`.
+An underlying reader or writer error passes through unchanged.
+
+For untrusted input, put `io.limitReader` around the **decoded** reader
+to bound total output. At the exact limit it probes one more byte.
+If that byte exists, the reader returns `.err(.limitExceeded)` and keeps
+the byte out of every sink. A failed write can leave a prefix at earlier
+sinks. Discard staged files when any part of the operation fails.
 
 ---
 

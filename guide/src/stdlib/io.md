@@ -4,7 +4,7 @@
 import io
 ```
 
-Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Network operations integrate directly with the runtime's `kqueue` event poller so suspended sockets never block OS worker threads. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
+Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
 
 > **Guide:** See [Files and Non-Blocking TCP Networking](../files-and-networking.md) for a walkthrough of TCP servers, clients, and file reading.
 
@@ -18,10 +18,22 @@ pub enum IOError {
     case unsupported
     case notFound
     case other(String)
+    case limitExceeded
 }
 ```
 
-- **`Send`**: Derived `Send`.
+`IOError` is shareable. Match the cases when choosing how to recover.
+Use `io.errorMessage(_:)` for a short explanation or to keep the detail
+provided by a file, socket or HTTP reader.
+
+```finch
+import io
+
+func main() {
+    assert(io.errorMessage(.limitExceeded) == "byte limit exceeded")
+    assert(io.errorMessage(.other("disk full")) == "disk full")
+}
+```
 
 ---
 
@@ -33,6 +45,7 @@ pub enum IOError {
 
 | Member | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
+| `File.openReadOnly` | `static func openReadOnly(_ path: String) -> Result<File, IOError>` | No (parks) | Opens an existing file for reading only. |
 | `File.open` | `static func open(_ path: String) -> Result<File, IOError>` | No (parks) | Opens a file at `path` for reading/writing. |
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads the next line from the file's current position. |
 | `readAll` | `func readAll() -> Result<String, IOError>` | No (parks) | Reads remaining UTF-8 contents until EOF. |
@@ -45,6 +58,7 @@ pub enum IOError {
 | Method | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads the next line at this reader's independent offset. |
+| `read` | `func read(_ maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | `ByteReader` access. Rejects nonpositive sizes. |
 | `readBytes` | `func readBytes(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` bytes at this reader's independent offset. |
 
 ```finch
@@ -62,15 +76,126 @@ func loadText(_ path: String) -> Result<String, IOError> {
 
 ---
 
+## Copying bytes with a limit
+
+Suppose a download may contain five bytes. Stopping after five would
+silently accept a longer file. `io.limitReader` asks for one more byte
+when it reaches the limit. EOF means success. Any extra byte returns
+`.limitExceeded` and never reaches the writer.
+
+```finch
+import fs
+import io
+import path
+import tempfile
+
+func copyUpTo(_ source: String, to destination: String, limit: Int) -> Result<Int, IOError> {
+    return io.withReader(source) { input in
+        let limited = io.limitReader(input, maxBytes: limit)
+        return io.withWriter(destination, mode: .atomicReplace) { output in
+            io.pumpBytes(from: limited, to: output)
+        }
+    }
+}
+
+func main() -> Result<Void, fs.FsError> {
+    return tempfile.withTempDir { dir in
+        let source = path.join(dir.path(), "new")
+        let destination = path.join(dir.path(), "current")
+        fs.writeString(source, "Finch")?
+        fs.writeString(destination, "Old")?
+
+        let short = copyUpTo(source, to: destination, limit: 4)
+        precondition(short == .err(.limitExceeded))
+        precondition(fs.readString(destination)? == "Old")
+
+        let exact = copyUpTo(source, to: destination, limit: 5)
+        precondition(exact == .ok(5))
+        precondition(fs.readString(destination)? == "Finch")
+        return .ok(())
+    }
+}
+```
+
+Run this example with `finch run examples/scoped_copy.finch`. The two
+calls differ by one byte. The first leaves the old file intact, and
+the second publishes a complete replacement.
+
+- `io.ByteReader.read(_ maxBytes: Int)` returns `Result<[UInt8], IOError>`.
+  Request a positive size. Short reads are ordinary data. An empty
+  successful read is the end of the stream.
+- `io.ByteWriter.writeAll(_ chunk: [UInt8])` returns `Result<Void, IOError>`.
+  Success means the sink accepted the entire chunk.
+- `io.pumpBytes(from:to:)` asks for up to 16 KiB per read. It waits
+  for each write before reading again and returns the byte count or
+  the first error. The owner is responsible for flushing and closing.
+- `io.teeWriter(first, second)` writes each chunk to both sinks in order.
+  If the second fails, the first may already contain that chunk.
+- `io.limitReader(source, maxBytes: n)` rejects a negative limit on the
+  first read, before reading the source. A zero limit accepts only
+  an empty stream.
+
+A `ByteTransport` implements both traits. One-way sources and sinks
+include `io.Reader`, `io.FileWriter`, `bytes.ByteReader` and
+`bytes.ByteWriter`. This lets an in-memory test use the same pump as a
+socket or file.
+
+```finch
+import bytes
+import io
+
+func main() {
+    let input = bytes.ByteReader.fromBytes("abc".utf8.toArray())
+    let a = bytes.ByteWriter.empty()
+    let b = bytes.ByteWriter.empty()
+    let count = io.pumpBytes(from: input, to: io.teeWriter(a, b))
+    precondition(count == .ok(3))
+    precondition(a.toBytes() == b.toBytes())
+}
+```
+
+### Opening and publishing files
+
+`io.withReader(path) { input in … }` opens the file read-only at offset
+zero. `io.withWriter(path, mode: mode) { output in … }` closes the
+destination after the callback. Each returns the callback's result or
+an I/O error. Retained handles report `.closed` after the scope ends.
+
+| Mode | When the name becomes visible | On failure |
+| --- | --- | --- |
+| `.createNew` (default) | Immediately, if the name is free | An existing file is preserved. A new file may have a partial write. |
+| `.truncate` | Immediately, replacing the old contents | The file may hold a prefix. |
+| `.append` | Each write goes to the end | Earlier writes remain. |
+| `.atomicReplace` | After the callback and close both succeed | The old file remains intact. |
+
+A failed write prevents publication even if the body catches the error.
+Discarding a staged file reports any failure to close or remove it. If
+both the body and cleanup fail, `io.withWriter` keeps both explanations
+in the returned `.other` message.
+
+Atomic publication gives readers a consistent file. It makes no promise
+about surviving power loss. For untrusted relative names, open an
+[`fs.Root`](fs-and-process.md#writing-below-a-directory) and call
+`io.withWriter(root, name: name, createParents: true) { … }`. This
+overload stages the output and requires a fresh destination unless
+you pass `replace: true`.
+
+**Reject** two `par let` calls that capture the same `io.FileWriter`.
+The writer has task-local state. Share the directory handle and let
+each child open its own file.
+
+---
+
 ## Non-Blocking TCP Networking (`Listener` & `Socket`)
 
-`Listener` and `Socket` are **`Send` runtime handles** backed by non-blocking sockets registered on the runtime's `kqueue` poller. Because `Socket` is `Send`, one connection can be shared across two green threads for **full-duplex** concurrent reading and writing (for example, via `par let`).
+`Listener` and `Socket` are **`Send` runtime handles** backed by non-blocking sockets registered with the platform poller. Because `Socket` is `Send`, one connection can be shared across two green threads for **full-duplex** concurrent reading and writing (for example, via `par let`).
 
 ### `io.Listener`
 
 | Member | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
 | `Listener.bind` | `static func bind(_ address: String) -> Result<Listener, IOError>` | No (parks) | Binds a TCP listener (e.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"` for an ephemeral port). |
+| `Listener.bind` | `static func bind(address: SocketAddress) -> Result<Listener, IOError>` | No | Binds a numeric IPv4 or IPv6 endpoint. |
 | `accept` | `func accept() -> Result<Socket, IOError>` | No (parks) | Suspends until an incoming connection arrives and returns its `Socket`. |
 | `localPort` | `func localPort() -> Int` | **Yes** | Returns the bound local TCP port (useful after binding port `0`). |
 | `connections` | `func connections() -> Stream<Socket>` | Yes | Returns a lazy `Stream<Socket>` of accepted connections (composable with `.parEach(limit:)`). |
@@ -80,12 +205,21 @@ func loadText(_ path: String) -> Result<String, IOError> {
 
 | Member | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
-| `Socket.connect` | `static func connect(_ address: String) -> Result<Socket, IOError>` | No (parks) | Connects asynchronously to a TCP endpoint (`"host:port"`). |
+| `Socket.connect` | `static func connect(_ address: String) -> Result<Socket, IOError>` | No (parks) | Connects to a checked host and port, including `"[::1]:443"`. |
+| `Socket.connect` | `static func connect(address: SocketAddress) -> Result<Socket, IOError>` | No | Connects to a numeric peer without name lookup. |
+| `Socket.connect` | `static func connect(host: String, port: Int, timeoutMs: Int) -> Result<Socket, IOError>` | No | Uses one monotonic deadline across lookup and connection attempts. |
+| `peerAddress` | `func peerAddress() -> Result<SocketAddress, IOError>` | No | Returns the selected peer address and port. |
+| `peerEndpoint` | `func peerEndpoint() -> Result<String, IOError>` | No | Returns the numeric endpoint as text. |
 | `read` | `func read(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` raw bytes (empty array on clean peer EOF). |
 | `readByte` | `func readByte() -> Result<Int, IOError>` | No (parks) | Reads a single byte (`0...255`), or `-1` on clean peer EOF. |
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads one line delimited by `\n` (empty string on clean peer EOF). |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`, suspending as needed on socket backpressure. |
 | `close` | `func close() -> Void` | **Yes** | Closes the socket descriptor immediately (idempotent). |
+
+See [IP addresses and DNS](ip-and-dns.md) for endpoint validation, address
+selection and timeouts. Aliases share the descriptor. Closing one closes
+the descriptor for every alias. The final reference also releases the
+native wrapper.
 
 ### Full-Duplex Server & Client Example
 
@@ -152,25 +286,30 @@ The `io` module also includes host/port validation and POSIX path manipulation.
 pub enum AddrParseError: Equatable, Debug {
     case missingSeparator
     case emptyHost
+    case invalidHost(String)
     case emptyPort
     case invalidPort(String)
     case portOutOfRange(Int)
 }
 
-pub struct HostPort: Equatable, Hashable, Debug, Encode, Decode {
-    pub let host: String
-    pub let port: Int
-}
 ```
 
-`HostPort` also conforms to `Display` (formatting as `"\(host):\(port)"`).
+`HostPort` stores a validated `host: String` and `port: Int`. Use the
+checked factories below. Decoding applies the same validation. A name
+is kept intact for TLS, HTTP authority and remote proxy resolution.
+`Display` uses `format()`.
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
+| `HostPort.of` | `pub static func of(_ host: String, port: Int) -> Result<HostPort, AddrParseError>` | Validates an unbracketed name or literal and a destination port. |
 | `HostPort.parse` | `pub static func parse(_ text: String) -> Result<HostPort, AddrParseError>` | Parses `"host:port"` with valid TCP port `1...65535`. |
-| `format` | `pub func format() -> String` | Formats as `"\(self.host):\(self.port)"`. |
+| `format` | `pub func format() -> String` | Formats a destination and brackets IPv6 literals. |
 
 ### POSIX Path Helpers
+
+For new code, [`import path`](path.md) to split, normalize, join or
+relativize paths. The helpers below preserve their optional results and
+the extension spelling used by existing `io` callers.
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |

@@ -1,8 +1,10 @@
-# Binary Data, Memory, Iterators & Big Numbers (`bytes`, `mem`, `bignum`, `iter`)
+# Binary Data, Memory, Iterators & Big Numbers (`bytes`, `endian`, `mem`, `bits`, `bignum`, `iter`)
 
 ```finch
 import bytes
+import endian
 import mem
+import bits
 import bignum
 import iter
 ```
@@ -11,17 +13,92 @@ These modules provide low-level binary serialization, secure constant-time memor
 
 ---
 
+## Reading one field at an offset (`import endian`)
+
+The same four bytes can encode two different numbers. The first byte
+carries the most weight in `.big` order and the least in `.little` order.
+A field may start on any byte, including the odd offset in this example.
+
+```finch
+import endian
+import bytes
+
+func main() {
+    let frame: [UInt8] = [255, 1, 2, 3, 4]
+    let order: bytes.Endian = .little
+    guard let word = endian.readU32(frame, at: 1, order: order) else { return }
+    precondition(word == UInt32(67305985))
+    let big = endian.encodeU32(word, order: .big)
+    precondition(big[0] == UInt8(4))
+    let patch = endian.writeU16(UInt16(0), into: frame, at: 1, order: .little)
+    precondition(patch.unwrapOr([])[1] == UInt8(0))
+    precondition(frame[1] == UInt8(1))
+    precondition(endian.readU32(frame, at: 2, order: .big) == nil)
+}
+```
+
+`bytes.Endian` aliases `endian.Endian`. The same operations work for
+`U16`, `U32`, `U64`, `I16`, `I32`, `I64`, `F32` and `F64`. For a
+different field type, change the suffix in each function name.
+
+| Operation | Result |
+| --- | --- |
+| `readU32(_:at:order:)` | A `UInt32?` read from four consecutive bytes |
+| `encodeU32(_:order:)` | A fresh four-byte array |
+| `appendU32(_:to:order:)` | The input followed by four bytes |
+| `writeU32(_:into:at:order:)` | A replacement array containing the new field, with its prefix and suffix intact |
+
+Read and overwrite return `nil` if the offset is negative or too few
+bytes remain. An overwrite never grows its destination. **Reject** a
+missing `order:` or a `UInt64` argument to `encodeU32`. Choose the order
+and check that the value fits before narrowing it.
+
+### Floating-point fields
+
+`Float32` is a binary32 word stored as a value type. Use
+`Float32.fromBits(_:)` and `toBits()` to preserve every bit, including
+the sign of zero and NaN payloads. Equality on this wrapper compares
+the stored bits. For arithmetic, `toFloat64()` widens the value exactly.
+`Float32.fromFloat64(_:)` rounds to the nearest binary32 value with
+ties going to the even significand. Overflow rounds to infinity.
+Widening a NaN left-aligns its fraction. Narrowing preserves the sign
+and the top 23 fraction bits, setting the lowest bit if truncation would
+turn a NaN into infinity.
+
+```finch
+import endian
+
+func main() {
+    let x = Float32.fromFloat64(1.5)
+    precondition(x.toBits() == UInt32(0x3fc00000))
+    let wire = endian.encodeF32(x, order: .big)
+    guard let y = endian.readF32(wire, at: 0, order: .big) else { return }
+    precondition(y.toFloat64() == 1.5)
+}
+```
+
 ## Binary Framing & IEEE-754 Packing (`import bytes`)
 
 `bytes` provides cursor-based `ByteWriter` and `ByteReader` (big-endian and little-endian integers, IEEE-754 `Float64` backed by hardware `Float64.toBits()`/`Float64.fromBits(_:)`, length-prefixed buffers, C-strings, ULEB128/ZigZag varints), Python `struct`-style `pack`/`unpack`/`calcSize`, canonical `hexdump`, and the `BinaryPackable` trait.
 
 | API | Description |
 | :--- | :--- |
-| `ByteWriter.empty()` / `fromBytes(_:)` | Mutable binary encoder (`writeU8`..`writeU64BE`/`LE`, `writeF64BE`/`LE`, `writeCString`, `writeUleb128`, `toBytes()`). |
+| `ByteWriter.empty()` / `fromBytes(_:)` | Mutable binary encoder (`writeU8`..`writeU64BE`/`LE`, `writeF32BE`/`LE`, `writeF64BE`/`LE`, `writeCString`, `writeUleb128`, `toBytes()`). |
 | `ByteReader.fromBytes(_:)` | Checked binary decoder returning `Result<_, PackError>` without mutating cursor on EOF. |
 | `bytes.pack(_ format: String, _ values: [PackValue])` / `unpack` / `calcSize` | Format-string binary struct packing (`>`, `<`, `B`, `H`, `I`, `Q`, `q`, `d`, `s`). |
 | `bytes.float64ToBits(_:)` / `bytes.float64FromBits(_:)` | Exact IEEE-754 binary64 bit conversion (forwarding to `Float64.toBits()` / `Float64.fromBits(_:)`). |
 | `bytes.hexdump(_:)` | Canonical 16-byte-per-line hex + ASCII dump. |
+
+Each successful read advances by the field's wire width. For example,
+`readF32BE()` consumes four bytes. If a ULEB128 or ZigZag number ends
+midway through a field or exceeds 64 bits, the reader keeps its position
+at the start of that field. You can keep the unread bytes for the next chunk.
+
+`writeCString(_:)` writes UTF-8 followed by a zero byte. It rejects embedded
+zeros. `readCString()` validates the UTF-8 and consumes the terminator.
+On malformed input it returns `.err(.invalidUtf8)` and leaves the field
+available to `readCStringBytes()`, which can read arbitrary bytes up to
+the terminator.
 
 ```finch
 import bytes
@@ -31,6 +108,14 @@ func encodeHeader(version: UInt16, payloadLen: UInt32) -> [UInt8] {
     w.writeU16BE(version)
     w.writeU32BE(payloadLen)
     return w.toBytes()
+}
+
+func main() {
+    let reader = bytes.ByteReader.fromBytes([42, 0x80, 0x81])
+    precondition(reader.readU8().unwrapOr(0) == UInt8(42))
+    precondition(reader.readUleb128().isErr)
+    precondition(reader.position() == 1)
+    precondition(reader.remaining() == 2)
 }
 ```
 
@@ -56,16 +141,72 @@ func verifyTag(_ actual: [UInt8], _ expected: [UInt8]) -> Bool {
 
 ---
 
+## Counting set bits (`import bits`)
+
+`bits.countOnes(_ value: UInt) -> Int` counts the ones in the 64-bit
+binary representation of `value`. Its result is between 0 and 64.
+For example, 13 has binary digits `1101`, so this program prints `3`.
+
+```finch
+import bits
+
+func main() {
+    precondition(bits.countOnes(UInt(0)) == 0)
+    print(bits.countOnes(UInt(13)))
+}
+```
+
+---
+
 ## Arbitrary-Precision Numbers (`import bignum`)
 
 `bignum` delegates heavy multi-limb arithmetic, division, radix parsing/formatting, modular exponentiation, and Bézout/modular inverse operations directly to Rust `num-bigint` in `finch-rt`:
 
 | Type | Key APIs |
 | :--- | :--- |
-| `BigUInt` | `parse`, `fromInt`, `add`, `sub`, `mul`, `divRem`, `pow`, `modPow`, `gcd`, `lcm`, `bitLength`, `toRadixString`. |
-| `BigInt` | Signed arbitrary-precision integer with `divRem` (truncating), `divRemEuclid`, `extendedGcd`, `modInverse`, `Encode`/`Decode`. |
+| `BigUInt` | `parse`, `parseRadix`, `fromInt`, `add`, `checkedSub`, `sub`, `mul`, `divRem`, `pow`, `modPow`, `gcd`, `lcm`, `bitLength`, `toRadixString`. |
+| `BigInt` | Signed arbitrary-precision integer with `truncatingDivRem`, `euclideanDivRem`, `extendedGcd`, `modInverse`, `Encode`/`Decode`. |
 | `BigDecimal` | Exact base-10 decimal arithmetic (`RoundingMode` incl. `.halfEven` banker's rounding) for financial calculations. |
 | `NumericRing` | Shared algebraic trait implemented by `BigUInt`, `BigInt`, and `BigDecimal`. |
+
+`BigUInt.parseRadix(_:radix:)` accepts bases 2 through 36 and allows
+`_` digit separators. `toRadixString(_:)` uses lowercase digits without
+prefixes or separators and formats zero as `"0"`. Both operations return
+`.err(.invalidRadix(radix))` for an invalid base, even for zero.
+The fixed-base `toBinary()`, `toString()` and `toHex()` return a `String`
+directly.
+
+This program prints `73` because `7 × 36 + 3 = 255`.
+
+```finch
+import bignum
+
+func main() -> Result<Void, BigNumError> {
+    let n = BigUInt.parseRadix("ff", radix: 16)?
+    let text = n.toRadixString(36)?
+    let again = BigUInt.parseRadix(text, radix: 36)?
+    precondition(again == n)
+    precondition(n.toRadixString(1) == .err(.invalidRadix(1)))
+    print(text)
+    return .ok(())
+}
+```
+
+**Reject.** The runtime adapter is private to `bignum`. Importing the
+module exposes `BigUInt.parseRadix(_:radix:)`. Calling its private
+implementation directly produces `E0234`.
+
+```finch,compile_fail
+import bignum
+
+func main() {
+    let _ = bignum.rt_bignum_parse_radix("ff", radix: 16)
+}
+```
+
+For unsigned subtraction, `five.checkedSub(five)` returns `.some` with
+a zero value. `five.checkedSub(six)` returns `nil`. Use `sub` to saturate
+at zero instead.
 
 ```finch
 import bignum
@@ -81,7 +222,13 @@ func exactMoneySum() -> Result<String, bignum.BigNumError> {
 
 ## Composable Sequence Algorithms (`import iter`)
 
-`iter` supplies pure-Finch functional combinators and lazy adapters over arrays and iterables (`chunked`, `windowed`, `enumerate`, `zipLongest`, `takeWhile`, `dropWhile`, `scan`, `flatMap`, `dedup`, `intersperse`, `minBy`, `maxBy`, `fold`, `partition`).
+Use [lazy views](ranges.md) to chain pull operations on a sequence or stream.
+`iter.pull(step)` wraps a step function in a cursor that remembers its first
+`nil`. `iter.streamTake`, `streamDrop`, `streamEnumerate`, `streamChunked` and
+`unfold` build lazy streams. Each traversal has its own counters. A bounded
+preview of an endless source only requests the values it needs.
+
+`iter` supplies pure-Finch functional combinators and lazy adapters over arrays and iterables (`chunked`, `windows`, `enumerate`, `zipLongest`, `takeWhile`, `dropWhile`, `scan`, `flatMap`, `dedup`, `intersperse`, `minBy`, `maxBy`, `fold`, `partition`).
 
 ```finch
 import iter

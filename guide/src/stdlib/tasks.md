@@ -6,7 +6,7 @@ import tasks
 
 Finch schedules green threads across an M:N pool of OS threads. Ordinary functions can suspend transparently on I/O, timers, locks, and service calls—there is no `async` or `await` syntax, and no detached background tasks. Every concurrent child belongs to a structured scope and is drained before that scope exits.
 
-> **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for guided concurrency walkthroughs.
+> **Guide:** See [Green Threads, `par let`, and Scoped Tasks](../green-threads.md) and [Task isolation and `move`](../isolation-and-sending.md) for guided concurrency walkthroughs.
 
 ---
 
@@ -30,7 +30,7 @@ func loadDashboard(_ id: Int) -> Result<Dashboard, AppError> {
 
 - **With postfix `?`**: If either branch returns `.err(e)`, the runtime immediately requests cancellation of its sibling tasks and wakes the parent, even if the binding is never read. Siblings are drained before returning `.err(e)`.
 - **Without `?`**: The `Result<T, E>` stays ordinary data; both tasks run to completion and you inspect each result explicitly.
-- **Isolation**: Captures and returned values crossing into or out of a `par let` child must be `Send` (or transferred via `sending`).
+- **Isolation**: Captures and returned values crossing into or out of a `par let` child must be `Send` (or transferred with `move`).
 
 ---
 
@@ -172,6 +172,77 @@ match result {
 }
 ```
 
+Each timeout gives the task a deadline on a monotonic clock. Its children,
+including stream workers, inherit the deadline at launch. A nested timeout
+can shorten the budget. It cannot extend the outer deadline. After 350 ms of
+a 500 ms request, a database call with its own two-second timeout has at most
+150 ms left. Retries spend the same budget.
+
+`tasks.remainingMilliseconds()` returns `nil` outside a deadline, zero after
+expiry, or the remaining duration rounded up to the next millisecond.
+Finch checks the budget after evaluating the arguments to a blocking
+standard library operation. If computing the text passed to `fs.write`
+uses up the last millisecond, the write never starts. A timeout cannot
+undo a write that already started. Closing handles, draining children and
+running mandatory cleanup can take longer than the budget.
+
+```finch
+import tasks
+
+func main() {
+    assert(tasks.remainingMilliseconds() == nil)
+    let result = tasks.withTimeout(milliseconds: 10000) { () -> Result<Int, String> in
+        par let child = tasks.remainingMilliseconds()
+        return .ok(child ?? -1)
+    }
+    let remaining = result.unwrapOr(-1)
+    assert(remaining > 0 && remaining <= 10000)
+    assert(tasks.remainingMilliseconds() == nil)
+}
+```
+
+## Task-scoped values
+
+Create a `tasks.Scoped<T>` key with a default. `withValue` binds one value
+for the dynamic extent of a call. Each child inherits the binding at launch,
+even if it runs on another worker. Nested calls restore the previous value
+on return, error or cancellation. Two keys with the same default are distinct.
+
+```finch
+import tasks
+
+func main() {
+    let traceID = tasks.Scoped<String>(default: "outside")
+    traceID.withValue("request-7") {
+        par let child = traceID.value()
+        traceID.withValue("nested") {
+            assert(traceID.value() == "nested")
+        }
+        assert(child == "request-7")
+        assert(traceID.value() == "request-7")
+    }
+    assert(traceID.value() == "outside")
+}
+```
+
+The binding is immutable. A shareable value can still have synchronized
+internal state. See [logging and tracing](observability.md) for a logger
+that reads the current attributes at each call.
+
+**Reject** a task-local file. Children could otherwise read the same
+mutable handle concurrently. The compiler reports that `File` does not
+satisfy the required `Send` bound.
+
+```finch,ignore
+import io
+import tasks
+
+func main() {
+    guard let file = io.File.open("input").ok() else { return }
+    let key = tasks.Scoped<File>(default: file)
+}
+```
+
 ---
 
 ## Shared Worker Pools (`tasks.Pool` & `tasks.withPool`)
@@ -180,8 +251,14 @@ match result {
 
 - **`Send`**: `Pool` is `Send` and cheap to share across green threads.
 - **Downstream-first priority**: When multiple stages compete for slots in the same pool, downstream stages are prioritized so completed items drain before new upstream items are fetched.
-- **Deadlock-free inline fallback**: If all pool slots are occupied (including nested `par let` inside a `limit: 1` pool), new work executes inline on the calling green thread rather than blocking forever waiting for a child slot.
+- **When the pool is full**, a worker that already holds a slot runs nested `par let` work inline on that slot. A caller without a slot waits for one. Entering `withPool` alone does not claim a slot.
 - **Local captures in `withPool`**: The outer `body` closure of `tasks.withPool` executes synchronously on the calling task and does not escape, so it may freely capture non-`Send` local variables (while parallel tasks spawned inside it still enforce `Send`).
+
+Suppose a parent starts three `par let` socket reads in a fresh pool
+and then writes to the peer. With two slots, the first two readers can
+wait for data while the parent waits for a slot to launch the third.
+The parent never reaches the write. Give the three readers a dedicated
+pool of at least three slots, or start the writer independently.
 
 | Item | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |

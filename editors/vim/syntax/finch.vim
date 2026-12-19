@@ -23,8 +23,10 @@ syn keyword finchKeyword
       \ associatedtype typealias where let var weak
 syn keyword finchKeywordFunc func nextgroup=finchFuncName skipwhite
 
-" Concurrency & modifiers
-syn keyword finchModifier par sending any
+" Contextual declarations and transfers leave actor:, move: and move(x) alone.
+syn match finchKeyword /\.\@<!\<actor\ze\s\+[A-Z][A-Za-z0-9_]*/
+syn match finchModifier /\.\@<!\<move\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*\%([,)]\|$\)/
+syn keyword finchModifier par any
 
 " Control flow
 syn keyword finchConditional if else guard match
@@ -156,6 +158,16 @@ syn region finchString start=+"+ end=+"+ oneline
 syn region finchMultilineString start=+"""+ end=+"""+
       \ contains=finchEscape,finchInterpolation,@Spell fold
 
+" Formatted strings nest ordinary Finch expressions and dynamic dimensions.
+syn region finchFormatField matchgroup=finchInterpolationDelim
+      \ start=+{+ end=+}+ contained
+      \ contains=TOP,finchFormatField,finchInterpolationParens
+syn match finchFormatEscape contained /{{\|}}/
+syn region finchFormatString start=+\<f"+ end=+"+ oneline
+      \ contains=finchEscape,finchFormatField,finchFormatEscape,@Spell
+syn region finchFormatMultilineString start=+\<f"""+ end=+"""+
+      \ contains=finchEscape,finchFormatField,finchFormatEscape,@Spell fold
+
 " Raw 1-hash single-line & multiline strings (`#"..."#`, `#"""..."""#`)
 syn region finchRawString1 start=+#"+ end=+"#+ oneline
       \ contains=finchRawEscape1,finchRawInterpolation1,@Spell
@@ -215,6 +227,9 @@ hi def link finchNumber             Number
 hi def link finchFloat              Float
 
 hi def link finchString             String
+hi def link finchFormatString       String
+hi def link finchFormatMultilineString String
+hi def link finchFormatEscape       SpecialChar
 hi def link finchMultilineString    String
 hi def link finchRawString1         String
 hi def link finchRawMultilineString1 String

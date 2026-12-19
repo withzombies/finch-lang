@@ -3,7 +3,7 @@
 Finch gives you two nominal record types with a clear separation of responsibilities:
 
 - **`struct`** — immutable **value types** for domain data, configuration, messages, and snapshots. Copying a struct produces an independent value.
-- **`class`** — **reference types** with identity for stateful objects, caches, open handles, and resources that stay confined to a single task.
+- **`class`** — **reference types** with identity for stateful objects, caches, open handles, and resources. The rules for sharing depend on their stored fields.
 
 There is no class inheritance in Finch. Reuse behavior through composition and [traits](traits-and-generics.md).
 
@@ -52,6 +52,35 @@ assert(paris.city == "Paris" && paris.nights == 3)
 ```
 
 Because `rome` never changes underneath you, passing `rome` to a helper function or to parallel tasks can never cause aliasing surprises.
+
+## Computed properties
+
+A stored property holds a value. A computed property runs its getter each
+time you read it. The getter can use local variables and closures just as
+a method can. Only the stored properties appear in the generated initializer.
+
+```finch
+struct Meter {
+    let samples: [Int]
+
+    var total: Int {
+        var sum = 0
+        self.samples.forEach { value in sum += value }
+        return sum
+    }
+}
+
+let meter = Meter(samples: [1, 3, 5])
+precondition(meter.total == 9)
+precondition(meter.total == 9)
+```
+
+The closure updates the getter's local `sum`. Each read starts with a fresh
+zero, so both reads produce `9`.
+
+**Reject** `var total: Int { "nine" }` returns a string where the declaration
+promises an integer. A stored property and a getter also cannot both be
+named `total` on the same type. A read must select a single declaration.
 
 ## Memberwise construction and synthesized `copy`
 
@@ -158,11 +187,36 @@ func main() {
 
 Assigning `let b = a` copies the **reference**, not the object. Mutations through `b` are visible through `a`.
 
-Because classes allow shared mutable state through aliases, **class instances are task-local by default**: the compiler prevents you from sharing a class instance across two concurrent tasks (see [Task Isolation and `sending` Transfers](isolation-and-sending.md)).
+A class with a `var` field stays with one task at a time. Use `move` to hand it to a child. A class with only `let` fields can be shared when each field is shareable. Use an `actor` when callers need to update the same state in turns. See [Task isolation and `move`](isolation-and-sending.md).
 
 ### Copying a struct that holds a class
 
-Copying a `struct` copies each field according to its type. If a struct contains a string label and a `class` handle, copying the struct copies the label value and copies the reference to the same underlying object — without needing move-only types or special annotations.
+Copying a `struct` copies each field according to its type. A string
+label has value semantics. A class field refers to the same object in
+both copies.
+
+```finch
+class Counts { let sequence: Atomic<Int> }
+
+struct Logger {
+    let target: String
+    let counts: Counts
+}
+
+func main() {
+    let app = Logger(target: "app", counts: Counts(sequence: Atomic(0)))
+    let db = app.copy(target: "db")
+    assert(app.target == "app" && db.target == "db")
+    print(app.counts.sequence.add(1))  // 1
+    print(db.counts.sequence.add(1))   // 2
+}
+```
+
+The loggers have separate settings and share a sequence.
+**Reject** declaring `let sequence: Atomic<Int>` directly on `Logger`.
+Every struct must be copyable, and the counter has one owner. A class
+or actor can own [a mutex or atomic](stdlib/sync.md#owning-and-borrowing-synchronization-storage)
+in a fixed `let` field.
 
 ## Breaking reference cycles with `weak var`
 
@@ -192,6 +246,31 @@ Key rules for `weak var`:
 - `weak var` is allowed **only** on stored `class` properties holding an optional class reference (`T?`). You cannot write `weak` on a `struct` field, local variable, function parameter, or closure capture.
 - Reading a `weak var` returns an ordinary strong optional (`Node?`). If the target has already been deallocated, the read yields `nil`.
 
+A named strong reference keeps its object alive through its block, even
+after the last line that reads the name. Replacing the binding, moving it,
+or leaving its block gives up that reference. A loop body has a fresh set
+of bindings on each iteration. Both `break` and `continue` leave the body.
+
+```finch
+class Ticket { let number: Int }
+class Window { weak var current: Ticket? = nil }
+
+func main() {
+    let window = Window()
+    for n in 1...3 {
+        assert(window.current.isNone)
+        let ticket = Ticket(number: n)
+        window.current = .some(ticket)
+        assert(window.current?.number == .some(n))
+    }
+    assert(window.current.isNone)
+}
+```
+
+Here the window never owns a ticket. Saving `window.current` in a variable
+outside the loop would keep that ticket alive until the saved reference
+also goes away. Reading just its number leaves no extra owner.
+
 ## Deterministic final cleanup with `Drop`
 
 When a class owns a resource that must be released when its last strong reference goes away, the defining module can implement the `Drop` trait:
@@ -214,5 +293,39 @@ Keep three safety rules in mind when implementing `Drop`:
 1. **Acyclic classes only.** The compiler only allows `impl Drop` for classes proven not to reach strong reference cycles, ensuring `drop()` runs deterministically on final strong release (after weak references are zeroed and before fields are torn down).
 2. **Non-blocking, infallible cleanup.** `drop()` obeys the same static checks as `scoped`'s `onExit` block: it must perform bounded, infallible work without suspending, blocking, or spawning tasks, and it cannot resurrect `self`.
 3. **Prefer `scoped` for prompt release.** Use `Drop` as a last-resort safety net for object lifetime. When you need deterministic, prompt cleanup (like closing a socket or releasing a lock at a specific point), use [`scoped { ... } onExit: { ... }`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit).
+
+### Cleanup for a particular type argument
+
+An implementation for `Ticket<Int>` runs only for that type. Here each
+call to `retire` returns with no remaining owner of its ticket.
+
+```finch
+import sync
+
+let released = Atomic(0)
+class Ticket<T> { let value: T }
+
+impl Drop for Ticket<Int> {
+    func drop() { _ = released.add(self.value) }
+}
+
+func retire<T>(_ ticket: Ticket<T>) {}
+
+func main() {
+    retire(Ticket<String>(value: "guest"))
+    assert(released.read() == 0)
+    retire(Ticket<Int>(value: 3))
+    assert(released.read() == 3)
+}
+```
+
+Finch follows strong references in stored fields and enum payloads.
+A weak link or a type parameter that never appears in storage adds no
+strong reference.
+
+**Reject** an implementation of `Drop` for `Ticket<Link>` if
+`class Link { var next: Link? = nil }`. Two links can keep each other
+alive. The ticket's `value` can reach that cycle. For the same reason,
+`impl<T> Drop for Ticket<T>` cannot promise safe cleanup for every `T`.
 
 Next, learn how Finch models alternatives and optional values safely in [Enums, Optionals, and Pattern Matching](enums-and-matching.md).

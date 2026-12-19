@@ -117,6 +117,11 @@ pub trait Cursor {
     func next() -> Self.Item?
 }
 
+pub trait Sequence {
+    associatedtype Iter: Cursor
+    func iter() -> Self.Iter
+}
+
 pub trait Iterable {
     associatedtype Iter: Cursor
     func cursor(in scope: Scope) -> Self.Iter
@@ -146,23 +151,85 @@ struct Scores {
     let values: [Int]
 }
 
-impl Iterable for Scores {
-    func cursor(in scope: Scope) -> ScoreCursor {
-        let _ = scope
+impl Sequence for Scores {
+    func iter() -> ScoreCursor {
         return ScoreCursor(values: self.values, index: 0)
     }
 }
 ```
 
-Keep direct bounds inline (`<C: Iterable>`) and reserve `where` clauses for **associated type equalities and bounds**:
+Finch infers `ScoreCursor.Item` as `Int` and `Scores.Iter` as `ScoreCursor`.
+Every `Cursor` is a `Sequence`, and every `Sequence` is an `Iterable`.
+A collection opens a new position on each call to `iter()`. Calling
+`iter()` on a cursor returns that same position. A source that needs a
+scope to start producer tasks can implement `Iterable` directly.
+
+Keep direct bounds inline (`<C: Iterable>`) and use `where` for associated
+type equalities and bounds. For an iterable, `C.Item` means
+`C.Iter.Item`. When another bound also supplies an `Item` type, spell
+the loop element `C.Iter.Item` to avoid ambiguity.
 
 ```finch
-func sumIterable<C: Iterable>(_ items: C) -> Int where C.Iter.Item == Int {
+func sumIterable<C: Iterable>(_ items: C) -> Int where C.Item == Int {
     var total = 0
     for item in items {
         total += item
     }
     return total
+}
+```
+
+### Conditional implementations
+
+An `impl` can require a particular associated type. Here only sources
+that return an `Int` support `adjusted(by:)`. The method body can add
+an integer because the `where` clause guarantees the type of `fetch()`.
+
+```finch
+trait Source {
+    associatedtype Value
+    func fetch() -> Self.Value
+}
+
+struct Reading<T> { let value: T }
+impl<T> Source for Reading<T> {
+    func fetch() -> T { self.value }
+}
+
+struct Packet<T> { let source: T }
+impl<T: Source> Packet<T> where T.Value == Int {
+    func adjusted(by n: Int) -> Int { self.source.fetch() + n }
+}
+
+func main() {
+    let packet = Packet(source: Reading(value: 40))
+    let adjust = packet.adjusted(by:)
+    precondition(adjust(2) == 42)
+}
+```
+
+Finch checks the complete receiver type when you call a method, save a
+method in a variable, or use a static method. For example, an
+`impl<T> Pair<T, T>` requires both elements to have the same type.
+
+**Reject** the method reference below. The source produces a `String`,
+so the packet does not satisfy the `Int` requirement.
+
+```finch,compile_fail
+# trait Source {
+#     associatedtype Value
+#     func fetch() -> Self.Value
+# }
+# struct Reading<T> { let value: T }
+# impl<T> Source for Reading<T> { func fetch() -> T { self.value } }
+# struct Packet<T> { let source: T }
+# impl<T: Source> Packet<T> where T.Value == Int {
+#     func adjusted(by n: Int) -> Int { self.source.fetch() + n }
+# }
+func main() {
+    let packet = Packet(source: Reading(value: "forty"))
+    let adjust = packet.adjusted(by:)
+    print(adjust(2))
 }
 ```
 
@@ -215,7 +282,39 @@ func main() {
 }
 ```
 
-Combine bounds on existentials with `&`, such as `any Scored & Send` when passing existential values across tasks.
+A function can also return an existential. Finch keeps the value together
+with the methods that implement its traits. This works for an implicit
+return, an explicit `return`, and a value stored in a field.
+
+Combine bounds with `&`. Here the caller can ask for both a score and a
+name. Passing the medal to `score` keeps the same implementation of
+`points()` even though the parameter exposes only `Scored`.
+
+```finch
+trait Named { func name() -> String }
+trait Scored { func points() -> Int }
+
+struct Medal { let title: String; let value: Int }
+impl Named for Medal { func name() -> String { self.title } }
+impl Scored for Medal { func points() -> Int { self.value } }
+
+func winner() -> any Named & Scored {
+    Medal(title: "Gold", value: 50)
+}
+
+func score(_ award: any Scored) -> Int { award.points() }
+
+func main() {
+    let medal = winner()
+    precondition(medal.name() == "Gold")
+    precondition(score(medal) == 50)
+}
+```
+
+**Reject** `func winner() -> any Named & Scored { "Gold" }`. A string
+doesn't implement both traits. To share the value across tasks, include
+`& Send` in the result type. Finch checks that guarantee before hiding
+the concrete type.
 
 ## Compiler-synthesized conformances
 

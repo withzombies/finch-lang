@@ -12,6 +12,7 @@ All fallible I/O operations return `Result<T, IOError>`, where `IOError` has fou
 
 - `.closed` — the file, socket, or listener was already closed.
 - `.notFound` — the requested file path does not exist.
+- `.limitExceeded` — the input exceeded a byte limit. A source exactly at the limit can still finish successfully.
 - `.unsupported` — the operation is unsupported on this handle or platform.
 - `.other(String)` — an OS-level error message (such as connection refused or address in use).
 
@@ -141,7 +142,9 @@ func serveBounded(_ listener: Listener) {
 
 ## Connecting a client and full-duplex `Socket` sharing
 
-Connect to a TCP endpoint with `io.Socket.connect("host:port")?`. Because `io.Socket` is `Send` and supports concurrent full-duplex I/O, one green thread can read from a socket while another writes to the same socket simultaneously:
+Connect to a TCP endpoint with `io.Socket.connect("host:port")?`.
+For explicit time budgets, IPv6 endpoints and numeric peer inspection, see
+[IP addresses and DNS](stdlib/ip-and-dns.md). Because `io.Socket` is `Send` and supports concurrent full-duplex I/O, one green thread can read from a socket while another writes to the same socket simultaneously:
 
 ```finch
 import io

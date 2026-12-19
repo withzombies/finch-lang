@@ -41,6 +41,34 @@ Three rules work together here:
 2. **Separate external and internal names.** In `to recipient: String`, callers write `to: "ops-channel"`, while the body uses `recipient`.
 3. **Default arguments.** `retryCount: Int = 3` lets callers omit `retryCount:` when the default is what they want.
 
+A default must be a compile-time constant. The declared type tells
+Finch which enum owns `.replace` and what elements belong in `[]`.
+You can supply a later label while leaving earlier defaults in place.
+
+```finch
+enum IfPresent {
+    case keep
+    case replace
+}
+
+func choose(policy: IfPresent = .replace, ignoring: [String] = []) -> Int {
+    return match policy {
+        case .keep => 0
+        case .replace => 1 + ignoring.count
+    }
+}
+
+func main() {
+    assert(choose() == 1)
+    assert(choose(ignoring: ["*.tmp"]) == 2)
+    assert(choose(policy: .keep) == 0)
+}
+```
+
+**Reject** `func choose(policy: IfPresent = .merge)`. The enum has
+no case named `merge`. A case that needs a payload also cannot serve
+as a bare default.
+
 ## Labels are part of the name (no type overloading)
 
 In Finch, a function's full identity includes its ordered argument labels. That means two functions in the same scope can share a base name **only if their argument label sequences differ**:
@@ -84,6 +112,22 @@ print(add(19, 23))   // 42
 
 When a closure is passed to a function that already specifies the expected parameter types, you do not need to annotate the closure's parameter or return types — the compiler infers them from context.
 
+A closure with a result follows the same rule as a named function. Every
+path that finishes normally must supply a value. You can mix early
+`return` statements with a final expression.
+
+```finch
+let price: (Int) -> Int = { count in
+    if count <= 0 { return 0 }
+    let subtotal = count * 3
+    subtotal + 2
+}
+assert(price(0) == 0 && price(4) == 14)
+```
+
+**Reject** `let price: (Int) -> Int = { n in if n > 0 { return n } }`.
+A call with zero would finish without producing an `Int`.
+
 ### Trailing closures
 
 If the last parameter of a function is a closure, you can write it outside the closing parenthesis — and omit empty `()` altogether when it is the only argument:
@@ -98,6 +142,11 @@ print(total) // 60
 ```
 
 Notice that the **first** trailing closure is always unlabeled, even if its parameter has a name.
+
+This shortcut applies outside the parentheses. If the declared label
+is `body:`, `run { work() }` and `run(body: { work() })` agree.
+**Reject** `run({ work() })` because the ordinary argument list still
+requires `body:`.
 
 ### Multiple trailing closures
 
@@ -146,6 +195,55 @@ func main() {
 }
 ```
 
-You do not write `@escaping` or lifetime annotations on closures. The compiler infers automatically whether a closure runs inline, gets stored in a data structure, or crosses into another task. If a closure tries to capture a local `var` or task-local class instance and send it to a parallel task, the compiler catches the data race at compile time (see [Task Isolation and `sending` Transfers](isolation-and-sending.md)).
+You do not write `@escaping` or lifetime annotations on closures. The compiler infers automatically whether a closure runs inline, gets stored in a data structure, or crosses into another task. If a closure tries to capture a local `var` or task-local class instance and send it to a parallel task, the compiler catches the data race at compile time (see [Task isolation and `move`](isolation-and-sending.md)).
+
+### Returning a closure for use by child tasks
+
+A function can hand back a closure to run in several tasks. Finch checks
+the bindings the closure captures, even when a helper returns the result
+of another function. Each call to `work` below prints `ready` once.
+Both children finish before `withScope` returns.
+
+```finch
+func printer(_ label: String) -> () -> Void {
+    return { print(label) }
+}
+
+func main() {
+    let work = printer("ready")
+    withScope { scope in
+        scope.spawn(work)
+        scope.spawn { work() }
+    }
+}
+```
+
+**Reject** the call to `scope.spawn(work)` below. The returned closure
+keeps a shared, mutable `hits` binding. Calling `work()` in the creating
+task is fine. To count across tasks, use an `Atomic<Int>` stored in a
+shareable class.
+
+```finch,compile_fail
+func counter() -> () -> Void {
+    var hits = 0
+    return { hits += 1 }
+}
+
+func main() {
+    let work = counter()
+    withScope { scope in scope.spawn(work) }
+}
+```
+
+Both closures have type `() -> Void`. The type alone cannot guarantee
+that a callback is safe to share. Finch needs evidence about the captured
+values at the point where you pass the callback to another task.
+
+The check follows an immutable callback through an alias, a wrapper
+closure such as `{ work() }`, or a helper that starts a child. For a
+reassignable binding, every possible assignment must be safe. This
+includes assignments in branches and loops that might never run.
+If only one callback should reach the child, keep that callback in
+a separate `let` binding.
 
 Next, learn how Finch models data with immutable value structs and reference-counted classes in [Structs, Synthesized `copy`, and Classes](structs-and-classes.md).

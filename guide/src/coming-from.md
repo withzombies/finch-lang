@@ -11,7 +11,7 @@ If you already write **Swift**, **Go**, **Ruby**, or **Python**, jump straight t
 | **Compilation & deployment** | AOT native binary | AOT single native binary | Interpreted / JIT VM | Interpreted VM | AOT single native binary (`finch build`) |
 | **Memory management** | ARC + `weak` / `unowned` | Tracing GC | Tracing GC | Refcounting + cycle GC | Deterministic ARC + `weak var` (no tracing pauses) |
 | **Concurrency model** | `async`/`await` + `Task` / `TaskGroup` | Colorless M:N goroutines (`go`) | Threads (GVL), Fibers, Ractors | Threads (GIL), `asyncio` (`async def`/`await`) | Colorless M:N green threads (`par let`, `withScope`, `tasks.withPool`, `streams.worklist`, `.tryParMap`) |
-| **Data-race safety** | `Sendable` + `actor` + isolation | Runtime race detector (`-race`) | Runtime / Ractor isolation | GIL (or manual locking in free-threaded builds) | Compile-time `Send`, task-local classes, `sending`, value-owning `Mutex<T>`, `Service<State>` |
+| **Data-race safety** | `Sendable` + `actor` + isolation | Runtime race detector (`-race`) | Runtime / Ractor isolation | GIL (or manual locking in free-threaded builds) | Compile-time `Send`, actors, `move`, value-owning `Mutex<T>`, `Service<State>` |
 | **Error handling** | `throws` / `try` / `catch` (and `Result`) | Multi-return `(T, error)` + `if err != nil` | `raise` / `rescue` exceptions | `raise` / `try` / `except` exceptions | Explicit `Result<T, E>` + postfix `?` (no exceptions) |
 | **Nullability** | `T?`, `if let`, `guard let`, `?.`, `??` | Pointers/interfaces can be `nil` | Any value can be `nil` | Any value can be `None` | `T?`, `if let`, `guard let`, `?.`, `??` |
 | **Types & abstraction** | `struct`, `class` (inheritance), `protocol`, `enum` | `struct` (value/pointer), implicit `interface` | Dynamic classes, modules, mixins | Dynamic classes, duck typing, `Protocol` | Value `struct` + `.copy(...)`, flat `class`, explicit `trait` + `impl`, payload `enum` |
@@ -39,7 +39,7 @@ Swift developers usually feel at home in Finch within minutes. Finch shares Swif
 - **Immutable struct receivers and synthesized `.copy(...)` instead of `mutating func`.** Struct methods never mutate `self` in place; instead they return a replacement value, and the compiler synthesizes `.copy(...)` alongside memberwise initialization ([Structs, Synthesized `copy`, and Classes](structs-and-classes.md#memberwise-construction-and-synthesized-copy)).
 - **Exhaustive `match` instead of `switch`.** Pattern matching uses `match expr { case ... => ... }` expressions with no implicit fallthrough ([Enums, Optionals, and Pattern Matching](enums-and-matching.md#exhaustive-match-expressions)).
 - **Explicit `impl Trait for Type` and header synthesis.** Implement traits in `impl Trait for Type { ... }` blocks rather than `extension`s. Request compiler synthesis directly on a struct or enum header (`struct Point: Equatable, Debug, Encode, Decode`), and omit a trait from the list when writing a custom `impl` ([Traits, Generics, and Existentials](traits-and-generics.md#compiler-synthesized-conformances)).
-- **Flat classes and `Service<State>` instead of inheritance and `actor`.** Classes have identity and no inheritance, stay strictly task-local (never `Send`), and have no `weak` closure captures. Use [`Service<State>`](actors-locks-and-cleanup.md#actors-with-servicestate) inside `withScope` for structured actors, and [`scoped { ... } onExit: { ... }`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit) instead of `defer`.
+- **Classes and actors have identity and no inheritance.** Share a class with fixed, shareable fields. A mutable class can change owners with `move`. An [actor](actors-locks-and-cleanup.md#one-turn-per-actor) serializes its methods even across a wait. Use [`Service<State>`](actors-locks-and-cleanup.md#actors-with-servicestate) for a scoped owner.
 - **Directory-as-module visibility.** A directory is a module, declarations are module-private by default, and `pub` exports public APIs ([Modules, Packages, and Workspaces](modules-and-workspaces.md)).
 
 ### Swift vs. Finch
@@ -82,7 +82,7 @@ impl Profile {
     }
 }
 
-# enum AppError { case failed(String) }
+# enum AppError: Equatable { case failed(String) }
 # func fetchProfile(id: Int) -> Result<Profile, AppError> { .ok(Profile(name: "Ada", tags: ["core"])) }
 # func fetchOrderCount(id: Int) -> Result<Int, AppError> { .ok(3) }
 func loadSummary(id: Int) -> Result<String, AppError> {
@@ -119,11 +119,11 @@ Go developers appreciate how easy it is to spin up concurrent network services a
 ### Key differences and upgrades
 
 - **Structured concurrency instead of detached `go`, `WaitGroup`, and `errgroup`.** Finch has no detached background goroutines. Fixed concurrency uses `par let`, and dynamic child tasks live inside `withScope { scope in scope.spawn { ... } }`. When one `par let` branch fails with `?`, sibling tasks are cancelled and drained automatically before the function returns—no manual `context.Context` plumbing on every signature ([Green Threads, `par let`, and Scoped Tasks](green-threads.md)).
-- **Compile-time data-race freedom instead of `-race`.** The compiler derives `Send` automatically, keeps mutable `class` instances confined to one task, and enforces exclusive ownership transfers via `sending` ([Task Isolation and `sending` Transfers](isolation-and-sending.md)).
-- **Value-owning `Mutex<T>`, `sync.withLocks`, `Service<State>`, and pull `Stream<T>` instead of bare mutexes and user channels.** A Finch `Mutex<T>` owns its protected value so callers cannot forget to lock it; `sync.withLocks` acquires 2–10 mutexes in canonical order to prevent deadlocks; `Service<State>` replaces goroutine-owned select loops; and lazy pull `Stream<T>` with `streams.merge`, `.buffer(capacity:)`, and `.latest()` replaces manual channel plumbing ([Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](actors-locks-and-cleanup.md)).
+- **Compile-time data-race freedom instead of `-race`.** The compiler derives `Send` automatically, keeps mutable `class` instances confined to one task, and enforces exclusive ownership transfers via `sending` ([Task isolation and `move`](isolation-and-sending.md)).
+- **Value-owning `Mutex<T>`, `sync.withLocks`, `Service<State>`, and pull `Stream<T>` instead of bare mutexes and user channels.** A Finch `Mutex<T>` owns its protected value so callers cannot forget to lock it; `sync.withLocks` acquires 2–10 mutexes in canonical order to prevent deadlocks; `Service<State>` replaces goroutine-owned select loops; and lazy pull `Stream<T>` with `streams.merge`, `.buffer(capacity:)`, and `.latest()` replaces manual channel plumbing ([Scoped cleanup, actors, mutexes, and streams](actors-locks-and-cleanup.md)).
 - **Sum types, `T?`, and `Result<T, E>` + `?` instead of `nil` panics and `if err != nil`.** There are no nil pointer dereferences on non-optional types and no ambiguous zero values. Pattern matching with `match` is checked for exhaustiveness at compile time ([Enums, Optionals, and Pattern Matching](enums-and-matching.md), [Typed Errors with `Result` and `?`](error-handling.md)).
 - **Explicit `impl Trait for Type` instead of implicit interfaces.** Types opt into traits explicitly (or via header synthesis like `: Equatable, Encode, Decode`), so conformances never break silently ([Traits, Generics, and Existentials](traits-and-generics.md)).
-- **Deterministic ARC and lexical `scoped` instead of GC and function-scoped `defer`.** Memory is reclaimed deterministically without stop-the-world GC pauses, and `scoped { ... } onExit: { ... }` runs cleanup at the exact block boundary (safe inside loops!) rather than waiting until the enclosing function returns ([Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit)).
+- **Deterministic ARC and lexical `scoped` instead of GC and function-scoped `defer`.** Memory is reclaimed deterministically without stop-the-world GC pauses, and `scoped { ... } onExit: { ... }` runs cleanup at the exact block boundary (safe inside loops!) rather than waiting until the enclosing function returns ([Scoped cleanup, actors, mutexes, and streams](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit)).
 
 ### Go vs. Finch
 
@@ -206,7 +206,7 @@ Ruby developers love code that reads cleanly from left to right—expressive blo
 ### Key differences and shifts
 
 - **Static types with local inference (no `NoMethodError` at runtime).** Function parameters and return types are written explicitly, while local `let`/`var` bindings are inferred. Instead of reopening classes or monkey-patching, Finch uses explicit `trait`s and one-field wrapper `struct`s ([Traits, Generics, and Existentials](traits-and-generics.md#coherence-one-field-wrappers-and-typealias)).
-- **True multi-core parallelism with no GVL.** Finch schedules thousands of green threads across all CPU cores simultaneously, and the compiler verifies thread safety before your program runs ([Green Threads, `par let`, and Scoped Tasks](green-threads.md), [Task Isolation and `sending` Transfers](isolation-and-sending.md)).
+- **True multi-core parallelism with no GVL.** Finch schedules thousands of green threads across all CPU cores simultaneously, and the compiler verifies thread safety before your program runs ([Green Threads, `par let`, and Scoped Tasks](green-threads.md), [Task isolation and `move`](isolation-and-sending.md)).
 - **Immutable value types by default.** In Ruby, arrays, hashes, and objects are mutable references—mutating a passed array changes the caller's array unless you remember `.dup`. In Finch, `struct`, `String`, `Array`, `Map`, and `Set` are copy-on-write value types whose methods return replacements (`items.appending(x)`, `order.copy(status: .shipped)`). Reserve `class` for resources or entities with genuine identity ([Structs, Synthesized `copy`, and Classes](structs-and-classes.md)).
 - **Explicit `T?` and `Result<T, E>` instead of pervasive `nil` and `raise`/`rescue`.** Values cannot silently be `nil` unless typed as `T?`, and recoverable failures are explicit `Result<T, E>` return values propagated with `?` instead of exceptions ([Enums, Optionals, and Pattern Matching](enums-and-matching.md), [Typed Errors with `Result` and `?`](error-handling.md)).
 
@@ -272,7 +272,7 @@ Python developers value clear, readable code with minimal syntax noise, convenie
 
 - **No GIL and no `async def` / `await` split.** In Python, mixing blocking libraries with `asyncio` requires thread-pool wrappers or separate async drivers. In Finch, every standard library I/O call (`io.File`, `io.Socket`, `io.Listener`, `tasks.sleep`) suspends only its lightweight green thread while utilizing all CPU cores—no colored functions required ([Green Threads, `par let`, and Scoped Tasks](green-threads.md)).
 - **Braces, static types, `T?`, and `Result<T, E>` instead of indentation, `None`, and `try`/`except`.** Blocks are delimited with `{ ... }`, types are checked ahead of time, optional values must be unwrapped (`if let`, `guard let`, `??`), and recoverable errors flow through `Result<T, E>` and `?` ([Enums, Optionals, and Pattern Matching](enums-and-matching.md), [Typed Errors with `Result` and `?`](error-handling.md)).
-- **No accidental shared-list/dict mutation bugs.** Python lists and dicts are mutable references (a classic source of aliased-argument and default-argument bugs). Finch's `Array`, `Map`, `Set`, and `struct` are copy-on-write value types, so passing a collection to a helper or spawning a concurrent task can never silently mutate your local copy ([UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md), [Task Isolation and `sending` Transfers](isolation-and-sending.md)).
+- **No accidental shared-list/dict mutation bugs.** Python lists and dicts are mutable references (a classic source of aliased-argument and default-argument bugs). Finch's `Array`, `Map`, `Set`, and `struct` are copy-on-write value types, so passing a collection to a helper or spawning a concurrent task can never silently mutate your local copy ([UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md), [Task isolation and `move`](isolation-and-sending.md)).
 - **Single-binary deployment.** Instead of shipping an interpreter, virtualenv, and wheels, `finch build` emits a standalone native executable.
 
 ### Python vs. Finch
@@ -345,5 +345,5 @@ Ready to learn Finch's core building blocks in order? Continue to Part II starti
 
 - **Value types, `.copy(...)`, and ARC:** [Structs, Synthesized `copy`, and Classes](structs-and-classes.md)
 - **Errors and pattern matching:** [Enums, Optionals, and Pattern Matching](enums-and-matching.md) and [Typed Errors with `Result` and `?`](error-handling.md)
-- **Concurrency and isolation:** [Green Threads, `par let`, and Scoped Tasks](green-threads.md), [Task Isolation and `sending` Transfers](isolation-and-sending.md), and [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](actors-locks-and-cleanup.md)
+- **Concurrency and isolation:** [Green Threads, `par let`, and Scoped Tasks](green-threads.md), [Task isolation and `move`](isolation-and-sending.md), and [Scoped cleanup, actors, mutexes, and streams](actors-locks-and-cleanup.md)
 - **Complete API lookup:** [Standard Library Overview](stdlib/intro.md)

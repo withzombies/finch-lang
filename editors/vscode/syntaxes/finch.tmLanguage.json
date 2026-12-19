@@ -156,6 +156,60 @@
     "strings": {
       "patterns": [
         {
+          "name": "string.quoted.triple.formatted.finch",
+          "begin": "\\bf\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"\"\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escape"
+            },
+            {
+              "name": "constant.character.escape.finch",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "include": "#format-field"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.formatted.finch",
+          "begin": "\\bf\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.finch"
+            }
+          },
+          "end": "\"|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.finch"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escape"
+            },
+            {
+              "name": "constant.character.escape.finch",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "include": "#format-field"
+            }
+          ]
+        },
+        {
           "name": "string.quoted.triple.raw.finch",
           "begin": "##\"\"\"",
           "beginCaptures": {
@@ -467,7 +521,7 @@
           }
         },
         {
-          "match": "(?<!\\.)\\b(struct|class|enum|trait|typealias|associatedtype)\\s+([A-Z][A-Za-z0-9_]*)",
+          "match": "(?<!\\.)\\b(struct|class|actor|enum|trait|typealias|associatedtype)\\s+([A-Z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "keyword.declaration.type.finch"
@@ -487,7 +541,11 @@
         },
         {
           "name": "storage.modifier.finch",
-          "match": "(?<!\\.)\\b(?:pub|static|weak|par|sending|any)\\b(?!:)"
+          "match": "(?<!\\.)\\b(?:pub|static|weak|par|any)\\b(?!:)"
+        },
+        {
+          "name": "storage.modifier.finch",
+          "match": "(?<!\\.)\\bmove(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*(?:[,)]|$))"
         },
         {
           "name": "keyword.declaration.finch",
@@ -648,6 +706,43 @@
         {
           "name": "punctuation.accessor.dot.finch",
           "match": "\\."
+        }
+      ]
+    },
+    "format-field": {
+      "name": "meta.embedded.line.finch",
+      "contentName": "source.finch",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.finch"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.finch"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#interpolation-parens"
+        },
+        {
+          "include": "#format-field"
+        },
+        {
+          "name": "keyword.operator.format.finch",
+          "match": "![rs](?=[:}])|=(?=\\s*[:!}])"
+        },
+        {
+          "include": "$self"
         }
       ]
     }

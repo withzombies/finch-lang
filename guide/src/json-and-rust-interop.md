@@ -90,11 +90,60 @@ impl Encode for User {
 }
 ```
 
+## Enum cases on the wire
+
+Finch writes the case name under `"case"`. A case with a payload also
+gets a `"data"` object. Labels in the declaration become keys in that object.
+
+```finch
+import json
+
+enum Delivery: Encode, Decode, Equatable {
+    case waiting
+    case delayed(minutes: Int, reason: String?)
+}
+
+func main() {
+    let status = Delivery.delayed(minutes: 15, reason: nil)
+    let text = #"{"case":"delayed","data":{"minutes":15,"reason":null}}"#
+    precondition(json.encode(Delivery.waiting) == .ok(#"{"case":"waiting"}"#))
+    precondition(json.encode(status) == .ok(text))
+    let back: Result<Delivery, JsonError> = json.decode(text)
+    precondition(back == .ok(status))
+
+    let short: Result<Delivery, JsonError> = json.decode(#"{"case":"delayed","data":{"minutes":15}}"#)
+    precondition(short == .err(.missingKey("reason")))
+}
+```
+
+An optional value can be `null`. Its key is still required. An unlabeled
+value gets its zero-based position in the whole payload, prefixed with `_`.
+For example, `case arrived(city: String, Int)` gives
+`{"case":"arrived","data":{"city":"Rome","_1":7}}`. Renaming a label
+changes the wire format. Reordering the enum cases leaves it unchanged.
+
+**Reject** `{"case":"waiting","data":{}}` with `.unknownKey("data")`.
+The selected case has no payload. An unknown case name gives
+`.invalidValue("case")`. The keys `"case"` and `"data"` are fixed.
+For a different format, implement `Encode` and `Decode` yourself.
+
+**Reject** the following declaration at compile time. Finch must be able to
+encode every case, even if a program only uses `.idle`. Here `Handle` lacks
+an `Encode` implementation.
+
+```finch,compile_fail
+struct Handle { let id: Int }
+enum Job: Encode {
+    case idle
+    case pending(Handle)
+}
+```
+
 ## Strict decoding rules (`json`)
 
 Finch's `json` decoder is intentionally strict so subtle wire-format bugs fail fast instead of silently corrupting state:
 
-1. **Omission requires a declared field default.** Missing keys without defaults fail with `.missingKey(...)`.
+1. **Omission requires a declared field default.** Missing keys without defaults fail with `.missingKey(...)`. For `let note: String? = .some("hold")`, an omitted key gives the same value as constructing the struct with that argument omitted. An explicit `"note":null` clears it.
 2. **Explicit `null` requires an optional type (`T?`)** and decodes to `nil`.
 3. **Unknown keys are rejected** (`.unknownKey(...)`) — typos like `"retrise"` instead of `"retries"` never pass unnoticed.
 4. **Duplicate keys are rejected** (`.duplicateKey(...)`), including escaped duplicates like `"port"` and `"p\u006frt"`.

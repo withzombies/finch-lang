@@ -24,6 +24,37 @@ finch help
 
 > **Tip:** If you prefer not to install binaries globally while working inside the repository, you can replace `finch` with `cargo run -p finch-pkg --` and `finchc` with `cargo run -p finchc --`.
 
+### Building a native program for Linux
+
+Linux builds need Rust, a C linker and development libraries for SQLite,
+libcurl and zlib. The kernel must allow `io_uring`. In a container, check
+that its system call policy permits the ring setup and submission calls.
+
+For a native build, compile `finchc` and `finch-rt` on the target machine
+and run `target/debug/finchc run examples/actor_and_locks.finch`. If the
+compiler host and target have different CPU architectures, build the
+compiler with the `cross-compile` feature to enable both code generators.
+The runtime and system libraries still have to match the target.
+
+For example, on an ARM64 Linux host with the GNU x86-64 cross toolchain
+and the x86-64 system libraries installed, run these commands from the
+repository root.
+
+```sh
+rustup target add x86_64-unknown-linux-gnu
+cargo build -p finchc --features cross-compile
+CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    cargo build -p finch-rt --target x86_64-unknown-linux-gnu
+CC=x86_64-linux-gnu-gcc target/debug/finchc build \
+    examples/actor_and_locks.finch --target x86_64-unknown-linux-gnu \
+    --runtime-lib target/x86_64-unknown-linux-gnu/debug/libfinch_rt.a \
+    -o target/actor_and_locks-x86_64
+```
+
+Run the resulting executable on Linux x86-64. For Linux arm64 the target
+triple is `aarch64-unknown-linux-gnu`. macOS arm64 uses `aarch64-apple-darwin`.
+
 ## Creating your first project
 
 Use `finch new` to scaffold a new executable package:
@@ -138,6 +169,7 @@ When you want to experiment with a single `.finch` file without creating a `finc
 ```sh
 # Compile and run a single file immediately
 finchc run examples/hello_42.finch
+finchc run examples/command_pipeline.finch
 
 # Compile a single file to a specific standalone executable
 finchc build examples/travel_quote.finch -o /tmp/travel_quote

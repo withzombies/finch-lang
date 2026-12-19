@@ -56,6 +56,21 @@ pub enum Alignment: Equatable, Debug {
 | `joinMapped` | `pub func joinMapped<T>(_ items: [T], separator: String = "", _ render: (T) -> String) -> String` | Maps each item with `render` and joins the results with `separator`. |
 | `renderTable` | `pub func renderTable(headers: [String], rows: [[String]]) -> String` | Renders an auto-sized, left-aligned table with a Unicode `─` rule beneath `headers`. |
 | `renderTable` | `pub func renderTable(headers: [String], rows: [[String]], alignments: [Alignment]) -> String` | Same as above with per-column `Alignment` (defaults to `.left` beyond `alignments.count`). |
+| `terminalTable` | `pub func terminalTable(headers: [String], rows: [[term.Line]], alignments: [Alignment]) -> [term.Line]` | Lay out styled cells by terminal width and keep styling separate until output. |
+
+```finch
+import fmt
+import term
+
+let cell = term.Line.from([term.Span.text("鳥", style: Style.new().fg(.blue))])
+let rows = fmt.terminalTable(headers: ["name"], rows: [[cell]], alignments: [.right])
+assert(rows[2].plain() == "  鳥")
+assert(rows[2].columns() == rows[0].columns())
+```
+
+Use [terminal lines](term.md#terminal-cells) to clip a cell before
+laying out the table. `fmt.column` and `fmt.renderTable` continue to
+count grapheme clusters.
 
 ---
 

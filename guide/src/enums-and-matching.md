@@ -32,6 +32,29 @@ func startStatus(for worker: Int) -> JobStatus {
 }
 ```
 
+### Naming payload values
+
+Use labels to distinguish values of the same type. Supply them in order
+when constructing the case. A pattern binds the values by position, so
+you can choose local names.
+
+```finch
+enum Trip {
+    case route(from: String, to: String)
+}
+
+func main() {
+    let trip: Trip = .route(from: "Cork", to: "Dublin")
+    match trip {
+        case let .route(start, end) => precondition(start == "Cork" && end == "Dublin")
+    }
+}
+```
+
+**Reject** `Trip.route("Cork", "Dublin")` because the declaration requires
+`from:` and `to:`. Each label must be unique. Labels also name the
+[encoded fields](json-and-rust-interop.md#enum-cases-on-the-wire).
+
 ## Exhaustive `match` expressions
 
 `match` inspects a value and branches on its structure. It is an expression, so you can assign its result directly to a binding or return it from a function:
@@ -185,6 +208,32 @@ func upperName(_ user: User?) -> String? {
     user?.displayName?.uppercased()
 }
 ```
+
+The receiver runs once. If it is missing, Finch skips the arguments as
+well. A member that already returns `T?` leaves the whole expression
+with type `T?`. A member returning `T` gives you `T?` too.
+
+```finch
+struct Order { let total: Int }
+
+func main() {
+    var quotes = 0
+    let quote = { () -> Int in
+        quotes += 1
+        return 25
+    }
+    let missing: Order? = nil
+    let original: Order? = .some(Order(total: 10))
+    let skipped = missing?.copy(total: quote())
+    let updated = original?.copy(total: quote())
+    assert(skipped.isNone && quotes == 1)
+    assert(updated?.total == .some(25))
+    assert(original?.total == .some(10))
+}
+```
+
+**Reject** `count?.0` for `count: Int?`. The value inside the optional is
+an integer. Only a tuple has a positional member such as `.0`.
 
 Notice that `?.` is reserved strictly for optionals. For `Result<T, E>` propagation, see [Typed Errors with `Result` and `?`](error-handling.md).
 

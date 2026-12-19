@@ -76,7 +76,30 @@ assert(total == 14)
 
 ### Checked vs. wrapping arithmetic
 
-Ordinary arithmetic operators (`+`, `-`, `*`, `/`, `%`, and compound assignments `+=`, `-=`, `*=`, `/=`, `%=`) are **checked**. Signed or unsigned overflow, division by zero, and `Int.min / -1` trap cleanly instead of silently wrapping.
+Ordinary integer arithmetic (`+`, `-`, `*`, `/`, `%` and their compound
+assignments) is **checked**. Signed or unsigned overflow, division by zero
+and `Int.min / -1` trap. A compound assignment uses the same operation as
+the long form. For example, both `s += part` and `s = s + part` concatenate
+two strings.
+
+```finch
+var title = "Finch"
+title += " guide"
+assert(title == "Finch guide")
+var price = 5.0
+price /= 2.0
+assert(price == 2.5)
+```
+
+`Float64` supports `+`, `-`, `*` and `/`. **Reject** the following program
+because the remainder operator accepts only integers.
+
+```finch,compile_fail
+func main() {
+    var price = 5.0
+    price %= 2.0
+}
+```
 
 When you genuinely want modular two's-complement arithmetic — such as in hash functions, checksums, or ring-buffer indices — use the explicit wrapping operators `&+`, `&-`, and `&*`:
 

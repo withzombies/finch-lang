@@ -1,4 +1,4 @@
-# Scoped Cleanup, Actors (`Service`), Mutexes, and Streams
+# Scoped cleanup, actors, mutexes, and streams
 
 Real concurrent applications need four reliable building blocks: guaranteed prompt cleanup, isolated stateful services, deadlock-free shared locks, and backpressured event streams. Finch provides all four with ordinary syntax and strong static checks.
 
@@ -46,11 +46,258 @@ To guarantee that cleanup always completes even during cancellation, the compile
 - Exit actions **cannot suspend, block on I/O or locks, or spawn child tasks**.
 - Calls to unknown dynamic targets inside `onExit:` are rejected at compile time.
 
+These checks follow the function selected by the argument labels. Passing
+`scoped(_:onExit:)` through a helper or assigning it to a local variable
+keeps the same restrictions on its second argument.
+
+```finch
+func cleanup(done value: Int) { let _ = value }
+func cleanup(busy value: Int) { print(value) }
+
+func finish(_ run: (() -> Void, () -> Void) -> Void) {
+    let local = run
+    local({ print(1) }, { cleanup(done: 2) })
+}
+
+let run: (() -> Void, () -> Void) -> Void = scoped(_:onExit:)
+finish(run)
+```
+
+This prints `1`. The selected exit action performs no I/O.
+
+**Reject** replacing `cleanup(done: 2)` with `cleanup(busy: 2)` selects
+the overload that prints. Printing can suspend, so it cannot run on exit.
+
+### Releasing a collection during cleanup
+
+Reading an array's count takes the same amount of work for one item or
+a million. Replacing the array can release its last owner. If each item
+has a [`Drop` hook](structs-and-classes.md#deterministic-final-cleanup-with-drop),
+that single assignment might run a million calls.
+
+```finch
+class Shelf<T> { var items: [T] }
+
+func inspect<T>(_ shelf: Shelf<T>) {
+    scoped { print("checking") } onExit: { _ = shelf.items.count }
+}
+
+func clear(_ shelf: Shelf<Int>) {
+    scoped { print("clearing") } onExit: { shelf.items = [] }
+}
+
+func main() {
+    let shelf = Shelf(items: [1, 2])
+    inspect(shelf)
+    assert(shelf.items.count == 2)
+    clear(shelf)
+    assert(shelf.items.isEmpty)
+}
+```
+
+**Reject** changing the declaration of `clear` to
+`func clear<T>(_ shelf: Shelf<T>)`. A caller could choose a type that
+runs code on release. Do that work in the body of `scoped` and keep the
+exit action bounded.
+
+Hiding the array inside another value has the same risk. For example,
+a callback can capture an array of reservations. Replacing the last copy
+of that callback would release the entire array. Finch can check a local
+callback when it can see every assignment to it.
+
+```finch
+func zero() -> Int { 0 }
+
+func finish(_ number: Int) -> Int {
+    var current: () -> Int = { number }
+    scoped { print(current()) } onExit: { current = zero }
+    return current()
+}
+
+func main() {
+    assert(finish(7) == 0)
+}
+```
+
+The callback captures only an integer. This prints `7` and returns `0`.
+**Reject** moving the same assignment into a generic helper that replaces
+a field of type `T` in an exit action. The caller could supply an entire
+array as `T`. A field of type `() -> Int` or `any Reader` can hide the same
+array. Reading the field still works.
+
+## One turn per actor
+
+When several tasks update the same inventory, make the inventory an
+`actor`. Give the actor a method that makes a complete decision.
+
+```finch
+actor Flight {
+    var remaining: Int
+}
+
+impl Flight {
+    func reserve() -> Flight? {
+        if self.remaining == 0 { return nil }
+        self.remaining -= 1
+        return .some(self)
+    }
+
+    func seatsLeft() -> Int { self.remaining }
+}
+
+func book(_ flight: Flight) -> Flight? {
+    flight.reserve()
+}
+
+func main() {
+    let flight = Flight(remaining: 1)
+    par let first = book(flight)
+    par let second = book(flight)
+
+    let soldA = first.isSome
+    let soldB = second.isSome
+    precondition(soldA != soldB)
+    precondition(flight.seatsLeft() == 0)
+}
+```
+
+`.some(self)` gives the winner a reference to the flight. The other
+caller receives `nil`. Reading `.isSome` tells each desk whether it sold
+a seat. Either desk can win, and the test and decrement happen in one
+turn. Two separate calls to `seatsLeft` and a hypothetical `decrement`
+method would leave a gap for another desk to act.
+
+**Reject** direct access to the stored field, even within the same
+module. The client must enter through a method.
+
+```finch,compile_fail
+actor Flight { var remaining: Int }
+func read(_ flight: Flight) -> Int { flight.remaining }
+```
+
+An initializer builds the actor before its first turn. It can read
+initialized stored fields and write them through `self`. The actor
+reference becomes available when the initializer returns. Start work
+that needs the reference after construction.
+
+**Reject** starting a child with `self` during initialization. The child
+could change the count while the initializer is still writing it.
+
+```finch,compile_fail
+actor Flight { var remaining: Int }
+impl Flight {
+    init() {
+        self.remaining = 1
+        par let count = self.seatsLeft()
+        self.remaining += 1
+        print(count)
+    }
+    func seatsLeft() -> Int { self.remaining }
+}
+```
+
+A method can call another method on the same actor in the current
+turn. A second name for `self` works too. Here `desk` is still the
+current actor, so `claim` can borrow its private seat inventory.
+
+```finch
+class Seats { var available: Int }
+actor Flight { let seats: Seats }
+
+impl Flight {
+    func claim(_ state: Seats) -> Bool {
+        if state.available == 0 { return false }
+        state.available -= 1
+        return true
+    }
+
+    func reserve() -> Bool {
+        let desk = self
+        return desk.claim(self.seats)
+    }
+}
+
+func main() {
+    let inventory = Seats(available: 1)
+    let flight = Flight(seats: move inventory)
+    precondition(flight.reserve())
+    precondition(!flight.reserve())
+}
+```
+
+If `desk` could refer to a different flight, the compiler would reject
+passing `self.seats` across the boundary. That other flight would
+receive an alias to mutable state that this flight still owns.
+
+A child task, even one that runs on the parent's worker, has to wait for a new turn.
+If the parent also needs that child to finish, neither can proceed.
+Finch reports both calls and traps when it proves a cycle of waits.
+A slow network response by itself is no evidence of a cycle.
+
+An unfinished `par let result = fetch()?` can still interrupt its parent
+and cancel its siblings. If `fetch` fails, blocked calls withdraw and
+release the turns they already hold during cleanup. If it succeeds, Finch
+checks the remaining waits again. If `fetch` itself needs a turn held by
+the blocked calls, it cannot break that cycle. The same reasoning applies
+when a helper starts another child.
+
+An actor admits up to 64 waiting requests. When the mailbox is full,
+additional callers park until space opens. The oldest waiting request
+goes first, skipping cancellations. A cancelled request that withdraws
+before dispatch makes no changes. Cancellation during a turn runs the
+usual cleanup. Earlier writes remain visible to the next turn.
+
+Actor references can form cycles. Finch reclaims unreachable groups
+after their last client and outstanding requests are gone. Keep prompt
+resource cleanup in `scoped` blocks. An exit action cannot call an actor
+because it might have to wait.
+
+### Keep slow work outside the turn
+
+A parked method frees its worker thread but keeps the actor's turn.
+If an archive download takes ten seconds, every lookup queued behind
+that download waits too. A class can own an actor and run its other
+methods concurrently.
+
+```finch
+actor Frontier { var seen: [String: Bool] }
+
+impl Frontier {
+    func claim(_ url: String) -> Bool {
+        if self.seen.containsKey(url) { return false }
+        self.seen[url] = true
+        return true
+    }
+}
+
+class Crawler { let frontier: Frontier }
+
+impl Crawler {
+    func fetch(_ url: String) -> Bool {
+        guard self.frontier.claim(url) else { return false }
+        // The turn is over. Other workers can claim URLs during the download.
+        return download(url)
+    }
+}
+# func download(_ url: String) -> Bool { !url.isEmpty }
+```
+
+The [web archiver](projects/website-archiver.md) also needs a page
+budget and one local path per URL. Workers pass a batch of links to
+`Frontier.admit`, then schedule the accepted jobs after it returns.
+For a small update to a single value, a class with a fixed `Mutex<T>`
+can guard only the read and update. For a slow operation that depends
+on state, record a reservation, do the work outside the turn, then
+check the reservation again before committing.
+
 ## Actors with `Service<State>`
 
-Finch has no `actor` keyword. Instead, an actor is simply a private task-local `class` owned by one green thread, accessed through a `Send` `Service<State>` handle.
+Use `Service<State>` when you need an explicitly scoped owner, a fallible
+startup operation, or a typed closure that performs several operations
+on task-local state. Use an `actor` with ordinary methods when its
+lifetime should follow its clients.
 
-Here is a complete, reusable in-memory cache service:
+This cache keeps its data on a single owner task.
 
 ```finch
 import sync
@@ -106,7 +353,18 @@ Notice how clean the lifecycle is:
 
 1. **Scoped ownership:** `scope.serve(owner, makeCache)?` starts the owner green thread inside `scope`. Every factory returns `Result<State, E>`, and `scope.serve` returns `Result<Void, StartupError<E>>`. When `scope` exits, the owner shuts down cleanly.
 2. **Serialized mailbox:** Clients copy `Profiles` freely and call `self.owner.call { cache in ... }`. Captures and replies must be `Send`; the owner executes one closure at a time on its private `ProfileCache`.
-3. **Explicit service errors:** `call` returns `Result<Reply, ServiceError>`, where `ServiceError` has three cases: `.unavailable` (not yet serving), `.closed` (owner exited), and `.outcomeUnknown` (caller was cancelled after submitting).
+3. **Service errors.** A call made before startup or from the owner itself
+   returns `.err(.unavailable)`. If shutdown prevents dispatch, the caller
+   gets `.err(.closed)`. If shutdown starts after dispatch and before the
+   owner publishes a reply, the caller gets `.err(.outcomeUnknown)`. The
+   work may already have changed state, so retrying it could repeat an effect.
+4. **Cancellation.** If the caller is already cancelled, `serve` leaves the
+   idle handle available for a later start. Interrupting a caller waiting
+   for startup closes that start attempt, even when the owner belongs to
+   a different scope. A cancelled caller waiting for a reply returns to
+   its cancellation boundary. The owner may finish work already dispatched.
+   Finch releases the unclaimed reply. When the mailbox fills, a waiting
+   caller that cancels yields its place to the next caller.
 
 ## Value-owning mutexes and `sync.withLocks`
 
@@ -129,6 +387,36 @@ Use:
 - **`read()`** for a quick snapshot of the current value.
 - **`update { current in replacement }`** to replace the value and receive the **previous** value.
 - **`withLock { current in (replacement, reply) }`** when you want to compute both a new state and a separate reply value.
+
+### Borrow a mutex or give it an owner
+
+```finch
+import sync
+
+class Inventory {
+    let seats: Mutex<Int>
+}
+
+func inspect(_ seats: Mutex<Int>) -> Int { seats.read() }
+
+func keep(_ seats: Mutex<Int>) -> Inventory {
+    Inventory(seats: move seats)
+}
+
+func main() {
+    let seats = Mutex(8)
+    assert(inspect(seats) == 8)
+    let inventory = keep(move seats)
+    print(inspect(inventory.seats))  // 8
+}
+```
+
+`inspect` borrows the mutex. `keep` transfers it into a fixed field, so the
+caller passes `move seats`. Both calls see the same eight seats.
+
+**Reject** `keep(seats)` because the body needs ownership. The caller
+can also supply fresh storage with `keep(Mutex(8))`. See
+[owning and borrowing synchronization storage](stdlib/sync.md#owning-and-borrowing-synchronization-storage).
 
 ### Deadlock-free multi-locking with `sync.withLocks`
 
@@ -226,7 +514,10 @@ Finch encourages passing dependencies explicitly. At module top level, you may d
 - `Atomic` counters, and
 - `Service<State>` handles.
 
-Mutable globals and top-level `Mutex` declarations are rejected — pass `Mutex` instances explicitly through function parameters or structs.
+A module atomic lives for the process. Borrow it in place, including
+from an `onExit` action. Moving it out of the module is an error. Finch
+rejects mutable globals and top-level mutexes. Pass a mutex as a borrowed
+argument or pass a reference to the class that owns it.
 
 ## Pull-based and concurrent streams
 

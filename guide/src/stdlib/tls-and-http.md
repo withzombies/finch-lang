@@ -19,7 +19,7 @@ Alongside [`io.Listener` and `io.Socket`](io.md) (which support binary `socket.w
 | `ByteTransport` | Uniform `read`, `readExact`, `readLine`, `writeAll`, `flush`, `close` interface. |
 | `StreamConnector: Send` | Composable dialer trait (`associatedtype Transport: ByteTransport`, `connect(_ address: String)`). |
 | `SocketTransport` / `MemoryDuplexTransport` / `RecordingTransport<Inner>` | Buffered `io.Socket` transport, `Send` in-memory duplex pipe (`pair()`), and traffic recorder. |
-| `TcpConnector` / `Socks5Connector<Inner>` / `HttpConnectConnector<Inner>` | Direct TCP, RFC 1928/1929 SOCKS5 (IPv4 + domain, no-auth & username/password), and HTTP `CONNECT` tunnel connectors (freely nestable!). |
+| `TcpConnector` / `Socks5Connector<Inner>` / `HttpConnectConnector<Inner>` | Direct TCP, RFC 1928/1929 SOCKS5 (IPv4, IPv6 or a domain, no-auth and username/password), and HTTP `CONNECT` tunnel connectors (freely nestable!). |
 | `TcpSocks5Connector` / `TcpHttpConnectConnector` | Convenience aliases plus `socks5Connector(_:)`, `socks5Connector(_:username:password:)`, and `httpConnectConnector(_:)` factories over `TcpConnector`. |
 
 ```finch
@@ -49,6 +49,19 @@ func makeProxyConnector() -> io.TcpSocks5Connector {
 | `tls.connect(_:port:)` / `tls.connectHttps(_:)` | One-liner TCP+TLS client helpers using Mozilla `webpki-roots` (`connectHttps` connects to port 443 with ALPN `["h2", "http/1.1"]`). |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
 
+[Address selection](ip-and-dns.md) leaves the original host name intact
+for TLS verification and HTTP authority. Pass unbracketed hosts to
+`tls.connect`. The TCP endpoint adds IPv6 brackets, while the TLS name
+excludes the brackets and interface zone. SOCKS5 sends domain names to
+the proxy without local lookup and encodes numeric IPv6 in its IPv6
+field. The native HTTP backend delegates name service to libcurl.
+
+ALPN identifiers are opaque bytes. `TlsSessionInfo.alpnBytes` preserves
+the negotiated identifier even if it contains invalid UTF-8. The display
+helpers `alpn` and `negotiatedAlpn()` return `nil` for invalid text or
+when no protocol was negotiated. Certificate data, private keys and
+text lines use strict UTF-8 decoding with TLS-specific errors.
+
 ```finch
 import tls
 
@@ -69,7 +82,8 @@ func buildClientConfig() -> tls.TlsClientConfig {
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `serveOnce`, `serveN`, `serveConcurrent<H: HttpHandler>`. |
+| Server | `Router`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | HTTP/2 & HTTP/3 Codecs | `H2Frame`, `h2DecodeFrame`, `hpackEncode`, `HpackDecoder`, `quicVarintEncode`/`Decode`, `H3Frame`, `qpackEncode`/`Decode`. |
 
 ```finch
@@ -85,5 +99,160 @@ func buildClients() -> (http.ResilientClient, http.AuthenticatedClient, http.Moc
     let authed = http.bearerClient(token: "tok_123")
     let mock = http.mockClient([("/health", http.Response.ok("ok"))])
     return (resilient, authed, mock)
+}
+```
+
+### Routing without opening a socket
+
+Build the route table once. A `RoutedRequest` exposes both the original
+request and any named parameters. Here a literal segment wins over a
+parameter. Splitting the path before decoding it lets one parameter
+contain a slash.
+
+```finch
+import http
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder()
+        .get("/users/{id}") { r in
+            http.Response.ok(r.pathParam("id") ?? "")
+        }
+        .get("/users/me") { _ in http.Response.ok("profile") }
+        .build()?
+    let reply = router.handle(http.Request.get("/users/a%2Fb?full=yes"))
+    precondition(reply.text().ok() == .some("a/b"))
+    let me = router.handle(http.Request.get("/users/me"))
+    precondition(me.text().ok() == .some("profile"))
+    let other = router.handle(http.Request.post("/users/me"))
+    precondition(other.status == 405)
+    precondition(other.headers.get("Allow") == .some("GET"))
+    return .ok(())
+}
+```
+
+Every parameter consumes one nonempty segment. Decoding happens once
+and preserves the original URL in `r.request.url`. Malformed escapes or
+invalid UTF-8 give `400`. An unknown path gives `404`. A known path with
+a different method gives `405` and an `Allow` header. The builder supports
+`get`, `head`, `post`, `put`, `patch`, `delete`, `options` and `route`.
+
+**Reject** two GET patterns `/users/{id}` and `/users/{name}` at
+`build()`. These have the same path shape. The error
+`.invalidRoute(first, second)` names both. Invalid syntax gives the
+same pattern twice.
+
+Route handlers may run concurrently. Share an actor, immutable values
+or a pool, and open any task-local resource inside the handler.
+**Reject** a captured file even if a helper forwards the closure.
+
+```finch,compile_fail
+import http
+import io
+
+func invalid(_ file: io.File) {
+    let _ = http.Router.builder().get("/") { _ in
+        let _ = file.readLine()
+        return http.Response.ok("ok")
+    }
+}
+```
+
+### Serving until cancellation
+
+A server owns its listener. A worker reserves capacity before accepting
+a connection and keeps it through parsing, handling, writing and closing.
+Use a positive `maxInFlight`, a positive header limit and a nonnegative
+body limit. The defaults allow 65,536 header bytes and 16 MiB of body.
+An oversized header gives `431` and an oversized body gives `413`.
+The parser checks declared and chunked lengths before reading the
+payload. Invalid input only ends the affected connection. For a `HEAD`
+request the server sends the response headers and stops there, even
+when the handler supplied a body or selected chunked transfer.
+
+```finch
+import http
+import tasks
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder()
+        .get("/health") { _ in http.Response.ok("ready") }
+        .build()?
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, graceMs: 500)?
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(router, until: stop)
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let reply = client.get("http://127.0.0.1:\(server.localPort())/health")
+    stop.cancel()
+    serving?
+    precondition((reply?).status == 200)
+    return .ok(())
+}
+```
+
+Stopping closes the listener and wakes blocked accepts. Active requests
+have `graceMs` to finish, by default 5 seconds. The server then cancels
+remaining work and drains its workers. An unexpected listener failure
+reaches the caller after cleanup. A server can start only once.
+
+### Reading a response in chunks
+
+`withResponseBody` gives the callback a `ResponseHead` and a borrowed
+`BodyReader`. Read from it as a [byte source](io.md#copying-bytes-with-a-limit).
+Only an empty successful read means EOF. The mock below delivers two
+chunks and the pump writes both.
+
+```finch
+import bytes
+import http
+import io
+
+func main() -> Result<Void, http.BodyError<IOError>> {
+    let mock = http.MockHttpTransport.create()
+    let head = http.ResponseHead(status: 200, headers: http.Headers.empty())
+    mock.onGet("/file", head: head, chunks: ["ab".utf8.toArray(), "c".utf8.toArray()])
+    let client = http.clientWithTransport(mock)
+    let request = http.Request.get("https://example.test/file")
+    let out = bytes.ByteWriter.empty()
+    let count = client.withResponseBody(request) { response, body in
+        precondition(response.status == 200)
+        let limited = io.limitReader(body, maxBytes: 3)
+        return io.pumpBytes(from: limited, to: out)
+    }?
+    precondition(count == 3 && out.toBytes() == "abc".utf8.toArray())
+    return .ok(())
+}
+```
+
+The green HTTP/1.1 transport supports streaming over plain TCP and TLS.
+It handles fixed lengths, chunked framing and bodies delimited by
+connection close. It decodes gzip incrementally, so a byte limit counts
+the decoded payload. A slow sink delays the next network read.
+`writeHttp1Body(socket, head: head, body: source)` streams an
+`io.ByteReader` to an HTTP/1.1 peer using chunked framing. The caller
+closes the socket.
+
+Use `T: http.StreamingTransport` for a generic client that needs this
+operation. Header, bearer-token and retry middleware preserve the
+capability. The buffered native transport supports `send`. **Reject**
+`withResponseBody` on a client wrapping that transport.
+
+Handle `.request(HttpError)` for request failures and timeouts,
+and `.consumer(E)` for errors returned by the callback. A retry may
+happen before the callback starts. Once it starts, it runs at most
+once. Returning early, failing or cancelling closes the response.
+
+**Reject** returning a reader or saving it in a field, outer binding or
+escaping closure. The connection belongs to this callback. Return the
+head, bytes or a computed result.
+
+```finch,compile_fail
+import http
+import io
+
+func invalid() {
+    let request = http.Request.get("https://example.test/file")
+    let client = http.mockClient()
+    let _: Result<http.BodyReader, http.BodyError<IOError>> =
+        client.withResponseBody(request) { _, reader in .ok(reader) }
 }
 ```

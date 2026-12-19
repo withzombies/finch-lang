@@ -13,20 +13,20 @@
 
 ## What is Finch?
 
-Finch is a compiled native application language with Go-style lightweight green threads and Swift-style value types. Its design puts developer ergonomics, memory safety, and runtime performance first:
+Finch is a compiled native application language with Go-style lightweight threads and Swift-style value types.
 
 - **Make concurrency easy.** Change `let` to `par let` to overlap independent calls, or spawn dynamic children in `withScope`. The enclosing scope handles cancellation and cleanup.
 - **TBB-inspired streaming pipelines.** Compose `tasks.withPool(limit:)`, `streams.worklist(seeds:, dedupBy:)`, `.tryParMap`, and `.batched` over a single shared worker quota with downstream-first priority and deadlock-free inline fallback.
 - **Green threads without function coloring.** Run thousands of lightweight tasks on a pool of OS threads (M:N). Any ordinary function can wait on I/O — there is no `async` or `await`.
-- **Simple value ownership.** Structs and collections are copy-on-write value types with compiler-synthesized `.copy(...)`. Classes are task-local reference types with identity and no inheritance.
-- **Deterministic ARC without tracing GC pauses.** Automatic reference counting reclaims objects when their last strong reference disappears, with no lifetime annotations or move-only types.
-- **Compile-time data-race freedom.** The compiler derives `Send` for safe sharing, keeps classes task-local, and checks exclusive `sending` transfers before code ever runs.
+- **Choose how data behaves.** A `struct` holds a value, a `class` has identity, and an `actor` serializes access to its state. All three use ordinary method calls.
+- **Automatic memory management.** Reference counting manages lifetime. The runtime can reclaim unreachable actor groups, and scoped cleanup gives resources an explicit end.
+- **Checked sharing.** Finch derives `Send` for safe sharing. Use `move` at the call site to transfer exclusive ownership to a child. The compiler checks aliases, including through helpers.
 - **Synthesized JSON & SQL codecs.** Add `: Encode, Decode` to structs and enums (including `[T]`, `[String: V]`, and `Float64`) for strict JSON round-trips and automatic `snake_case` SQL row decoding — zero macros or runtime reflection.
 - **Explicit typed errors.** Fallible operations return `Result<T, E>` with postfix `?` — no exceptions, `try`, `catch`, or `throws`.
-- **39-module batteries-included stdlib & unified CLI.** Ships `http`, `tls`, `sql`, `sqlite`, `postgres`, `mysql`, `redis`, `uri`, `cli`, `fmt`, `term`, `json`, `regex`, `crypto`, `compress`, `log`, `trace`, and more — paired with `finch fmt`, 12-rule `finch lint`, `@Test`, and `finch-lsp`.
-- **Formally verified runtime & single native executable.** Compiles ahead of time to native machine code linked with `finch-rt` (verified with Kani bounded model checking, Miri Stacked/Tree Borrows, and ARMv8-A assembly proofs), with seamless `[rust.<pkg>]` crate imports when needed.
+- **Batteries included.** The [standard library](guide/src/stdlib/intro.md) covers HTTP, DNS, databases, files, archives, processes, random sources and more. Build, format, lint and test a project with `finch`.
+- **Native output.** Compile ahead of time and import selected Rust APIs when needed. Runtime checks include bounded Kani proofs, Miri under both borrow models and register-preservation tests.
 
-**Platform status:** The `finch` project CLI, `finchc` compiler, `finch-lsp` language server, M:N runtime (`finch-rt`), standard library (39 modules), Rust import bridge (`finch-bindgen`), editor integrations (`editors/`), and native examples (`examples/`) are implemented and tested on **macOS arm64** (`aarch64-apple-darwin`) and **Linux arm64** (`aarch64-unknown-linux-gnu` with native `io_uring`). Linux x86-64 remains planned.
+Finch targets **macOS arm64**, **Linux arm64** and **Linux x86-64**. The Linux scheduler uses `io_uring`. The [installation guide](guide/src/getting-started.md) explains native and cross-target builds.
 
 ## Quickstart (macOS arm64)
 
@@ -94,8 +94,9 @@ See the full walkthrough in [Project: Building a Concurrent Website Archiver](gu
 
 Finch ships one unified developer book plus the archived historical design record:
 
-- **[The Finch Programming Language](guide/src/intro.md)** (`guide/`) — Complete user guide, end-to-end [Concurrent Website Archiver walkthrough](guide/src/projects/website-archiver.md), and [Standard Library Reference](guide/src/stdlib/intro.md) covering installation, language fundamentals, value types, traits, workspaces, green threads, isolation, actors (`Service`), mutexes, streaming pipelines, TCP/HTTP/TLS networking, SQL, JSON codecs, Rust interop, testing, formatting, linting, editor setup, and all 39 standard library modules.
-- **[Verification Report: Kani, Miri & AArch64 Assembly Proofs](docs/verification-report.md)** — Engineering write-up of Finch's 497 Kani harnesses (93 direct CBMC proofs), 100% `finch-rt` `unsafe` coverage gate (1,316 tagged sites), Miri Stacked/Tree Borrows suite, 4-layer ARMv8-A assembly decoder (macOS Mach-O & Linux ELF), `io_uring` buffer-ownership proofs, and every real bug caught and fixed.
+- **[The Finch Programming Language](guide/src/intro.md)** covers the language and standard library. The [website archiver](guide/src/projects/website-archiver.md) combines a shared actor with parallel downloads, compression and persistent storage.
+- **[Runtime verification](docs/verification-report.md)** describes the original checks and bugs they exposed. [RFC regression tests](docs/kani-regressions.md) explain what the newer proofs and native tests cover.
+- **[Stress testing Finch](stress/README.md)** shows how to replay a native workload. The [compiler review](docs/compiler-review.md) connects each fix to a test and explains the performance measurements.
 - **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).
 
 To read locally, install [mdBook](https://rust-lang.github.io/mdBook/) and run from the repository root:

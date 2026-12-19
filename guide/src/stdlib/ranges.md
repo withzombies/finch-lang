@@ -1,0 +1,153 @@
+# Ranges and lazy views
+
+Import `ranges` to compute a result one element at a time. An ordinary
+array `map` or `filter` still creates an array. Start with `view()` when
+you want to stop partway through a source or combine several stages.
+
+```finch
+import ranges
+
+func main() {
+    let cards = [1, 2, 3, 4, 5, 6].iter()
+    let squares = cards.view()
+        .filter { n in n % 2 == 1 }
+        .map { n in n * n }
+        .take(2)
+    precondition(squares.toArray() == [1, 9])
+    precondition(cards.next() == .some(4))
+}
+```
+
+Creating the view reads nothing. The first request reads card 1. The
+second reads 2 and 3. The allowance is now zero, so asking whether
+there is another square leaves card 4 untouched.
+
+## Ranges at integer limits
+
+Both `Range<Int>` and `ClosedRange<Int>` expose read-only `lowerBound`,
+`upperBound` and `isEmpty`. The endpoints retain the order you wrote.
+The half-open interval `a..<b` is empty when `a >= b`. The closed
+interval `a...b` is empty when `a > b`. Membership and `exactCount()`
+take constant time. An empty range has count `.some(0)`. A count too
+large for `Int` gives `nil`.
+
+```finch
+import ranges
+
+func main() {
+    let maximum = 9223372036854775807
+    let last = maximum...maximum
+    precondition(last.lowerBound == last.upperBound)
+    precondition(last.contains(maximum))
+    precondition(last.exactCount() == .some(1))
+    precondition((0...maximum).exactCount() == nil)
+    precondition((9..<3).isEmpty)
+    precondition((2..<10).view().stepBy(3).toArray() == [2, 5, 8])
+    precondition((2..<10).reversed().stepBy(3).toArray() == [9, 6, 3])
+}
+```
+
+Array and integer range views support `reversed()` directly and step
+by index or distance. Neither operation collects an intermediate array.
+A forward-only cursor needs explicit collection to start at the end.
+
+**Reject** the following reversal. The cursor has only a current
+position. Write `cards.view().toArray().reversed()` to collect its
+remaining values first.
+
+```finch,ignore
+import ranges
+func main() {
+    let cards = [1, 2, 3].iter()
+    let backwards = cards.view().reversed()
+}
+```
+
+## Opening a view
+
+A `View<T>` is a `Sequence`. Its factory opens a task-local cursor for
+each traversal, giving it fresh counters and window storage. An array
+view keeps the captured value even if you reassign the array variable.
+A cursor view shares the source position with its other aliases. The
+difference is visible in this generic function.
+
+```finch
+import ranges
+
+func firstPair<S: Sequence>(_ source: S) -> [S.Item] {
+    source.view().take(2).toArray()
+}
+
+func main() {
+    let values = [1, 2, 3]
+    precondition(firstPair(values) == [1, 2])
+    precondition(firstPair(values) == [1, 2])
+    let saved = values.iter()
+    precondition(firstPair(saved) == [1, 2])
+    precondition(firstPair(saved) == [3])
+}
+```
+
+Once a particular view cursor returns `nil` it stays exhausted. An
+element of optional type can still be `.some(nil)`. A `Result.err`
+is an ordinary element until you handle it.
+
+## Choosing stages
+
+| Stage | What one request consumes |
+| --- | --- |
+| `map`, `enumerated(start:)` | One value. The initial index defaults to zero. |
+| `filter`, `compactMap` | Read up to the first match or end. |
+| `take(n)`, `drop(n)` | Stop before requesting value n + 1, or skip up to n on first demand. A negative drop skips nothing. |
+| `takeWhile`, `dropWhile` | Both read the first value that fails the predicate. Only `dropWhile` emits it. |
+| `stepBy(k)` | Emit the first item, then skip k − 1 before each further request. |
+| `chunked(size: k)` | Read up to k items, keeping the last short group. |
+| `windows(size: k)` | Fill the first window, then read one new item each time. Only full windows are emitted. |
+| `chain` | Open the second source after exhausting the first. |
+| `zip` | Read the left side first, then the right. Stop as soon as either ends. |
+| `flatMap` | Finish the current inner sequence before requesting another one. |
+
+Nonpositive take counts, sizes and strides yield no values and never
+open the source. Windows own their snapshots, so a retained window
+stays unchanged. Window storage is proportional to its size. Other
+stages retain just their counters, callbacks and active cursors.
+
+For a single-pass zip the last left read matters. Zipping a cursor
+over `[1, 2, 3]` with `["a"]` to exhaustion leaves 3 next on the left.
+Breaking after the first pair leaves 2. An alias observes the same
+position.
+
+`first(where:)`, `contains`, `any` and `all` stop at the first decisive
+item. `reduce`, `count()`, `toArray()`, `join` and `sorted()` drain the
+input. The last one returns a sorted array. Put `take` before a filter
+to bound input work, or after it to bound matches. An endless source
+with no matches can keep a filter waiting forever.
+
+## Scoped sources
+
+Use `ranges.first(source, where: predicate)` or an ordinary loop on
+any `Iterable`. For a pipeline, `ranges.stream(source)` opens its cursor
+inside the consuming scope. The sequential stages above work on streams.
+An early return, `break` or cancellation closes the local traversal and
+drains its producers. A cursor supplied by the caller retains its position.
+
+```finch
+import ranges
+
+func preview<S: Iterable>(_ source: S) -> [S.Item] {
+    ranges.stream(source).take(2).toArray()
+}
+
+func main() {
+    let buffered = [1, 2, 3, 4].stream().buffer(capacity: 1)
+    precondition(preview(buffered) == [1, 2])
+    let groups = buffered.chunked(size: 3).toArray()
+    precondition(groups == [[1, 2, 3], [4]])
+}
+```
+
+A stream with a task-local cursor or mutable callback stays in its
+task. Concurrent stages such as `buffer` need a shareable source.
+Use [stream buffering and batching](streams.md) for producer tasks or
+time-based flushes. A stream may own producer tasks, so `stream.iter()`
+is rejected. See [manual cursor use](streams.md#the-pull-model-iterablecursorin).

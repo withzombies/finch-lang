@@ -23,6 +23,84 @@ let banner = """
     """
 ```
 
+### Formatting with f-strings
+
+Place `f` immediately before a single-line or multiline string to put
+Finch expressions in braces. Double a literal brace as `{{` or `}}`. You
+can still use escapes such as `\n` and `\u{301}`. Keep `\(value)` for
+ordinary strings. A field can contain a call, subscript, closure or
+another string.
+
+```finch
+let name = "fetch"
+let total = 1234567
+let cost = 1234.5
+let rate = 0.875
+let row = f"|{name:<10}|{total:,d}|{cost:>12,.2f}|{rate:.1%}|"
+assert(row == "|fetch     |1,234,567|    1,234.50|87.5%|")
+assert(f"{{{42:#06x}}}" == "{0x002a}")
+```
+
+A colon introduces formatting options. A width is a **minimum**.
+Text aligns left by default and numbers align right. Use `<`, `>` or
+`^` to choose left, right or center alignment. A single grapheme
+before the alignment sets the fill. Centering puts an extra position
+on the right. Text precision clips before padding. Both width and
+precision count grapheme clusters.
+
+```finch
+let title = "e\u{301}🐦!"
+assert(f"{title:.^5.2s}" == ".e\u{301}🐦..")
+let width = 8
+let digits = 2
+assert(f"{12.5:{width}.{digits}f}" == "   12.50")
+```
+
+| Format | Meaning |
+| --- | --- |
+| `d`, `b`, `o`, `x`, `X` | Decimal, binary, octal or hexadecimal integer digits. Add `#` for a nondecimal prefix. Negative values keep a leading minus sign. |
+| `+`, `-`, space | Always show a sign, show negative signs only, or reserve a space for positive numbers. |
+| `=`, `0` | Align padding after the sign and prefix. A leading zero on the width requests this alignment with zero fill. |
+| `,`, `_` | Group decimal digits in threes. For other bases, `_` groups digits in fours. |
+| `f`, `e`, `%` | Fixed decimal, scientific notation or a ratio multiplied by 100 with a percent sign. Precision counts fractional digits. |
+| `g` | Choose fixed or scientific notation based on the rounded exponent. Precision counts significant digits. |
+
+Floating-point codes default to six digits of precision. Use `F`, `E`
+or `G` for uppercase output. Rounding uses the stored binary value
+and breaks exact ties toward the even digit. For example,
+`f"{0.125:.2f}"` produces `"0.12"`. Without a code, a number uses
+ordinary display text. A floating-point precision requires a code.
+
+Use `!r` to request [`Debug`](stdlib/prelude.md#debug) and `!s` to
+convert through [`Display`](stdlib/prelude.md#display) before applying
+text formatting. Ordinary fields require `Display`. Booleans print
+`true` or `false`, and `!s` lets you align that text. A trailing `=`
+copies the expression and its spacing into the output. It defaults
+to `Debug` unless you supply a conversion or a format.
+
+```finch
+let n = 42
+let path = "old\tdata"
+assert(f"{n + 1=}" == "n + 1=43")
+assert(f"{n=:#06x}" == "n=0x002a")
+assert(f"{path=}" == "path=\"old\\tdata\"")
+```
+
+Fields run left to right. Each field evaluates the value once, then
+the width, then the precision, before converting the value. Use
+nonnegative `Int` expressions for dynamic dimensions. The compiler
+rejects negative constants. A computed negative dimension fails a
+precondition. Propagating an error with `?` discards the partial
+string and skips later fields.
+
+**Reject** an integer field with a precision. To pad an integer to
+two digits, use `f"{n:02d}"`.
+
+```finch,compile_fail
+let n = 7
+print(f"{n:.2d}")
+```
+
 ### Exact byte equality and explicit normalization
 
 Finch compares and hashes strings by **exact UTF-8 bytes**. That keeps `==` and dictionary lookups fast and predictable across platforms:
@@ -39,11 +117,12 @@ When comparing user-entered text where canonical Unicode equivalence matters, no
 
 ### Grapheme clusters, scalars, and UTF-8 bytes
 
-Unicode text has three useful views, and Finch makes each one explicit:
+Choose the unit that matches the operation.
 
 - **Extended grapheme clusters (default):** `for ch in text` yields each user-perceived character as a `String`. `text.count`, `text.prefix(_:)`, `text.suffix(_:)`, `text.dropFirst(_:)`, and `text.dropLast(_:)` all count extended grapheme clusters.
 - **Unicode scalars:** `text.scalars` (e.g. `text.scalars.count`).
-- **UTF-8 bytes:** `text.utf8` (e.g. `text.utf8.count`).
+- **UTF-8 bytes** use `text.utf8`.
+- **UTF-16 and UTF-32 code units** use `text.utf16` and `text.utf32`. See [Converting text and bytes](stdlib/strings.md#converting-text-and-bytes) for typed arrays and wire formats.
 
 ```finch
 let text = "e\u{301}👩🏽‍💻"
@@ -99,6 +178,43 @@ assert(snapshot.count == 2)
 assert(tags.count == 3)
 ```
 
+### Updating a nested value
+
+Assign through a `var` to edit a single cell. Finch evaluates the receiver and
+each index once, from left to right. A compound assignment reads that cell
+before evaluating the right-hand side. It then replaces just that cell, so
+changes the right-hand side made to other cells survive.
+
+```finch
+import sync
+
+func main() {
+    var sheet = [[10, 20]]
+    let saved = sheet
+    let column = Atomic(0)
+    sheet[0][column.fetchAdd(1)] += 3
+    precondition(column.read() == 1)
+    precondition(sheet[0][0] == 13 && sheet[0][1] == 20)
+    precondition(saved[0][0] == 10)
+}
+```
+
+Every enclosing value field must be mutable. A class reference works
+differently. A `let` array of class references still lets you edit a `var`
+field on one of those objects. The array contains the same references
+after the edit.
+
+**Reject** the following edit because each row stores its cells in a
+`let` field. Making just the outer array mutable cannot change that field.
+
+```finch,compile_fail
+struct Row { let cells: [Int] }
+func main() {
+    var sheet = [Row(cells: [10, 20])]
+    sheet[0].cells[0] += 3
+}
+```
+
 ### Transforming and querying arrays
 
 ```finch
@@ -122,9 +238,45 @@ assert(nums.contains(where: { n in n > 4 }))
 assert(nums.allSatisfy { n in n > 0 })
 ```
 
+Both `sorted()` and `sorted(by:)` are stable. Equal elements keep their
+input order. The default order uses `Comparable`. For a custom order, the
+predicate must be true only when its first argument comes strictly before
+its second. For example, sorting on priority alone keeps the earlier job
+first when two priorities match.
+
+```finch
+struct Job {
+    let name: String
+    let priority: Int
+}
+
+func main() {
+    let jobs = [
+        Job(name: "a", priority: 1),
+        Job(name: "b", priority: 2),
+        Job(name: "c", priority: 1)
+    ]
+    let ordered = jobs.sorted(by: { a, b in a.priority > b.priority })
+    assert(ordered.map { job in job.name } == ["b", "a", "c"])
+    assert(jobs[0].name == "a")
+}
+```
+
+Sorting takes at most `O(n log n)` comparisons and a single linear scan
+when the input is already ordered. The default `Float64` order places
+NaNs last. A predicate using floating-point `<` needs its own rule for
+NaNs if the input can contain them.
+
+**Reject** `[true, false].sorted()`. `Bool` has no default ordering.
+A predicate such as `{ a, b in a && !b }` puts `true` first.
+
 Other value-returning array methods include `appending(contentsOf:)`, `inserting(_:at:)`, `removing(at:)`, `replacing(at:with:)`, `reversed()`, `flatMap`, `first(where:)`, and `join(_:)` (on `[String]`; prefer `.map { ... }.join(...)` or `fmt.joinMapped` over manual index loops). For bounded parallel mapping across green threads, see [collection parallelism](green-threads.md#collection-parallelism-parmap-parmapordered-and-parreduce).
 
 ## Dictionaries (`Dictionary<K, V>` / `Map<K, V>` / `[K: V]`)
+
+**Reject** `Set.from([1.5])` or a field of type `[[Float64: String]]`.
+`Float64` has no `Hashable` conformance. The requirement on keys and set
+members applies inside another collection or a generic type too.
 
 A dictionary maps `Hashable` keys to values. `Map<K, V>` is a standard library `typealias` for `Dictionary<K, V>`, and `[K: V]` is the shorthand type syntax (`[:]` for an empty dictionary):
 
@@ -143,8 +295,19 @@ You can also assign through subscript syntax on a `var` dictionary:
 
 ```finch
 var counts: [String: Int] = [:]
-counts["hits"] = 1
-counts["hits"] = 2
+counts["hits"] = (counts["hits"] ?? 0) + 1
+assert(counts["hits"] == .some(1))
+```
+
+**Reject** `counts["hits"] += 1`. The read produces an `Int?` because the
+key can be absent. The write expects an `Int`. Choose the initial value
+explicitly with `??`, as above.
+
+```finch,compile_fail
+func main() {
+    var counts: [String: Int] = [:]
+    counts["hits"] += 1
+}
 ```
 
 ### Distinguishing `nil` values from absent keys (`[K: V?]`)

@@ -23,8 +23,8 @@
 # Part IV: Concurrency, State & Cleanup
 
 - [Green Threads, `par let`, and Scoped Tasks](green-threads.md)
-- [Task Isolation and `sending` Transfers](isolation-and-sending.md)
-- [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](actors-locks-and-cleanup.md)
+- [Task isolation and `move`](isolation-and-sending.md)
+- [Scoped cleanup, actors, mutexes, and streams](actors-locks-and-cleanup.md)
 
 # Part V: I/O, Serialization & Tooling
 
@@ -43,11 +43,17 @@
 - [Time, Duration & Calendar (`time` & `datetime`)](stdlib/time.md)
 - [Structured Concurrency (`tasks`)](stdlib/tasks.md)
 - [Synchronization & Services (`sync`)](stdlib/sync.md)
+- [Ranges and lazy views (`ranges`)](stdlib/ranges.md)
 - [Streams & Pull Iteration (`streams`)](stdlib/streams.md)
+- [Working with Paths (`path`)](stdlib/path.md)
 - [Non-Blocking I/O & Paths (`io`)](stdlib/io.md)
+- [IP addresses and DNS (`ip`, `dns`)](stdlib/ip-and-dns.md)
 - [Codecs & Data Formats (`json`, `toml`, `asn1`, `encoding` & `codec`)](stdlib/codecs.md)
-- [Binary Data, Memory, Iterators & Big Numbers (`bytes`, `mem`, `bignum`, `iter`)](stdlib/binary-and-bignum.md)
+- [Binary Data, Memory, Iterators & Big Numbers (`bytes`, `endian`, `mem`, `bits`, `bignum`, `iter`)](stdlib/binary-and-bignum.md)
 - [Filesystem, Tempfiles, Watching & Processes (`fs`, `tempfile`, `watch`, `process`)](stdlib/fs-and-process.md)
+- [Programs, pipes and command text (`process`, `shlex`)](stdlib/process.md)
+- [Sampling and identifiers (`random`, `uuid`)](stdlib/random-and-identifiers.md)
+- [Tar and ZIP Archives (`archive`, `tar`, `zip`)](stdlib/archives.md)
 - [Hashing, Cryptography, Compression & Regex (`hash`, `crypto`, `compress`, `regex`)](stdlib/security-and-text.md)
 - [Pluggable Transports, TLS & HTTP (`io`, `tls`, `http`)](stdlib/tls-and-http.md)
 - [Composable SQL & Redis (`sql`, `sqlite`, `postgres`, `mysql`, `redis`)](stdlib/sql-and-redis.md)

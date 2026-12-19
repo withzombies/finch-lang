@@ -24,25 +24,109 @@ Finch `String` values are **immutable, copy-on-write, valid UTF-8 byte buffers**
 | `isEmpty` | `Bool` | `true` when `self` contains zero bytes. |
 | `utf8` | `Utf8View` | Zero-copy view over raw UTF-8 bytes (`UInt8`). |
 | `scalars` | `ScalarView` | Zero-copy view over Unicode scalar values (`UnicodeScalar`). |
+| `utf16` | `Utf16View` | Lazy view of UTF-16 code units (`UInt16`). |
+| `utf32` | `Utf32View` | Lazy view of UTF-32 code units (`UInt32`). |
 
-### `Utf8View` and `ScalarView`
-
-Both views are `Send` and `Iterable` (`Utf8View` yields `UInt8`; `ScalarView` yields `UnicodeScalar`):
-
-| Member | Signature | Description |
-| :--- | :--- | :--- |
-| `count` | `var count: Int` | Byte count (`Utf8View`) or Unicode scalar count (`ScalarView`). |
-| `isEmpty` | `var isEmpty: Bool` | `true` when the view has zero units. |
-| `toArray` | `func toArray() -> [UInt8]` / `-> [UnicodeScalar]` | Copies the view's elements into an array. |
+All four views are shareable sequences. Getting a view takes constant
+time. `isEmpty` tests for an empty string. `count` counts the units of
+that view without copying the text. It takes constant time for UTF-8
+and can scan the string for scalars, UTF-16 and UTF-32. `toArray()`
+makes an owned array of the corresponding element type.
 
 ```finch
-let flag = "café"
-let bytes = flag.utf8.toArray()       // [UInt8]
-let scalarCount = flag.scalars.count  // 4
-let clusterCount = flag.count         // 4
+let text = "e\u{301}🐦"
+assert(text.count == 2)
+assert(text.scalars.count == 3)
+assert(text.utf8.count == 7)
+assert(text.utf16.count == 4)
+assert(text.utf32.count == 3)
+assert(String.fromScalars(text.scalars.toArray()) == text)
 ```
 
----
+A `UnicodeScalar` always holds a legal code point. Use
+`UnicodeScalar.fromInt(n)` to validate one. Negative numbers, values
+above `0x10FFFF` and surrogates (`0xD800...0xDFFF`) give `nil`.
+`scalar.value()` returns the code point as an `Int`. A `UInt32` from
+an external source still needs validation.
+
+## Converting text and bytes
+
+Use `String.fromUtf8(bytes)` for a `String?` or
+`String.fromUtf8Lossy(bytes)` for text with each malformed subsequence
+replaced by U+FFFD. Neither constructor needs an import. Both preserve
+embedded zero bytes, newlines and the original normalization.
+
+Import `strings` for detailed errors and other encodings. `TextEncoding`
+has `.utf8`, `.ascii`, `.utf16(Endian)` and `.utf32(Endian)`. Specify
+`.little` or `.big` for multi-byte wire units. A byte order mark stays
+in the text as U+FEFF when it matches the chosen order. Encoders never
+prepend a mark, and decoders never switch byte order automatically.
+
+| Conversion | Result |
+| --- | --- |
+| `strings.decode(bytes, as: encoding)` | `Result<String, TextError>` |
+| `strings.decodeLossy(bytes, as: encoding)` | `String` with U+FFFD replacements |
+| `strings.encode(text, as: encoding)` | `Result<[UInt8], TextError>` |
+| `strings.decodeUtf16(units)` with `[UInt16]` | `Result<String, TextError>` |
+| `strings.decodeUtf32(units)` with `[UInt32]` | `Result<String, TextError>` |
+
+```finch
+import strings
+
+func main() -> Result<Void, TextError> {
+    let bytes: [UInt8] = [0x3D, 0xD8, 0x26, 0xDC]
+    let bird = strings.decode(bytes, as: .utf16(.little))?
+    assert(bird == "🐦")
+    assert(strings.decodeUtf16(bird.utf16.toArray())? == bird)
+    assert(strings.encode(bird, as: .utf16(.little))? == bytes)
+    assert(strings.encode(bird, as: .ascii).isErr)
+    return .ok(())
+}
+```
+
+**Reject** passing raw bytes to `decodeUtf16`. It expects `[UInt16]`
+units. Use `decode(_:as:)` with an explicit byte order as above.
+
+```finch,compile_fail
+import strings
+let bytes: [UInt8] = [65, 0]
+let _ = strings.decodeUtf16(bytes)
+```
+
+`TextError` records the `encoding`, a `reason` and a `location` without
+retaining the input. Locations give a zero-based start and length.
+`.bytes(start, length)` counts input bytes, including the original
+string's UTF-8 bytes for an encoding failure. A typed unit input uses
+`.utf16Units(start, length)` or `.utf32Units(start, length)`. Reasons
+include `.badLead`, `.badContinuation`, `.overlong`, `.surrogate`,
+`.outOfRange`, `.unpairedHigh`, `.unpairedLow`, `.incomplete` and
+`.nonAscii`. Lossy decoding replaces each maximal malformed subpart,
+preserving the next valid unit. ASCII encoding always fails on the
+first non-ASCII scalar.
+
+### Incremental decoding
+
+A task-local `TextDecoder` emits complete characters as they arrive
+and keeps at most three unfinished bytes. A later combining mark can
+extend an earlier grapheme. Call `finish()` once to detect truncation.
+
+```finch
+import strings
+
+func main() -> Result<Void, TextError> {
+    let decoder = TextDecoder.new(.utf8)
+    assert(decoder.push([65, 0xF0, 0x9F])? == "A")
+    assert(decoder.push([0x90, 0xA6, 66])? == "🐦B")
+    assert(decoder.finish()? == "")
+    return .ok(())
+}
+```
+
+Strict decoding reports the first error at its absolute byte offset
+in the stream, with no partial output from the failing call. Earlier
+successful calls keep their output. After failure or `finish()`, both
+methods return a `.closed` error. `TextDecoder.new(.utf8, mode: .replace)`
+gives the same text as `decodeLossy` regardless of chunk boundaries.
 
 ## Normalization (`NormalizationForm`)
 
@@ -78,8 +162,8 @@ All `String` methods leave the receiver unchanged and return a new `String` (or 
 | :--- | :--- | :--- |
 | `prefix` | `func prefix(_ count: Int) -> String` | First `count` extended grapheme clusters (clamped to `0...self.count`). |
 | `suffix` | `func suffix(_ count: Int) -> String` | Last `count` extended grapheme clusters (clamped to `0...self.count`). |
-| `dropFirst` | `func dropFirst(_ count: Int = 1) -> String` | Drops the first `count` extended grapheme clusters (defaults to `1`). |
-| `dropLast` | `func dropLast(_ count: Int = 1) -> String` | Drops the last `count` extended grapheme clusters (defaults to `1`). |
+| `dropFirst` | `func dropFirst(_ count: Int = 1) -> String` | Drops the first `count` clusters. The default is `1`. Negative counts drop nothing. |
+| `dropLast` | `func dropLast(_ count: Int = 1) -> String` | Drops the last `count` clusters. The default is `1`. Negative counts drop nothing. |
 | `trimmed` | `func trimmed() -> String` | Removes leading and trailing Unicode whitespace. |
 
 ### Checked UTF-8 Slicing
@@ -88,6 +172,18 @@ All `String` methods leave the receiver unchanged and return a new `String` (or 
 | :--- | :--- | :--- |
 | `slice` | `func slice(utf8 range: Range<Int>) -> String?` | Extracts the substring for UTF-8 byte range `start..<end`. Returns `nil` if `range` is out of bounds or does not fall on valid UTF-8 scalar boundaries. |
 | `byteOffset` | `func byteOffset(of substring: String) -> Int?` | Returns the starting UTF-8 byte offset of the first occurrence of `substring`, or `nil` if not found. |
+| `lastByteOffset` | `func lastByteOffset(of substring: String) -> Int?` | Last exact occurrence, including overlaps. |
+| `byteOffset`, `lastByteOffset` | `(of: String, in: Range<Int>) -> Int?` | Search a checked half-open byte range. Return the original byte offset. |
+
+Both endpoints must be UTF-8 scalar boundaries. Invalid ranges and
+misses yield `nil`. Only matches entirely inside the range count.
+An empty needle matches the lower bound going forward and the upper
+bound going backward. On `"aaa"` the last `"aa"` starts at byte 1.
+A match can start inside a grapheme cluster such as a combining accent.
+
+For protocol bytes, `text.utf8` supports the [array index searches](collections.md#searching-transforming--sorting)
+with `UInt8` elements, including the `in:` variants. They can find
+a continuation byte, which is still invalid as a slice boundary.
 
 ```finch
 let text = "hello, 世界"
@@ -97,6 +193,42 @@ if let idx = text.byteOffset(of: "世") {
 }
 // Slicing into the middle of a multi-byte UTF-8 sequence returns nil:
 assert(text.slice(utf8: 7..<8) == nil)
+```
+
+```finch
+let name = "a/🐦/b"
+assert(name.lastByteOffset(of: "/") == .some(6))
+assert(name.byteOffset(of: "/", in: 2..<8) == .some(6))
+assert(name.utf8.firstIndex(of: 0x9F) == .some(3))
+assert(name.slice(utf8: 0..<3) == nil)
+```
+
+**Reject** `name[6]` because the intended unit is ambiguous. Use
+`name.utf8.firstIndex(of:)` to locate a byte or `name.first(where:)`
+to find a character.
+
+```finch,compile_fail
+let name = "a/🐦/b"
+let _ = name[6]
+```
+
+### Searching and transforming grapheme clusters
+
+`first(where:)` and `last(where:)` return the matching cluster as a
+`String?`. They stop at the first hit in their direction. Predicates
+take a single `String` and return `Bool`. They see the original
+segmentation even if kept clusters combine after a `filter`.
+`map` returns an array. Stable `sorted()` and `sorted(by:)` also
+return arrays to preserve the individual clusters. The default order
+uses exact UTF-8 bytes. Supply a strict weak ordering for `sorted(by:)`.
+
+```finch
+let word = "e\u{301}🐦ab"
+assert(word.first(where: { c in c.utf8.count > 1 }) == .some("e\u{301}"))
+assert(word.last(where: { c in c.utf8.count > 1 }) == .some("🐦"))
+assert(word.filter { c in c.utf8.count == 1 } == "ab")
+assert(word.map { c in c.utf8.count } == [3, 4, 1, 1])
+assert("b🐦a".sorted() == ["a", "b", "🐦"])
 ```
 
 ### Searching, Splitting, Case & Replacement
@@ -145,11 +277,12 @@ pub enum ParseIntError: Equatable, Debug {
 | `parseInt` | `pub func parseInt(_ text: String) -> Result<Int, ParseIntError>` | Parses a base-10 signed integer with overflow checking. |
 | `parseInt` | `pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
 | `formatInt` | `pub func formatInt(_ value: Int, radix: Int) -> String` | Formats `value` in base `radix` (`2...36`). |
-| `padLeft` | `pub func padLeft(_ text: String, toLength width: Int, with pad: String) -> String` | Left-pads `text` with `pad` until `count >= width`. |
-| `padRight` | `pub func padRight(_ text: String, toLength width: Int, with pad: String) -> String` | Right-pads `text` with `pad` until `count >= width`. |
+| `padLeft` | `pub func padLeft(_ text: String, toLength width: Int, with pad: String) -> String` | Adds `pad` on the left to reach `width` grapheme clusters. An empty fill or one that cannot increase the width leaves `text` unchanged. |
+| `padRight` | `pub func padRight(_ text: String, toLength width: Int, with pad: String) -> String` | Adds `pad` on the right using the same rules as `padLeft`. |
 | `trimPrefix` | `pub func trimPrefix(_ text: String, prefix: String) -> String` | Removes a single leading `prefix` if present; otherwise returns `text`. |
 | `trimSuffix` | `pub func trimSuffix(_ text: String, suffix: String) -> String` | Removes a single trailing `suffix` if present; otherwise returns `text`. |
 | `splitOnce` | `pub func splitOnce(_ text: String, separator: String) -> (String, String)?` | Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `nil`. |
+| `splitLast` | `pub func splitLast(_ text: String, separator: String) -> (String, String)?` | Split on the last exact match. Both split helpers return `nil` for an empty or missing separator. Either side may be empty. |
 | `lines` | `pub func lines(_ text: String) -> [String]` | Splits `text` into lines. |
 | `words` | `pub func words(_ text: String) -> [String]` | Splits `text` on whitespace, omitting empty segments. |
 | `repeatString` | `pub func repeatString(_ text: String, count: Int) -> String` | Repeats `text` `count` times. |

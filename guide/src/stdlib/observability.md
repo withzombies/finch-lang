@@ -34,7 +34,39 @@ func logStartup() -> Int {
 
 ---
 
+### Inheriting attributes across tasks
+
+`logger.withContext(key)` derives a logger that reads a
+[task-scoped key](tasks.md#task-scoped-values) each time it emits a record.
+The attributes appear after the logger's base attributes and before the
+event's own attributes. The same logger can serve independent requests.
+
+```finch
+import log
+import tasks
+
+func main() {
+    let key = tasks.Scoped<[log.Attr]>(default: [])
+    let (base, sink) = log.memoryLogger(target: "requests")
+    let logger = base.withContext(key)
+    let id = log.Attr.str("trace_id", "request-7")
+    key.withValue([id]) {
+        par let work = logger.info("inside")
+        let _ = work
+    }
+    logger.info("outside")
+    assert(sink.records()[0].attrs == [id])
+    assert(sink.records()[1].attrs.isEmpty)
+}
+```
+
 ## W3C Distributed Tracing (`import trace`)
+
+`tracer.currentContext()` returns the innermost active span context for
+that tracer, or `nil` outside a span. Calls to `withSpan` and
+`withFallibleSpan` inherit this parent when the `parent:` argument is
+omitted. Pass `parent: nil` for an independent root, or supply a remote
+context parsed from the incoming header.
 
 `trace` implements **W3C Trace Context** (`traceparent` / `tracestate` headers), `TraceId`, `SpanId`, `SpanContext`, `Span`, `SpanExporter: Send` (`MemorySpanExporter`), and `Tracer<E: SpanExporter>`:
 

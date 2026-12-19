@@ -28,7 +28,7 @@ Finch gives you four composable tiers of structured concurrency, from fixed fan-
 | `par let` | Fixed, heterogeneous branches (`flight` + `hotel`, `sha256` + `gzip`) | Awaited by binding name; `?` cancels siblings immediately |
 | `Array.parMap` / `parMapOrdered` / `parReduce` | Parallel transforms and reductions over an in-memory collection | `parMap` returns completion order; `parMapOrdered` preserves input order; optional `limit:` |
 | `Stream` pipelines & `streams.worklist` | Multi-stage streaming (`parMap`, `tryParMap`, `parMapOrdered`, `parReduce`, `batched`) and self-feeding dynamic work (crawlers, graph traversal) | Explicit backpressure (`maxInFlight:`, `buffer(capacity:)`, `latest()`); drains upstream on early exit |
-| `tasks.Pool` & `tasks.withPool(limit:)` | One shared worker quota across pipeline stages and nested `par let` | Downstream-first priority and deadlock-free inline fallback (even at `limit: 1`) |
+| `tasks.Pool` & `tasks.withPool(limit:)` | One shared worker quota across pipeline stages and nested `par let` | Downstream-first priority and [slot rules for nested calls](stdlib/tasks.md#shared-worker-pools-taskspool--taskswithpool) |
 
 ## Structured parallelism with `par let`
 
@@ -70,6 +70,12 @@ func tryBoth(_ trip: Trip) -> (Result<Int, CostError>, Result<Int, CostError>) {
     return (airResult, roomResult)
 }
 ```
+
+A child can be waiting for its own children when a sibling fails.
+Finch forwards cancellation into that nested scope and waits for its
+cleanup. If an actor method started the work, the actor keeps its turn
+until the children have finished. A cancelled child waiting to enter
+that actor can withdraw from the queue without taking a turn.
 
 ## Dynamic child tasks with `withScope`
 
@@ -153,6 +159,36 @@ func fetchBounded(_ id: Int) -> Result<String, TimeoutError<FetchError>> {
 
 When wrapping an infallible operation, return `.ok(value)` inside the block and use `TimeoutError<Never>` (or `CancellationError<Never>`), so exhaustive `match` only needs `.ok` and `.expired` (or `.cancelled`).
 
+### Nested cancellation and timeouts
+
+An inner timeout cannot extend an outer deadline. Only the operation
+whose own timeout elapsed reports `.expired`. When an enclosing operation
+is cancelled, Finch drains its children and returns through that enclosing
+boundary. Code after the inner call does not resume, even if the inner
+operation had a value ready. The same rule applies while `parRace` waits
+for the losing task to clean up.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        _ = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+            stop.cancel()
+            return .ok(7)
+        }
+        precondition(false)
+        return .ok(1)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+```
+
+The example cancels the outer operation immediately. There is no wait
+for the one-minute deadline. Use `scoped` with `onExit:` for work that
+must still happen on cancellation.
+
 ## Racing tasks with `tasks.parRace`
 
 When you want the first result from two competing computations (for example, querying a primary and a replica) and want the slower one cancelled automatically, use `tasks.parRace`:
@@ -205,7 +241,7 @@ func main() {
 
 When a multi-stage `Stream` pipeline feeds a `streams.worklist` into `.parMap` and nested `par let` calls, capping each stage with its own separate limit can either oversubscribe workers or deadlock when upstream workers fill the quota while waiting for downstream consumers to drain.
 
-Wrap the pipeline in **`tasks.withPool(limit:)`** (or reuse a `Send` **`tasks.Pool(limit:)`** handle via `tasks.withPool(pool)`) to share one worker quota across every stage and nested `par let`. The pool prioritizes **downstream** stages first to drain in-flight work and falls back to **inline execution** when all worker slots are occupied, so even `limit: 1` completes without deadlock:
+Wrap the pipeline in **`tasks.withPool(limit:)`** or reuse a **`tasks.Pool(limit:)`** handle via `tasks.withPool(pool)` to share one worker quota across every stage and nested `par let`. The pool prioritizes **downstream** stages to drain work in progress. A worker that already holds a slot can run nested work inline. That lets the following pipeline finish even at `limit: 1`.
 
 ```finch
 import streams
@@ -240,4 +276,4 @@ func main() {
 
 For the full `tasks`, `streams`, and `Duration` APIs (including `Combinable`, `worklist`, `parMapOrdered`, `batched`, retry helpers, and deadlines), see [Structured Concurrency (`tasks`)](stdlib/tasks.md), [Streams & Pull Iteration (`streams`)](stdlib/streams.md), and [Time & Duration](stdlib/time.md).
 
-What types are allowed to cross into a `par let`, `scope.spawn`, or `parMap` task? That is the job of Finch's static isolation rules — covered next in [Task Isolation and `sending` Transfers](isolation-and-sending.md).
+What types are allowed to cross into a `par let`, `scope.spawn`, or `parMap` task? That is the job of Finch's static isolation rules — covered next in [Task isolation and `move`](isolation-and-sending.md).

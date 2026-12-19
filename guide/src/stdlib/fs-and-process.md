@@ -15,7 +15,7 @@ Finch models host OS interaction through **injectable `Send` traits** (`FileSyst
 
 | Type / Function | Description |
 | :--- | :--- |
-| `FileSystem: Send` | 22-method trait covering reads, writes, atomic writes, directories, metadata, symlinks, rename, copy, and removal. |
+| `FileSystem: Send` | Methods for reads, writes, atomic writes, directories, metadata, symlinks, rename, copy, and removal. |
 | `OsFs` & `MemFs` | Real POSIX filesystem backend (`OsFs`) and thread-safe `Mutex`-backed in-memory filesystem (`MemFs.empty()` / `MemFs.withFiles(...)`). |
 | Top-level `fs.*` helpers | Delegate directly to `OsFs.default()`: `readString`, `readBytes`, `writeString`, `writeBytes`, `atomicWriteString`, `atomicWriteBytes`, `createDirAll`, `exists`, `removeAll`, `listDir`, `tempDir`, `walk`, `glob`. |
 | `globMatch(pattern:path:)`, `globIn`, `walkIn` | O(P×S) DP glob matcher supporting `*`, `?`, `**`, and `[a-z]`/`[!abc]` classes, plus recursive directory traversal. |
@@ -29,6 +29,201 @@ func writeConfig<F: fs.FileSystem>(_ storage: F, path: String, body: String) -> 
     return storage.readString(path)
 }
 ```
+
+### Copying a directory and moving it
+
+Use `copyFile` to replace one file. It returns the number of bytes
+copied. Two names for the same file, including hard links, produce an
+error before any truncation. Use `copyTree` for a complete directory
+under a fresh name.
+
+```finch
+import fs
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.empty()
+    files.createDirAll("/reports/raw")?
+    files.createDirAll("/reports/.cache")?
+    files.writeString("/reports/may.csv", "12345")?
+    files.writeString("/reports/raw/day.csv", "12345678")?
+    files.writeString("/reports/.cache/index", "temp")?
+
+    let stats = files.copyTree(from: "/reports", to: "/backup", ignoring: [".cache"])?
+    precondition(stats.files == 2 && stats.directories == 1 && stats.bytes == 13)
+    precondition(!files.exists("/backup/.cache"))
+    files.move(from: "/backup", to: "/published")?
+    precondition(files.readString("/published/raw/day.csv")? == "12345678")
+    return .ok(())
+}
+```
+
+The destination parent must exist. Patterns match a single name at
+every level. A slash in an exclusion is an error. The directory count
+excludes the root. A copy includes empty directories and hidden files.
+The disk backend creates private directories and owner-readable and
+writable files, subject to the process mask. It preserves owner execute
+permission. Hard links become independent files. File owners, timestamps,
+extended attributes, ACLs and sparse layouts are outside the copy contract.
+
+**Reject** `fs.copyTree(from: "reports", to: "reports/old")`. The copy
+would include itself. Finch checks the identities of the destination's
+ancestors, including aliases. It refuses links and special files in the
+source tree. The disk backend stages a sibling directory and publishes
+the complete tree with one exclusive rename. If a competitor claims
+the name, that file wins. A crash can leave a staging directory.
+
+| Operation | Existing destination | Different volumes |
+| --- | --- | --- |
+| `fs.rename(from:to:)` | OS replacement rules apply | Fails |
+| `fs.move(from:to:)` | Fails, including a dangling link | Returns `.crossDevice` |
+| `fs.move(from:to:acrossVolumes: .copyThenRemove)` | Fails | Copies, publishes, then removes recorded source entries |
+
+Use `.copyThenRemove` only for finished data under your control. When
+`.sourceCleanupFailed(source, destination, detail)` is returned, the
+destination is complete and part or all of the source remains. Inspect
+both before retrying. A filesystem that cannot implement an exclusive
+rename can return `.unsupported`.
+
+`fs.diskUsage(path)` reads the volume containing an existing path.
+`totalBytes` is capacity, `freeBytes` includes reserved space and
+`availableBytes` estimates how much this caller can use. `MemFs` has
+no volume and reports `.unsupported`.
+
+### Walking and searching
+
+`walkEntries` reads a directory when you first ask for an entry. It
+visits siblings in name order, depth first. Ignored directories are
+skipped before descent. A symlink is an entry, never a branch. An
+unreadable directory yields one final error. Stop early to avoid
+opening the rest of the tree.
+
+```finch
+import fs
+
+func firstSource<F: fs.FileSystem>(_ files: F, under root: String) -> Result<String?, fs.FsError> {
+    for item in fs.walkEntriesIn(files, root, ignoring: ["target", ".git"]) {
+        let entry = item?
+        if entry.isFile() && entry.name.hasSuffix(".finch") {
+            return .ok(.some(entry.path))
+        }
+    }
+    return .ok(nil)
+}
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.empty()
+    files.createDirAll("src/target")?
+    files.writeString("src/target/ignored.finch", "")?
+    files.writeString("src/z.finch", "")?
+    precondition(firstSource(files, under: "src")? == .some("/src/z.finch"))
+    precondition(fs.globIn(files, root: "src", pattern: "*.finch")? == ["/src/z.finch"])
+    return .ok(())
+}
+```
+
+Call `.iter()` on a walk to keep your position between loops. Use
+`walk` to collect everything or `glob` to collect sorted matches. A
+relative pattern matches relative to the search root. The returned
+names keep the spelling supplied by the filesystem. `?` consumes one
+UTF-8 byte, `*` stays within a component and `**/` can cross zero or
+more directories.
+
+### Writing below a directory
+
+An `fs.Root` holds an open directory. Share it among workers and pass
+each worker a relative name. On disk Finch resolves each component
+against a held directory descriptor. In memory it follows the same
+directory across renames. This is how the [web archiver](../projects/website-archiver.md)
+handles page names derived from URLs.
+
+```finch
+import fs
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.empty()
+    files.createDir("/archive")?
+    let output = files.openRoot("/archive")?
+    output.atomicWriteString("pages/index.html", "Hello", createParents: true)?
+    precondition(output.readString("pages/index.html")? == "Hello")
+    let token = output.fileToken("pages/index.html")?
+    var count = 0
+    output.readChunks("pages/index.html", matching: .some(token)) { chunk in
+        count += chunk.count
+        return .ok(())
+    }?
+    precondition(count == 5)
+    precondition(output.atomicWriteString("pages/../other", "bad").isErr)
+    precondition(!files.exists("/archive/other"))
+    return .ok(())
+}
+```
+
+For a disk directory, use `fs.openRoot(path)`. `readDir(".")` lists
+the root. `readBytes`, `readString`, `createDirAll`, `createNewBytes`,
+`atomicWriteBytes` and `atomicWriteString` accept names below it. File
+writes create parents only when `createParents: true` is present.
+`createNewBytes` fails on a collision. Each atomic write replaces one
+file. For multiple chunks use [`io.withWriter`](io.md#opening-and-publishing-files).
+For explicit publication, `root.stageFile(name)` returns a task-local
+`PendingFile`. Call `write(_:)` for each chunk, then `finish()` to
+publish or `discard()` to clean up. Use `abandon()` in an exit action
+to cover cancellation.
+
+Use `root.readChunks(name) { chunk in … }` to process a large regular
+file in nonempty chunks of at most 16 KiB. An empty file makes no calls.
+Returning an error stops the traversal and closes the input. With
+`matching: .some(token)`, Finch checks the opened file before handing
+the first chunk to the callback. If another writer replaces the path,
+the reader continues on the original file. Coordinate in-place writes
+separately, since they can still change its contents.
+
+A staged writer's `fileToken()` identifies the file before publication.
+After a successful rename, `root.fileToken(name)` reports the same
+token. Pass `matching: .some(token)` to `root.removeFile(name, matching:)`
+to check it before removing a file. A different token means a
+replacement has taken the name. Tokens can eventually be recycled.
+For recovery after an interruption, verify the contents too. On disk
+the check and unlink are separate operations. Use a trusted directory
+and coordinate competing writers.
+
+**Reject** absolute names, empty components, `.` or `..` components,
+NULs, file names ending in `/` and traversal through symbolic links.
+An open root remains usable if renamed. Choose a trusted starting
+directory. Hard links and mounted filesystems can still expose shared
+content. For archive extraction, start in a fresh private directory.
+
+### Publishing a directory
+
+`root.stageDirectory("report")` creates a private working directory
+under an existing parent. Fill it through `pending.root()`. The final
+name appears in one exclusive rename when `finish()` succeeds. A
+competing creator keeps the name. There is no overwrite mode.
+
+```finch
+import fs
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.empty()
+    let base = files.openRoot("/")?
+    let pending = base.stageDirectory("report")?
+    return scoped {
+        let work = pending.root()
+        work.atomicWriteString("data/row", "12", createParents: true)?
+        precondition(!files.exists("/report"))
+        pending.finish()?
+        precondition(base.readString("report/data/row")? == "12")
+        return .ok(())
+    } onExit: {
+        pending.abandon()
+    }
+}
+```
+
+Only use the staging root while the operation is open. Finish writing
+and joining child tasks before publishing. Use `discard()` for synchronous
+rollback on a normal error path. The bounded `abandon()` hook handles
+cancellation by deferring disk cleanup. `MemFs` publishes the staged
+entries together under one lock.
 
 ---
 
@@ -58,38 +253,102 @@ func scratchExample() -> Result<String, fs.FsError> {
 
 ## File Watching (`import watch`)
 
-`watch` wraps macOS `kqueue` (`EVFILT_VNODE`) behind the `FileWatcher: Send` trait (`KqueueWatcher` and `MockWatcher`) and exposes lazy `Stream<[WatchEvent]>` (`eventStream`) and pull cursors (`watchPull`):
+If a file changes between reads, a new OS watch opened at the second read
+would miss it. `withSubscription` registers the paths **before** it calls
+your closure. One registration stays open until the closure finishes,
+including while your code is busy elsewhere. Success, error and task
+cancellation all close the subscription. `close()` is also safe to repeat.
 
 ```finch
+import fs
+import tempfile
 import watch
 
-func buildWatcher() -> watch.MockWatcher {
-    return watch.MockWatcher.empty()
+func main() -> Result<Void, fs.FsError> {
+    return tempfile.withTempDir(prefix: "finch-watch-") { dir in
+        let file = dir.childPath("notes.txt")
+        fs.write(file, "first\n")?
+        return watch.withSubscription([file], capacity: 64) { changes in
+            // Registration is already active, even before the first poll.
+            fs.append(file, "next\n")?
+            let events = changes.poll(timeoutMs: 1000)?
+            for event in events {
+                if event.kind == .rescan {
+                    print("Re-read all watched paths")
+                    print(fs.readString(file)?)
+                } else {
+                    print("\(event.kind) \(event.path)")
+                }
+            }
+            return .ok(())
+        }
+    }
 }
 ```
+
+The append happens before the poll. The returned batch can include several
+events for the same change. A zero timeout checks what is ready now. A
+positive timeout waits up to that many milliseconds and an empty batch
+means nothing arrived. Use `capacity:` to bound each batch to 1 through
+65,536 events. The default is 1,024. If the OS loses events or the batch
+overflows, you get a single `.rescan` with an empty path. Read the current
+state of all watched paths before trusting later updates.
+
+For a loop, `watch.batches` opens a registration for each traversal.
+Each iteration gives you a `Result<[WatchEvent], fs.FsError>`. If opening
+or polling fails, you get the error once and that traversal ends. A `break`
+or early return releases the loop's cursor.
+
+```finch
+import fs
+import watch
+
+func waitForChange(_ directory: String) -> Result<Void, fs.FsError> {
+    for batch in watch.batches([directory], pollIntervalMs: 250) {
+        let events = batch?
+        if !events.isEmpty { break }
+    }
+    return .ok(())
+}
+```
+
+Watch a containing directory when editors replace a file by renaming a
+temporary file over it. A watch on the original file follows that file's
+identity. macOS uses `kqueue` and Linux uses `inotify`. Both can combine
+notifications. Treat an event as a reason to read the current state.
+Use `MockWatcher` to supply deterministic batches in tests.
 
 ---
 
-## Cross-Platform Child Processes & Shells (`import process`)
+## Responding to signals
 
-`process` provides an **argv-first** immutable `Command` builder (preventing shell injection by default), unified shell dialects for macOS, Linux, and Windows (`Shell`: `.systemDefault`, `.posixSh`, `.bash`, `.zsh`, `.powershell`, `.cmd`, `.custom`), native OS multi-stage pipelines without invoking a shell, interactive scoped children (`Child: Drop`, `withChild`), and swappable `ProcessRunner: Send` (`OsProcessRunner` & `MockProcessRunner`).
+`process.withSignalCancel` listens for signals sent to this process during
+a call. On the first matching signal the runtime cancels the supplied
+`tasks.Cancellation` token. The application decides which work to stop and
+which work to drain. The runtime removes the listener when the call exits.
+Overlapping calls have independent tokens.
 
-| API | Description |
-| :--- | :--- |
-| `Command.new(_ program: String)` / `Command.shell(_:)` | Immutable `Send` command builder (`.arg`, `.args`, `.cwd`, `.env`, `.clearEnv`, `.stdinText`, `.mergeStderrToStdout`, `.timeoutMs`). |
-| `process.run`, `runChecked`, `shell`, `shellChecked`, `pipeline` | One-shot execution and native N-stage pipe chaining (`cmd1 \| cmd2 \| cmd3`). |
-| `process.spawn` & `process.withChild` | Interactive piped child with `writeStdinText`, `readStdoutLine`, `waitWithTimeout`, `requestTerminate`, `kill`, and automatic reap on scope exit. |
-| `ProcessRunner: Send` (`OsProcessRunner`, `MockProcessRunner`) | Dependency-injectable process execution for unit testing CLI tools. |
-| `platform()`, `currentPid()`, `currentDir()`, `envVar(_:)`, `which(_:)`, `quoteForShell(_:shell:)` | Cross-platform host environment inspection and shell quoting (`quotePosix`, `quoteWindowsCmd`, `quotePowerShell`). |
-
-```finch,no_run
+```finch
+import http
 import process
 
-func uppercaseViaPipeline(_ input: String) -> Result<String, process.ProcessError> {
-    let out = process.pipeline([
-        process.Command.new("printf").arg(input),
-        process.Command.new("tr").args(["a-z", "A-Z"]),
-    ])?
-    return out.stdoutTrimmed()
+func run(_ router: http.Router) -> Result<Void, process.SignalError<http.HttpError>> {
+    return process.withSignalCancel([.interrupt, .terminate]) { stop in
+        let server = http.Server.bind("127.0.0.1:8080", maxInFlight: 64)?
+        return server.serve(router, until: stop)
+    }
 }
+# func main() {}
 ```
+
+The server stops accepting new requests on Control-C or `SIGTERM`.
+An empty list or an unsupported signal such as `.kill` returns
+`.err(.registration(error))` before the body runs. A failing body returns
+`.err(.operation(error))`. User code runs on ordinary tasks, including
+during shutdown. The [website archiver](../projects/website-archiver.md)
+uses this boundary to drain files and report any final database error.
+
+## Running a child process
+
+Use [Programs, pipes and command text](process.md) for `process.runText`,
+`shlex`, explicit shell scripts, pipelines and interactive children.

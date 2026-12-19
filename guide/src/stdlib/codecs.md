@@ -26,6 +26,12 @@ pub struct ServerConfig: Equatable, Debug, Encode, Decode {
 
 ### Synthesis & Decoding Rules
 
+A [synthesized enum](../json-and-rust-interop.md#enum-cases-on-the-wire)
+writes the name under `"case"`. Only cases with payloads include `"data"`.
+For example, `case active(Int)` gives `{"case":"active","data":{"_0":7}}`.
+With `case active(id: Int)` the inner key is `"id"`. Every payload key
+is required, even when its value can be `null`.
+
 1. **All stored fields**: Synthesized `Encode`, `Decode`, and `Debug` include every stored field in declaration order.
 2. **Omission requires a default**: A missing key in encoded input is accepted **only** if the corresponding field has a declared default value; otherwise decoding fails with `.missingKey(name)`.
 3. **Explicit `null`**: Explicit `null` requires an `Optional<T>` (`T?`) field and decodes to `nil`. Passing `null` to a non-optional field fails with `.invalidValue`.
@@ -297,15 +303,16 @@ func ed25519Oid() -> Result<String, asn1.Asn1Error> {
 
 ## Text & Binary Encodings (`import encoding`)
 
-`encoding` provides pure-Finch RFC 4648 Hex, Base64 (standard, URL-safe, no-pad), Base32, RFC 3986 percent/URL query encoding, and RFC 4180 CSV reading/writing:
+`encoding` provides pure-Finch RFC 4648 Hex, Base64 (standard, URL-safe, no-pad), Base32, RFC 3986 percent/URL query encoding and [CSV records](#csv-records).
 
 | API | Description |
 | :--- | :--- |
 | `encodeHex` / `encodeHexUpper` / `decodeHex` | Strict lowercase/uppercase hexadecimal codecs. |
 | `encodeBase64` / `decodeBase64` / `encodeBase64Url` / `decodeBase64Url` | RFC 4648 Base64 codecs (standard and URL-safe). |
 | `encodeBase32` / `decodeBase32` | RFC 4648 Base32 codecs. |
-| `percentEncode` / `percentDecode` / `parseQuery` / `formatQuery` | URL path and query-string encoding. |
-| `parseCsv` / `formatCsv` | RFC 4180 CSV parser and formatter. |
+| `percentEncode` / `percentEncodePathSegment` / `percentDecode` | Percent-encode UTF-8 text or decode to bytes. |
+| `encodeFormQuery` / `decodeFormQuery` / `decodeFormQueryBytes` | Encode or decode ordered form fields. |
+| `parseCsv` / `formatCsv` / `CsvParser` | Read and write UTF-8 CSV, including incremental reads. |
 
 ```finch
 import encoding
@@ -315,3 +322,81 @@ func roundTripHex(_ raw: [UInt8]) -> Result<[UInt8], encoding.EncodingError> {
     return encoding.decodeHex(hex)
 }
 ```
+
+### Form fields
+
+A form query keeps repeated keys in order. A space becomes `+` and a
+literal plus sign becomes `%2B`. The decoder separates fields before
+decoding escapes, so an escaped `&` or `=` stays inside the value.
+
+```finch
+import encoding
+
+func main() {
+    let fields = [("name", "Zoë Lee"), ("tag", "a+b"), ("tag", "x=y&z")]
+    let query = encoding.encodeFormQuery(fields)
+    assert(query == "name=Zo%C3%AB+Lee&tag=a%2Bb&tag=x%3Dy%26z")
+    assert(encoding.decodeFormQuery(query).unwrapOr([]) == fields)
+}
+```
+
+Both form decoders reject malformed escapes and invalid UTF-8. Use
+`decodeFormQueryBytes` to keep each validated key and value as `[UInt8]`.
+For arbitrary bytes, `percentDecode` decodes a single escaped component and
+preserves a literal `+`.
+
+### CSV records
+
+`encoding.parseCsv(_:)` accepts a `String` and returns
+`Result<[[String]], EncodingError>`. The first row is data. Fields keep
+their spaces and any newlines inside quotes. LF and CRLF end unquoted
+records. A trailing record terminator adds no extra row.
+
+`encoding.formatCsv(_:)` returns `Result<String, EncodingError>`.
+It writes CRLF between records, quotes fields containing a comma, quote,
+CR or LF and doubles embedded quotes. Empty input yields zero records.
+A row with just one empty field is written as `""` to distinguish it
+from empty input.
+
+```finch
+import encoding
+
+func main() -> Result<Void, encoding.EncodingError> {
+    let rows = [
+        ["name", "note"],
+        ["Finch, Inc.", "one\r\ntwo"],
+        ["", "said \"hello\""]
+    ]
+    let text = encoding.formatCsv(rows)?
+    assert(encoding.parseCsv(text)? == rows)
+    assert(encoding.parseCsv("\"unfinished").isErr)
+    return .ok(())
+}
+```
+
+Use a task-local `CsvParser` for incremental input. `push(_:)` accepts
+text, and `push(bytes:)` accepts bytes that can end inside a UTF-8
+sequence. Both return complete records only. The parser retains the
+unfinished record, including partial quoted fields. Call `finish()`
+at EOF to validate and emit a final record without a line terminator.
+After a failure or finish the parser is closed.
+
+```finch
+import encoding
+
+func main() -> Result<Void, EncodingError> {
+    let parser = CsvParser.new()
+    assert((parser.push("a,b\r")?).isEmpty)
+    assert(parser.push("\n1,\"two")? == [["a", "b"]])
+    assert((parser.push(bytes: [10, 51, 34])?).isEmpty)
+    assert(parser.finish()? == [["1", "two\n3"]])
+    return .ok(())
+}
+```
+
+**Reject** records with zero fields, inconsistent field counts, a bare
+CR outside quotes, invalid UTF-8 or malformed quoting. The error case
+`EncodingError.csv(record, field, reason)` gives one-based positions.
+A width error points to the first missing or extra field. For example,
+`"a,b\nc"` gives `.csv(2, 2, .wrongWidth(2, 1))`. An unterminated quoted
+field gives `.unclosedQuote` even when it spans several physical lines.

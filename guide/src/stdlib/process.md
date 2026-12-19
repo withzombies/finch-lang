@@ -1,0 +1,279 @@
+# Programs, pipes and command text (`process`, `shlex`)
+
+Use `process.runText` when you expect a successful exit and UTF-8 output.
+It keeps the final newline. For a fixed command you can put the program
+and its arguments in one string. For data, pass an array.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let title = process.runText("printf '%s' 'Field notes'")?
+    let name = "May's notes (100%); final.csv"
+    let line = process.runText("printf", args: ["%s\n", name])?
+    precondition(title == "Field notes")
+    precondition(line == name + "\n")
+    return .ok(())
+}
+```
+
+The child receives the filename as a single argument. The fixed `"%s\n"`
+also tells `printf` to treat the percent sign in the name as data.
+
+| What you need | Call | Success value |
+| --- | --- | --- |
+| Inspect a nonzero exit | `run(line)` or `run(program, args: words)` | `ProcessOutput` with `status`, `stdout` and `stderr` |
+| Require a successful exit | `runChecked` with the same arguments | `ProcessOutput` or a `.nonZeroExit(status, detail)` error |
+| Read successful output as text | `runText` with the same arguments | `String` or `.invalidUtf8` after the status check |
+| Configure a working directory, environment or input | `runCommand(cmd)` | `ProcessOutput` |
+| Connect commands directly | `pipeline([first, second])` | `PipelineOutput` with every stage's status |
+| Read output incrementally | `stream(cmd) { chunk in … }` | `ExitStatus` |
+| Exchange messages | `withChild(cmd) { child in … }` | The body's result |
+| Evaluate a trusted script | `shell(script, args: values)` or `shellChecked` | Unchecked or checked `ProcessOutput` |
+
+All calls return a `Result` with `ProcessError`. A program that fails to
+start has no exit status. On a single command, handle `.notFound` or
+`.permissionDenied` separately from a failed exit. An executable text
+file without a valid interpreter never gets a second attempt in a shell.
+
+## One command by default
+
+`Command.parse` uses `shlex.split` and requires a nonempty first word.
+It never expands wildcards, variables, comments or home directories.
+A space or tab between words separates arguments. Adjacent quoted
+and unquoted fragments form one word. Empty quotes preserve an empty
+argument. A backslash outside quotes takes the next character literally.
+Single quotes preserve their contents. Inside double quotes, a backslash
+can escape a double quote, backslash, dollar sign or backtick.
+
+```finch
+import process
+import shlex
+
+func main() {
+    let words = ["echo", "", "May's notes", "$HOME", "$(date)", "&&"]
+    guard let line = shlex.join(words).ok() else {
+        precondition(false)
+        return
+    }
+    precondition(shlex.split(line) == .ok(words))
+    precondition(shlex.split("a' b'c ''") == .ok(["a bc", ""]))
+    precondition(process.Command.parse("echo 'a;b'").isOk)
+    precondition(process.Command.parse("echo a;b").isErr)
+}
+```
+
+`shlex.quote` renders one word. `shlex.join` renders a list for display
+or a round trip through `split`. Keep literal argument lists as arrays
+when launching. Use `Command.new(path).arg(value)` or supply `args: []`
+for a program whose own path contains spaces.
+
+**Reject before launch.** Outside quotes the one-line parser rejects
+`;`, `&`, `|`, `<`, `>` and parentheses, including `&&` and `||`. Backticks
+and `$(...)` are also rejected inside double quotes. Single quotes
+make those characters literal. Newlines, carriage returns and NUL are
+errors everywhere in command text. A trailing escape or an unclosed
+quote reports the byte offset of its opener. `.commandLine(problem)`
+carries a zero-based UTF-8 offset and a reason. Its description omits
+the input, which might contain sensitive values.
+
+```finch
+import process
+
+func main() {
+    let runner = process.MockProcessRunner.create()
+    for line in ["a; b", "a && b", "a || b", "a $(b)", "a | b"] {
+        precondition(runner.runLine(line).isErr)
+    }
+    precondition(runner.recordedCommands().isEmpty)
+}
+```
+
+An interpolated value becomes part of the text **before** parsing.
+Warning `W0001` points to interpolation at these calls. A filename with
+spaces could turn into several arguments. Build the fixed part once
+and use `.arg(value)` to preserve the boundary. The program still decides
+how to interpret its arguments. Use an option terminator such as `--`
+where that program supports it.
+
+## An explicit shell
+
+For sequencing or command substitution, write the script as fixed source
+and pass data to the script separately. On Finch's macOS and Linux
+targets, `shell` uses `/bin/sh -c` with `finch` in `$0`. The first supplied
+value goes in `$1`. Double-quote the expansion in the script.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let name = "notes; draft && copy || $(date)"
+    let script = #"printf '%s' "$1" && printf '%s' ' done'"#
+    let out = process.shellChecked(script, args: [name])?
+    precondition(out.stdoutText()? == name + " done")
+    return .ok(())
+}
+```
+
+`Command.shell(script)` builds the raw interpreter invocation for more
+configuration. Its first appended argument supplies `$0`, so use
+`.args(["finch", name])` to put the name in `$1`. `Command.shellWith`
+selects a specific interpreter. Keep command source under application
+control, including when launching an interpreter as the program itself.
+
+## Builders, input and environment
+
+`Command` is an immutable value. Each change returns a new command.
+For each key the last edit wins. `.clearEnv()` clears inherited values
+and earlier edits. Setting an empty value keeps the key present.
+Removing the key makes it absent.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let base = process.Command.new("printenv").arg("FINCH_LABEL")
+        .clearEnv().env("PATH", "/usr/bin:/bin").env("FINCH_LABEL", "ready")
+    let first = process.runCommand(base)?
+    let second = process.runCommand(base.envRemove("FINCH_LABEL"))?
+    precondition(first.stdoutText()? == "ready\n")
+    precondition(!second.success() && second.stdout.isEmpty)
+    return .ok(())
+}
+```
+
+`.cwd(dir)` changes only the child directory. Relative program paths
+like `./tool` start there. Bare names use the child's effective `PATH`.
+If a relative or empty search entry would supply the first match, choose
+an explicit path. If `PATH` is missing, supply a path or set `PATH`.
+`process.which` checks the caller's environment. Use `currentDir`,
+`currentPid`, `platform`, `args`, `envMap` and `envVar` to inspect the host.
+
+**Reject before launch.** A program or environment key cannot be empty.
+Keys cannot contain `=`. OS strings cannot contain NUL. Binary stdin
+can carry any bytes. `.stdinText` and `.stdinBytes` send finite input
+and then EOF. `.stdinNull()` gives immediate EOF and `.stdinInherit()`
+takes input from the parent. Use `.stdoutNull()`, `.stderrNull()`,
+`.stdoutInherit()` and `.stderrInherit()` to discard or inherit a stream.
+`.mergeStderrToStdout()` shares one captured pipe between both outputs.
+
+## Check every stage
+
+A failed reader can still give a counter a clean EOF. The counter then
+prints zero and exits successfully. Inspect both stages before using
+that count.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let read = process.Command.new("cat").arg("/dev/null/missing.csv")
+    let count = process.Command.new("wc").arg("-c")
+    let result = process.pipeline([read, count])?
+    precondition(!result.stages[0].status.success())
+    precondition(!result.stages[0].stderr.isEmpty)
+    precondition(result.lastStatus.success())
+    precondition(result.stdoutTrimmed()? == "0")
+    precondition(!result.success())
+    match result.checkOk() {
+        case let .err(.stageFailed(index, _, _)) => precondition(index == 0)
+        case _ => precondition(false)
+    }
+    return .ok(())
+}
+```
+
+`stages` is in launch order. Each entry has `status`, `stderr` and
+`stderrText()`. Only the final stdout is captured. `checkOk()` reports the
+rightmost failing stage, indexed from zero. A launch failure instead
+returns `.stageStartFailed(index, reason)` after cleaning up earlier
+children. A consumer can deliberately stop reading, so inspect the
+producer's signal when expecting a broken pipe. `status.code()` and
+`status.signal()` distinguish an exit code from termination by a signal.
+
+**Reject before launch.** Supply 1–64 commands. Only the first can set
+stdin, and only the last can redirect stdout or merge stderr into it.
+Each stage accepts up to 4,096 arguments, 4,096 environment settings
+and 4,096 removals. A `MockProcessRunner` accepts `pushPipelineOutput`
+with a matching stage count. Single commands have their own reply queue.
+
+## Memory and deadlines
+
+Collecting calls default to `maxOutputBytes: 8388608` (8 MiB total for
+captured stdout and all captured stderr). An exact fit succeeds. The
+next byte returns `.outputLimitExceeded(limit)`. Zero permits empty
+output. Negative budgets or timeouts are invalid. Status errors include
+a preview of at most 4 KiB of source bytes. Use `stdoutText()` and
+`stderrText()` for strict UTF-8 and `stdoutTrimmed()` only when whitespace
+is insignificant.
+
+Use `stream` for sustained output. It drains both pipes, queues up to four
+16 KiB chunks per stream and calls the closure serially on your task.
+A chunk can end midway through a UTF-8 scalar. Returning an error stops
+the child and preserves your error.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    var count = 0
+    let status = process.stream(process.Command.new("cat").stdinText("🐦")) { chunk in
+        match chunk {
+            case let .stdout(bytes) => { count += bytes.count }
+            case .stderr(_) => {}
+        }
+        return .ok(())
+    }?
+    precondition(status.success() && count == 4)
+    return .ok(())
+}
+```
+
+The earliest positive `.timeoutMs(n)` among stages, `pipeline(..., timeoutMs: n)`
+or the [enclosing deadline](tasks.md) limits the whole job. Zero sets
+no local deadline. Timeout or cancellation starts cleanup. Finch closes
+its pipes, requests termination, gives direct children up to 250 ms to
+exit, kills survivors and reaps each child. Cleanup may finish after the
+deadline. Independently started grandchildren can outlive the job. If
+they hold a pipe open, `.incompleteOutput` reports the incomplete drain.
+
+A child can exit without reading its whole input. The parent still drains
+the output and reports the child's exit status. A write through an
+interactive child reports a closed pipe. Finch resets `SIGPIPE` to the
+default for launched programs so an ordinary producer can stop when
+the next stage closes its input.
+
+An expired local command timeout returns a `ProcessError`. When the outer
+task is cancelled during a wait, Finch cleans up and leaves that task's
+body before the next statement. Put required cleanup in `scoped`.
+
+## Interactive children
+
+`withChild` opens a writable input pipe by default. `closeStdin` tells
+the child that no more requests are coming. An empty line is `.some("")`,
+a final line without a newline still counts, and clean EOF returns `nil`.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let cmd = process.Command.new("cat").timeoutMs(3000)
+    let reply: String? = process.withChild(cmd) { child in
+        child.writeStdinLine("ping")?
+        child.closeStdin()
+        let line = child.readStdoutLine()?
+        let status = child.wait()?
+        precondition(status.success())
+        return .ok(line)
+    }?
+    precondition(reply == .some("ping"))
+    return .ok(())
+}
+```
+
+A child handle is task-local. Keep it in the callback. For explicit
+ownership, use `spawn`, then `wait` and `close`. `tryWait` polls and
+`waitWithTimeout(timeoutMs:)` limits only that wait. The child can keep
+running. Use `requestTerminate` for a graceful stop and `kill` for an
+immediate stop. Unread interactive bytes share the same 8 MiB default
+limit. Prefer `stream` when either pipe can produce a lot of data.

@@ -6,9 +6,123 @@ import sync
 
 The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard lock-striped `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
-> **Guide:** See [Scoped Cleanup, Actors (`Service`), Mutexes, and Streams](../actors-locks-and-cleanup.md) and [Task Isolation and `sending` Transfers](../isolation-and-sending.md) for patterns and examples.
+> **Guide:** See [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) and [Task isolation and `move`](../isolation-and-sending.md) for patterns and examples.
 
 > **Module state rule**: Process-wide module-level `let` bindings are permitted only for immutable constants, `Atomic<Int>`, and `Service<State>` handles. Pass `Mutex<T>` and `Semaphore` instances explicitly as dependencies.
+
+---
+
+## Owning and borrowing synchronization storage
+
+A mutex or an atomic has one owner. Both implement `Send`, so several
+tasks can borrow the same storage at once. An ordinary call borrows it
+until the call returns. A child started by `par let` can keep borrowing
+until you read its result or leave the block. A child started by
+`scope.spawn` can borrow until that scope drains.
+
+```finch
+import sync
+
+class Totals {
+    let count: Atomic<Int>
+}
+
+func increment(_ count: Atomic<Int>) -> Int { count.add(1) }
+
+func main() {
+    let count = Atomic(0)
+    par let first = increment(count)
+    par let second = increment(count)
+    assert(first + second == 3)
+    let totals = Totals(count: move count)
+    let same = totals
+    assert(increment(same.count) == 3)
+    print(totals.count.read())  // 3
+}
+```
+
+The two children receive `1` and `2` in either order. Reading both results
+ends their borrows. The initializer takes ownership of that same counter.
+Both references to `Totals` now reach it.
+
+**Reject** moving `count` before both children finish. A child could still
+be using the counter. Reading `count` after the move also fails because
+the initializer took ownership.
+
+```finch,compile_fail
+func main() {
+    let lock = Mutex(1)
+    let duplicate = lock
+    print(duplicate.read())
+}
+```
+
+**Reject** the second binding because it would copy noncopyable storage.
+The rule also covers a field such as `let duplicate = totals.count`.
+Read a snapshot with `read()` or copy the owner reference.
+
+A helper can return fresh storage or a whole local it owns. A parameter
+normally borrows storage. If the helper gives it to another owner, callers
+must pass a fresh value or write `move` on a whole local. Returning
+borrowed storage or extracting an owner's field by value is an error.
+An ordinary `var` local may receive fresh storage after its borrows end.
+
+Use `let` fields of classes and actors for long-lived owners.
+[Structs](../structs-and-classes.md#copying-a-struct-that-holds-a-class),
+enums, optionals, tuples and collections can store the owner reference.
+They cannot store the raw mutex or atomic. The same rule applies to
+generic arguments, including ones with a `Send` bound. Type aliases
+preserve these rules. Concrete borrowed parameters such as
+`func snapshot<T: Send>(_ m: Mutex<T>) -> T` remain valid.
+
+Capture a shareable owner reference in a stored closure or a service
+request. A raw lock or counter may only be borrowed by a callback whose
+lifetime Finch can verify. Return a snapshot or a shareable owner as
+an actor or service reply.
+
+### Sending a request that uses a counter
+
+An ordinary helper can borrow an `Atomic<Int>`. A request from outside
+an actor must own any raw counter or mutex it carries, even if the
+method only reads it. Pass a fresh counter or use `move` if you are
+giving up the original. To keep using the same counter in the caller,
+give it a shared owner and pass that reference instead.
+
+```finch
+class Totals { let hits: Atomic<Int> }
+actor Reporter {}
+
+impl Reporter {
+    func snapshot(_ totals: Totals) -> Int { totals.hits.read() }
+    func lastValue(_ hits: Atomic<Int>) -> Int { hits.read() }
+}
+
+func main() {
+    let reporter = Reporter()
+    let totals = Totals(hits: Atomic(4))
+    assert(reporter.snapshot(totals) == 4)
+    assert(totals.hits.add(1) == 5)
+
+    let finalCount = Atomic(9)
+    assert(reporter.lastValue(move finalCount) == 9)
+}
+```
+
+**Reject** the call below. It would queue a borrowed counter without
+an owner reference. The same rule applies to a raw mutex.
+
+```finch,compile_fail
+actor Reporter {}
+impl Reporter {
+    func lastValue(_ hits: Atomic<Int>) -> Int { hits.read() }
+}
+
+func main() {
+    let hits = Atomic(4)
+    let reporter = Reporter()
+    print(reporter.lastValue(hits))
+}
+```
 
 ---
 
@@ -135,7 +249,7 @@ pub enum PermitAttempt {
 
 ## `Service<State>` (Structured Actors)
 
-`Service<State>` is Finch's actor primitive. There is no special `actor` keyword: a `Service<State>` handle routes typed closures to a single owner green thread started via `scope.serve`.
+[Actors](../actors-locks-and-cleanup.md#one-turn-per-actor) expose ordinary methods. A `Service<State>` gives a scoped owner task a separate lifecycle. It accepts typed closures from clients after `scope.serve` starts it.
 
 - **Construction**: `let handle = Service<MyState>()` (or `sync.Service<MyState>()`).
 - **`Send`**: `Service<State>` is **always `Send`**, even when `State` is a non-`Send` task-local `class`! `State` is created on the owner task and never leaves it.
@@ -155,6 +269,14 @@ pub enum StartupError<E> {
     case initialization(E)
 }
 ```
+
+A failed factory returns `.err(.initialization(error))` with its original
+error value. The same handle can be started again after a failed factory.
+Starting an already running handle gives `.err(.service(.unavailable))`.
+A handle whose owner has shut down gives `.err(.service(.closed))`.
+
+See [service shutdown and cancellation](../actors-locks-and-cleanup.md#actors-with-servicestate)
+for the distinction between an interrupted caller and a lost reply.
 
 ### Methods
 
@@ -191,7 +313,7 @@ func runServiceExample() -> Result<Int, ServiceError> {
 
 ## Sharded Concurrent Collections (`ConcurrentSet<T>` & `ConcurrentMap<K, V>`)
 
-When many green threads update a shared deduplication set or lookup cache concurrently, `ConcurrentSet` and `ConcurrentMap` reduce lock contention by striping entries across **32 independent `Mutex` shards** indexed via `Hasher` (`hasher.finish() & 31`). Single-key operations lock only one shard; whole-collection snapshots (`count`, `isEmpty`, `toArray`, `toSet`, `keys`, `values`, `snapshot`, `clear`) visit shards sequentially without locking all 32 simultaneously.
+When many green threads update a shared deduplication set or lookup cache concurrently, `ConcurrentSet` and `ConcurrentMap` reduce lock contention by striping entries across **32 independent `Mutex` shards** indexed via `Hasher` (`hasher.finish() & 31`). Each shard owns one lock. Copies of the collection refer to those same shards. Single-key operations lock only one shard. Whole-collection snapshots (`count`, `isEmpty`, `toArray`, `toSet`, `keys`, `values`, `snapshot`, `clear`) visit shards sequentially without locking all 32 simultaneously.
 
 ### `ConcurrentSet<T: Hashable & Send>`
 

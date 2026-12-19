@@ -140,6 +140,13 @@ func main() {
 | `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
 | `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
 
+Pass a bare host and a separate port to `PostgresConfig.connect` and
+`MySqlConfig.connect`. With `host: "2001:db8::7"` and `port: 5432`,
+`endpoint()` produces `"[2001:db8::7]:5432"`. The SQL and Redis
+dialers use the same [host and port rules](ip-and-dns.md) for direct
+connections and proxies. A SOCKS5 proxy receives an IP literal as
+address bytes and a host name as text for remote resolution.
+
 ```finch
 import sql
 import sqlite
