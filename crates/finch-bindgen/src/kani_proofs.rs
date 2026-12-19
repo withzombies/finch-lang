@@ -5,6 +5,9 @@
 //! Run with `cargo kani -p finch-bindgen` when `cargo-kani` is installed, or
 //! compile- and smoke-check via `cargo test -p finch-bindgen --features kani-check`.
 
+#[path = "future_slot.rs"]
+mod future_slot;
+
 use finch_abi::{ABI_VERSION, SupportedTarget};
 
 use crate::inventory::{ExtractContext, parse_rust_source, resolve_exports};
@@ -196,6 +199,7 @@ pub fn proof_target_abi_version_and_fingerprint_determinism() {
         exports: ExportPolicy::All,
         renames: Default::default(),
         labels: Default::default(),
+        runtime: Default::default(),
         blocking: Default::default(),
         send_types: Default::default(),
     };
@@ -233,12 +237,73 @@ pub fn proof_target_abi_version_and_fingerprint_determinism() {
     }
 }
 
+/// Use the exact erased allocation kernel embedded in the wrapper. Prove
+/// creation happens once and final release happens once, whether the call
+/// ends on entry or is resumed after a suspension.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_async_future_slot() {
+    use core::cell::Cell;
+    struct Guard<'a> {
+        releases: &'a Cell<u8>,
+        value: u64,
+        _pinned: core::marker::PhantomPinned,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.releases.set(self.releases.get() + 1);
+        }
+    }
+    let value: u64 = kani::any();
+    let suspend: bool = kani::any();
+    let mut slot = core::ptr::null_mut();
+    let releases = Cell::new(0);
+    let starts = Cell::new(0u8);
+    let create = || {
+        starts.set(starts.get() + 1);
+        Guard {
+            releases: &releases,
+            value,
+            _pinned: core::marker::PhantomPinned,
+        }
+    };
+    // SAFETY: Initially empty slot, concrete type Guard, no concurrent visits.
+    let done = unsafe {
+        future_slot::visit(&mut slot, create, |pinned| {
+            assert_eq!(pinned.value, value);
+            !suspend
+        })
+    };
+    assert_eq!(done, !suspend);
+    assert_eq!(slot.is_null(), done);
+    if suspend {
+        assert_eq!(releases.get(), 0);
+        let original = slot;
+        // SAFETY: Resume this same Guard once with its original owner live.
+        assert!(unsafe {
+            future_slot::visit(&mut slot, create, |pinned| {
+                assert_eq!(
+                    core::ptr::from_ref(pinned.as_ref().get_ref())
+                        .cast_mut()
+                        .cast(),
+                    original
+                );
+                assert_eq!(pinned.value, value);
+                true
+            })
+        });
+    }
+    assert!(slot.is_null());
+    assert_eq!(starts.get(), 1);
+    assert_eq!(releases.get(), 1);
+}
+
 #[cfg(test)]
 mod smoke {
     use super::*;
 
     #[test]
     fn kani_smoke_check() {
+        proof_async_future_slot();
         proof_ffi_slice_parts_guard_invariants();
         proof_free_buf_guard_invariants();
         proof_snake_to_camel_identifier_validity();

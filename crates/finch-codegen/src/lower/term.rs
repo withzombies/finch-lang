@@ -719,8 +719,16 @@ fn lower_call(
             if matches!(callee, MirCallee::Foreign(_))
                 && let Some(abi) = mir.rust_functions.get(name)
             {
-                let result =
-                    super::rust_bridge::lower(fl, fb, name, abi, &lowered_args, &dest_ty, span)?;
+                let result = super::rust_bridge::lower(
+                    fl,
+                    fb,
+                    name,
+                    abi,
+                    &lowered_args,
+                    &dest_ty,
+                    cancel_bb,
+                    span,
+                )?;
                 if let Some(dest) = dest {
                     fl.write_place(fb, dest, result, span)?;
                 }

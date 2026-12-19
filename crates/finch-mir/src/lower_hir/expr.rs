@@ -1934,7 +1934,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         true
     }
 
-    /// Lowers an external Rust FFI call with buffer borrow pinning and optional blocking pool bridge.
+    /// Keep the caller's buffers pinned through the final poll or destruction
+    /// of an imported future. Both edges release pins before dropping locals.
     fn lower_external_ffi_call(
         &mut self,
         eval_rec: Option<(Operand, Ty)>,
@@ -1991,8 +1992,25 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
 
         let bb_after = self.b.new_block();
-        // The module carries the execution mode alongside the wrapper's
-        // exact ABI. Both paths return before the unpin calls below.
+        let cancel = if self.b.func().is_cancellable
+            && self
+                .ctx
+                .module
+                .rust_functions
+                .get(c_symbol)
+                .is_some_and(|abi| abi.execution.is_async())
+        {
+            let saved = self.b.current_block();
+            let landing = self.b.new_block();
+            self.b.switch_to_block(landing);
+            self.unpin_ffi_args(&buffers);
+            let cleanup = self.make_cancel_block(span);
+            self.b.goto(cleanup, span);
+            self.b.switch_to_block(saved);
+            Some(landing)
+        } else {
+            None
+        };
         let callee = MirCallee::foreign(c_symbol);
         self.b.call(
             callee,
@@ -2000,13 +2018,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             dest.map(Place::local),
             bb_after,
             None,
-            None,
+            cancel,
             false,
             span,
         );
         self.b.switch_to_block(bb_after);
+        self.unpin_ffi_args(&buffers);
+        dest.map_or_else(Operand::const_void, Operand::move_local)
+    }
 
-        for (buf, arg_span) in buffers.into_iter().rev() {
+    fn unpin_ffi_args(&mut self, buffers: &[(LocalId, Span)]) {
+        for &(buf, arg_span) in buffers.iter().rev() {
             self.emit_runtime_call(
                 symbols::RT_BUFFER_BORROW_UNPIN,
                 vec![Operand::copy_local(buf)],
@@ -2014,8 +2036,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 arg_span,
             );
         }
-
-        dest.map_or_else(Operand::const_void, Operand::move_local)
     }
 
     /// Emits `rt_assert_fail` / `rt_precondition_fail` call with UTF-8 diagnostic message.

@@ -10,7 +10,7 @@ use finch_sema::module_loader::{RustFunctionAbi, RustSlot as Slot};
 
 pub(crate) fn signature(function: &ExportedFunctionSummary) -> RustFunctionAbi {
     let mut call = RustFunctionAbi {
-        blocking: function.execution_mode == crate::summary::ExecutionMode::Blocking,
+        execution: function.execution_mode,
         ..Default::default()
     };
     if let Some(receiver) = function.receiver_ownership {

@@ -227,6 +227,20 @@ impl<'a> Effects<'a> {
                 ExitViolationKind::UnknownCallback,
                 "indirect call to unknown callback cannot be verified for exit safety",
             ),
+            CallTarget::ExternalFfi { c_symbol, .. }
+                if self
+                    .ctx
+                    .rust_functions
+                    .get(c_symbol)
+                    .is_some_and(|call| call.execution.is_async()) =>
+            {
+                self.violation(
+                    ExitViolationKind::Parks,
+                    format!(
+                        "async Rust call `{c_symbol}` can suspend and is forbidden in exit actions"
+                    ),
+                )
+            }
             CallTarget::ExternalFfi {
                 c_symbol,
                 is_blocking: true,

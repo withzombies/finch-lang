@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::error::BindgenError;
 use crate::inventory::{ResolvedExports, RustFunctionItem, RustTypeItem};
 use crate::manifest::{RustPackageConfig, is_valid_finch_ident};
+use crate::summary::ExecutionMode;
 
 /// Finch reserved keywords that cannot be used as bare function or type names.
 const FINCH_KEYWORDS: &[&str] = &[
@@ -126,8 +127,8 @@ pub struct MappedFunction {
     pub owner_finch_type: Option<String>,
     /// Ordered external/internal parameter names (non-receiver parameters).
     pub params: Vec<MappedParam>,
-    /// Whether this call is marked `blocking` in `finch.toml`.
-    pub is_blocking: bool,
+    /// How this export is dispatched at runtime.
+    pub execution: ExecutionMode,
 }
 
 impl MappedFunction {
@@ -282,13 +283,22 @@ pub fn map_package_names(
             })
             .collect();
 
-        let is_blocking = config.blocking.contains(&func.rust_path);
+        let execution = if func.is_async {
+            match config.runtime {
+                crate::manifest::AsyncRuntime::Finch => ExecutionMode::Async,
+                crate::manifest::AsyncRuntime::Tokio => ExecutionMode::Tokio,
+            }
+        } else if config.blocking.contains(&func.rust_path) {
+            ExecutionMode::Blocking
+        } else {
+            ExecutionMode::Direct
+        };
         let mapped = MappedFunction {
             rust: func.clone(),
             finch_name: finch_name.clone(),
             owner_finch_type: owner_finch_type.clone(),
             params,
-            is_blocking,
+            execution,
         };
 
         let key = (owner_finch_type, finch_name, external_labels);

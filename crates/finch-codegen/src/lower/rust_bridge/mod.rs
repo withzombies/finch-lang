@@ -6,7 +6,7 @@ mod arguments;
 mod dispatch;
 mod results;
 
-use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, Type, Value, types};
+use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, Signature, Type, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -20,6 +20,7 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{EnumLayout, StorageRepr};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
@@ -27,11 +28,12 @@ pub(super) fn lower(
     abi: &RustFunctionAbi,
     args: &[(LoweredValue, MirType)],
     result: &MirType,
+    cancel: Option<Block>,
     span: Span,
 ) -> Result<LoweredValue, CodegenError> {
     let mut argv = arguments::marshal(fl, fb, abi, args, span)?;
     let output = results::Output::prepare(fl, fb, result, &mut argv)?;
-    let returned = call(fl, fb, name, &argv, output.return_type())?;
+    let returned = call(fl, fb, name, &argv, output.return_type(), cancel)?;
     output.finish(fl, fb, returned, abi.free_buffer.as_deref())
 }
 
@@ -44,8 +46,15 @@ pub(super) fn declare(
 ) -> Result<(), CodegenError> {
     let conv = default_call_conv(cg.target);
     let mut sig = Signature::new(conv);
+    // An async export takes an extra poll frame. The status replaces
+    // the scalar C return, which the wrapper writes to call-record slot 0.
+    if abi.execution.is_async() {
+        sig.params.push(parameter(RustSlot::Pointer));
+        sig.returns.push(parameter(RustSlot::I32));
+    } else {
+        sig.returns.extend(abi.result.map(parameter));
+    }
     sig.params.extend(abi.params.iter().copied().map(parameter));
-    sig.returns.extend(abi.result.map(parameter));
     cg.declare_import(name, &sig)?;
     if let Some(free) = &abi.free_buffer {
         let mut release = Signature::new(conv);
@@ -77,10 +86,23 @@ fn call(
     name: &str,
     args: &[Value],
     ret: Option<Type>,
+    cancel: Option<Block>,
 ) -> Result<Option<Value>, CodegenError> {
     let invalid =
         || CodegenError::Module(format!("generated Rust signature mismatch for `{name}`"));
     let id = fl.cg.extern_funcs.get(name).copied().ok_or_else(invalid)?;
+    if let Some(abi) = fl.cg.mir.rust_functions.get(name) {
+        if abi
+            .params
+            .iter()
+            .map(|&slot| parameter(slot).value_type)
+            .ne(args.iter().map(|&v| fb.func.dfg.value_type(v)))
+            || abi.result.map(|slot| parameter(slot).value_type) != ret
+        {
+            return Err(invalid());
+        }
+        return dispatch::invoke(fl, fb, name, id, abi, args, cancel);
+    }
     let fref = fl.func_ref(fb, id);
     let sig = &fb.func.dfg.signatures[fb.func.dfg.ext_funcs[fref].signature];
     if sig
@@ -91,9 +113,6 @@ fn call(
         || sig.returns.iter().map(|p| p.value_type).ne(ret)
     {
         return Err(invalid());
-    }
-    if let Some(abi) = fl.cg.mir.rust_functions.get(name) {
-        return dispatch::invoke(fl, fb, name, id, abi, args, ret);
     }
     // The only remaining call is the generated, bounded buffer deallocator.
     let inst = fb.ins().call(fref, args);

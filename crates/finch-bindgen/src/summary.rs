@@ -1,7 +1,6 @@
 //! Versioned, fingerprinted Finch binding package summaries (`.meta`) and
 //! canonical C-ABI symbol / ownership contracts (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
-use core::fmt;
 use std::collections::BTreeMap;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
@@ -12,14 +11,7 @@ use crate::inventory::{FinchType, ReceiverKind, ResolvedExports, RustType};
 use crate::manifest::ExportPolicy;
 use crate::naming::{MappedFunction, MappedPackage};
 
-/// Execution scheduling mode for a foreign Rust call (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ExecutionMode {
-    /// Runs directly on the worker's native OS stack trampoline (`rt_ffi_call`).
-    Direct,
-    /// Dispatched to the bounded pool. The caller joins before releasing its borrows.
-    Blocking,
-}
+pub use finch_sema::module_loader::RustExecution as ExecutionMode;
 
 /// Thread affinity contract for a foreign Rust call (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -179,7 +171,7 @@ pub struct ExportedFunctionSummary {
     pub return_type: FinchType,
     /// Return value ownership and C-ABI marshaling contract.
     pub return_ownership: ReturnOwnership,
-    /// Direct vs blocking execution scheduling contract.
+    /// Native stack, joined pool, or green task polling a future.
     pub execution_mode: ExecutionMode,
     /// Thread affinity requirement.
     pub affinity: Affinity,
@@ -374,11 +366,7 @@ impl BindingPackageSummary {
                 classify_return_ownership(&func.rust.return_type, &free_sym, &drop_symbols);
             uses_owned_buf |= ret_uses_buf;
 
-            let execution_mode = if func.is_blocking {
-                ExecutionMode::Blocking
-            } else {
-                ExecutionMode::Direct
-            };
+            let execution_mode = func.execution;
 
             // Both arguments and results cross threads for a pool call.
             let affinity = match task_local_type(func, &send_by_rust_type) {
@@ -515,6 +503,8 @@ impl BindingPackageSummary {
             h.write_u8(match func.execution_mode {
                 ExecutionMode::Direct => 0,
                 ExecutionMode::Blocking => 1,
+                ExecutionMode::Async => 2,
+                ExecutionMode::Tokio => 3,
             });
             h.write_u8(match func.affinity {
                 Affinity::Unrestricted => 0,
@@ -603,15 +593,6 @@ impl BindingPackageSummary {
         toml::from_str(src).map_err(|err| BindgenError::Serialization {
             message: err.to_string(),
         })
-    }
-}
-
-impl fmt::Display for ExecutionMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Direct => f.write_str("direct"),
-            Self::Blocking => f.write_str("blocking"),
-        }
     }
 }
 

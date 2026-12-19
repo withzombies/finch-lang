@@ -26,7 +26,7 @@ pub use inventory::{
     RustTypeItem, extract_crate_inventory, parse_rust_source, resolve_exports,
 };
 pub use manifest::{
-    DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, PackageSection,
+    AsyncRuntime, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, PackageSection,
     RustPackageConfig, WorkspaceSection, is_workspace_only_manifest,
     read_workspace_section_from_path, validate_rust_package_config, validate_target,
 };

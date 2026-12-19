@@ -26,7 +26,7 @@ use crate::{GeneratedPackageBinding, generate_package_binding_from_dir};
 /// Maps:
 /// - Exported opaque Rust types with their `is_send` contract and drop facts.
 /// - Exported functions and methods with ordered Finch argument labels, C-ABI
-///   symbol names, `ExecutionMode::{Direct, Blocking}`, parameter/return types,
+///   symbol names, `ExecutionMode`, parameter/return types,
 ///   and consuming-handle transfer flags.
 /// - [`ExternalUnselectedHint`] entries so calling an unselected public Rust
 ///   function or method produces a compile-time **Reject** diagnostic with the
@@ -464,6 +464,7 @@ pub fn multiply_ints(a: i64, b: i64) -> i64 {
             exports: ExportPolicy::Selected(vec!["add_ints".to_string()]),
             adapter: None,
             renames: BTreeMap::new(),
+            runtime: Default::default(),
             blocking: Default::default(),
             send_types: Default::default(),
             labels: BTreeMap::new(),
@@ -616,6 +617,7 @@ impl Compiled {
             ]),
             adapter: None,
             renames,
+            runtime: Default::default(),
             blocking,
             send_types,
             labels,
@@ -686,6 +688,7 @@ impl Compiled {
             exports: ExportPolicy::Selected(vec!["add_ints".to_string()]),
             adapter: None,
             renames: BTreeMap::new(),
+            runtime: Default::default(),
             blocking: Default::default(),
             send_types: Default::default(),
             labels: BTreeMap::new(),
@@ -791,6 +794,7 @@ pub fn bump(c: &Counter, delta: i64) -> i64 {
             exports: ExportPolicy::All,
             adapter: None,
             renames: BTreeMap::new(),
+            runtime: Default::default(),
             blocking: Default::default(),
             send_types: Default::default(),
             labels: BTreeMap::new(),

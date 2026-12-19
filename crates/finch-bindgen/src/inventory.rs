@@ -635,6 +635,9 @@ pub struct RustFunctionItem {
     pub generics: Vec<String>,
     /// `true` if declared `async fn`.
     pub is_async: bool,
+    /// An input lifetime or bound outlives a Finch call. A borrowed return
+    /// may still be static because the wrapper copies it before returning.
+    pub requires_static_input: bool,
     /// `true` if declared `unsafe fn`.
     pub is_unsafe: bool,
     /// Non-receiver parameters.
@@ -690,11 +693,10 @@ impl RustFunctionItem {
                 suggestion,
             });
         }
-        if self.is_async {
+        if self.requires_static_input {
             return Err(UnsupportedItemInfo {
                 rust_path: self.rust_path.clone(),
-                reason: "`async fn` requires an explicit executor adapter (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)"
-                    .to_string(),
+                reason: "a Finch borrow lasts for one call and cannot satisfy a `'static` input. Take an owned value in a Rust adapter".into(),
                 suggestion,
             });
         }
@@ -899,6 +901,8 @@ impl ExplicitInventory {
 
         for func in self.functions {
             let (owner_type, item_name) = split_owner_and_item(&func.path, &inv.types);
+            let requires_static_input =
+                func.params.iter().any(|param| param.ty.contains("'static"));
             let params = func
                 .params
                 .into_iter()
@@ -921,6 +925,7 @@ impl ExplicitInventory {
                     receiver: func.receiver,
                     generics: func.generics,
                     is_async: func.is_async,
+                    requires_static_input,
                     is_unsafe: func.is_unsafe,
                     params,
                     return_type,
@@ -1268,7 +1273,26 @@ pub fn resolve_exports(
 
     // Validate `blocking`, `send_types`, `renames`, and `labels` contracts against
     // the resolved surface so typos fail upfront before linking.
+    if config.runtime == crate::manifest::AsyncRuntime::Tokio
+        && !exported_func_map.values().any(|f| f.is_async)
+    {
+        return Err(BindgenError::InvalidContract {
+            package: package_name.to_owned(),
+            message: "`runtime = \"tokio\"` requires at least one selected `async fn`".into(),
+        });
+    }
     for blocking_path in &config.blocking {
+        if exported_func_map
+            .get(blocking_path)
+            .is_some_and(|f| f.is_async)
+        {
+            return Err(BindgenError::InvalidContract {
+                package: package_name.to_owned(),
+                message: format!(
+                    "`{blocking_path}` is an `async fn`. Remove it from `blocking` so Finch can park between polls"
+                ),
+            });
+        }
         if !exported_func_map.contains_key(blocking_path) {
             return Err(BindgenError::InvalidContract {
                 package: package_name.to_string(),
@@ -2091,6 +2115,7 @@ fn parse_fn_item(
     line: Option<usize>,
 ) -> Option<RustFunctionItem> {
     let item_name = next_ident(tokens, idx)?;
+    let inputs_start = *idx;
     let mut generics = impl_generics.to_vec();
     generics.extend(parse_generic_params(tokens, idx));
 
@@ -2101,6 +2126,9 @@ fn parse_fn_item(
     }
     let param_tokens = collect_balanced_tokens(tokens, idx, '(', ')');
     let (receiver, params) = parse_fn_params(&param_tokens, owner_type, &generics);
+    let static_bound =
+        |tok: &Tok| matches!(&tok.kind, TokKind::Lifetime(name) if name == "'static");
+    let static_input = tokens[inputs_start..*idx].iter().any(static_bound);
 
     // Parse optional return type `-> RetType`.
     let return_type = if *idx < tokens.len() && matches!(tokens[*idx].kind, TokKind::Arrow) {
@@ -2111,7 +2139,13 @@ fn parse_fn_item(
         RustType::Unit
     };
 
-    // Skip optional `where ...` and function body `{ ... }` or `;`.
+    // A where bound can extend an otherwise ordinary input borrow to
+    // 'static. The body and the return type impose no such requirement.
+    let requires_static_input = static_input
+        || tokens[*idx..]
+            .iter()
+            .take_while(|t| !is_punct(t, '{') && !is_punct(t, ';'))
+            .any(static_bound);
     skip_item_tail(tokens, idx);
 
     let rust_path = match owner_type {
@@ -2127,6 +2161,7 @@ fn parse_fn_item(
         receiver,
         generics,
         is_async,
+        requires_static_input,
         is_unsafe,
         params,
         return_type,

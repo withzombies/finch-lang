@@ -128,13 +128,41 @@ pub enum RustSlot {
     Pointer,
 }
 
+/// Scheduling is a property of the selected Rust export, never of a
+/// Finch function's source type. Tokio only supplies a driver context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RustExecution {
+    #[default]
+    Direct,
+    Blocking,
+    Async,
+    Tokio,
+}
+
+impl RustExecution {
+    pub const fn is_async(self) -> bool {
+        matches!(self, Self::Async | Self::Tokio)
+    }
+}
+
+impl core::fmt::Display for RustExecution {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Direct => "direct",
+            Self::Blocking => "blocking",
+            Self::Async => "async",
+            Self::Tokio => "tokio",
+        })
+    }
+}
+
 /// Additional information that cannot be inferred from Finch value types.
 /// Argument positions include the receiver for instance methods.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RustFunctionAbi {
-    /// Use a pool thread, joining before the caller releases its borrows.
+    /// How to execute the wrapper while the caller owns the input borrows.
     #[serde(default)]
-    pub blocking: bool,
+    pub execution: RustExecution,
     pub params: Vec<RustSlot>,
     pub result: Option<RustSlot>,
     pub free_buffer: Option<String>,

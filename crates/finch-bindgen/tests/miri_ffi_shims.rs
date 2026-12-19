@@ -740,3 +740,99 @@ fn miri_catch_unwind_across_extern_c_boundary() {
         assert_eq!(__finch_rust_miri_boundary_catch_unwind(1), -999);
     }
 }
+// Use the exact source embedded in generated packages, including the
+// pinned allocation kernel. No second model of its pointer operations.
+use finch_abi::future as __finch_future_abi;
+#[path = "../src/future_poll.rs"]
+mod __finch_future;
+#[path = "../src/future_slot.rs"]
+mod __finch_future_slot;
+
+#[test]
+fn miri_async_shim_preserves_a_self_reference_and_late_waker() {
+    use __finch_future_abi::{CANCELLED, FutureStep, PENDING, READY};
+    use std::cell::Cell;
+    use std::future::poll_fn;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::task::{Poll, Waker};
+
+    struct Guard(Rc<Cell<usize>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn notify(_task: u64, generation: u64) {
+        LAST.store(generation as usize, Ordering::Release);
+    }
+
+    for (first, last) in [(0, 0), (1, 0), (1, 2)] {
+        let mut output = MaybeUninit::<usize>::uninit();
+        let mut frame = FutureStep {
+            args: output.as_mut_ptr().cast(),
+            state: ptr::null_mut(),
+            task: 11,
+            generation: first,
+            wake: notify,
+        };
+        let starts = Cell::new(0);
+        let drops = Rc::new(Cell::new(0));
+        let saved = Arc::new(Mutex::<Option<Waker>>::new(None));
+        let text = String::from("🐦");
+        let borrowed = text.as_str();
+        let result = frame.args.cast::<usize>();
+        let create = || {
+            starts.set(starts.get() + 1);
+            let guard = Guard(drops.clone());
+            let remote = saved.clone();
+            async move {
+                let local = [1usize, 2, 3];
+                let part = &local[1..];
+                let mut pending = true;
+                poll_fn(|cx| {
+                    if pending {
+                        pending = false;
+                        *remote.lock().unwrap() = Some(cx.waker().clone());
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+                // SAFETY: The result slot belongs to this future until
+                // completion. Neither cancellation branch reads its bytes.
+                unsafe { result.write(borrowed.len() + part[0]) };
+                drop(guard);
+            }
+        };
+        // SAFETY: One allocation type and exclusive, stable slots throughout.
+        let mut status = unsafe { __finch_future::poll(&mut frame, create) };
+        if first != 0 {
+            assert_eq!(status, PENDING);
+            assert!(!frame.state.is_null());
+            assert_eq!(drops.get(), 0);
+            let waker = saved.lock().unwrap().take().unwrap();
+            waker.wake_by_ref();
+            frame.generation = last;
+            // SAFETY: Resume on the same owner with identical live borrows.
+            status = unsafe { __finch_future::poll(&mut frame, create) };
+            // The future and its inputs are inaccessible to a retained waker.
+            drop(text);
+            LAST.store(0, Ordering::Release);
+            std::thread::spawn(move || waker.wake()).join().unwrap();
+            assert_eq!(LAST.load(Ordering::Acquire), first as usize);
+        }
+        assert!(frame.state.is_null());
+        assert_eq!(starts.get(), 1);
+        assert_eq!(drops.get(), 1);
+        if last == 0 {
+            assert_eq!(status, CANCELLED);
+        } else {
+            assert_eq!(status, READY);
+            // SAFETY: READY above guarantees the result was initialized.
+            assert_eq!(unsafe { output.assume_init() }, 6);
+        }
+    }
+}

@@ -897,3 +897,71 @@ exports = "*"
         adapted.shim_crate.lib_rs
     );
 }
+#[test]
+fn async_shims_change_the_call_abi_and_only_request_drivers_when_selected() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("bridge");
+    let manifest = tmp.path().join("finch.toml");
+    let bind = |qualifier: &str, runtime: &str| {
+        write_rust_crate(
+            &dir,
+            "bridge",
+            &format!(
+                "{qualifier}fn greet(name: &str) -> String {{ name.to_owned() }}\npub fn answer() -> i64 {{ 42 }}"
+            ),
+            &[],
+        );
+        fs::write(
+            &manifest,
+            format!(
+                r#"
+[package]
+name = "app"
+version = "0.1.0"
+
+[rust.bridge]
+crate = "bridge"
+path = "{}"
+exports = "*"
+{runtime}
+"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+        generate_manifest_bindings(&manifest, Some("aarch64-apple-darwin"), None)
+            .unwrap()
+            .remove("bridge")
+            .unwrap()
+    };
+    let direct = bind("pub ", "");
+    let native = bind("pub async ", "");
+    assert_ne!(direct.summary.fingerprint, native.summary.fingerprint);
+    assert!(!direct.shim_crate.lib_rs.contains("__finch_future"));
+    assert!(!native.shim_crate.cargo_toml.contains("tokio"));
+    let shim_dir = tmp.path().join("shim");
+    native.shim_crate.write_to_dir(&shim_dir).unwrap();
+    let result = run_cargo_check_deny_warnings(&shim_dir);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let tokio = bind("pub async ", r#"runtime = "tokio""#);
+    assert_ne!(tokio.summary.fingerprint, native.summary.fingerprint);
+    assert!(tokio.shim_crate.cargo_toml.contains("tokio"));
+    for (binding, expected) in [
+        (&direct, ExecutionMode::Direct),
+        (&native, ExecutionMode::Async),
+        (&tokio, ExecutionMode::Tokio),
+    ] {
+        for f in &binding.summary.functions {
+            let mode = if f.rust_path == "greet" {
+                expected
+            } else {
+                ExecutionMode::Direct
+            };
+            assert_eq!(f.execution_mode, mode);
+        }
+    }
+}

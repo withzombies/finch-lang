@@ -235,7 +235,7 @@ fn copy_buffer(
     } else {
         copy_bytes(fl, fb, ptr, len)?
     };
-    call(fl, fb, free, &[ptr, len, cap], None)?;
+    call(fl, fb, free, &[ptr, len, cap], None, None)?;
     Ok(value)
 }
 

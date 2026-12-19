@@ -126,6 +126,15 @@ impl<'de> Deserialize<'de> for ExportPolicy {
     }
 }
 
+/// Optional runtime context for selected `async fn` imports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AsyncRuntime {
+    #[default]
+    Finch,
+    Tokio,
+}
+
 /// Configuration for a single `[rust.<pkg_name>]` entry in `finch.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +165,9 @@ pub struct RustPackageConfig {
     /// Rust item paths declared as blocking (dispatched on the bounded blocking pool).
     #[serde(default)]
     pub blocking: BTreeSet<String>,
+    /// Only async functions in this import use the chosen context.
+    #[serde(default)]
+    pub runtime: AsyncRuntime,
     /// Opaque Rust types explicitly declared Finch `Send` (generates Rust `Send + Sync`
     /// compile-time assertions; defaults to task-local `is_send = false`).
     #[serde(default)]

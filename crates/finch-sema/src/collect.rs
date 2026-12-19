@@ -1023,6 +1023,24 @@ impl SemaContext {
                     audited_safe: true,
                     ..ExitEffectSummary::default()
                 }
+            } else if ef
+                .c_symbol
+                .as_ref()
+                .and_then(|symbol| self.rust_functions.get(symbol))
+                .is_some_and(|call| call.execution.is_async())
+            {
+                ExitEffectSummary {
+                    can_park: true,
+                    reasons: vec![ExitViolationReason {
+                        kind: ExitViolationKind::Parks,
+                        detail: format!(
+                            "async Rust call `{}` can suspend and is forbidden in exit actions",
+                            ef.name
+                        ),
+                        call_chain: vec![ef.name.clone()],
+                    }],
+                    ..ExitEffectSummary::default()
+                }
             } else if ext.is_rust_binding {
                 ExitEffectSummary {
                     can_block: ef.is_blocking,

@@ -10,7 +10,9 @@ use crate::error::BindgenError;
 use crate::inventory::{ReceiverKind, RustType};
 use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
-use crate::summary::{BindingPackageSummary, ExportedFunctionSummary, sanitize_symbol_segment};
+use crate::summary::{
+    BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, sanitize_symbol_segment,
+};
 
 /// Classification of an incoming C-ABI `(ptr, len)` byte/string span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +213,17 @@ fn emit_cargo_toml(
     let dependency = dependency_fields(&summary.package_name, config, options);
     let _ = writeln!(out, "{target_ident} = {{ {dependency} }}");
 
+    if summary
+        .functions
+        .iter()
+        .any(|f| f.execution_mode == ExecutionMode::Tokio)
+    {
+        let _ = writeln!(
+            out,
+            "tokio = {{ version = \"1\", default-features = false, features = [\"rt-multi-thread\", \"time\", \"net\"] }}"
+        );
+    }
+
     if let Some(abi_path) = &options.finch_abi_path {
         let resolved = resolve_dep_path(abi_path, options.manifest_dir.as_deref());
         let _ = writeln!(
@@ -248,6 +261,36 @@ fn emit_lib_rs(
     let _ = writeln!(out);
     let _ = writeln!(out, "#![deny(unsafe_op_in_unsafe_fn)]");
     let _ = writeln!(out);
+
+    if summary
+        .functions
+        .iter()
+        .any(|f| f.execution_mode.is_async())
+    {
+        // Embed the same ABI definition and kernels exercised by Kani and
+        // Miri. Installed toolchains need no path back to a compiler checkout.
+        for (name, source) in [
+            (
+                "__finch_future_abi",
+                include_str!("../../finch-abi/src/future.rs"),
+            ),
+            ("__finch_future_slot", include_str!("future_slot.rs")),
+            ("__finch_future", include_str!("future_poll.rs")),
+        ] {
+            let _ = writeln!(out, "mod {name} {{\n{source}\n}}");
+        }
+    }
+    if summary
+        .functions
+        .iter()
+        .any(|f| f.execution_mode == ExecutionMode::Tokio)
+    {
+        let _ = writeln!(
+            out,
+            "mod __finch_tokio {{\n{}\n}}",
+            include_str!("future_tokio.rs")
+        );
+    }
 
     // Export ABI version and fingerprint statics for link-time / load-time checks.
     let _ = writeln!(out, "#[unsafe(no_mangle)]");
@@ -802,26 +845,83 @@ fn emit_function_shim(
         "/// Caller must uphold pointer validity, span bounds, and ownership contracts in the package summary."
     );
     let _ = writeln!(out, "#[unsafe(no_mangle)]");
-    let ret_sig = if c_ret_ty == "()" {
+    let mut params = c_params.checked_declaration(package_name, summary, &c_ret_ty)?;
+    let is_async = summary.execution_mode.is_async();
+    let ret_sig = if is_async {
+        let frame = "__finch_frame: *mut __finch_future_abi::FutureStep";
+        params = if params.is_empty() {
+            frame.to_string()
+        } else {
+            format!("{frame}, {params}")
+        };
+        " -> i32".to_string()
+    } else if c_ret_ty == "()" {
         String::new()
     } else {
         format!(" -> {c_ret_ty}")
     };
     let _ = writeln!(
         out,
-        "pub unsafe extern \"C\" fn {c_symbol}({}){ret_sig} {{",
-        c_params.checked_declaration(package_name, summary, &c_ret_ty)?
+        "pub unsafe extern \"C\" fn {c_symbol}({params}){ret_sig} {{"
     );
     let _ = writeln!(
         out,
         "    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{"
     );
+    if is_async {
+        if summary.execution_mode == ExecutionMode::Tokio {
+            // The thread-local guard ends before the task parks, even
+            // on the cancellation path where a future destructor can run.
+            let _ = writeln!(out, "        let _driver = __finch_tokio::enter();");
+        }
+        let _ = writeln!(
+            out,
+            "        // SAFETY: The runtime lends one live poll frame to this invocation."
+        );
+        let _ = writeln!(out, "        let frame = unsafe {{ &mut *__finch_frame }};");
+        if c_ret_ty != "()" {
+            let _ = writeln!(
+                out,
+                "        let out_scalar = frame.args.cast::<{c_ret_ty}>();"
+            );
+        }
+        let _ = writeln!(out, "        let create = move || {{");
+    }
+    // Borrow/copy/consume arguments just once, before the async block.
+    // Even a never-polled future must own and release transferred boxes.
     for stmt in prelude_stmts {
         let _ = writeln!(out, "        {stmt}");
     }
-    let _ = writeln!(out, "        let __finch_res = {call_expr};");
+    if is_async {
+        let _ = writeln!(out, "        async move {{");
+        let _ = writeln!(out, "            let __finch_res = {call_expr}.await;");
+        let _ = writeln!(out, "            let value: {c_ret_ty} = {{");
+    } else {
+        let _ = writeln!(out, "        let __finch_res = {call_expr};");
+    }
     for line in ret_body {
         let _ = writeln!(out, "        {line}");
+    }
+    if is_async {
+        let _ = writeln!(out, "            }};");
+        if c_ret_ty != "()" {
+            let _ = writeln!(
+                out,
+                "            // SAFETY: Record slot zero is aligned, writable and exclusive until Ready."
+            );
+            let _ = writeln!(out, "            unsafe {{ out_scalar.write(value) }};");
+        } else {
+            let _ = writeln!(out, "            let () = value;");
+        }
+        let _ = writeln!(out, "        }} }};");
+        let _ = writeln!(
+            out,
+            "        // SAFETY: The call owns the inputs until this future is dropped on the same worker."
+        );
+        let _ = writeln!(
+            out,
+            "        unsafe {{ __finch_future::poll(frame, create) }}"
+        );
     }
     let _ = writeln!(out, "    }})) {{");
     let _ = writeln!(out, "        ::core::result::Result::Ok(val) => val,");

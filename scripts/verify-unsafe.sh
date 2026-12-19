@@ -198,6 +198,7 @@ if cargo kani --version >/dev/null 2>&1; then
     cargo kani -p finch-interp --harness proof_consuming_one_alias_preserves_the_other --output-format terse
     cargo kani -p finch-codegen --harness proof_align_up_invariants_and_overflow_behavior --output-format terse
     cargo kani -p finch-bindgen \
+        --harness proof_async_future_slot \
         --harness proof_ffi_slice_parts_guard_invariants \
         --harness proof_free_buf_guard_invariants \
         --output-format terse
