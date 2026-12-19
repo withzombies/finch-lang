@@ -1,18 +1,20 @@
 // Transform or search a collection you already have in memory. The array operations
 // here finish before returning. Use pull.finch to stop a pipeline early.
 
+import collections
+
 /// Pairs each element of `items` with its zero-based index.
 pub func enumerate<T>(_ items: [T]) -> [(Int, T)] {
     enumerateFrom(items, start: 0)
 }
 
 /// Pairs each element of `items` with a sequential index starting at `start`.
+/// Only the indices of actual items must fit in `Int`.
 pub func enumerateFrom<T>(_ items: [T], start: Int) -> [(Int, T)] {
     var out: [(Int, T)] = []
-    var idx = start
     for item in items {
-        out = out.appending((idx, item))
-        idx += 1
+        let index = start + out.count
+        out = out.appending((index, item))
     }
     return out
 }
@@ -20,35 +22,13 @@ pub func enumerateFrom<T>(_ items: [T], start: Int) -> [(Int, T)] {
 /// Splits `items` into consecutive non-overlapping chunks of at most `size` elements.
 /// Returns `[]` when `size <= 0` or `items` is empty.
 pub func chunked<T>(_ items: [T], size: Int) -> [[T]] {
-    if size <= 0 || items.isEmpty {
-        return []
-    }
-    var out: [[T]] = []
-    var idx = 0
-    while idx < items.count {
-        var end = idx + size
-        if end > items.count {
-            end = items.count
-        }
-        out = out.appending(items.slice(idx..<end))
-        idx = end
-    }
-    return out
+    collections.chunked(items, size: size)
 }
 
 /// Returns all contiguous sliding windows of length `size` over `items`.
 /// Returns `[]` when `size <= 0` or `size > items.count`.
 pub func windows<T>(_ items: [T], size: Int) -> [[T]] {
-    if size <= 0 || size > items.count {
-        return []
-    }
-    var out: [[T]] = []
-    var idx = 0
-    while idx + size <= items.count {
-        out = out.appending(items.slice(idx..<(idx + size)))
-        idx += 1
-    }
-    return out
+    collections.windowed(items, size: size)
 }
 
 /// Returns every `step`-th element of `items` starting at index `0`.
@@ -109,27 +89,12 @@ pub func dropWhile<T>(_ items: [T], _ predicate: (T) -> Bool) -> [T] {
 
 /// Splits `items` into `(matching, nonMatching)` while preserving relative order.
 pub func partition<T>(_ items: [T], _ predicate: (T) -> Bool) -> ([T], [T]) {
-    var matched: [T] = []
-    var rest: [T] = []
-    for item in items {
-        if predicate(item) {
-            matched = matched.appending(item)
-        } else {
-            rest = rest.appending(item)
-        }
-    }
-    return (matched, rest)
+    collections.partitioned(items, by: predicate)
 }
 
 /// Groups elements of `items` into buckets keyed by `key(item)`, preserving order within each bucket.
 pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> [K: [T]] {
-    var groups: [K: [T]] = [:]
-    for item in items {
-        let k = key(item)
-        let bucket = groups.get(k, default: [])
-        groups = groups.inserting(bucket.appending(item), forKey: k)
-    }
-    return groups
+    collections.groupBy(items, key: key)
 }
 
 /// Splits `items` into maximal consecutive runs where `sameGroup(prev, curr)` returns `true`.
@@ -157,12 +122,7 @@ pub func chunkBy<T>(_ items: [T], sameGroup: (T, T) -> Bool) -> [[T]] {
 
 /// Counts occurrences of each distinct element in `items`.
 pub func frequencies<T: Hashable>(_ items: [T]) -> [T: Int] {
-    var counts: [T: Int] = [:]
-    for item in items {
-        let prev = counts.get(item, default: 0)
-        counts = counts.inserting(prev + 1, forKey: item)
-    }
-    return counts
+    collections.frequencies(items)
 }
 
 /// Collapses consecutive equal elements in `items` into a single representative.
@@ -183,15 +143,7 @@ pub func dedupConsecutive<T: Equatable>(_ items: [T]) -> [T] {
 
 /// Returns elements of `items` with duplicates removed, preserving first-seen order in O(n).
 pub func uniquePreservingOrder<T: Hashable>(_ items: [T]) -> [T] {
-    var seen: Set<T> = Set()
-    var out: [T] = []
-    for item in items {
-        if !seen.contains(item) {
-            seen = seen.inserting(item)
-            out = out.appending(item)
-        }
-    }
-    return out
+    uniqueBy(items, key: { item in item })
 }
 
 /// Returns elements of `items` with duplicate `key(item)` values removed, keeping the first occurrence.
@@ -222,65 +174,22 @@ pub func scan<T, Acc>(_ items: [T], initial: Acc, _ step: (Acc, T) -> Acc) -> [A
 
 /// Maps each element of `items` to an array and concatenates the results in order.
 pub func flatMap<T, U>(_ items: [T], _ transform: (T) -> [U]) -> [U] {
-    var out: [U] = []
-    for item in items {
-        let chunk = transform(item)
-        for elem in chunk {
-            out = out.appending(elem)
-        }
-    }
-    return out
+    items.flatMap(transform)
 }
 
 /// Flattens one level of nesting from `nested` into a single array.
 pub func flatten<T>(_ nested: [[T]]) -> [T] {
-    var out: [T] = []
-    for group in nested {
-        for elem in group {
-            out = out.appending(elem)
-        }
-    }
-    return out
+    nested.flatMap { group in group }
 }
 
 /// Returns the first element in `items` with the smallest `key(item)` according to `Comparable`, or `nil` if empty.
 pub func minByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    if items.isEmpty {
-        return nil
-    }
-    var bestItem = items[0]
-    var bestKey = key(bestItem)
-    var idx = 1
-    while idx < items.count {
-        let candidate = items[idx]
-        let candidateKey = key(candidate)
-        if candidateKey < bestKey {
-            bestItem = candidate
-            bestKey = candidateKey
-        }
-        idx += 1
-    }
-    return .some(bestItem)
+    collections.minByKey(items, key: key)
 }
 
 /// Returns the first element in `items` with the largest `key(item)` according to `Comparable`, or `nil` if empty.
 pub func maxByKey<T, K: Comparable>(_ items: [T], key: (T) -> K) -> T? {
-    if items.isEmpty {
-        return nil
-    }
-    var bestItem = items[0]
-    var bestKey = key(bestItem)
-    var idx = 1
-    while idx < items.count {
-        let candidate = items[idx]
-        let candidateKey = key(candidate)
-        if candidateKey > bestKey {
-            bestItem = candidate
-            bestKey = candidateKey
-        }
-        idx += 1
-    }
-    return .some(bestItem)
+    collections.maxByKey(items, key: key)
 }
 
 /// Returns `(min, max)` across `items` in a single pass, or `nil` if `items` is empty.

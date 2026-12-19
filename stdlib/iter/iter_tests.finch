@@ -30,6 +30,18 @@ func iterEnumerateAndEnumerateFrom() {
 }
 
 @Test
+func iterEnumerateUsesOnlyIndicesItEmits() {
+    let single = enumerateFrom(["last"], start: Int.max)
+    #expect(single.count == 1)
+    #expect(single[0].0 == Int.max && single[0].1 == "last")
+    let pair = enumerateFrom(["first", "last"], start: Int.max - 1)
+    #expect(pair[0].0 == Int.max - 1 && pair[1].0 == Int.max)
+    let lazy = pullEnumerate(pullFromArray(["last"]), start: Int.max)
+    #expect(lazy.next() == .some((Int.max, "last")))
+    #expect(lazy.next().isNone)
+}
+
+@Test
 func iterChunkedNormalPartialAndEdgeCases() {
     let chunks = chunked([1, 2, 3, 4, 5], size: 2)
     #expect(chunks.count == 3)
@@ -287,6 +299,24 @@ func iterPermutationsStandardAndEdgeCases() {
     #expect(p0.count == 1 && p0[0].isEmpty)
     #expect(permutations([1, 2], k: 3).isEmpty)
     #expect(permutations([1, 2], k: -1).isEmpty)
+}
+
+@Test
+func iterArrayAdaptersPreserveCallbackStateAndOrder() {
+    var seen: [Int] = []
+    let values = [1, 2, 3]
+    let doubled = flatMap(values) { n in
+        seen = seen.appending(n)
+        return [n, n]
+    }
+    #expect(doubled == [1, 1, 2, 2, 3, 3])
+    #expect(seen == values)
+    let best = maxByKey(values, key: { n in
+        seen = seen.appending(n)
+        return n % 2
+    })
+    #expect(best == .some(1))
+    #expect(seen == [1, 2, 3, 1, 2, 3])
 }
 
 @Test
