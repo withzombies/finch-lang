@@ -162,4 +162,29 @@ finch fmt --workspace
 
 Use `-p <package>` to focus `check`, `build`, `run`, `test`, `fmt`, or `tree` on one member, and pass `-v` (`--verbose`) to `finch build` to see which packages are rebuilt versus `Fresh`.
 
+### Discovering projects from an editor
+
+Run `finch metadata --format json` in a project or pass
+`--manifest-path path/to/finch.toml`. Finch reads manifests and discovers
+targets without compiling, running build scripts or writing build output.
+
+The version 1 JSON object reports the absolute `workspace_root` and
+`target_directory`, the selected `current_package` (null at a virtual root),
+and the `workspace_members` by name. The `packages` array includes local
+dependencies as well. Each package lists its manifest, source root, Finch
+dependencies, Rust imports and targets. A target has a `kind` (`bin`, `lib`
+or `test`), `name` and absolute `src_path`. Only binaries have a non-null
+`executable` path. It is the expected path after a successful build.
+
+For example, run these commands from `examples/workspace_demo`.
+
+```sh
+finch metadata --format json
+finch build -p pulse_hub --bin pulse_probe
+```
+
+The `pulse_probe` target belongs to `pulse_hub` and points to
+`target/debug/pulse_probe` under the workspace root. Pass `--release` to
+both commands for the release executable.
+
 You now have everything needed to structure multi-crate Finch projects. Move on to Part IV to harness Finch's concurrency model in [Green Threads, `par let`, and Scoped Tasks](green-threads.md).

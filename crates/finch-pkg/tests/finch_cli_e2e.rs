@@ -967,3 +967,99 @@ func mixed(_ n: Int) {
     assert!(out.contains("0 passed; 1 failed"));
     assert!(!out.contains("mixed[0]") && !out.contains("mixed[1]"));
 }
+#[test]
+fn metadata_matches_native_binary_locations_without_building_or_running_the_project() {
+    let dir = TempDir::new().unwrap();
+    let root = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("workspace with spaces 🐦");
+    copy_dir_recursive(&repo_root().join("examples/workspace_demo"), &root);
+
+    let out = run_finch(&root, &["metadata", "--format", "json"]);
+    assert_ok(&out, "metadata at virtual root");
+    assert!(out.stderr.is_empty());
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["version"], 1);
+    assert_eq!(data["workspace_root"], root.to_str().unwrap());
+    assert_eq!(
+        data["workspace_members"],
+        serde_json::json!(["finch_metrics", "finch_wire", "pulse_hub"])
+    );
+    assert!(data["current_package"].is_null());
+    let metrics = &data["packages"][0];
+    assert_eq!(metrics["targets"][0]["kind"], "lib");
+    assert_eq!(metrics["targets"][1]["kind"], "test");
+    assert!(metrics["targets"][1]["executable"].is_null());
+    let hub = &data["packages"][2];
+    assert_eq!(
+        hub["dependencies"],
+        serde_json::json!(["finch_metrics", "finch_wire"])
+    );
+    let probe = &hub["targets"][2];
+    assert_eq!(probe["kind"], "bin");
+    assert_eq!(probe["name"], "pulse_probe");
+    assert_eq!(
+        probe["src_path"],
+        root.join("apps/pulse_hub/src/bin/pulse_probe.finch")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(out.stdout, run_finch(&root, &["metadata"]).stdout);
+
+    let out = run_finch(
+        &root,
+        &[
+            "metadata",
+            "--release",
+            "--format=json",
+            "--manifest-path=apps/pulse_hub/finch.toml",
+        ],
+    );
+    assert_ok(&out, "metadata from member");
+    let release: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(release["current_package"], "pulse_hub");
+    assert_eq!(release["workspace_root"], data["workspace_root"]);
+    assert_eq!(
+        release["packages"][2]["targets"][1]["executable"],
+        root.join("target/release/pulse_hub").to_str().unwrap()
+    );
+    assert!(!root.join(".finch-cache").exists());
+    assert!(!root.join("target").exists());
+
+    assert_ok(
+        &run_finch(&root, &["build", "-p", "pulse_hub", "--bin", "pulse_probe"]),
+        "build the selected binary",
+    );
+    assert!(Path::new(probe["executable"].as_str().unwrap()).is_file());
+}
+
+#[test]
+fn metadata_keeps_local_dependencies_out_of_members_and_reports_bad_input_on_stderr() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    copy_dir_recursive(&repo_root().join("examples/finch_agent"), root);
+    let out = run_finch(root, &["metadata"]);
+    assert_ok(&out, "standalone project");
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        data["workspace_members"],
+        serde_json::json!(["finch_agent"])
+    );
+    assert_eq!(data["packages"][0]["name"], "console");
+    assert_eq!(
+        data["packages"][0]["rust_imports"],
+        serde_json::json!(["crossterm", "native"])
+    );
+    assert!(!root.join("target").exists());
+    for args in [
+        ["metadata", "--format=xml"],
+        ["metadata", "--manifest-path"],
+        ["metadata", "extra"],
+        ["metadata", "--typo"],
+    ] {
+        let out = run_finch(root, &args);
+        assert!(!out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty());
+    }
+}

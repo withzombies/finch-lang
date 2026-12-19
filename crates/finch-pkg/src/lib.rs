@@ -6,6 +6,7 @@ pub mod fmt_cmd;
 pub mod linker;
 pub mod lint_cmd;
 pub mod manifest;
+pub mod metadata;
 pub mod scaffold;
 pub mod test_runner;
 pub mod tree;
@@ -341,6 +342,19 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             } else {
                 Ok(0)
             }
+        }
+        Command::Metadata(args) => {
+            let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
+            let members = ws.members.clone();
+            let ws = ws.with_dev_dependencies(&members)?;
+            metadata::write(&ws, args.release, std::io::stdout().lock()).map_err(|source| {
+                AppError::Io {
+                    action: "write workspace metadata for",
+                    path: ws.root_dir.clone(),
+                    source,
+                }
+            })?;
+            Ok(0)
         }
         Command::Tree(args) => {
             let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;

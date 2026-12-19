@@ -56,6 +56,11 @@ impl BuildConfig {
     pub const fn profile_dir_name(&self) -> &'static str {
         if self.release { "release" } else { "debug" }
     }
+
+    /// The IDE and the linker must agree, including in virtual workspaces.
+    pub(crate) fn executable(&self, ws: &Workspace, bin: &BinTarget) -> PathBuf {
+        ws.target_dir.join(self.profile_dir_name()).join(&bin.name)
+    }
 }
 
 /// Summary of one built shared Finch library archive (`lib<pkg>.a`).
@@ -617,9 +622,8 @@ impl<'a> BuildSession<'a> {
             &rust_bindings,
         );
 
-        let profile_dir = self.profile_dir();
         let deps_dir = self.deps_dir();
-        let binary_path = profile_dir.join(&bin.name);
+        let binary_path = self.config.executable(self.ws, bin);
         let fp_path = deps_dir.join(format!("{}.bin.fingerprint", bin.name));
 
         // Validate native archives on a possible hit. On a cold build, report

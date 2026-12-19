@@ -18,6 +18,7 @@ pub enum Command {
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
     Lint(LintArgs),
+    Metadata(crate::metadata::MetadataArgs),
     Tree(TreeArgs),
     Clean(CleanArgs),
     Lsp(LspArgs),
@@ -156,6 +157,7 @@ pub struct LspArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliError {
     UnknownCommand(String),
+    InvalidMetadataFormat(String),
     Interpret(String),
     UnknownFlag {
         subcommand: &'static str,
@@ -183,6 +185,10 @@ impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Interpret(msg) => f.write_str(msg),
+            Self::InvalidMetadataFormat(format) => write!(
+                f,
+                "unsupported metadata format `{format}`. Use `--format json`"
+            ),
             Self::UnknownCommand(cmd) => {
                 write!(f, "unknown subcommand `{cmd}` (run `finch help` for usage)")
             }
@@ -247,6 +253,7 @@ where
         "doctest" => parse_doctest(rest),
         "fmt" => parse_fmt(rest),
         "lint" => parse_lint(rest),
+        "metadata" => crate::metadata::parse(rest),
         "tree" => parse_tree(rest),
         "clean" => parse_clean(rest),
         "lsp" => Ok(Command::Lsp(LspArgs {
@@ -269,6 +276,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0014`) after parsing and type-checking.\n".to_string(),
+        Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
         Some("lsp") => "Usage: finch lsp [args...]\n\nLaunch the `finch-lsp` language server forwarding arguments and stdio.\n".to_string(),
@@ -286,6 +294,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",
+            "  metadata Print workspace, package and target information in JSON\n",
             "  tree     Display the ASCII workspace dependency tree\n",
             "  clean    Remove `target/` and `.finch-cache/` build artifacts\n",
             "  lsp      Start the `finch-lsp` language server\n",
@@ -959,7 +968,7 @@ fn parse_clean(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Clean(out))
 }
 
-fn take_value(
+pub(super) fn take_value(
     args: &[String],
     idx: usize,
     subcommand: &'static str,
