@@ -1021,7 +1021,7 @@ import json
 func main() {
     let a = math.abs(-5)
     let b = strings.repeatString("hi", count: 2)
-    let d = time.Duration(millis: 10)
+    let d = time.Duration.milliseconds(10)
     let c = collections.deduped([1, 1, 2])
     let f = codec.applyField(1, .missing)
     let q = sync.makeBoundedQueue<Int>(capacity: 4)
