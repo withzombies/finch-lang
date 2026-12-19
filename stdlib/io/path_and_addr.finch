@@ -104,36 +104,27 @@ pub func fileName(_ value: String) -> String? {
     return if name.isEmpty { nil } else { .some(name) }
 }
 
-/// Returns the filename without its final extension (preserving dotfiles like `".gitignore"`).
-pub func fileStem(_ path: String) -> String? {
-    guard let name = fileName(path) else { return nil }
-    guard let lastDot = name.lastByteOffset(of: ".") else { return .some(name) }
-    if lastDot == 0 { return .some(name) }
-    return name.slice(utf8: 0..<lastDot)
+/// Return the stem from `path.parse` or `nil` for empty and root-only paths.
+/// Leading dots belong to the stem, including both dots in `..`.
+pub func fileStem(_ value: String) -> String? {
+    let stem = path.parse(value).stem
+    return if stem.isEmpty { nil } else { .some(stem) }
 }
 
-/// Returns the extension after the final `"."` of the filename, or `nil` if absent or dotfile-only.
-pub func fileExtension(_ path: String) -> String? {
-    guard let name = fileName(path) else { return nil }
-    guard let lastDot = name.lastByteOffset(of: ".") else { return nil }
-    if lastDot == 0 || lastDot + 1 == name.utf8.count { return nil }
-    return name.slice(utf8: (lastDot + 1)..<name.utf8.count)
+/// Return the extension without the dot. Both `.env` and `notes.` yield `nil`.
+pub func fileExtension(_ value: String) -> String? {
+    let ext = path.parse(value).ext
+    guard ext.utf8.count > 1 else { return nil }
+    // Strip the dot byte even when a combining mark follows it.
+    return ext.slice(utf8: 1..<ext.utf8.count)
 }
 
-/// Returns the parent directory of `path`, or `nil` if `path` has no parent component.
-pub func parentDir(_ path: String) -> String? {
-    if path.isEmpty {
-        return nil
-    }
-    let clean = stripTrailingSlashes(path)
-    if clean == "/" || clean.isEmpty {
-        return nil
-    }
-    guard let lastSlash = clean.lastByteOffset(of: "/") else { return nil }
-    if lastSlash == 0 {
-        return .some("/")
-    }
-    return clean.slice(utf8: 0..<lastSlash)
+/// Return the enclosing directory, collapsing repeated separators. A bare
+/// filename, the root and an empty string have no parent component.
+pub func parentDir(_ value: String) -> String? {
+    let parts = path.parse(value)
+    if parts.name.isEmpty || parts.dir.isEmpty { return nil }
+    return .some(parts.dir)
 }
 
 /// Lexically normalizes a POSIX path by collapsing slashes, removing `.`, and resolving `..`.
@@ -185,12 +176,6 @@ func parsePortDigits(_ text: String) -> Result<Int, AddrParseError> {
         return .err(.portOutOfRange(acc))
     }
     return .ok(acc)
-}
-
-func stripTrailingSlashes(_ path: String) -> String {
-    if path.isEmpty { return path }
-    guard let last = path.utf8.lastIndex(where: { byte in byte != 47 }) else { return "/" }
-    return path.slice(utf8: 0..<(last + 1)) ?? path
 }
 
 // Tests
@@ -305,11 +290,26 @@ func pathFileStemAndExtensionDotfilesAndTrailingDot() {
 }
 
 @Test
+func pathHelpersPreserveLeadingDotsAndCombiningMarks() {
+    for name in [".", "..", "...", "...env"] {
+        #expect(fileStem(name) == .some(name))
+        #expect(fileExtension(name).isNone)
+    }
+    #expect(fileStem("...env.local") == .some("...env"))
+    #expect(fileExtension("...env.local") == .some("local"))
+    #expect(fileExtension("letter.\u{301}") == .some("\u{301}"))
+    #expect(fileStem("trailing.") == .some("trailing"))
+}
+
+@Test
 func pathParentDirAllCases() {
     #expect(parentDir("/a/b/c.finch").unwrapOr("") == "/a/b")
     #expect(parentDir("/a/b/").unwrapOr("") == "/a")
     #expect(parentDir("/solo").unwrapOr("") == "/")
     #expect(parentDir("dir/file.txt").unwrapOr("") == "dir")
+    #expect(parentDir("/a//b/") == .some("/a"))
+    #expect(parentDir("///a//.//../b.txt//") == .some("/a/./.."))
+    #expect(parentDir("////").isNone)
     #expect(parentDir("/").isNone)
     #expect(parentDir("bare.txt").isNone)
     #expect(parentDir("").isNone)

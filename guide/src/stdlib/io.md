@@ -307,16 +307,29 @@ is kept intact for TLS, HTTP authority and remote proxy resolution.
 
 ### POSIX Path Helpers
 
-For new code, [`import path`](path.md) to split, normalize, join or
-relativize paths. The helpers below preserve their optional results and
-the extension spelling used by existing `io` callers.
+Use [`path.parse`](path.md) to get every component at once. The `io` helpers
+use the same rules and return `nil` for missing components. One detail
+matters when joining a new name. `path.parse("bird.png").ext` includes
+the dot. `io.fileExtension("bird.png")` returns `.some("png")`.
+
+```finch
+import io
+
+func main() {
+    precondition(io.parentDir("/img//bird.png/") == .some("/img"))
+    precondition(io.fileStem("...env") == .some("...env"))
+    precondition(io.fileExtension("...env").isNone)
+    precondition(io.fileExtension(".env.local") == .some("local"))
+    precondition(io.fileExtension("draft.").isNone)
+}
+```
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `isAbsolutePath` | `pub func isAbsolutePath(_ path: String) -> Bool` | `true` when `path` begins with `"/"`. |
-| `joinPath` | `pub func joinPath(_ base: String, _ component: String) -> String` | Joins two POSIX path components cleanly (if `component` is absolute, returns `component`). |
-| `fileName` | `pub func fileName(_ path: String) -> String?` | Final path component (e.g. `"report.json"`), or `nil` for `"/"` / `""`. |
-| `fileStem` | `pub func fileStem(_ path: String) -> String?` | File name without its final extension (e.g. `"report"`). |
-| `fileExtension` | `pub func fileExtension(_ path: String) -> String?` | Extension after the final `.` (excluding leading dot files), or `nil`. |
-| `parentDir` | `pub func parentDir(_ path: String) -> String?` | Enclosing directory path, or `nil` if none. |
-| `normalizePath` | `pub func normalizePath(_ path: String) -> String` | Collapses duplicate `/`, `.` segments, and resolves `..` segments lexically. |
+| `isAbsolutePath` | `pub func isAbsolutePath(_ value: String) -> Bool` | Checks for a leading slash. |
+| `joinPath` | `pub func joinPath(_ base: String, _ component: String) -> String` | An absolute component replaces the base. |
+| `fileName` | `pub func fileName(_ value: String) -> String?` | Final path component, or `nil` for an empty path or the root. |
+| `fileStem` | `pub func fileStem(_ value: String) -> String?` | Final name without its extension. Leading dots stay in the stem. |
+| `fileExtension` | `pub func fileExtension(_ value: String) -> String?` | Extension without the dot. A missing or empty extension gives `nil`. |
+| `parentDir` | `pub func parentDir(_ value: String) -> String?` | Enclosing directory with repeated slashes collapsed. A bare name or the root has no parent. |
+| `normalizePath` | `pub func normalizePath(_ value: String) -> String` | Collapses repeated slashes, `.` segments and cancellable `..` segments lexically. |
