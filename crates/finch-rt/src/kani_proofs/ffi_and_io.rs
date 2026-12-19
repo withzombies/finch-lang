@@ -107,6 +107,38 @@ pub(super) fn proof_ffi_thunk_dispatch_and_null_guard() {
     assert_eq!(wrapped.0, arg_ptr);
 }
 
+/// The worker receives one record with borrowed input and output slots.
+/// Exercise the same thunk dispatcher as the joined ABI, including a
+/// zero status independent from the value written to the result.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_ffi_joined_record() {
+    #[repr(C)]
+    struct Record {
+        output: *mut i32,
+        input: *const i32,
+    }
+    unsafe extern "C" fn write_reply(ptr: *mut c_void) -> i32 {
+        // SAFETY: This harness passes a unique live record with distinct,
+        // in-bounds input and output slots for the duration of the call.
+        unsafe {
+            let record = &*ptr.cast::<Record>();
+            *record.output = (*record.input).wrapping_add(7);
+        }
+        0
+    }
+    let value: i32 = kani::any();
+    let mut output = 0;
+    let mut record = Record {
+        input: &raw const value,
+        output: &raw mut output,
+    };
+    let pointer = SendRawPtr((&raw mut record).cast());
+    // SAFETY: All three locals stay live and unaliased during dispatch.
+    let rc = unsafe { crate::ffi::bridge::invoke_joined(write_reply, pointer) };
+    assert_eq!(rc, 0);
+    assert_eq!(output, value.wrapping_add(7));
+}
+
 /// Proves C ABI file path & byte-slice validation kernels handle null pointers,
 /// zero-length slices, valid slices, and invalid UTF-8 cleanly without UB.
 #[cfg_attr(kani, kani::proof)]
@@ -420,6 +452,7 @@ pub(super) fn proof_finch_io_c_abi_null_and_zero_len_guards() {
 pub(super) fn run_smoke_proofs() {
     proof_ffi_borrow_guard_pin_and_release();
     proof_ffi_thunk_dispatch_and_null_guard();
+    proof_ffi_joined_record();
     proof_file_c_abi_slice_and_path_guards();
     proof_file_positional_and_offset_bounds();
     proof_file_single_close_and_c_abi_handle_lifecycle();

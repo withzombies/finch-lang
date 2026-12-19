@@ -14,6 +14,10 @@
 //! Blocking calls (`rt_ffi_call_blocking`):
 //! - Offload owned jobs to the runtime's bounded `BlockingPool`, retaining all owned
 //!   arguments until native execution finishes even if the waiting green thread cancels early.
+//!
+//! Joined calls (`rt_ffi_call_joined`) use the same bounded pool but cannot detach.
+//! The call record can contain borrows, exclusive handles and output slots on
+//! the suspended task's fixed stack. Cancellation stays pending until the join.
 
 use core::ffi::c_void;
 use std::sync::Arc;
@@ -124,8 +128,8 @@ fn read_os_errno() -> i32 {
 ///
 /// # Safety
 /// - `thunk` must uphold the `extern "C"` ABI for `arg`.
-/// - `arg` must remain valid for the duration of `thunk(arg)` (heap-owned record, never a
-///   relocatable Finch local).
+/// - `arg` must remain valid and at a stable address for the duration of `thunk(arg)`.
+///   A fixed frame is valid because this call never detaches from the caller.
 // KANI: proof_ffi_thunk_dispatch_and_null_guard
 pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutcome {
     // Enter worker foreign boundary BEFORE switching onto the native call stack so `sysmon`
@@ -239,11 +243,12 @@ where
     }
 }
 
-/// Wrapper for passing a heap-owned raw argument pointer into the blocking pool.
+/// An opaque argument record transferred to one pool worker.
 pub(crate) struct SendRawPtr(pub(crate) *mut c_void);
 
-// SAFETY: `rt_ffi_call_blocking` requires the caller to pass a heap-owned argument record
-// whose ownership transfers to the blocking job until the native thunk completes.
+// SAFETY: Both callers require thread-safe records. The owned path transfers
+// lifetime to the job. The joined path waits for completion before the
+// sender may touch the record again, including on cancellation.
 // KANI: proof_ffi_thunk_dispatch_and_null_guard
 unsafe impl Send for SendRawPtr {}
 
@@ -260,7 +265,7 @@ pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_v
     let Some(thunk_fn) = thunk else {
         return -libc::EINVAL;
     };
-    // SAFETY: Caller guarantees valid `thunk_fn` and heap-owned `arg`.
+    // SAFETY: Caller guarantees valid `thunk_fn` and stable `arg` through return.
     // KANI: proof_ffi_thunk_dispatch_and_null_guard
     let outcome = unsafe { call_direct(thunk_fn, arg) };
     outcome.status
@@ -297,4 +302,79 @@ pub unsafe extern "C" fn rt_ffi_call_blocking(
         Err(BlockingError::QueueFull) => -libc::EAGAIN,
         Err(BlockingError::ShutDown) => -libc::ESHUTDOWN,
     }
+}
+
+/// Wait for capacity and completion without abandoning borrowed storage.
+/// An interrupt can remain pending, but cannot complete either wait. The
+/// same job is never submitted twice, including after spurious wakes.
+fn run_to_completion<F>(job: F) -> i32
+where
+    F: FnOnce() -> i32 + Send + 'static,
+{
+    let (Some(rt), Some(task)) = (active_runtime_inner(), current_task()) else {
+        // Standalone native entry points already have a full OS stack.
+        return job();
+    };
+    let ticket = rt.blocking_pool.admission();
+    while !ticket.ready() {
+        let generation = task.park.prepare_wait_with_cancel_policy(false);
+        if ticket.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {
+            let _ = task.park.abort_wait_before_switch(generation);
+        } else {
+            park_current_task(generation);
+            ticket.clear_task_waiter();
+        }
+    }
+    let handle = match ticket.submit(job) {
+        Ok(handle) => handle,
+        Err(BlockingError::ShutDown) => return -libc::ESHUTDOWN,
+        Err(BlockingError::QueueFull) => return -libc::EAGAIN,
+        Err(BlockingError::Cancelled) => return -libc::ECANCELED,
+    };
+    loop {
+        // The completion mutex publishes all the worker's out-parameter writes.
+        if let Some(result) = handle.try_take_completion() {
+            return result.unwrap_or(-libc::EIO);
+        }
+        let generation = task.park.prepare_wait_with_cancel_policy(false);
+        if handle.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {
+            let _ = task.park.abort_wait_before_switch(generation);
+        } else {
+            park_current_task(generation);
+            handle.clear_task_waiter();
+        }
+    }
+}
+
+/// Dispatch one generated Rust binding with borrowed inputs or outputs.
+/// The worker has released every borrow by the time this function returns.
+/// A negative dispatch error leaves the result uninitialized.
+///
+/// # Safety
+/// The thunk may run on a pool thread. All references reachable through
+/// `arg` must be valid for that thread and stay fixed through the join.
+/// The thunk may not retain them or re-enter the suspended Finch task.
+// KANI: proof_ffi_joined_record
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_ffi_call_joined(thunk: Option<NativeThunkFn>, arg: *mut c_void) -> i32 {
+    let Some(thunk) = thunk else {
+        return -libc::EINVAL;
+    };
+    let record = SendRawPtr(arg);
+    run_to_completion(move || {
+        // SAFETY: The caller permits one invocation on a pool thread.
+        // run_to_completion never returns while the worker owns this record.
+        // KANI: proof_ffi_joined_record
+        unsafe { invoke_joined(thunk, record) }
+    })
+}
+
+/// # Safety
+/// `record` and the pointed-to storage are lent exclusively to this call.
+/// The thunk must honor the binder's lifetime and ownership contract.
+// KANI: proof_ffi_joined_record
+pub(crate) unsafe fn invoke_joined(thunk: NativeThunkFn, record: SendRawPtr) -> i32 {
+    // SAFETY: The caller provided a live record for this exact thunk.
+    // KANI: proof_ffi_joined_record
+    unsafe { invoke_native_thunk_checked(Some(thunk), record.0) }
 }

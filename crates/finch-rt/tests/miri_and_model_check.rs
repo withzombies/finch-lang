@@ -1423,7 +1423,7 @@ fn miri_ffi_and_core_io_c_abi_null_and_empty_edge_cases() {
         capture_output, format_trap_message, rt_print_bool, rt_print_f64, rt_print_i64,
         rt_print_str, rt_print_u64,
     };
-    use finch_rt::ffi::{FfiBorrowGuard, rt_ffi_call, rt_ffi_call_blocking};
+    use finch_rt::ffi::{FfiBorrowGuard, rt_ffi_call, rt_ffi_call_blocking, rt_ffi_call_joined};
 
     unsafe extern "C" fn add_ten_thunk(arg: *mut c_void) -> i32 {
         if arg.is_null() {
@@ -1463,6 +1463,15 @@ fn miri_ffi_and_core_io_c_abi_null_and_empty_edge_cases() {
             52
         );
         assert_eq!(value, 52);
+        assert_eq!(
+            rt_ffi_call_joined(None, core::ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(
+            rt_ffi_call_joined(Some(add_ten_thunk), (&raw mut value).cast()),
+            62
+        );
+        assert_eq!(value, 62);
 
         // `FfiBorrowGuard::pin` on null (no-op) and live Finch `String` buffer.
         let null_guard = FfiBorrowGuard::pin(EMPTY_BUFFER_HANDLE);

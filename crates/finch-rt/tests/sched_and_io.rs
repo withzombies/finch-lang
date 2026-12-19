@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use finch_abi::{BufferHeader, CallStatus, TypeDesc, TypeFlags};
 use finch_rt::ffi::{
     FfiBorrowGuard, call_blocking_owned, call_direct, rt_ffi_call, rt_ffi_call_blocking,
+    rt_ffi_call_joined,
 };
 use finch_rt::io::{
     File, IoError, Listener, Socket, rt_file_close, rt_file_open, rt_file_pread, rt_file_read,
@@ -1104,6 +1105,96 @@ fn sysmon_fairness_flags_cpu_loop_to_yield_at_rt_poll_check() {
         peer_ran.load(Ordering::Acquire),
         "sysmon fairness yield must allow peer to run on single worker"
     );
+    rt.shutdown();
+}
+
+#[test]
+fn joined_foreign_calls_keep_borrows_through_cancellation_and_queue_pressure() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        blocking_pool_threads: 1,
+        blocking_pool_queue: 1,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot runtime");
+
+    struct Request {
+        release: Arc<AtomicBool>,
+        runs: AtomicUsize,
+        output: AtomicI32,
+    }
+
+    // SAFETY: The test holds the request alive through runtime shutdown.
+    unsafe extern "C" fn slow_reply(arg: *mut c_void) -> i32 {
+        // SAFETY: One request per call. Only the atomic fields are shared.
+        let request = unsafe { &*arg.cast::<Request>() };
+        request.runs.fetch_add(1, Ordering::AcqRel);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !request.release.load(Ordering::Acquire) {
+            if Instant::now() > deadline {
+                return -1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        request.output.store(42, Ordering::Release);
+        0
+    }
+
+    // Cancel one running call, one queued call and one waiting for space.
+    // Keep an extra reference to every record even if an assertion fails.
+    let release = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut pending = Vec::new();
+    for i in 0..3 {
+        let request = Arc::new(Request {
+            release: Arc::clone(&release),
+            runs: AtomicUsize::new(0),
+            output: AtomicI32::new(0),
+        });
+        let lent = Arc::clone(&request);
+        let done = tx.clone();
+        let h = rt
+            .spawn(move || {
+                let record = Arc::as_ptr(&lent).cast_mut().cast();
+                // SAFETY: The Arc keeps the borrowed input and output fixed,
+                // and the thunk accesses them through atomics only.
+                let status = unsafe { rt_ffi_call_joined(Some(slow_reply), record) };
+                let output = lent.output.load(Ordering::Acquire);
+                // SAFETY: The runtime reads the current task. The pointer is unused.
+                let cancelled = unsafe { rt_cancel_is_requested(core::ptr::null_mut()) };
+                let _ = done.send((status, output, cancelled));
+            })
+            .expect("spawn caller");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(h.task().park.state(), ParkState::Parked { .. })
+            || (i == 0 && request.runs.load(Ordering::Acquire) == 0)
+        {
+            assert!(Instant::now() <= until, "caller {i} failed to park");
+            std::thread::yield_now();
+        }
+        pending.push((h, request));
+    }
+    for (h, _) in &pending {
+        rt.cancel(h, 55);
+    }
+    // A fresh task can still run on the only worker. None of the three
+    // suspended tasks may hand its out-parameter to Finch before the join.
+    let sentinel = rt.spawn(|| {}).expect("spawn sentinel");
+    assert_eq!(sentinel.join_blocking(), TaskTerminal::Completed);
+    let early = rx.try_recv();
+    release.store(true, Ordering::Release);
+    assert!(
+        early.is_err(),
+        "borrow returned before worker finished: {early:?}"
+    );
+    for _ in &pending {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), (0, 42, 1));
+    }
+    for (h, request) in &pending {
+        assert_eq!(h.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(request.runs.load(Ordering::Acquire), 1);
+    }
     rt.shutdown();
 }
 
