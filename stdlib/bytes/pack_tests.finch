@@ -281,3 +281,24 @@ func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
     #expect(r2.position() == 0)
     #expect(sameBytes(r2.readCStringBytes().unwrapOr([]), [0xff]))
 }
+@Test
+func repeatCountsAndPaddingHaveDistinctValueCounts() {
+    let values: [PackValue] = [.bytes([]), .u8(5), .u8(6)]
+    let data: [UInt8] = [0, 0, 5, 6]
+    #expect(pack("0s 2x 0H 2B", values) == .ok(data))
+    #expect(unpack("0s 2x 0H 2B", data) == .ok(values))
+    #expect(pack("0x0B", []) == .ok([]))
+    #expect(pack("\t!H", [.u16(0x0123)]) == .ok([1, 35]))
+    #expect(pack("2x2B", [.u8(1), .i8(2)]) == .err(.typeMismatch("B", 1)))
+}
+
+@Test
+func formatDiagnosticsPointToTheOffendingByte() {
+    #expect(calcSize("Bé") == .err(.invalidFormat("unsupported format specifier", 1)))
+    #expect(calcSize("B\u{301}") == .err(.invalidFormat("unsupported format specifier", 1)))
+    #expect(calcSize("<1 H") == .err(.invalidFormat("unsupported format specifier", 2)))
+    #expect(calcSize("!9223372036854775808B") == .err(.invalidFormat("repeat count overflow", 1)))
+    #expect(calcSize("9223372036854775807Q") == .err(.invalidFormat("size overflow", 19)))
+    #expect(pack("9223372036854775807Bx", []) == .err(.invalidFormat("size overflow", 20)))
+    #expect(unpack("9223372036854775807B0s", []) == .err(.invalidFormat("value count overflow", 21)))
+}
