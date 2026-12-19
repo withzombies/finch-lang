@@ -7,13 +7,17 @@ mod view;
 mod tests;
 
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEventKind,
+    KeyModifiers,
 };
 use crossterm::execute;
+use futures_core::Stream;
 use ratatui::DefaultTerminal;
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::io::{self, IsTerminal};
-use std::time::Duration;
+use std::pin::Pin;
+use std::task::Poll;
 use unicode_segmentation::UnicodeSegmentation;
 
 use view::{Entry, View, literal};
@@ -21,6 +25,7 @@ use view::{Entry, View, literal};
 /// Opaque to Finch. Releasing the last reference also restores the terminal.
 pub struct Screen {
     terminal: Option<DefaultTerminal>,
+    events: Option<EventStream>,
     view: View,
 }
 
@@ -29,6 +34,7 @@ impl Screen {
     pub fn open(model: &str, directory: &str, true_color: bool) -> Result<Self, String> {
         let mut screen = Self {
             terminal: None,
+            events: None,
             view: View {
                 model: literal(model),
                 true_color,
@@ -77,12 +83,12 @@ impl Screen {
     }
 
     /// An empty result closes the session. Whitespace alone never submits.
-    pub fn prompt(&mut self) -> Option<String> {
+    pub async fn prompt(&mut self) -> Option<String> {
         self.view.status.clear();
         self.view.input.clear();
         self.view.input_rejected = false;
         self.view.scroll = 0;
-        while let Some(event) = self.next_event() {
+        while let Some(event) = self.next_event(false).await {
             match event {
                 Event::Paste(text) => self.view.insert(&text),
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
@@ -130,16 +136,15 @@ impl Screen {
     }
 
     /// Require a fresh key press. A paste, repeat event or Enter cannot consent.
-    pub fn confirm(&mut self, question: &str, preview: &str) -> bool {
-        // Input typed during the HTTP request predates the preview.
-        if !matches!(discard_pending(), Ok(true)) {
-            self.close();
-            return false;
-        }
+    pub async fn confirm(&mut self, question: &str, preview: &str) -> bool {
         self.view.confirmation = Some(Entry::new(question, preview));
         self.view.scroll = 0;
         let mut allowed = false;
-        while let Some(event) = self.next_event() {
+        // After drawing the preview, discard input that was already queued.
+        // Only events received after the first Pending can authorize a tool.
+        let mut fresh = true;
+        while let Some(event) = self.next_event(fresh).await {
+            fresh = false;
             match review_command(&event, self.view.page > 0) {
                 Review::Approve => {
                     allowed = true;
@@ -164,6 +169,7 @@ impl Screen {
 
     /// Idempotent so an ordinary return and the generated Drop bridge agree.
     pub fn close(&mut self) {
+        self.events = None;
         if self.terminal.take().is_some() {
             let _ = execute!(io::stdout(), DisableBracketedPaste);
             ratatui::restore();
@@ -181,16 +187,23 @@ impl Screen {
         true
     }
 
-    fn next_event(&mut self) -> Option<Event> {
+    async fn next_event(&mut self, discard_queued: bool) -> Option<Event> {
         if !self.draw() {
             return None;
         }
-        match event::read() {
-            Ok(event) => Some(event),
-            Err(_) => {
-                self.close();
-                None
-            }
+        // Reuse one Crossterm helper across completed reads. If Finch
+        // cancels a pending read, drop the stream and its old waker too.
+        // A cancelled review must not leave the preview on the next screen.
+        let preview = self.view.confirmation.take();
+        let mut events = self.events.take().unwrap_or_default();
+        let result = read_next(&mut events, discard_queued).await;
+        self.view.confirmation = preview;
+        if let Some(Ok(event)) = result {
+            self.events = Some(events);
+            Some(event)
+        } else {
+            self.close();
+            None
         }
     }
 }
@@ -233,11 +246,27 @@ fn review_command(input: &Event, visible: bool) -> Review {
     }
 }
 
-fn discard_pending() -> io::Result<bool> {
-    while event::poll(Duration::ZERO)? {
-        if review_command(&event::read()?, false) == Review::Quit {
-            return Ok(false);
+/// Drain and wait in one poll loop. The first Pending must register the
+/// real caller's waker so the next key wakes this specific Finch task.
+async fn read_next(
+    events: &mut (impl Stream<Item = io::Result<Event>> + Unpin),
+    mut discard_queued: bool,
+) -> Option<io::Result<Event>> {
+    poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut *events).poll_next(cx) {
+                Poll::Ready(Some(Ok(event))) if discard_queued => {
+                    if review_command(&event, false) == Review::Quit {
+                        return Poll::Ready(None);
+                    }
+                }
+                Poll::Pending => {
+                    discard_queued = false;
+                    return Poll::Pending;
+                }
+                ready => return ready,
+            }
         }
-    }
-    Ok(true)
+    })
+    .await
 }

@@ -1,0 +1,6 @@
+[package]
+name = "terminal"
+version = "0.1.0"
+
+[dependencies]
+console = { path = "../../../examples/finch_agent/console" }

@@ -85,6 +85,13 @@ needed to edit a file, so the agent must ask to read it again.
    screen's lifetime. Finch turns a line into a prompt, command or exit.
    The app imports the local `console` package. Only that package sees the
    two Rust bindings.
+5. `Screen::prompt` and `Screen::confirm` are Rust `async fn` exports.
+   They read [Crossterm’s event stream](https://docs.rs/crossterm/0.29.0/crossterm/event/struct.EventStream.html).
+   The input helper wakes the Finch task when a key arrives. The task can
+   park between polls, so the worker can run other code. Finch still calls
+   `screen.readLine()` and `screen.confirm(...)` like any other method.
+   Dropping a pending read closes its stream. A review drains previously
+   queued keys and ignores pasted text before accepting a fresh Y.
 
 ## Check the example
 
@@ -98,3 +105,8 @@ cargo test --locked --manifest-path terminal/Cargo.toml
 The Finch tests use `MockHttpTransport` and `MemFs` to check the actual
 request bodies, JSON decoding, approvals and writes. Rust tests render
 the screen into a test terminal and check key handling and Unicode input.
+
+The [pseudo-terminal test](../../stress/rust_callbacks/terminal) runs the
+real adapter through a timeout, a new read, two approval prompts and
+terminal restoration. It needs no API key. From this example directory,
+run `cd ../../stress/rust_callbacks/terminal && finch build && python3 exercise.py`.

@@ -89,3 +89,44 @@ fn file_and_model_text_cannot_issue_terminal_commands() {
         "�[2J�123� end\n"
     );
 }
+/// One slot models a ready key or the first Pending at an empty queue.
+struct Keys(VecDeque<Option<Event>>);
+
+impl Stream for Keys {
+    type Item = io::Result<Event>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        match self.0.pop_front() {
+            Some(Some(key)) => Poll::Ready(Some(Ok(key))),
+            Some(None) => Poll::Pending,
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+#[test]
+fn only_keys_after_the_first_pending_reach_the_review() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let key = |c, mods| Some(Event::Key(KeyEvent::new(KeyCode::Char(c), mods)));
+    let yes = key('y', KeyModifiers::NONE);
+    let no = key('n', KeyModifiers::NONE);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut keys = Keys([yes.clone(), yes.clone(), None, no].into());
+    let mut event = std::pin::pin!(read_next(&mut keys, true));
+    assert!(event.as_mut().poll(&mut cx).is_pending());
+    assert!(matches!(
+        event.as_mut().poll(&mut cx),
+        Poll::Ready(Some(Ok(ref key))) if review_command(key, true) == Review::Deny
+    ));
+
+    let mut quit = Keys([yes, key('c', KeyModifiers::CONTROL), None].into());
+    assert!(matches!(
+        std::pin::pin!(read_next(&mut quit, true)).poll(&mut cx),
+        Poll::Ready(None)
+    ));
+}
