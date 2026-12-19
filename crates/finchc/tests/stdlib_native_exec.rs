@@ -73,6 +73,40 @@ func main() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
 }
 
+/// Count registrations from source independently of the test runner.
+/// One table-based declaration registers one call for each input row.
+fn expected_tests(text: &str) -> usize {
+    use finch_diagnostics::{DiagnosticBag, FileId};
+    use finch_syntax::ast::DeclKind;
+    let mut bag = DiagnosticBag::new();
+    let ast = finch_syntax::parse_source(FileId::new(0), text, &mut bag);
+    assert!(
+        !bag.has_errors(),
+        "invalid standard library source: {bag:?}"
+    );
+    ast.decls
+        .iter()
+        .filter_map(|decl| match &decl.kind {
+            DeclKind::Func(f) if f.test_attr_span.is_some() => Some(f.test_cases.len().max(1)),
+            _ => None,
+        })
+        .sum()
+}
+
+#[test]
+fn test_rows_count_individually_without_counting_imports_or_comments() {
+    let source = r#"
+@Test import json
+/*
+@Test
+*/
+@Test func one() {}
+@Test(arguments: [(1, 2), (2, 3)])
+func next(_ n: Int, _ expected: Int) { #expect(n + 1 == expected) }
+"#;
+    assert_eq!(expected_tests(source), 3);
+}
+
 #[test]
 fn all_stdlib_finch_suites_execute_natively_and_pass() {
     let rt_lib = runtime_lib();
@@ -86,7 +120,7 @@ fn all_stdlib_finch_suites_execute_natively_and_pass() {
         let file = root.join(files.first().expect("module entry").0);
         let expected = files
             .iter()
-            .map(|(_, text)| text.lines().filter(|line| line.trim() == "@Test").count())
+            .map(|(_, text)| expected_tests(text))
             .sum::<usize>();
         let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
             .args([
