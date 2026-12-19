@@ -1,0 +1,154 @@
+// Each way out of a loop must leave an existing cursor on the next item.
+import iter
+import process
+import ranges
+
+func first<S: Iterable>(_ source: S) -> S.Item? {
+    for item in source { return .some(item) }
+    return nil
+}
+
+// Forward the same position through twenty generic adapters. Resolving
+// the last S.Iter must preserve both the cursor's layout and its identity.
+struct Relay<S> { let source: S }
+
+impl<S: Sequence> Sequence for Relay<S> {
+    func iter() -> S.Iter { self.source.iter() }
+}
+
+func four<S: Sequence>(_ source: S) -> Relay<Relay<Relay<Relay<S>>>> {
+    Relay(source: Relay(source: Relay(source: Relay(source: source))))
+}
+
+struct Bookmark<C> { let cursor: C }
+
+func bookmark<S: Sequence>(_ source: S) -> Bookmark<S.Iter> {
+    Bookmark(cursor: source.iter())
+}
+
+func checkAdapters() {
+    let position = ["one", "two", "three", "four"].iter()
+    let wrapped = four(four(four(four(four(position)))))
+    let saved = bookmark(wrapped)
+    precondition(wrapped.iter().next() == .some("one"))
+    for value in wrapped {
+        precondition(value == "two")
+        break
+    }
+    precondition(saved.cursor.next() == .some("three"))
+    precondition(position.next() == .some("four"))
+    precondition(wrapped.iter().next().isNone)
+}
+
+// The outer loop and a nested helper take turns advancing the same cursor.
+func checkInterleaved<S: Sequence>(_ sequence: S, _ expected: [S.Item]) where S.Item: Equatable {
+    let cursor = sequence.iter()
+    let alias = cursor.iter()
+    var seen = 0
+    for item in cursor {
+        precondition(seen < expected.count && item == expected[seen])
+        seen += 1
+        if seen < expected.count {
+            precondition(first(alias) == .some(expected[seen]))
+            seen += 1
+        }
+    }
+    precondition(seen == expected.count)
+    precondition(cursor.next().isNone && first(alias).isNone)
+}
+
+func stop(_ value: Int) -> Result<Int, Int> {
+    .err(value)
+}
+
+func propagate<S: Iterable>(_ source: S) -> Result<Int, Int> where S.Item == Int {
+    for value in source {
+        let accepted = stop(value)?
+        return .ok(accepted)
+    }
+    return .ok(-1)
+}
+
+func checkByteSnapshot(_ copies: Int) {
+    // An alias can resume inside a multi-byte scalar on the original string.
+    var text = "AéZ"
+    let bytes = text.utf8.iter()
+    text = "é".repeating(copies)
+    precondition(first(bytes) == .some(UInt8(65)))
+    precondition(bytes.next() == .some(UInt8(195)))
+    precondition(first(bytes) == .some(UInt8(169)))
+    precondition(bytes.next() == .some(UInt8(90)) && bytes.next().isNone)
+
+    // Exercise both early exit on a large input and a full traversal.
+    for _ in 0..<64 {
+        precondition(first(text.utf8) == .some(UInt8(195)))
+    }
+    var sum = 0
+    for byte in text.utf8 { sum += Int(byte) }
+    precondition(sum == (195 + 169) * copies)
+}
+
+func main() {
+    checkAdapters()
+    let heavy = process.args().contains("--heavy")
+    let groups = if heavy { 262_144 } else { 4_096 }
+
+    // After the first nil the step function would yield again. Even a fresh
+    // traversal of the exhausted cursor must never reach that extra value.
+    let limit = groups * 8
+    var pulls = 0
+    let step: () -> Int? = {
+        let value = pulls
+        pulls += 1
+        if value == limit { return nil }
+        return .some(value)
+    }
+    let cursor = iter.pull(step)
+    let alias = cursor.iter()
+    let odds = alias.view().filter { n in n % 2 == 1 }.take(2)
+    precondition(pulls == 0)
+
+    var total = 0
+    for group in 0..<groups {
+        let base = group * 8
+        precondition(first(cursor) == .some(base))
+        for item in alias {
+            precondition(item == base + 1)
+            break
+        }
+        precondition(pulls == base + 2)
+
+        // The view resets its take budget on each pass. The source cursor
+        // keeps advancing, skipping only the two even elements.
+        let pair = odds.toArray()
+        precondition(pair == [base + 3, base + 5])
+        total += pair[0] + pair[1]
+        precondition(pulls == base + 6)
+        precondition(cursor.next() == .some(base + 6))
+        match propagate(alias) {
+            case let .err(value) => precondition(value == base + 7)
+            case .ok(_) => precondition(false)
+        }
+        precondition(pulls == base + 8)
+    }
+    precondition(total == 8 * groups * groups)
+    precondition(first(alias).isNone)
+    precondition(cursor.next().isNone && first(cursor).isNone)
+    precondition(odds.toArray().isEmpty)
+    precondition(pulls == limit + 1)
+
+    // A collection can start again. A missing item is still an item.
+    let slots: [Int?] = [nil, .some(1), nil]
+    let it = slots.iter()
+    precondition(first(it) == .some(nil))
+    precondition(first(it) == .some(.some(1)))
+    precondition(first(slots) == .some(nil))
+    precondition(first(it) == .some(nil))
+    precondition(first(it).isNone)
+    checkInterleaved(slots, slots)
+    checkInterleaved("abe\u{301}👩🏽‍💻d", ["a", "b", "e\u{301}", "👩🏽‍💻", "d"])
+    let last = 9223372036854775807
+    checkInterleaved((last - 3)...last, [last - 3, last - 2, last - 1, last])
+    checkByteSnapshot(if heavy { 524_288 } else { 2_048 })
+    print("ok iterator_resume pulls=\(pulls) checksum=\(total)")
+}

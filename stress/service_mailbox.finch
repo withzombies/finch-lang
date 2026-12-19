@@ -1,0 +1,73 @@
+// More writers than the mailbox can hold. A single reader must still get
+// in when all writers leave, even when a woken writer cancels before admission.
+import process
+import sync
+import tasks
+
+class Progress {
+    let busy: Atomic<Int> = Atomic(0)
+    let submitted: Atomic<Int> = Atomic(0)
+    let cancelled: Atomic<Int> = Atomic(0)
+    let invoked: Atomic<Int> = Atomic(0)
+    let reading: Atomic<Int> = Atomic(0)
+}
+
+func write(_ label: String, to service: Service<String>, log: Progress, stop: tasks.Cancellation) {
+    let result = tasks.withCancellation(stop) { () -> Result<String, ServiceError> in
+        _ = log.submitted.add(1)
+        return service.call { state in
+            _ = log.invoked.add(1)
+            return label + state
+        }
+    }
+    match result {
+        case .err(.cancelled) => { _ = log.cancelled.add(1) }
+        case _ => precondition(false)
+    }
+}
+
+func run(_ writers: Int) {
+    let service = Service<String>()
+    let stop = tasks.Cancellation()
+    let log = Progress()
+    let complete: Bool = withScope { scope in
+        let opened = scope.serve(service) { () -> Result<String, Never> in .ok("ready") }
+        precondition(opened.isOk)
+
+        // Block dispatch until every writer reports cancellation.
+        scope.spawn {
+            let reply = service.call { state in
+                _ = log.busy.add(1)
+                while log.cancelled.read() < writers { tasks.yieldNow() }
+                return state
+            }
+            precondition(reply == .ok("ready"))
+        }
+        while log.busy.read() == 0 { tasks.yieldNow() }
+        for i in 0..<writers {
+            scope.spawn {
+                let label = "request-\(i)"
+                write(label, to: service, log: log, stop: stop)
+            }
+        }
+        while log.submitted.read() < writers { tasks.yieldNow() }
+        scope.spawn {
+            while log.reading.read() == 0 { tasks.yieldNow() }
+            tasks.yieldNow()
+            stop.cancel()
+        }
+
+        // Race the reader against cancellation. No later call can wake
+        // a stranded reader. The test runner bounds the entire process.
+        _ = log.reading.add(1)
+        let reply = service.call { state in state }
+        return reply == .ok("ready")
+    }
+    precondition(complete && log.cancelled.read() == writers && log.invoked.read() == 0)
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 32 } else { 2 }
+    for _ in 0..<rounds { run(192) }
+    print("ok service_mailbox withdrawn=\(rounds * 192) readers=\(rounds)")
+}

@@ -1,0 +1,82 @@
+// Rank tickets by descending priority. The handle is a class, but its
+// declared comparison only looks at priority. Equal ranks can have different IDs.
+import process
+import sync
+import time
+
+let compared = Atomic(0)
+
+class Ticket {
+    let id: String
+    let priority: Int
+}
+
+impl Equatable for Ticket {
+    func equals(_ other: Ticket) -> Bool { self.priority == other.priority }
+}
+
+impl Comparable for Ticket {
+    func compare(to other: Ticket) -> Ordering {
+        _ = compared.add(1)
+        if self.priority > other.priority { return .less }
+        if self.priority < other.priority { return .greater }
+        return .equal
+    }
+}
+
+func checkOrder<T: Comparable>(_ a: T, _ b: T, _ tie: T) {
+    precondition(a < b && b > a)
+    precondition(a <= b && b >= a)
+    precondition(!(a > b) && !(b < a))
+    precondition(!(a >= b) && !(b <= a))
+    precondition(a <= tie && a >= tie)
+    precondition(!(a < tie) && !(a > tie))
+    precondition(a == tie && a != b)
+    precondition(a.compare(to: tie) == .equal)
+    precondition(a.compare(to: b) == .less)
+    precondition(b.compare(to: a) == .greater)
+}
+
+enum Event: Equatable {
+    case ready(Int, Field<String>)
+    case refused(StartupError<JsonError>)
+}
+
+func same<T: Equatable>(_ a: T, _ b: T) -> Bool { a.equals(b) }
+
+func checkPayload(_ n: Int, _ label: String) {
+    let field: Field<String> = .present(label)
+    precondition(same(field, .present(label)))
+    precondition(!same(field, .missing) && !same(field, .present("another")))
+    let event = Event.ready(n, field)
+    let missing = Event.refused(.initialization(.missingKey(label)))
+    precondition(event != .ready(n + 1, field))
+    precondition(event != .ready(n, .missing))
+    precondition(missing != .refused(.initialization(.missingKey("other"))))
+    precondition(missing != .refused(.initialization(.duplicateKey(label))))
+    precondition(missing != .refused(.service(.closed)))
+    precondition([event, missing].contains(.refused(.initialization(.missingKey(label)))))
+    precondition(![event, missing].contains(.refused(.service(.unavailable))))
+    let statuses: [Int: Result<Event, ServiceError>] = [n: .ok(event), n + 1: .err(.closed)]
+    precondition(statuses == [n + 1: .err(.closed), n: .ok(event)])
+    precondition(statuses != [n: .ok(event), n + 1: .err(.outcomeUnknown)])
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 32_768 } else { 128 }
+    for n in 0..<count {
+        let first = Ticket(id: "a-\(n)", priority: n + 1)
+        let second = Ticket(id: "b-\(n)", priority: n)
+        let tie = Ticket(id: "c-\(n)", priority: n + 1)
+        checkOrder(first, second, tie)
+        precondition(first < second && first == tie && first.id != tie.id)
+        precondition(compared.read() == (n + 1) * 16)
+        checkPayload(n, first.id)
+    }
+    checkOrder(time.Duration.milliseconds(60), time.Duration.seconds(1), time.Duration.milliseconds(60))
+    checkOrder("ab", "abc", "ab")
+    checkOrder(-0.0, 1.0, 0.0)
+    let nan = 0.0 / 0.0
+    precondition(!(nan < 0.0) && !(nan >= 0.0) && nan != nan)
+    print("ok comparisons events=\(count) calls=\(compared.read())")
+}

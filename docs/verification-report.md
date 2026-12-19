@@ -1,5 +1,11 @@
 # Formally Verifying Finch: What Kani, Miri, and an ARMv8-A Decoder Found and Fixed
 
+> This report records the first verification campaign. Its counts describe
+> that snapshot. The [current RFC checks](kani-regressions.md) cover the
+> newer actor, ownership, scheduler, filesystem and library changes.
+> Run the [verification script](../scripts/verify-unsafe.sh) for the
+> current source tree.
+
 Finch is a compiled native language with M:N green threads, deterministic bi-modal ARC, copy-on-write collections, structured concurrency, and direct C-ABI Rust interop. Building a runtime and compiler for a memory-safe language in Rust puts an unusual amount of trust in low-level code: tagged object headers, raw pointer arithmetic inside single-allocation hash tables, hand-written AArch64 context-switch assembly, lock-free parking state machines, FFI shims, and UTF-8/UTF-16 span math.
 
 Passing unit tests and stress tests is not enough when one misaligned read, one `u32::MAX` edge case, or one pointer-provenance violation can silently corrupt memory or miscompile user code. This report documents the multi-layer verification stack we built across all **13 workspace crates**—combining **499 symbolic Kani harnesses** (including **94 direct CBMC 6.11.0 proofs** covering 100% of `finch-abi` and 100% of `finch-rt`'s `unsafe` code across core runtime, crypto/TLS/bignum/mem/regex/compress batteries, OS/system batteries, and Linux `io_uring`), **Miri under both Stacked Borrows and Tree Borrows**, a **4-layer AArch64 machine-code verifier (macOS arm64 Mach-O & Linux arm64 ELF)**, a **mechanical 100% `unsafe`-to-Kani coverage gate**, and **workspace-wide panic/unwrap Clippy bans**—and catalogs **every real bug, undefined-behavior hazard, memory leak, data race, integer overflow, and specification mismatch** those passes caught and fixed.

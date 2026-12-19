@@ -1,0 +1,154 @@
+// The quick sweep visits every 257th code point. --heavy visits them all.
+import json
+import process
+import strings
+
+// Reconstruct the wire bytes directly from the code point, independently of
+// the standard library codecs. UTF-8 continuation bytes carry six bits each.
+func checkPage(_ points: [UnicodeScalar]) -> Int {
+    let text = String.fromScalars(points)
+    let bytes = text.utf8.toArray()
+    var cursor = 0
+    for point in points {
+        let cp = point.value()
+        if cp < 0x80 {
+            precondition(Int(bytes[cursor]) == cp)
+        } else {
+            let tails = if cp < 0x800 { 1 } else if cp < 0x10000 { 2 } else { 3 }
+            let lead = if tails == 1 { 0xc0 } else if tails == 2 { 0xe0 } else { 0xf0 }
+            precondition(Int(bytes[cursor]) == lead + (cp >> (6 * tails)))
+            for i in 1...tails {
+                let bits = (cp >> (6 * (tails - i))) & 0x3f
+                precondition(Int(bytes[cursor + i]) == 0x80 + bits)
+            }
+            cursor += tails
+        }
+        cursor += 1
+    }
+    precondition(cursor == bytes.count)
+    precondition(String.fromUtf8(bytes) == .some(text))
+    precondition(text.scalars.toArray() == points)
+    precondition(strings.decodeUtf16(text.utf16.toArray()) == .ok(text))
+    precondition(strings.decodeUtf32(text.utf32.toArray()) == .ok(text))
+    let encoded = json.encode(text).unwrapOr("")
+    let back: Result<String, JsonError> = json.decode(encoded)
+    precondition(back == .ok(text))
+    return cursor
+}
+
+func decodeParts(_ reader: TextDecoder, _ bytes: [UInt8], at cut: Int) -> Result<String, TextError> {
+    let left = reader.push(bytes.slice(0..<cut))?
+    precondition(reader.push([]) == .ok(""))
+    let right = reader.push(bytes.slice(cut..<bytes.count))?
+    let tail = reader.finish()?
+    return .ok(left + right + tail)
+}
+
+func readSplit(_ bytes: [UInt8], at cut: Int, mode: TextDecodingMode) -> Result<String, TextError> {
+    let reader = TextDecoder.new(.utf8, mode: mode)
+    let result = decodeParts(reader, bytes, at: cut)
+    // Both a failed push and a successful finish permanently close the reader.
+    precondition(reader.finish().isErr)
+    precondition(reader.push([]).isErr)
+    return result
+}
+
+func checkErrorOffsets() {
+    // After é, the bird is missing its last byte. An ASCII byte in its
+    // place is a different error. Neither error may move across a split.
+    let short: [UInt8] = [0xc3, 0xa9, 0xf0, 0x9f, 0x90]
+    let bad = short.appending(65)
+    let incomplete = TextError(encoding: .utf8, reason: .incomplete, location: .bytes(2, 3))
+    let broken = TextError(encoding: .utf8, reason: .badContinuation, location: .bytes(2, 3))
+    for cut in 0...short.count {
+        precondition(readSplit(short, at: cut, mode: .strict) == .err(incomplete))
+    }
+    for cut in 0...bad.count {
+        precondition(readSplit(bad, at: cut, mode: .strict) == .err(broken))
+    }
+}
+
+// The accent extends the first grapheme, but the byte after "e" is still
+// a legal slice boundary. The final zero is data and must survive decoding.
+func checkSplits() -> Int {
+    let text = "e\u{301}€🐦\0"
+    let raw: [UInt8] = [0x65, 0xcc, 0x81, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x90, 0xa6, 0]
+    let boundaries = [0, 1, 3, 6, 10, 11]
+    precondition(text.count == 4 && text.prefix(1) == "e\u{301}")
+    precondition(text.utf8.toArray() == raw)
+    for n in -1...5 {
+        let width = if n < 0 { 0 } else if n > 4 { 4 } else { n }
+        let front = text.prefix(n)
+        let back = text.suffix(n)
+        precondition(front.count == width && back.count == width)
+        precondition(front + text.dropFirst(n) == text)
+        precondition(text.dropLast(n) + back == text)
+    }
+    for cut in 0...raw.count {
+        let left = text.slice(utf8: 0..<cut)
+        let right = text.slice(utf8: cut..<raw.count)
+        if boundaries.contains(cut) {
+            precondition(left == String.fromUtf8(raw.slice(0..<cut)))
+            precondition(right == String.fromUtf8(raw.slice(cut..<raw.count)))
+        } else {
+            precondition(left == nil && right == nil)
+        }
+    }
+
+    // Substitute every byte at every position. The streaming strict reader
+    // must report the same first error and absolute offset for every split.
+    var rejected = 0
+    for position in 0..<raw.count {
+        var sample = raw
+        for byte in 0...255 {
+            sample[position] = UInt8(byte)
+            let strict = strings.decode(sample, as: .utf8)
+            let repaired = String.fromUtf8Lossy(sample)
+            if let valid = String.fromUtf8(sample) {
+                precondition(strict == .ok(valid) && repaired == valid)
+            } else {
+                precondition(strict.isErr)
+                rejected += 1
+            }
+            for cut in 0...raw.count {
+                precondition(readSplit(sample, at: cut, mode: .strict) == strict)
+                precondition(readSplit(sample, at: cut, mode: .replace) == .ok(repaired))
+            }
+        }
+    }
+    // Valid substitutions at successive positions, including the original
+    // bytes, number 128, 30, 64, 15, 64, 64, 4, 48, 64, 64 and 128.
+    precondition(rejected == 2_143)
+    precondition(raw == text.utf8.toArray())
+    return rejected
+}
+
+func main() {
+    checkErrorOffsets()
+    let rejected = checkSplits()
+    let heavy = process.args().contains("--heavy")
+    let step = if heavy { 1 } else { 257 }
+    var points: [UnicodeScalar] = []
+    var count = 0
+    var bytes = 0
+    var cp = 0
+    while cp <= 0x10ffff {
+        if let point = UnicodeScalar.fromInt(cp) {
+            precondition(point.value() == cp)
+            precondition(cp < 0xd800 || cp > 0xdfff)
+            points = points.appending(point)
+            count += 1
+            if points.count == 256 {
+                bytes += checkPage(points)
+                points = []
+            }
+        } else {
+            precondition(cp >= 0xd800 && cp <= 0xdfff)
+        }
+        cp += step
+    }
+    bytes += checkPage(points)
+    precondition(count == (if heavy { 1_112_064 } else { 4_328 }))
+    precondition(bytes == (if heavy { 4_382_592 } else { 17_055 }))
+    print("ok utf8_roundtrip scalars=\(count) bytes=\(bytes) malformed=\(rejected)")
+}

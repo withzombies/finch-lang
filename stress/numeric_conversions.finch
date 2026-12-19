@@ -1,0 +1,141 @@
+// Every 16-bit pattern is both a candidate conversion and a pair of operands.
+// Compute the reference results in Int, independently of the narrow operators.
+import process
+
+class Inputs {
+    var reads: Int
+}
+
+impl Inputs {
+    func next(_ value: Int) -> Int {
+        self.reads += 1
+        return value
+    }
+}
+
+func checkLimits() {
+    let low: Int = -9_223_372_036_854_775_808
+    let high: Int = 9_223_372_036_854_775_807
+    let top: UInt64 = 18_446_744_073_709_551_615
+    let firstTooLarge = UInt64(high) + 1
+    precondition(UInt64(exactly: low) == nil)
+    precondition(Int(exactly: top) == nil)
+    precondition(Int64(exactly: firstTooLarge) == nil)
+    precondition(Int(exactly: firstTooLarge - 1) == .some(high))
+    precondition(UInt(exactly: top) == .some(UInt(top)))
+    precondition(Int(exactly: Int64(low)) == .some(low))
+    precondition(Int32(exactly: -2_147_483_649) == nil)
+    precondition(Int32(exactly: 2_147_483_648) == nil)
+    precondition(UInt32(exactly: 4_294_967_296) == nil)
+    precondition(Int(Int32(-2_147_483_648)) == -2_147_483_648)
+    precondition(Int(UInt32(4_294_967_295)) == 4_294_967_295)
+
+    // Exactly representable doubles and rounding on either side of 2^53.
+    precondition(Float64(low) == -9_223_372_036_854_775_808.0)
+    precondition(Float64(top) == 18_446_744_073_709_551_616.0)
+    precondition(Int(Float64(9_007_199_254_740_991)) == 9_007_199_254_740_991)
+    precondition(Int(Float64(9_007_199_254_740_993)) == 9_007_199_254_740_992)
+
+    let source = Inputs(reads: 0)
+    precondition(UInt8(exactly: source.next(256)) == nil)
+    precondition(source.reads == 1)
+    precondition(UInt8(exactly: source.next(255)) == .some(255))
+    precondition(source.reads == 2)
+    precondition(UInt8(truncatingIfNeeded: source.next(257)) == 1)
+    precondition(source.reads == 3)
+    precondition(Int64(truncatingIfNeeded: top) == -1)
+    precondition(UInt64(truncatingIfNeeded: low) == firstTooLarge)
+}
+
+func checkWord(_ bits: Int) -> Int {
+    let value = bits - 32_768
+    let signed = Int16(value)
+    let unsigned = UInt16(bits)
+    precondition(Int(Int64(signed)) == value)
+    precondition(UInt64(UInt32(unsigned)) == UInt64(bits))
+    precondition(Int16(Float64(signed)) == signed)
+    precondition(UInt16(Float64(unsigned)) == unsigned)
+
+    if value < 0 {
+        precondition(UInt16(exactly: signed) == nil)
+        precondition(UInt32(exactly: signed) == nil)
+    } else {
+        precondition(UInt16(exactly: signed) == .some(UInt16(value)))
+        precondition(UInt32(exactly: signed) == .some(UInt32(value)))
+    }
+    if bits > 32_767 {
+        precondition(Int16(exactly: unsigned) == nil)
+    } else {
+        precondition(Int16(exactly: unsigned) == .some(Int16(bits)))
+    }
+    let byte = UInt8(exactly: unsigned)
+    if bits > 255 {
+        precondition(byte == nil)
+    } else {
+        precondition(byte == .some(UInt8(bits)))
+    }
+    let narrow = Int8(exactly: signed)
+    if value < -128 || value > 127 {
+        precondition(narrow == nil)
+    } else {
+        precondition(narrow == .some(Int8(value)))
+    }
+
+    let hi = bits / 256
+    let lo = bits % 256
+    // These casts keep the low bits even when the checked form would fail.
+    let lowSigned = if lo < 128 { lo } else { lo - 256 }
+    precondition(Int(UInt8(truncatingIfNeeded: signed)) == lo)
+    precondition(Int(Int8(truncatingIfNeeded: unsigned)) == lowSigned)
+    let signedWord = if bits < 32_768 { bits } else { bits - 65_536 }
+    precondition(Int(Int16(truncatingIfNeeded: unsigned)) == signedWord)
+    let a = UInt8(hi)
+    let b = UInt8(lo)
+    precondition(UInt16(a) * 256 + UInt16(b) == unsigned)
+    let difference = a.checkedSubtract(b)
+    if hi < lo {
+        precondition(difference == nil)
+    } else {
+        precondition(difference == .some(UInt8(hi - lo)))
+    }
+
+    let x = Int8(hi - 128)
+    let y = Int8(lo - 128)
+    // Widening a signed value extends the sign before reinterpreting.
+    let extended = if hi < 128 { 65_536 + hi - 128 } else { hi - 128 }
+    precondition(Int(UInt16(truncatingIfNeeded: x)) == extended)
+    precondition(Int(Int16(truncatingIfNeeded: a)) == hi)
+    let product = (hi - 128) * (lo - 128)
+    let checked = x.checkedMultiply(y)
+    if product < -128 || product > 127 {
+        precondition(checked == nil)
+    } else {
+        precondition(checked == .some(Int8(product)))
+    }
+    let quotient = x.checkedDivide(y)
+    if lo == 128 || (hi == 0 && lo == 127) {
+        precondition(quotient == nil)
+    } else {
+        precondition(quotient == .some(Int8((hi - 128) / (lo - 128))))
+    }
+    // Offset by an integral number of wraps so the remainder stays positive.
+    precondition(Int(x &* y) == (product + 16_384 + 128) % 256 - 128)
+    let wrapped = Int(a &+ b)
+    precondition(wrapped == (hi + lo) % 256)
+    return wrapped
+}
+
+func main() {
+    checkLimits()
+    let rounds = if process.args().contains("--heavy") { 64 } else { 1 }
+    var total = 0
+    for round in 0..<rounds {
+        for i in 0..<65_536 {
+            // An odd stride visits each word once in a different order.
+            total += checkWord((i * (2 * round + 1) + round) % 65_536)
+        }
+    }
+    // For every fixed high byte the wrapped sum permutes 0 through 255.
+    precondition(total == rounds * 256 * 255 * 256 / 2)
+    print("ok numeric_conversions words=\(rounds * 65_536) checksum=\(total)")
+}

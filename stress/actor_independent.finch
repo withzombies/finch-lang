@@ -1,0 +1,41 @@
+/// Compare equal work on independent actors. Pass --serial to send every
+/// request to one task and one counter instead of dividing it eight ways.
+import process
+
+actor Counter {
+    var value: Int
+}
+
+impl Counter {
+    func next() -> Int {
+        self.value += 1
+        return self.value
+    }
+}
+
+func check(_ counter: Counter, start: Int, calls: Int) {
+    for i in 0..<calls {
+        precondition(counter.next() == start + i + 1)
+    }
+}
+
+func main() {
+    let args = process.args()
+    let lanes = if args.contains("--serial") { 1 } else { 8 }
+    let total = if args.contains("--heavy") { 640000 } else { 160000 }
+    let completed = Atomic(0)
+
+    withScope { scope in
+        for lane in 0..<lanes {
+            let start = lane * total
+            let counter = Counter(value: start)
+            scope.spawn {
+                let calls = total / lanes
+                check(counter, start: start, calls: calls)
+                _ = completed.add(calls)
+            }
+        }
+    }
+    precondition(completed.read() == total)
+    print("ok actor_independent lanes=\(lanes) calls=\(total)")
+}

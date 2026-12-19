@@ -1,0 +1,131 @@
+// Run through bench-finch.py collections. Both native executables verify the
+// same answers. Compiler and linker time are outside these measurements.
+import process
+
+struct Line {
+    let id: Int
+    let group: Int
+    let price: Int
+}
+
+class Store {
+    var lines: [Line] = []
+    var counts: [Int: Int] = [:]
+}
+
+func check(_ lines: [Line], _ n: Int) {
+    precondition(lines.count == n)
+    for i in 0..<n {
+        let line = lines[i]
+        precondition(line.id == i && line.group == i % 5 && line.price == i * 3)
+    }
+    print("ok rows \(n)")
+}
+
+func appendToField(_ n: Int) {
+    let store = Store()
+    for i in 0..<n {
+        store.lines = store.lines.appending(Line(id: i, group: i % 5, price: i * 3))
+    }
+    check(store.lines, n)
+}
+
+func appendToCapture(_ n: Int) {
+    var rows: [Line] = []
+    let add = { (line: Line) -> Void in rows = rows.appending(line) }
+    for i in 0..<n {
+        add(Line(id: i, group: i % 5, price: i * 3))
+    }
+    check(rows, n)
+}
+
+func appendToBox(_ n: Int) {
+    var rows: [Line] = []
+    let reset = { () -> Void in rows = [] }
+    reset()
+    for i in 0..<n {
+        rows = rows.appending(Line(id: i, group: i % 5, price: i * 3))
+    }
+    check(rows, n)
+}
+
+func appendToLocal(_ n: Int) {
+    var rows: [Line] = []
+    for i in 0..<n {
+        rows = rows.appending(Line(id: i, group: i % 5, price: i * 3))
+    }
+    check(rows, n)
+}
+
+func appendWithRead(_ n: Int) {
+    let store = Store()
+    store.lines = [Line(id: 0, group: 0, price: 0)]
+    for i in 1..<n {
+        let id = store.lines[0].id + i
+        store.lines = store.lines.appending(Line(id: id, group: i % 5, price: i * 3))
+    }
+    check(store.lines, n)
+}
+
+func indexDictionary(_ n: Int) {
+    let store = Store()
+    for i in 0..<n { store.counts[i] = i % 13 }
+    precondition(store.counts.count == n)
+    for i in 0..<n { precondition(store.counts[i] == .some(i % 13)) }
+    print("ok keys \(n)")
+}
+
+func benchRows(_ width: Int) {
+    var row: [Int] = []
+    for _ in 0..<width { row = row.appending(0) }
+    var rows = [row, row]
+    let iterations = 16_384
+    for i in 0..<iterations { rows[0][i % width] += 1 }
+    for j in 0..<width {
+        precondition(rows[0][j] == iterations / width)
+        precondition(rows[1][j] == 0)
+    }
+    print("ok writes \(iterations) width \(width)")
+}
+
+func sortNumbers(_ n: Int, ascending: Bool, custom: Bool) {
+    let rounds = if ascending { 128 } else { 1 }
+    var numbers: [Int] = []
+    for i in 0..<n {
+        let value = if ascending { i } else { n - 1 - i }
+        numbers = numbers.appending(value)
+    }
+    var comparisons = 0
+    for _ in 0..<rounds {
+        let result = if custom {
+            numbers.sorted(by: { a, b in
+                comparisons += 1
+                return a < b
+            })
+        } else { numbers.sorted() }
+        precondition(result.count == n)
+        for i in 0..<n { precondition(result[i] == i) }
+    }
+    precondition(numbers[0] == (if ascending { 0 } else { n - 1 }))
+    if custom { precondition(comparisons >= rounds * (n - 1)) }
+    if process.args().contains("--count") {
+        print("ok comparisons \(comparisons)")
+    } else {
+        print("ok sorted \(n) rounds \(rounds)")
+    }
+}
+
+func main() {
+    let args = process.args()
+    let n = 16_384
+    if args.contains("--field") { appendToField(n) }
+    else if args.contains("--capture") { appendToCapture(n) }
+    else if args.contains("--box") { appendToBox(n) }
+    else if args.contains("--read") { appendWithRead(n) }
+    else if args.contains("--local") { appendToLocal(n) }
+    else if args.contains("--dictionary") { indexDictionary(2_048) }
+    else if args.contains("--rows") { benchRows(if args.contains("--wide") { 4_096 } else { 16 }) }
+    else if args.contains("--sort") {
+        sortNumbers(2_048, ascending: args.contains("--ascending"), custom: args.contains("--custom"))
+    } else { precondition(false) }
+}

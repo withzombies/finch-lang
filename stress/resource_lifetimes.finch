@@ -1,0 +1,135 @@
+// Close every lease when its scope ends, including on a propagated error.
+// A successful result keeps the closed lease alive until its last alias goes away.
+import process
+
+enum Stage: Equatable {
+    case idle
+    case acquired
+    case innerExit
+    case closed
+    case dropped
+}
+
+class Ledger {
+    var stage: Stage = .idle
+    var opened: Int = 0
+    var closed: Int = 0
+    var exits: Int = 0
+    var dropped: Int = 0
+    weak var current: Lease? = nil
+}
+
+class Lease {
+    let id: Int
+    let ledger: Ledger
+}
+
+impl Drop for Lease {
+    func drop() {
+        // Weak observers already see nil, but the fields must still be live.
+        precondition(self.ledger.current.isNone)
+        precondition(self.ledger.dropped == self.id)
+        precondition(self.ledger.stage == .closed)
+        self.ledger.stage = .dropped
+        self.ledger.dropped += 1
+    }
+}
+
+struct Snapshot {
+    let lease: Lease?
+    let version: Int
+}
+
+func open(_ ledger: Ledger) -> Lease {
+    let token = Lease(id: ledger.opened, ledger: ledger)
+    ledger.opened += 1
+    ledger.stage = .acquired
+    ledger.current = .some(token)
+    return token
+}
+
+func select(_ token: Lease) -> Result<Snapshot, Int> {
+    let initial = Snapshot(lease: .some(token), version: 1)
+    // Keep an earlier version of the array alive across two kinds of replacement.
+    var slots = [initial, initial.copy(version: 2)]
+    let held = slots
+    if token.id % 2 == 0 {
+        slots[0] = initial.copy(lease: nil)
+    } else {
+        slots = []
+    }
+    precondition(slots.isEmpty || slots[0].lease.isNone)
+    if token.id % 3 == 0 { return .err(token.id) }
+    return .ok(held[token.id % 2])
+}
+
+func transact(_ ledger: Ledger) -> Result<Snapshot, Int> {
+    // An error from select crosses both scopes via two separate uses of ?.
+    return scoped(acquire: { open(ledger) }) { token in
+        let answer: Result<Snapshot, Int> = scoped {
+            let snapshot = select(token)?
+            return .ok(snapshot)
+        } onExit: {
+            precondition(ledger.stage == .acquired)
+            ledger.exits += 1
+            ledger.stage = .innerExit
+        }
+        return .ok(answer?)
+    } onExit: { token in
+        precondition(ledger.stage == .innerExit)
+        precondition(ledger.current.isSome)
+        precondition(token.id == ledger.closed)
+        ledger.closed += 1
+        ledger.stage = .closed
+    }
+}
+
+func retainCopies(_ ledger: Ledger, index: Int) -> [Snapshot] {
+    match transact(ledger) {
+        case let .ok(snapshot) => {
+            precondition(index % 3 != 0)
+            precondition(snapshot.version == index % 2 + 1)
+            return [snapshot, snapshot.copy(version: 3)]
+        }
+        case let .err(failed) => {
+            precondition(index % 3 == 0 && failed == index)
+            return []
+        }
+    }
+}
+
+func check(_ ledger: Ledger, index: Int) -> Bool {
+    // On success, the only surviving strong references belong to this array.
+    var retained = retainCopies(ledger, index: index)
+    if retained.isEmpty {
+        precondition(ledger.stage == .dropped)
+        return false
+    }
+    precondition(ledger.stage == .closed)
+    retained[0] = retained[0].copy(lease: nil)
+    precondition(retained[0].lease.isNone && retained[1].version == 3)
+    precondition(retained[1].lease?.id == .some(index))
+    // A weak read produces a strong local. It must outlive the array.
+    guard let pinned = ledger.current else { return false }
+    retained = []
+    precondition(retained.isEmpty && ledger.stage == .closed && ledger.current.isSome)
+    precondition(pinned.id == index)
+    return true
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 300_000 } else { 12_000 }
+    let ledger = Ledger()
+    var successful = 0
+    for i in 0..<rounds {
+        let accepted = check(ledger, index: i)
+        precondition(accepted == (i % 3 != 0))
+        if accepted { successful += 1 }
+        precondition(ledger.stage == .dropped && ledger.current.isNone)
+        precondition(ledger.dropped == i + 1)
+    }
+    precondition(successful == rounds / 3 * 2)
+    precondition(ledger.opened == rounds && ledger.closed == rounds && ledger.exits == rounds)
+    let exits = ledger.closed + ledger.exits
+    print("ok resource_lifetimes dropped=\(ledger.dropped) success=\(successful) exits=\(exits)")
+}

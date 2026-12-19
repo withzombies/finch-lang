@@ -1,0 +1,165 @@
+// Keep equal-priority jobs in arrival order, including the last partial
+// run in a merge. An independent bucket walk supplies the expected order.
+import process
+import sync
+import tasks
+
+struct Job {
+    let priority: Int
+    let id: Int
+    let label: String
+}
+
+impl Equatable for Job {
+    func equals(_ other: Job) -> Bool { self.priority == other.priority }
+}
+
+impl Comparable for Job {
+    func compare(to other: Job) -> Ordering {
+        if self.priority > other.priority { return .less }
+        if self.priority < other.priority { return .greater }
+        return .equal
+    }
+}
+
+func priority(_ id: Int) -> Int { (id * 5 + 1) % 13 }
+
+func check(_ output: [Job], count: Int, descending: Bool) {
+    precondition(output.count == count)
+    var next = 0
+    for bucket in 0..<13 {
+        let key = if descending { 12 - bucket } else { bucket }
+        for id in 0..<count {
+            guard priority(id) == key else { continue }
+            let job = output[next]
+            precondition(job.priority == key && job.id == id)
+            precondition(job.label == "job-\(id)")
+            next += 1
+        }
+    }
+    precondition(next == count)
+}
+
+func makeJobs(_ count: Int) -> [Job] {
+    var queue: [Job] = []
+    for i in 0..<count {
+        queue = queue.appending(Job(priority: priority(i), id: i, label: "job-\(i)"))
+    }
+    return queue
+}
+
+func processJobs(_ count: Int) {
+    let arrivals = makeJobs(count)
+    var queue = arrivals
+    check(queue.sorted(), count: count, descending: true)
+    let lowestFirst = queue.sorted(by: { lhs, rhs in
+        // The receiver is a snapshot, even across a suspension.
+        if !queue.isEmpty {
+            queue = []
+            tasks.yieldNow()
+        }
+        return lhs.priority < rhs.priority
+    })
+    check(lowestFirst, count: count, descending: false)
+    precondition(arrivals.count == count)
+    for i in 0..<count { precondition(arrivals[i].id == i) }
+    if count > 1 { precondition(queue.isEmpty) }
+}
+
+func reverse(_ count: Int, levels: Int) -> Int {
+    var input: [Int] = []
+    for i in 0..<count { input = input.appending(count - i) }
+    var comparisons = 0
+    let output = input.sorted(by: { a, b in
+        comparisons += 1
+        return a < b
+    })
+    // Bound the work independently of machine speed.
+    precondition(comparisons > 0 && comparisons <= count * (levels + 1))
+    precondition(output.count == count)
+    for i in 0..<count {
+        precondition(output[i] == i + 1 && input[i] == count - i)
+    }
+    var orderedChecks = 0
+    let ordered = output.sorted(by: { a, b in
+        orderedChecks += 1
+        return a < b
+    })
+    precondition(orderedChecks == count - 1 && ordered == output)
+    return comparisons
+}
+
+let dropped = Atomic(0)
+let calls = Atomic(0)
+
+class Parcel {
+    let id: Int
+    let stop: Cancellation
+    let cancelAt: Int
+}
+
+impl Equatable for Parcel {
+    func equals(_ other: Parcel) -> Bool { self.id == other.id }
+}
+
+impl Comparable for Parcel {
+    func compare(to other: Parcel) -> Ordering {
+        if calls.add(1) == self.cancelAt { self.stop.cancel() }
+        if self.id < other.id { return .less }
+        if self.id > other.id { return .greater }
+        return .equal
+    }
+}
+
+impl Drop for Parcel {
+    func drop() { _ = dropped.add(1) }
+}
+
+func interrupt(_ after: Int, natural: Bool) {
+    let stop = tasks.Cancellation()
+    let cancelAt = calls.read() + after
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        var parcels: [Parcel] = []
+        for i in 0..<64 {
+            parcels = parcels.appending(Parcel(id: 63 - i, stop: stop, cancelAt: cancelAt))
+        }
+        if natural {
+            _ = parcels.sorted()
+        } else {
+            _ = parcels.sorted(by: { a, b in
+                if calls.add(1) == cancelAt {
+                    stop.cancel()
+                    tasks.sleep(milliseconds: 60_000)
+                }
+                return a.id < b.id
+            })
+        }
+        precondition(false)
+        return .ok(1)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(calls.read() == cancelAt)
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let count = if heavy { 131_072 } else { 2_048 }
+    let levels = if heavy { 17 } else { 11 }
+    let comparisons = reverse(count, levels: levels)
+    for n in 0..<34 { processJobs(n) }
+    processJobs(count / 4 + 1)
+
+    let nan = 0.0 / 0.0
+    let values = [nan, 4.0, nan, -8.0, 0.0].sorted()
+    precondition(values[0] == -8.0 && values[1] == 0.0 && values[2] == 4.0)
+    precondition(values[3] != values[3] && values[4] != values[4])
+    precondition("b🐦ae\u{301}".sorted() == ["a", "b", "e\u{301}", "🐦"])
+
+    // Interrupt both the initial scan and a merge with a partially written output.
+    for after in [1, 53] {
+        interrupt(after, natural: true)
+        interrupt(after, natural: false)
+    }
+    precondition(dropped.read() == 256)
+    print("ok sorting rows=\(count) comparisons=\(comparisons) drops=\(dropped.read())")
+}

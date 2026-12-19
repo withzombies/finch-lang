@@ -1,0 +1,141 @@
+// Each permit must expire before the next request. The ledger is a weak
+// observer, so checking the previous permit cannot keep it alive.
+import process
+
+class Desk {
+    weak var current: Permit? = nil
+    var issued: Int = 0
+    var retired: Int = 0
+}
+
+class Permit {
+    let desk: Desk
+    let number: Int
+}
+
+impl Drop for Permit {
+    func drop() {
+        precondition(self.desk.current.isNone)
+        precondition(self.desk.retired + 1 == self.number)
+        self.desk.retired = self.number
+    }
+}
+
+func available(_ desk: Desk) -> Bool {
+    desk.current.isNone && desk.issued == desk.retired
+}
+
+func request(_ desk: Desk) -> Permit? {
+    precondition(available(desk))
+    desk.issued += 1
+    let permit = Permit(desk: desk, number: desk.issued)
+    desk.current = .some(permit)
+    return .some(permit)
+}
+
+func denied(_ desk: Desk) {
+    guard let permit = request(desk), permit.number < 0 else {
+        precondition(available(desk))
+        return
+    }
+    precondition(false)
+}
+
+func reserve(_ desk: Desk) -> Result<Permit, Never> {
+    .ok(request(desk)!)
+}
+
+func checkReceipt(_ desk: Desk) -> Result<Void, Never> {
+    if available(desk) {
+        let permit = reserve(desk)?
+        precondition(permit.number == desk.issued)
+    }
+    precondition(available(desk))
+    return .ok(())
+}
+
+func processBatch(_ desk: Desk) {
+    let start = desk.issued
+    var i = 0
+    while i < 4 {
+        let current = request(desk)
+        precondition(current?.number == .some(start + i + 1))
+        i += 1
+        if i == 1 { continue }
+        if i == 3 { break }
+        precondition(desk.current.isSome)
+    }
+    precondition(available(desk) && desk.retired == start + 3)
+
+    if let permit = request(desk), permit.number < 0 {
+        precondition(false)
+    } else {
+        precondition(available(desk))
+    }
+    denied(desk)
+    if case let .some(permit) = request(desk) {
+        precondition(permit.number == start + 6)
+    }
+    while let permit = request(desk) {
+        precondition(permit.number == start + 7)
+        break
+    }
+    match request(desk) {
+        case let .some(permit) => precondition(permit.number == start + 8)
+        case .none => precondition(false)
+    }
+    for permit in [request(desk)] {
+        precondition(permit?.number == .some(start + 9))
+        break
+    }
+    for permit in [request(desk)] {
+        precondition(permit?.number == .some(start + 10))
+    }
+
+    // A tuple element can leave its block. Its next owner decides when it
+    // expires. Releasing the tuple itself must neither lose nor pin it.
+    var saved: Permit? = if available(desk) {
+        let (permit, ticket) = (request(desk), start + 11)
+        precondition(permit?.number == .some(ticket))
+        permit
+    } else { nil }
+    precondition(saved?.number == .some(start + 11) && desk.current.isSome)
+    saved = nil
+    precondition(saved.isNone && available(desk))
+    _ = request(desk)
+    precondition(available(desk) && desk.retired == start + 12)
+    _ = [request(desk)].iter()
+    precondition(available(desk))
+    if available(desk) {
+        let cursor = [request(desk)].iter()
+        let alias = cursor
+        _ = alias.next()
+    }
+    precondition(available(desk) && desk.retired == start + 14)
+
+    guard case .some(_) = request(desk) else { return }
+    precondition(available(desk))
+    if available(desk) {
+        let permit = request(desk)!
+        precondition(permit.number == start + 16)
+    }
+    if available(desk) {
+        let permit = request(desk) ?? request(desk)!
+        precondition(permit.number == start + 17)
+    }
+    if available(desk) {
+        let permit = request(desk)
+        let valid = { () -> Bool in permit?.number == .some(start + 18) }
+        precondition(valid())
+    }
+    precondition(checkReceipt(desk).isOk)
+    precondition(available(desk) && desk.retired == start + 19)
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 16_384 } else { 512 }
+    let desk = Desk()
+    for _ in 0..<rounds { processBatch(desk) }
+    precondition(desk.retired == rounds * 19)
+    print("ok scope_exits issued=\(desk.issued) retired=\(desk.retired)")
+}

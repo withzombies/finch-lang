@@ -1,0 +1,101 @@
+// Edit a sheet through class handles and captured values. Each saved sheet
+// must retain its text, even when two writes target the same row.
+import process
+import sync
+
+struct Row {
+    var cells: [String]
+    var notes: [String: String]
+}
+
+class Sheet {
+    var counts: [[Int]]
+    let name: String
+}
+
+impl Sheet {
+    init(_ n: Int) {
+        self.counts = [[n, 4]]
+        self.counts[0][0] += 1
+        self.name = "sheet-\(n)"
+    }
+}
+
+func editSibling(_ sheet: Sheet, _ order: Atomic<Int>) -> Int {
+    precondition(order.fetchAdd(1) == 3)
+    sheet.counts[0] = [17, 99]
+    return 2
+}
+
+class Selection { var sheet: Sheet }
+
+func selectNext(_ selection: Selection, _ n: Int) -> Int {
+    selection.sheet = Sheet(n + 10)
+    return 2
+}
+
+func index(_ order: Atomic<Int>, _ step: Int) -> Int {
+    precondition(order.fetchAdd(1) == step)
+    return 0
+}
+
+func visit(_ sheets: [Sheet], _ order: Atomic<Int>) -> Sheet {
+    sheets[index(order, 0)]
+}
+
+func editCounts(_ n: Int) -> Int {
+    let first = Sheet(n)
+    let sheets = [first, Sheet(100)]
+    let old = first.counts
+    // Receiver, row, column, then right-hand side. The right-hand side
+    // replaces the row after the original cell has already been read.
+    let order = Atomic(0)
+    visit(sheets, order).counts[index(order, 1)][index(order, 2)] += editSibling(first, order)
+    precondition(order.read() == 4)
+    precondition(old[0][0] == n + 1 && old[0][1] == 4)
+    precondition(first.counts[0][0] == n + 3 && first.counts[0][1] == 99)
+    precondition(sheets[1].counts[0][0] == 101)
+    sheets[0].counts[0][1] -= 1
+    let selection = Selection(sheet: first)
+    selection.sheet.counts[0][0] += selectNext(selection, n)
+    precondition(selection.sheet.counts[0][0] == n + 11)
+    precondition(first.counts[0][0] == n + 5 && first.counts[0][1] == 98)
+    return first.counts[0][0]
+}
+
+func editText(_ n: Int) {
+    let left = "left-\(n)"
+    let right = "right-\(n)"
+    let key = "key-\(n)"
+    var pages = [[Row(cells: [left, right], notes: [key: left])]]
+    let snapshot = pages
+    let swap = { () -> Void in
+        (pages[0][0].cells[0], _, pages[0][0].cells[1]) =
+            (pages[0][0].cells[1], "unused-\(n)", pages[0][0].cells[0])
+        pages[0][0].notes[key] = right
+    }
+    swap()
+    pages[0][0].cells[0] += "!"
+    let row = pages[0][0]
+    precondition(row.cells[0] == right + "!" && row.cells[1] == left)
+    precondition((row.notes[key] ?? "") == right)
+    let saved = snapshot[0][0]
+    precondition(saved.cells[0] == left && saved.cells[1] == right)
+    precondition((saved.notes[key] ?? "") == left)
+
+    var notes = [saved.notes]
+    notes[0][key] = right
+    precondition((notes[0][key] ?? "") == right)
+    precondition((snapshot[0][0].notes[key] ?? "") == left)
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 16_384 } else { 128 }
+    var total = 0
+    for n in 0..<count {
+        total += editCounts(n)
+        editText(n)
+    }
+    precondition(total == count * (count - 1) / 2 + 5 * count)
+    print("ok nested_updates pages=\(count) total=\(total)")
+}

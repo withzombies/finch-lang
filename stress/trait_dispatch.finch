@@ -1,0 +1,122 @@
+// The two implementations have the same storage layout. A dispatch bug can
+// therefore produce a plausible number without ever trapping.
+import process
+
+trait Reading {
+    func raw() -> Int
+    func adjusted() -> Int { self.raw() + 1 }
+}
+
+trait Sensor {
+    static func offset() -> Int
+    static func sample(_ n: Int) -> Self?
+}
+
+struct Indoor {
+    let value: Int
+}
+
+struct Outdoor {
+    let value: Int
+}
+
+impl Reading for Indoor {
+    func raw() -> Int { self.value }
+}
+
+impl Reading for Outdoor {
+    func raw() -> Int { self.value }
+    func adjusted() -> Int { self.raw() - 2 }
+}
+
+impl Sensor for Indoor {
+    static func offset() -> Int { 7 }
+    static func sample(_ n: Int) -> Indoor? {
+        if n % 5 == 0 { return nil }
+        return .some(Indoor(value: n + 7))
+    }
+}
+
+impl Sensor for Outdoor {
+    static func offset() -> Int { 13 }
+    static func sample(_ n: Int) -> Outdoor? {
+        if n % 5 == 0 { return nil }
+        return .some(Outdoor(value: n + 13))
+    }
+}
+
+struct Packet<T> {
+    let sample: T
+    var reading: T { self.sample }
+}
+
+impl<T: Sensor> Packet<T> {
+    func current() -> T { self.sample }
+    func prefer(_ useBackup: Bool, backup value: T) -> T {
+        if useBackup {
+            value
+        } else {
+            self.sample
+        }
+    }
+
+    // The receiver's T cannot be recovered from either U or the Int result.
+    static func pair<U: Sensor>(_ other: U) -> Int { T.offset() * 100 + U.offset() }
+}
+
+typealias IndoorPacket = Packet<Indoor>
+
+func relay<T: Sensor>(_ value: T, times: Int) -> T {
+    if times == 0 { return value }
+    if times == 1 { return relay<T>(value, times: 0) }
+    return relay(value, times: times - 1)
+}
+
+func checkReferences(_ count: Int) {
+    let a = Indoor(value: 9)
+    let b = relay(Outdoor(value: 18), times: 4)
+    precondition(b.value == 18)
+    precondition(IndoorPacket.pair(b) == 713)
+    precondition(Packet<Indoor>.pair(b) == 713)
+    precondition(Packet<Outdoor>.pair(a) == 1307)
+    let packet = Packet(sample: a)
+    let get = packet.current
+    let choose = packet.prefer(_: backup:)
+    for n in 0..<count {
+        let expected = if n % 2 == 0 { n } else { 9 }
+        precondition(get().value == 9)
+        precondition(choose(n % 2 == 0, Indoor(value: n)).value == expected)
+    }
+}
+
+func read<T: Sensor & Reading>(_ fallback: T, index: Int) -> T {
+    guard let sample = T.sample(index) else { return fallback }
+    let packet = Packet(sample: sample)
+    precondition(packet.reading.raw() == index + T.offset())
+    return packet.reading
+}
+
+func check(_ sensor: any Reading, expected: Int) -> Int {
+    let value = sensor.adjusted()
+    precondition(value == expected)
+    return value
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 500_000 } else { 10_000 }
+    checkReferences(count)
+    var total = 0
+    for i in 0..<count {
+        let a = read(Indoor(value: 7), index: i)
+        let b = read(Outdoor(value: 13), index: i)
+        let base = if i % 5 == 0 { 0 } else { i }
+        let values: [any Reading] = [a, b]
+        total += check(values[0], expected: base + 8)
+        total += check(values[1], expected: base + 11)
+    }
+    // Both sizes are multiples of five. Exclude every fifth input twice.
+    let missing = count / 5
+    let expected = count * (count - 1) - 5 * missing * (missing - 1) + 19 * count
+    precondition(total == expected)
+    print("ok trait_dispatch samples=\(count * 2) total=\(total)")
+}

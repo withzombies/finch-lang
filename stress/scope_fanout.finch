@@ -1,0 +1,42 @@
+// Keep one scope open across many waves of short jobs. By the time the
+// last one runs, most of the earlier children have already finished.
+import process
+import sync
+import tasks
+
+class Job {
+    let id: Int
+    let visits: Atomic<Int> = Atomic(0)
+}
+
+func run(_ jobs: [Job], start: Int, count: Int) {
+    let done = Atomic(0)
+    withScope { scope in
+        for i in 0..<count {
+            // Bound live work independently of the total number admitted.
+            while i - done.read() >= 64 { tasks.yieldNow() }
+            let job = jobs[start + i]
+            scope.spawn {
+                // The same jobs yield in a single scope and in batches.
+                if job.id % 7 == 0 { tasks.yieldNow() }
+                precondition(job.id == start + i)
+                precondition(job.visits.add(1) == 1)
+                _ = done.add(1)
+            }
+        }
+    }
+    precondition(done.read() == count)
+}
+
+func main() {
+    let args = process.args()
+    let count = if args.contains("--heavy") { 16384 } else { 1024 }
+    let batch = if args.contains("--batches") { 128 } else { count }
+    var jobs: [Job] = []
+    for i in 0..<count { jobs = jobs.appending(Job(id: i)) }
+    for wave in 0..<(count / batch) {
+        run(jobs, start: wave * batch, count: batch)
+    }
+    for job in jobs { precondition(job.visits.read() == 1) }
+    print("ok scope_fanout jobs=\(count) scopes=\(count / batch)")
+}

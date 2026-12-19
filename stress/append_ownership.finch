@@ -1,0 +1,156 @@
+// Append to the same log via a property, a closure and a captured variable.
+// A saved prefix must remain immutable even when the live log grows in place.
+import process
+import sync
+import tasks
+
+struct Row {
+    let number: Int
+    let group: Int
+    let label: String
+}
+
+class Log {
+    var rows: [Row] = []
+}
+
+func check(_ rows: [Row], _ length: Int) {
+    precondition(rows.count == length)
+    for i in 0..<length {
+        let row = rows[i]
+        precondition(row.number == i && row.group == i % 5 && row.label == "row-\(i)")
+    }
+}
+
+func fill(_ n: Int) {
+    let log = Log()
+    var captured: [Row] = []
+    var boxed: [Row] = []
+    let append = { (row: Row) -> Void in captured = captured.appending(row) }
+    let reset = { () -> Void in boxed = [] }
+    var saved: [[Row]] = []
+    for i in 0..<n {
+        if i == n / 2 {
+            saved = [log.rows, captured, boxed]
+        }
+        let row = Row(number: i, group: i % 5, label: "row-\(i)")
+        log.rows = log.rows.appending(row)
+        append(row)
+        boxed = boxed.appending(row)
+    }
+    check(log.rows, n)
+    check(captured, n)
+    check(boxed, n)
+    reset()
+    precondition(boxed.isEmpty && saved.count == 3)
+    for prefix in saved {
+        check(prefix, n / 2)
+    }
+    // Copy an element of the same array across a possible reallocation.
+    log.rows = log.rows.appending(log.rows[0])
+    precondition(log.rows.count == n + 1 && log.rows[n].label == "row-0")
+}
+
+class Counter {
+    var values: [Int]
+    var reads: Int = 0
+}
+
+func visit(_ counter: Counter) -> Counter {
+    counter.reads += 1
+    return counter
+}
+
+func replace(_ counter: Counter, succeed: Bool) -> Result<Int, String> {
+    precondition(counter.values[0] == 1)
+    counter.values = [70, 80]
+    if succeed { return .ok(9) }
+    return .err("stopped")
+}
+
+func attempt(_ counter: Counter, succeed: Bool) -> Result<Void, String> {
+    visit(counter).values = visit(counter).values.appending(replace(counter, succeed: succeed)?)
+    return .ok(())
+}
+
+func replacements() {
+    let c = Counter(values: [1, 2])
+    let before = c.values
+    // A successful call appends to the original value. Propagation leaves
+    // the argument's side effect intact and skips the assignment.
+    precondition(attempt(c, succeed: true).isOk)
+    precondition(c.values == [1, 2, 9] && c.reads == 2)
+    precondition(attempt(c, succeed: false).isErr)
+    precondition(c.values == [70, 80] && c.reads == 4 && before == [1, 2])
+    var values = before
+    let change = { () -> Int in
+        precondition(values == [1, 2])
+        values = [7, 8]
+        return 9
+    }
+    values = values.appending(change())
+    precondition(values == [1, 2, 9] && before == [1, 2])
+}
+
+let releases = Atomic(0)
+
+class Receipt {
+    let id: Int
+}
+
+impl Drop for Receipt {
+    func drop() { _ = releases.add(1) }
+}
+
+class Batch {
+    var items: [Receipt]
+}
+
+func interrupt(_ token: tasks.Cancellation, _ prior: Int) -> Receipt {
+    precondition(releases.read() == prior)
+    token.cancel()
+    tasks.sleep(milliseconds: 5000)
+    precondition(false)
+    return Receipt(id: -1)
+}
+
+func field(_ token: tasks.Cancellation, _ prior: Int) -> Result<Int, String> {
+    let batch = Batch(items: [Receipt(id: 1)])
+    let change = { () -> Receipt in
+        precondition(batch.items[0].id == 1)
+        batch.items = [Receipt(id: 2)]
+        return interrupt(token, prior)
+    }
+    batch.items = batch.items.appending(change())
+    return .ok(1)
+}
+
+func capture(_ token: tasks.Cancellation, _ prior: Int) -> Result<Int, String> {
+    var items = [Receipt(id: 3)]
+    let change = { () -> Receipt in
+        precondition(items[0].id == 3)
+        items = [Receipt(id: 4)]
+        return interrupt(token, prior)
+    }
+    items = items.appending(change())
+    return .ok(1)
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let n = if heavy { 65536 } else { 4096 }
+    let rounds = if heavy { 512 } else { 16 }
+    fill(n)
+    tasks.withPool(limit: 1) {
+        for i in 0..<rounds {
+            replacements()
+            let first = tasks.Cancellation()
+            let a = tasks.withCancellation(first) { field(first, i * 4) }
+            precondition(a.isErr && releases.read() == i * 4 + 2)
+            let second = tasks.Cancellation()
+            let b = tasks.withCancellation(second) { capture(second, i * 4 + 2) }
+            precondition(b.isErr && releases.read() == i * 4 + 4)
+        }
+    }
+    print("ok append_ownership rows=\(3 * n) cancelled=\(2 * rounds) releases=\(releases.read())")
+}

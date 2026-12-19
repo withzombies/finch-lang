@@ -1,0 +1,85 @@
+/// Cancel half the callers while the first turn is still held.
+/// That turn ends only after every cancellation has been observed.
+import process
+import sync
+import tasks
+
+class Gate {
+    let holding: Atomic<Int> = Atomic(0)
+    let ready: Atomic<Int> = Atomic(0)
+    let withdrawn: Atomic<Int> = Atomic(0)
+    let tickets: Mutex<Set<Int>> = Mutex(Set<Int>())
+}
+
+/// The timer only parks the polling task. Progress depends on an event,
+/// and the external runner bounds the entire test if a caller is lost.
+func waitUntil(_ counter: Atomic<Int>, _ target: Int) {
+    while counter.read() < target {
+        tasks.sleep(milliseconds: 1)
+    }
+}
+
+actor Turnstile {
+    var served: Int
+}
+
+impl Turnstile {
+    func hold(_ gate: Gate, until withdrawals: Int) {
+        _ = gate.holding.add(1)
+        waitUntil(gate.withdrawn, withdrawals)
+    }
+
+    func take(_ active: Bool) -> Int {
+        // A cancelled request must never run this method.
+        precondition(active)
+        self.served += 1
+        return self.served
+    }
+}
+
+func exercise(_ pairs: Int) {
+    let queue = Turnstile(served: 0)
+    let gate = Gate()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { queue.hold(gate, until: pairs) }
+        waitUntil(gate.holding, 1)
+        for _ in 0..<pairs {
+            scope.spawn {
+                let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+                    _ = gate.ready.add(1)
+                    return .ok(queue.take(false))
+                }
+                match result {
+                    case .err(.cancelled) => { _ = gate.withdrawn.add(1) }
+                    case _ => precondition(false)
+                }
+            }
+            scope.spawn {
+                _ = gate.ready.add(1)
+                let ticket = queue.take(true)
+                precondition(ticket >= 1 && ticket <= pairs)
+                // Record each reply independently of the actor. A duplicate
+                // ticket could otherwise pass both the range and total checks.
+                let previous = gate.tickets.update { seen in seen.inserting(ticket) }
+                precondition(!previous.contains(ticket))
+            }
+        }
+        // Every caller has reached the call site, although some might
+        // still be entering the mailbox when cancellation is requested.
+        waitUntil(gate.ready, pairs * 2)
+        stop.cancel()
+    }
+    precondition(gate.withdrawn.read() == pairs)
+    precondition(gate.tickets.read().count == pairs)
+    // A new turn must still be available after the queues drain.
+    precondition(queue.take(true) == pairs + 1)
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 16 } else { 4 }
+    for _ in 0..<count {
+        exercise(96)
+    }
+    print("ok actor_withdraw rounds=\(count) cancelled=\(count * 96) survivors=\(count * 96)")
+}

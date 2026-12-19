@@ -1,0 +1,178 @@
+// A task boundary can lose its result before entry, while blocked, or
+// between returning a value and publishing it. Count the owned objects
+// and make sure only the boundary that was cancelled resumes its caller.
+import process
+import sync
+import tasks
+
+let dropped = Atomic(0)
+let resumed = Atomic(0)
+
+class Ticket {
+    let label: String
+}
+
+impl Drop for Ticket {
+    func drop() { _ = dropped.add(1) }
+}
+
+struct Batch {
+    let ticket: Ticket
+    let sequence: Int
+    let records: [String]
+}
+
+enum Failure { case rejected([Ticket]) }
+
+func prepare(_ n: Int, cancel stop: Cancellation? = nil) -> Result<Batch, Failure> {
+    let ticket = Ticket(label: "ticket-\(n)")
+    if let stop { stop.cancel() }
+    if n % 2 == 1 { return .err(.rejected([ticket])) }
+    return .ok(Batch(ticket: ticket, sequence: n, records: ["item-\(n)"]))
+}
+
+func check(_ batch: Batch, _ n: Int) {
+    precondition(n % 2 == 0 && batch.sequence == n)
+    precondition(batch.ticket.label == "ticket-\(n)" && batch.records == ["item-\(n)"])
+}
+
+func checkFailure(_ tickets: [Ticket], _ n: Int) {
+    precondition(n % 2 == 1 && tickets.count == 1 && tickets[0].label == "ticket-\(n)")
+}
+
+func publish(_ n: Int) {
+    let timed = tasks.withTimeout(milliseconds: 60_000) { prepare(n) }
+    match timed {
+        case let .ok(batch) => check(batch, n)
+        case let .err(.operation(.rejected(tickets))) => checkFailure(tickets, n)
+        case .err(.expired) => precondition(false)
+    }
+    let linked = tasks.withCancellation(tasks.Cancellation()) { prepare(n) }
+    match linked {
+        case let .ok(batch) => check(batch, n)
+        case let .err(.operation(.rejected(tickets))) => checkFailure(tickets, n)
+        case .err(.cancelled) => precondition(false)
+    }
+}
+
+func skip(_ n: Int) {
+    let stop = tasks.Cancellation()
+    stop.cancel()
+    let held = Ticket(label: "skipped-\(n)")
+    let timed = tasks.withTimeout(milliseconds: 0) { () -> Result<Ticket, Never> in
+        precondition(false)
+        return .ok(held)
+    }
+    let linked = tasks.withCancellation(stop) { () -> Result<Ticket, Never> in
+        precondition(false)
+        return .ok(held)
+    }
+    guard case .err(.expired) = timed else { precondition(false); return }
+    guard case .err(.cancelled) = linked else { precondition(false); return }
+}
+
+func discard(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { prepare(n, cancel: .some(stop)) }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+
+func loseToAncestor(_ n: Int, timed: Bool) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        if timed {
+            _ = tasks.withTimeout(milliseconds: 60_000) { prepare(n, cancel: .some(stop)) }
+        } else {
+            _ = tasks.withCancellation(tasks.Cancellation()) { prepare(n, cancel: .some(stop)) }
+        }
+        _ = resumed.add(1)
+        return .ok(n)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+
+func interruptWait(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        _ = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Ticket, Never> in
+            let held = Ticket(label: "held-\(n)")
+            stop.cancel()
+            tasks.sleep(milliseconds: 60_000)
+            _ = resumed.add(1)
+            return .ok(held)
+        }
+        _ = resumed.add(1)
+        return .ok(n)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+
+// The winner publishes first. The losing task cancels the enclosing
+// operation while the runtime drains its cleanup.
+let racing = Atomic(0)
+
+func slowRequest(_ stop: Cancellation) -> String {
+    scoped {
+        _ = racing.add(1)
+        tasks.sleep(milliseconds: 60_000)
+        precondition(false)
+    } onExit: {
+        stop.cancel()
+    }
+    return "unexpected"
+}
+
+func cancelDuringDrain(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        let winner = tasks.parRace(
+            {
+                while racing.read() <= n { tasks.yieldNow() }
+                return "winner-\(n)"
+            },
+            { slowRequest(stop) }
+        )
+        _ = resumed.add(1)
+        return .ok(winner.count)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+
+// Let the clock expire without parking. A timer callback may run before
+// or after the body returns. The outer deadline wins in either ordering.
+func outlastDeadline(_ ticket: Ticket) -> Result<Ticket, Never> {
+    while (tasks.remainingMilliseconds() ?? 0) > 0 {}
+    return .ok(ticket)
+}
+
+func expire(_ path: Int) {
+    let ticket = Ticket(label: "expired-\(path)")
+    let result = tasks.withTimeout(milliseconds: 3) { () -> Result<Ticket, Never> in
+        if path == 0 { return outlastDeadline(ticket) }
+        if path == 1 {
+            _ = tasks.withTimeout(milliseconds: 60_000) { outlastDeadline(ticket) }
+        } else {
+            _ = tasks.withCancellation(tasks.Cancellation()) { outlastDeadline(ticket) }
+        }
+        _ = resumed.add(1)
+        return .ok(ticket)
+    }
+    guard case .err(.expired) = result else { precondition(false); return }
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 512 } else { 16 }
+    for n in 0..<rounds {
+        publish(n)
+        skip(n)
+        discard(n)
+        loseToAncestor(n, timed: true)
+        loseToAncestor(n, timed: false)
+        interruptWait(n)
+        cancelDuringDrain(n)
+        precondition(resumed.read() == 0 && dropped.read() == (n + 1) * 7)
+    }
+    for path in 0..<3 { expire(path) }
+    precondition(resumed.read() == 0 && dropped.read() == rounds * 7 + 3)
+    print("ok cancellation_boundaries rounds=\(rounds) dropped=\(dropped.read()) resumed=\(resumed.read())")
+}

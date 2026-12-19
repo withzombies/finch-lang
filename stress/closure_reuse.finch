@@ -1,0 +1,109 @@
+/// The same named closure must survive each handoff while its caller retains it.
+/// Check the last use both outside the scope and inside the service owner.
+import process
+import sync
+import tasks
+
+class Tally {
+    let hits: Atomic<Int>
+}
+
+class Ledger {
+    var total: Int
+}
+
+let ledger = Service<Ledger>()
+
+struct Adder { let base: Int }
+impl Adder { func add(_ n: Int) -> Int { self.base + n } }
+
+// The code is the same, but each closure needs its own receiver.
+func checkBoundMethods(_ calls: Int) {
+    let first = Adder(base: 10)
+    let second = Adder(base: 20)
+    let add = [first.add, second.add]
+    for n in 0..<calls {
+        precondition(add[n % 2](n) == n + 10 + 10 * (n % 2))
+    }
+}
+
+func makeWork(_ tally: Tally, round: Int) -> () -> Void {
+    let label = "batch-\(round)"
+    let labels = [label, "copy-\(round)"]
+    let work: () -> Void = {
+        tasks.yieldNow()
+        precondition(labels[0] == label)
+        precondition(labels[1] == "copy-\(round)")
+        _ = tally.hits.add(1)
+    }
+    return work
+}
+
+func relay(_ tally: Tally, round: Int) -> () -> Void {
+    makeWork(tally, round: round)
+}
+
+func reuseAcrossTasks(_ tally: Tally, rounds: Int, pairs: Int) {
+    for round in 0..<rounds {
+        let work = relay(tally, round: round)
+        let alias = work
+        withScope { scope in
+            for _ in 0..<pairs {
+                scope.spawn(work)
+                scope.spawn { alias() }
+            }
+            alias()
+        }
+        // The local copy is still callable after every child has drained.
+        work()
+        precondition(tally.hits.read() == (round + 1) * (pairs * 2 + 2))
+    }
+}
+
+func reuseInService(_ scope: Scope, _ tally: Tally, calls: Int) -> Result<Void, StartupError<Never>> {
+    let balances = [4, 6]
+    let make: () -> Result<Ledger, Never> = {
+        .ok(Ledger(total: balances[0] + balances[1]))
+    }
+    scope.serve(ledger, make)?
+    // A rejected second startup still consumes its own factory claim.
+    let duplicate = scope.serve(ledger, make)
+    guard case .err(.service(.unavailable)) = duplicate else {
+        precondition(false)
+        return .ok(())
+    }
+    let offset = 2
+    let increment: (Ledger) -> Int = { state in
+        state.total += offset
+        _ = tally.hits.add(1)
+        return state.total
+    }
+    for i in 1...calls {
+        let reply: Result<Int, ServiceError> = ledger.call(increment)
+        precondition(reply.unwrapOr(-1) == 10 + offset * i)
+    }
+    // Both callbacks remain callable. The local copy starts at the original
+    // balance even though the service has processed thousands of updates.
+    guard case let .ok(local) = make() else { precondition(false); return .ok(()) }
+    precondition(increment(local) == 10 + offset)
+    let result: Result<Int, ServiceError> = ledger.call(increment)
+    precondition(result.unwrapOr(-1) == 10 + offset * (calls + 1))
+    return .ok(())
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let rounds = if heavy { 512 } else { 8 }
+    let pairs = 64
+    let calls = if heavy { 65536 } else { 1024 }
+    checkBoundMethods(calls)
+    let tally = Tally(hits: Atomic(0))
+    reuseAcrossTasks(tally, rounds: rounds, pairs: pairs)
+    let ok: Result<Void, StartupError<Never>> = withScope { scope in
+        reuseInService(scope, tally, calls: calls)
+    }
+    precondition(ok.isOk)
+    let total = tally.hits.read()
+    precondition(total == rounds * (pairs * 2 + 2) + calls + 2)
+    print("ok closure_reuse spawned=\(rounds * pairs * 2) service=\(calls + 1) total=\(total)")
+}

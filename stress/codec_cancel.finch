@@ -1,0 +1,75 @@
+// Hold an encoder after it opens a record, or a decoder after it consumes
+// one field. A second task interrupts it only once cleanup is armed.
+import json
+import process
+import tasks
+
+let entered = Atomic(0)
+let closed = Atomic(0)
+
+func park() {
+    scoped {
+        _ = entered.add(1)
+        tasks.sleep(milliseconds: 60_000)
+        precondition(false)
+    } onExit: {
+        _ = closed.add(1)
+    }
+}
+
+struct Pending {
+    let id: Int
+}
+
+impl Encode for Pending {
+    func encode<E: Encoder>(to writer: E) -> Result<Void, EncodeError> {
+        writer.beginRecord("Pending")?
+        writer.field("id", value: self.id)?
+        park()
+        return writer.endRecord()
+    }
+}
+
+impl Decode for Pending {
+    static func decode<D: Decoder>(from reader: D) -> Result<Pending, DecodeError> {
+        let record = reader.record("Pending")?
+        let id: Int = record.required("id")?
+        precondition(id == 42)
+        park()
+        return .ok(Pending(id: id))
+    }
+}
+
+func check(_ n: Int, writing: Bool) {
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn {
+            while entered.read() < n { tasks.yieldNow() }
+            stop.cancel()
+        }
+        let result = tasks.withCancellation(stop) { () -> Result<Int, JsonError> in
+            if writing {
+                let text = json.encode(Pending(id: 42))?
+                return .ok(text.count)
+            }
+            let item: Pending = json.decode(#"{"id":42}"#)?
+            return .ok(item.id)
+        }
+        match result {
+            case .err(.cancelled) => precondition(closed.read() == n)
+            case _ => precondition(false)
+        }
+    }
+    precondition(entered.read() == n && closed.read() == n)
+    let value: Result<Int, JsonError> = json.decode("42")
+    precondition(value == .ok(42) && json.encode(42) == .ok("42"))
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 512 } else { 8 }
+    for i in 0..<rounds {
+        check(2 * i + 1, writing: true)
+        check(2 * i + 2, writing: false)
+    }
+    print("ok codec_cancel writes=\(rounds) reads=\(rounds) cleanups=\(closed.read())")
+}

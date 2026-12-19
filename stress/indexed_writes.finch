@@ -1,0 +1,148 @@
+// Update two large indexes while readers keep a prefix of each. Then let
+// user-defined hashing and finalizers inspect the collection during a write.
+import process
+import sync
+
+class Index<K: Hashable> {
+    var names: [K: String]
+}
+
+struct Record<K: Hashable> {
+    let names: [K: String]
+}
+
+func sample<K: Hashable>(_ key: K) -> Record<K> {
+    Record(names: [key: "first"])
+}
+
+func build(_ count: Int) {
+    let names: Index<Int> = Index(names: [:])
+    var numbers: [Int: Int] = [:]
+    let record = { (i: Int) -> Void in numbers[i] = i % 13 }
+    var prefix: [Int: String] = [:]
+    var before: [Int: Int] = [:]
+    for i in 0..<count {
+        if i == count / 2 {
+            prefix = names.names
+            before = numbers
+        }
+        names.names[i] = "part-\(i)"
+        record(i)
+    }
+    precondition(names.names.count == count && numbers.count == count)
+    precondition(prefix.count == count / 2 && before.count == count / 2)
+    for i in 0..<count {
+        let name = "part-\(i)"
+        precondition(names.names[i] == .some(name) && numbers[i] == .some(i % 13))
+        if i < count / 2 {
+            precondition(prefix[i] == .some(name) && before[i] == .some(i % 13))
+        } else {
+            precondition(prefix[i] == nil && before[i] == nil)
+        }
+    }
+    // A subscript write uses the storage at the end of RHS evaluation.
+    let replace = { () -> String in
+        names.names = [1: "keep"]
+        return "new"
+    }
+    names.names[0] = replace()
+    precondition(names.names == [0: "new", 1: "keep"])
+    precondition(sample(10).names[10] == .some("first"))
+}
+
+let observed = Atomic(0)
+let hashReads = Atomic(0)
+
+class Book {
+    var list: [Receipt] = []
+    var table: [Int: Receipt] = [:]
+    var counts: [Key: Int] = [:]
+    var series: [Int] = [1]
+}
+
+class Receipt {
+    let id: Int
+    weak var owner: Book? = nil
+}
+
+impl Drop for Receipt {
+    func drop() {
+        if let book = self.owner {
+            // The replacement must be visible before the last release.
+            precondition(book.table[1]?.id == .some(2))
+            _ = observed.add(book.table.count + book.list.count)
+        }
+    }
+}
+
+class Observer {
+    weak var owner: Book? = nil
+}
+
+struct Key {
+    let id: Int
+    let observer: Observer
+}
+
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool { self.id == other.id }
+}
+
+impl Hashable for Key {
+    func hash(into h: Hasher) {
+        if self.id == 2 {
+            if let owner = self.observer.owner {
+                precondition(!owner.counts.isEmpty)
+                _ = hashReads.add(1)
+            }
+        }
+        // Deliberate collisions must still distinguish the two IDs.
+        h.combine(1)
+    }
+}
+
+func watching(_ book: Book) -> Receipt {
+    let r = Receipt(id: 1)
+    r.owner = .some(book)
+    return r
+}
+
+func displace(_ book: Book) -> Receipt {
+    book.list = [watching(book)]
+    return Receipt(id: 3)
+}
+
+func observeWrites(_ prior: Int) {
+    let book = Book()
+    book.table[1] = watching(book)
+    book.table[1] = Receipt(id: 2)
+    precondition(observed.read() == prior + 1)
+    book.list = [Receipt(id: 2)]
+    book.list = book.list.appending(displace(book))
+    precondition(observed.read() == prior + 4)
+    precondition(book.list[0].id == 2 && book.list[1].id == 3)
+    let observer = Observer()
+    observer.owner = .some(book)
+    let first = Key(id: 1, observer: observer)
+    let second = Key(id: 2, observer: observer)
+    let priorReads = hashReads.read()
+    book.counts[first] = 123
+    book.counts[second] = 456
+    precondition(hashReads.read() > priorReads)
+    precondition(book.counts[first] == .some(123) && book.counts[second] == .some(456))
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let count = if heavy { 32768 } else { 2048 }
+    let rounds = if heavy { 1024 } else { 32 }
+    build(count)
+    let book = Book()
+    for i in 1...count {
+        book.series = book.series.appending(book.series[0] + i)
+    }
+    precondition(book.series.count == count + 1)
+    for i in 0...count { precondition(book.series[i] == i + 1) }
+    for i in 0..<rounds { observeWrites(i * 4) }
+    print("ok indexed_writes keys=\(2 * count) reads=\(count) replacements=\(2 * rounds)")
+}

@@ -1,0 +1,102 @@
+// The visiting ring points into the home ring. Releasing the visitors must
+// collect their cycle without tearing down any station on the home route.
+import process
+import tasks
+
+class Counter {
+    let id: Int
+    let drops: Atomic<Int> = Atomic(0)
+}
+
+class Pass {
+    let counter: Counter
+}
+
+impl Drop for Pass {
+    func drop() { _ = self.counter.drops.add(1) }
+}
+
+actor Station {
+    let pass: Pass
+    var routes: [Station] = []
+}
+
+impl Station {
+    func connect(_ next: Station, hub: Station) {
+        // Two physical edges to the same station count as two references.
+        self.routes = [next, hub, next]
+    }
+
+    func step(_ expected: Int, via index: Int) -> Station {
+        precondition(self.pass.counter.id == expected)
+        precondition(self.pass.counter.drops.read() == 0)
+        return self.routes[index]
+    }
+}
+
+func ring(_ records: [Counter], hub: Station?) -> Station {
+    let stations = records.map { record in Station(pass: Pass(counter: record)) }
+    for i in 0..<stations.count {
+        stations[i].connect(stations[(i + 1) % stations.count], hub: hub ?? stations[0])
+    }
+    return stations[0]
+}
+
+func walk(_ entry: Station, base: Int, size: Int, via index: Int) -> Int {
+    var station = entry
+    var sum = 0
+    for n in 0..<size {
+        station = station.step(base + n, via: index)
+        sum += base + n
+        if n % 4 == 0 { tasks.yieldNow() }
+    }
+    _ = station.step(base, via: index)
+    return sum
+}
+
+func visit(_ visitors: [Counter], home: Station) {
+    let guest = ring(visitors, hub: .some(home))
+    let n = visitors.count
+    par let left = walk(guest, base: n, size: n, via: 0)
+    par let right = walk(guest, base: n, size: n, via: 2)
+    let hub = guest.step(n, via: 1)
+    _ = hub.step(0, via: 0)
+    precondition(left == n * (3 * n - 1) / 2 && right == left)
+    precondition(visitors.allSatisfy { record in record.drops.read() == 0 })
+    // Keep the guest root live through the entire check.
+    _ = guest.step(n, via: 0)
+}
+
+func checkRetired(_ records: [Counter]) {
+    // Collection is opportunistic. Allow other workers to finish teardown.
+    while records.contains(where: { record in record.drops.read() == 0 }) {
+        tasks.yieldNow()
+    }
+    precondition(records.allSatisfy { record in record.drops.read() == 1 })
+}
+
+func host(_ residents: [Counter], visitors: [Counter]) {
+    let home = ring(residents, hub: nil)
+    visit(visitors, home: home)
+    checkRetired(visitors)
+    precondition(residents.allSatisfy { record in record.drops.read() == 0 })
+    let n = residents.count
+    precondition(walk(home, base: 0, size: n, via: 2) == n * (n - 1) / 2)
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 256 } else { 8 }
+    let size = 16
+    for _ in 0..<rounds {
+        var residents: [Counter] = []
+        var visitors: [Counter] = []
+        for i in 0..<size {
+            residents = residents.appending(Counter(id: i))
+            visitors = visitors.appending(Counter(id: i + size))
+        }
+        host(residents, visitors: visitors)
+        checkRetired(residents)
+        checkRetired(visitors)
+    }
+    print("ok actor_cycles rings=\(rounds * 2) releases=\(rounds * size * 2)")
+}

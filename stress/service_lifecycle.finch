@@ -1,0 +1,152 @@
+// A database belongs to its serving scope. Client aliases may disappear
+// before shutdown, or survive it and observe a closed mailbox.
+import process
+import sync
+
+class Audit {
+    let attempts: Atomic<Int> = Atomic(0)
+    let closes: Atomic<Int> = Atomic(0)
+}
+
+class Connection {
+    let audit: Audit
+    var rows: Int = 0
+}
+
+impl Drop for Connection {
+    func drop() { _ = self.audit.closes.add(1) }
+}
+
+// The owner keeps a record containing a task-local class. Both the reply
+// and the startup error carry strings allocated on the owner task.
+struct Database {
+    let name: String
+    let generation: Int
+    let connection: Connection
+}
+
+struct OpenError: Equatable {
+    let path: String
+    let code: Int
+}
+
+struct Receipt {
+    let name: String
+    let key: String
+    let row: Int
+}
+
+let shared = Service<Database>()
+
+struct Store {
+    let generation: Int
+    let audit: Audit
+}
+
+impl Store {
+    func connect(_ fail: Bool) -> Result<Database, OpenError> {
+        _ = self.audit.attempts.add(1)
+        if fail {
+            return .err(OpenError(path: "missing-\(self.generation).db", code: 400 + self.generation))
+        }
+        return .ok(Database(name: "store-\(self.generation)", generation: self.generation,
+            connection: Connection(audit: self.audit)))
+    }
+
+    func open(_ handle: Service<Database>, in scope: Scope, fail: Bool = false) -> Result<Void, StartupError<OpenError>> {
+        scope.serve(handle) { self.connect(fail) }
+    }
+}
+
+func insert(_ handle: Service<Database>, key: String) -> Result<Receipt, ServiceError> {
+    handle.call { db in
+        db.connection.rows += 1
+        return Receipt(name: db.name, key: "\(key)-\(db.generation)", row: db.connection.rows)
+    }
+}
+
+func check(_ handle: Service<Database>, generation: Int) {
+    let audit = Audit()
+    let store = Store(generation: generation, audit: audit)
+    var original = handle
+    let client = original
+    original = Service<Database>()
+
+    let receipts: [Receipt] = withScope { scope in
+        let failure = store.open(client, in: scope, fail: true)
+        guard case let .err(.initialization(error)) = failure else {
+            precondition(false)
+            return []
+        }
+        precondition(error == OpenError(path: "missing-\(generation).db", code: 400 + generation))
+
+        let retry = store.open(client, in: scope)
+        precondition(retry.isOk)
+        let duplicate = store.open(client, in: scope)
+        guard case .err(.service(.unavailable)) = duplicate else {
+            precondition(false)
+            return []
+        }
+        guard case .err(.unavailable) = insert(original, key: "unused") else {
+            precondition(false)
+            return []
+        }
+
+        par let left = insert(client, key: "a")
+        par let right = insert(client, key: "b")
+        guard case let .ok(a) = left else { return [] }
+        guard case let .ok(b) = right else { return [] }
+        precondition(audit.closes.read() == 0)
+        return [a, b]
+    }
+
+    // Read both replies after the owner has dropped its state. Either
+    // caller can win the first row, but each must get its own key.
+    precondition(audit.closes.read() == 1)
+    precondition(receipts.count == 2)
+    let a = receipts[0]
+    let b = receipts[1]
+    precondition(a.name == "store-\(generation)" && b.name == a.name)
+    precondition(a.key == "a-\(generation)" && b.key == "b-\(generation)")
+    precondition((a.row == 1 && b.row == 2) || (a.row == 2 && b.row == 1))
+
+    guard case .err(.closed) = insert(client, key: "late") else {
+        precondition(false)
+        return
+    }
+    let restartRejected: Bool = withScope { scope in
+        let result = store.open(client, in: scope)
+        guard case .err(.service(.closed)) = result else { return false }
+        return true
+    }
+    precondition(restartRejected)
+    precondition(audit.attempts.read() == 2 && audit.closes.read() == 1)
+}
+
+func launch(_ scope: Scope, audit: Audit, generation: Int) {
+    let local = Service<Database>()
+    let store = Store(generation: generation, audit: audit)
+    precondition(store.open(local, in: scope).isOk)
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 256 } else { 12 }
+    check(shared, generation: 0)
+    guard case .err(.closed) = insert(shared, key: "module") else {
+        precondition(false)
+        return
+    }
+    for i in 1..<count {
+        check(Service<Database>(), generation: i)
+    }
+
+    // No clients remain after launch returns. Only the serving scope can
+    // retire the connections, exactly once each.
+    let audit = Audit()
+    withScope { scope in
+        for i in 0..<count { launch(scope, audit: audit, generation: i) }
+        precondition(audit.attempts.read() == count && audit.closes.read() == 0)
+    }
+    precondition(audit.closes.read() == count)
+    print("ok service_lifecycle retries=\(count) replies=\(count * 2) closes=\(count * 2)")
+}

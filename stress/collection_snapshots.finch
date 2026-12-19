@@ -1,0 +1,99 @@
+// Keep every version live while replacing and deleting entries in later
+// versions. A missing key and a present key containing nil are distinct.
+import process
+
+struct Snapshot {
+    let epoch: Int
+    let rows: [String]
+    let byId: [Int: String?]
+    let present: Set<Int>
+}
+
+func label(_ epoch: Int, _ key: Int) -> String {
+    "entry-\(key)-v\(epoch)-🐦"
+}
+
+// Reconstruct the expected contents directly from the epoch and key.
+// No expected values come from copies of the collections under test.
+func check(_ state: Snapshot, width: Int) -> Int {
+    precondition(state.rows.count == width)
+    var entries = 0
+    var checksum = 0
+    for key in 0..<width {
+        let expected = label(state.epoch, key)
+        precondition(state.rows[key] == expected)
+        let mode = (key + state.epoch) % 4
+        precondition(state.present.contains(key) == (mode != 0))
+        let stored = state.byId[key]
+        if mode == 0 {
+            precondition(stored == nil)
+        } else {
+            entries += 1
+            guard let stored else {
+                precondition(false)
+                return -1
+            }
+            if mode == 1 {
+                precondition(stored == nil)
+            } else {
+                precondition(stored == .some(expected))
+                checksum += (key + 1) * (state.epoch + 1)
+            }
+        }
+    }
+    precondition(state.byId.count == entries)
+    precondition(state.present.count == entries)
+    return checksum
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let width = if heavy { 1024 } else { 256 }
+    let rounds = if heavy { 256 } else { 40 }
+    var rows: [String] = []
+    var byId: [Int: String?] = [:]
+    var present = Set<Int>()
+    var history: [Snapshot] = []
+    for _ in 0..<width {
+        rows = rows.appending("")
+    }
+
+    for epoch in 0..<rounds {
+        // An odd stride visits every slot once for a power-of-two width.
+        for i in 0..<width {
+            let key = (i * 37 + epoch) % width
+            let text = label(epoch, key)
+            rows[key] = text
+            let mode = (key + epoch) % 4
+            if mode == 0 {
+                byId = byId.removing(key)
+                present = present.removing(key)
+            } else {
+                present = present.inserting(key)
+                if mode == 1 {
+                    byId[key] = nil
+                } else {
+                    byId[key] = .some(text)
+                }
+            }
+        }
+        // Debug formatting borrows a value read through a subscript.
+        let sample = [rows[epoch % width]]
+        precondition(f"{sample!r}" == "[\"\(sample[0])\"]")
+        let record = ["row": sample[0]]
+        precondition(f"{record!r}".contains(sample[0]))
+        let state = Snapshot(epoch: epoch, rows: rows, byId: byId, present: present)
+        history = history.appending(state)
+    }
+
+    precondition(history.count == rounds)
+    var checksum = 0
+    for i in 0..<rounds {
+        let state = history[rounds - 1 - i]
+        precondition(state.epoch == rounds - 1 - i)
+        checksum += check(state, width: width)
+    }
+    let expected = if heavy { 8631844864 } else { 13484800 }
+    precondition(checksum == expected)
+    print("ok collection_snapshots versions=\(rounds) keys=\(rounds * width) checksum=\(checksum)")
+}

@@ -1,0 +1,174 @@
+// A café imports sales and refunds from several tills. Stage the summaries,
+// reject a damaged log, then retry after the missing bytes have arrived.
+import bytes
+import fs
+import path
+import process
+import streams
+import strings
+import sync
+import tasks
+
+func logName(_ till: Int) -> String {
+    path.join("inbox", "till-\(till).bin")
+}
+
+// Each pair occupies 31 bytes. The 11-byte header puts the first 16 KiB
+// chunk boundary between the two bytes of a signed price.
+func logBytes(_ till: Int, rows: Int) -> [UInt8] {
+    var data = "FINCHLOG/1\n".utf8.toArray()
+    for i in 0..<rows {
+        let sale = i % 2 == 0
+        let cents = if sale { 300 + i + till } else { -(300 + i) }
+        let shop = if sale { "café" } else { "cafe\u{301}" }
+        let record = bytes.ByteWriter.empty()
+        record.writeU32LE(UInt32(till * rows + i))
+        record.writeZigZagVarint(Int64(cents))
+        record.writeLengthPrefixedU32BE(shop.utf8.toArray())
+        data = data.appending(contentsOf: record.toBytes())
+    }
+    precondition(data.count == 11 + 31 * (rows / 2))
+    return data
+}
+
+struct Sales {
+    let till: Int
+    let count: Int
+    let cents: Int
+}
+
+func summarize(_ root: fs.Root, till: Int, rows: Int) -> Result<Sales, fs.FsError> {
+    let name = logName(till)
+    var carry: [UInt8] = []
+    var count = 0
+    var cents = 0
+    var header = true
+    root.readChunks(name) { chunk in
+        let data = carry.appending(contentsOf: chunk)
+        let reader = bytes.ByteReader.fromBytes(data)
+        if header {
+            precondition(reader.readExact(11).unwrapOr([]) == "FINCHLOG/1\n".utf8.toArray())
+        }
+        // Commit only complete records. A partial record begins the next read.
+        var consumed = reader.position()
+        while !reader.isAtEnd() {
+            guard let id = reader.readU32LE().ok() else {
+                precondition(reader.position() == consumed)
+                break
+            }
+            guard let price = reader.readZigZagVarint().ok() else {
+                precondition(reader.position() == consumed + 4)
+                break
+            }
+            guard let raw = reader.readLengthPrefixedU32BE().ok() else {
+                precondition(reader.position() == consumed + 6)
+                break
+            }
+            let shop = strings.decode(raw, as: .utf8).mapError { _ in fs.FsError.invalidInput(name) }?
+            precondition(shop.normalized(.nfc) == "café")
+            precondition(Int(id) == till * rows + count)
+            if count % 2 == 0 {
+                precondition(Int(price) - count - till == 300)
+            } else {
+                precondition(Int(price) + count == -300)
+            }
+            cents += Int(price)
+            count += 1
+            consumed = reader.position()
+        }
+        carry = data.slice(consumed..<data.count)
+        if header {
+            // 11 header bytes + 528 pairs + one ID + half a price = 16 KiB.
+            precondition(count == 1056 && carry.count == 5)
+            precondition(reader.remaining() == 1)
+            header = false
+        }
+        return .ok(())
+    }?
+    precondition(!header)
+    if !carry.isEmpty || count != rows { return .err(.invalidInput(name)) }
+    return .ok(Sales(till: till, count: count, cents: cents))
+}
+
+class Workers {
+    let active: Atomic<Int> = Atomic(0)
+}
+
+func publish(_ root: fs.Root, tills: Int, rows: Int, quota: Int) -> Result<Int, fs.FsError> {
+    let pending = root.stageDirectory("report")?
+    let workers = Workers()
+    let published: Result<Int, fs.FsError> = scoped {
+        let output = pending.root()
+        let reports = (0..<tills).stream().parMapOrdered(limit: 4, maxInFlight: 5) { till in
+            scoped(acquire: { workers.active.add(1) }) { current in
+                precondition(current <= quota)
+                tasks.yieldNow()
+                return summarize(root, till: till, rows: rows)
+            } onExit: { _ in
+                _ = workers.active.add(-1)
+            }
+        }
+        var next = 0
+        var total = 0
+        for result in reports {
+            let report = result?
+            precondition(report.till == next)
+            let stem = path.parse(logName(report.till)).stem
+            output.atomicWriteString("\(stem).csv", "\(report.count),\(report.cents)\n")?
+            total += report.cents
+            next += 1
+        }
+        precondition(next == tills)
+        pending.finish()?
+        return .ok(total)
+    } onExit: {
+        pending.abandon()
+    }
+    precondition(pending.isClosed() && workers.active.read() == 0)
+    return published
+}
+
+func main() -> Result<Void, fs.FsError> {
+    let heavy = process.args().contains("--heavy")
+    let tills = if heavy { 32 } else { 6 }
+    let rows = if heavy { 4096 } else { 1152 }
+    let files = fs.MemFs.empty()
+    let root = files.openRoot("/")?
+    root.createDirAll("inbox")?
+    for till in 0..<tills {
+        root.atomicWriteBytes(logName(till), logBytes(till, rows: rows))?
+    }
+
+    let damaged = logName(2)
+    let complete = root.readBytes(damaged)?
+    let truncated = complete.slice(0..<(complete.count - 1))
+    var invalid = complete
+    // The first shop name follows the header, ID, price and text length.
+    invalid[11 + 4 + 2 + 4] = UInt8(255)
+    for broken in [truncated, invalid] {
+        root.atomicWriteBytes(damaged, broken)?
+        let failed = publish(root, tills: tills, rows: rows, quota: 4)
+        precondition(failed.err() == .some(.invalidInput(damaged)))
+        precondition(!files.exists("/report"))
+    }
+    root.atomicWriteBytes(damaged, complete)?
+
+    // Each sale/refund pair contributes exactly till - 1 cents.
+    let expected = rows / 2 * (tills * (tills - 1) / 2 - tills)
+    for limit in [1, 4] {
+        let total = tasks.withPool(limit: limit) {
+            publish(root, tills: tills, rows: rows, quota: limit)
+        }?
+        precondition(total == expected)
+        precondition((root.readDir("report")?).count == tills)
+        for till in 0..<tills {
+            let line = root.readString("report/till-\(till).csv")?
+            precondition(line == "\(rows),\(rows / 2 * (till - 1))\n")
+        }
+        files.removeDirAll("/report")?
+    }
+    files.removeDirAll("/inbox")?
+    precondition((root.readDir(".")?).isEmpty)
+    print("ok ledger_import tills=\(tills) rows=\(rows * tills) cents=\(expected)")
+    return .ok(())
+}

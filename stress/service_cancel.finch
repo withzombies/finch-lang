@@ -1,0 +1,195 @@
+// The caller may be interrupted before a factory returns or after the
+// owner has started a request. Neither case resumes the caller's body.
+import process
+import sync
+import tasks
+
+let opening = Atomic(0)
+let cleaned = Atomic(0)
+let dispatched = Atomic(0)
+let finish = Atomic(0)
+let continued = Atomic(0)
+
+func openSlowly() -> Result<String, Never> {
+    scoped {
+        _ = opening.add(1)
+        tasks.sleep(milliseconds: 60_000)
+        precondition(false)
+    } onExit: {
+        _ = cleaned.add(1)
+    }
+    return .ok("unexpected")
+}
+
+func cancelStartup(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let client = Service<String>()
+    withScope { outer in
+        outer.spawn {
+            while opening.read() < n { tasks.yieldNow() }
+            stop.cancel()
+        }
+        let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
+            if n % 2 == 0 {
+                _ = outer.serve(client, openSlowly)
+                _ = continued.add(1)
+            } else {
+                withScope { owner in
+                    _ = owner.serve(client, openSlowly)
+                    _ = continued.add(1)
+                }
+            }
+            return .ok(n)
+        }
+        match result {
+            case .err(.cancelled) => {}
+            case _ => precondition(false)
+        }
+    }
+    precondition(cleaned.read() == n && continued.read() == 0)
+}
+
+class Counter { var requests: Int = 0 }
+struct Receipt {
+    let name: String
+    let tags: [String]
+    let id: Int
+}
+
+func openCounter() -> Result<Counter, Never> { .ok(Counter()) }
+
+func cancelRequest(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let client = Service<Counter>()
+    let checked: Bool = withScope { owner in
+        precondition(owner.serve(client, openCounter).isOk)
+        owner.spawn {
+            while dispatched.read() < n { tasks.yieldNow() }
+            stop.cancel()
+        }
+        let result = tasks.withCancellation(stop) { () -> Result<Int, ServiceError> in
+            let receipt: Receipt = client.call { counter in
+                counter.requests += 1
+                _ = dispatched.add(1)
+                while finish.read() < n { tasks.yieldNow() }
+                return Receipt(name: "item-\(n)", tags: ["a-\(n)", "b-\(n)"], id: counter.requests)
+            }?
+            _ = continued.add(1)
+            return .ok(receipt.id)
+        }
+        // The owner can only produce the late receipt after the caller left.
+        _ = finish.add(1)
+        guard case .err(.cancelled) = result else { return false }
+        let snapshot = client.call { counter in counter.requests }
+        return snapshot == .ok(1) && continued.read() == 0
+    }
+    precondition(checked)
+}
+
+// The owner may publish before the cancelled client reaches the scheduler.
+// Alternate success, a typed factory error, and cancellation before admission.
+func cancelAtStartup(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let client = Service<String>()
+    let before = n % 3 == 0
+    withScope { owner in
+        let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
+            if before { stop.cancel() }
+            _ = owner.serve(client) { () -> Result<String, String> in
+                precondition(!before)
+                stop.cancel()
+                if n % 3 == 1 { return .err("failed-\(n)") }
+                return .ok("opened-\(n)")
+            }
+            _ = continued.add(1)
+            return .ok(n)
+        }
+        match result {
+            case .err(.cancelled) => {}
+            case _ => precondition(false)
+        }
+        let reply = client.call { state in state }
+        match reply {
+            case .err(.unavailable) => precondition(before)
+            case .err(.closed) => precondition(!before)
+            case _ => precondition(false)
+        }
+    }
+    precondition(continued.read() == 0)
+}
+
+func cancelAtReply(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let client = Service<Counter>()
+    withScope { owner in
+        precondition(owner.serve(client, openCounter).isOk)
+        let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
+            _ = client.call { counter in
+                counter.requests += 1
+                stop.cancel()
+                return "answer-\(n)"
+            }
+            _ = continued.add(1)
+            return .ok(n)
+        }
+        match result {
+            case .err(.cancelled) => {}
+            case _ => precondition(false)
+        }
+        let snapshot = client.call { counter in counter.requests }
+        precondition(snapshot == .ok(1) && continued.read() == 0)
+    }
+}
+
+func waitForShutdown(_ client: Service<Int>, _ ready: Atomic<Int>, _ n: Int) {
+    withScope { owner in
+        let opened = owner.serve(client) { () -> Result<Int, Never> in .ok(n) }
+        precondition(opened.isOk)
+        _ = ready.add(1)
+        tasks.sleep(milliseconds: 60_000)
+        precondition(false)
+    }
+}
+
+// A healthy caller waiting while the owner shuts down gets a service error.
+// It cannot tell whether work already dispatched had observable effects.
+func stopOwner(_ n: Int) {
+    let stop = tasks.Cancellation()
+    let ready = Atomic(0)
+    let client = Service<Int>()
+    withScope { outer in
+        outer.spawn {
+            let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
+                waitForShutdown(client, ready, n)
+                return .ok(n)
+            }
+            match result {
+                case .err(.cancelled) => {}
+                case _ => precondition(false)
+            }
+        }
+        while ready.read() == 0 { tasks.yieldNow() }
+        let reply = client.call { value in
+            stop.cancel()
+            tasks.sleep(milliseconds: 60_000)
+            precondition(false)
+            return "late-\(value)"
+        }
+        match reply {
+            case .err(.outcomeUnknown) => {}
+            case _ => precondition(false)
+        }
+    }
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 256 } else { 8 }
+    for i in 0..<count {
+        cancelStartup(i + 1)
+        cancelRequest(i + 1)
+        cancelAtStartup(i)
+        cancelAtReply(i)
+        stopOwner(i)
+    }
+    print("ok service_cancel interrupted=\(count * 4) shutdowns=\(count) cleanups=\(cleaned.read()) late=\(finish.read())")
+}

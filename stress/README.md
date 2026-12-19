@@ -1,0 +1,148 @@
+# Stress testing Finch
+
+Each program here is a small application with an answer it can check. Run the
+ordinary suite from the workspace root. The test runner asks Cargo to build
+the matching runtime. You'll need a native linker, an executable temporary
+directory and permission to bind a loopback socket. If your system mounts
+`/tmp` with `noexec`, set `TMPDIR` to a directory that permits execution.
+On Linux, check the [library and kernel requirements](../guide/src/getting-started.md#building-a-native-program-for-linux)
+including support for `io_uring`.
+
+```sh
+cargo test --locked -p finchc --test stress -- --nocapture
+cargo test --locked -p finchc --test actor_cancel_cycles
+```
+
+The [runner](../crates/finchc/tests/stress.rs) reads all 30 stand-alone
+`.finch` programs once at startup. A generated program also exercises large
+call graphs and long chains of optional calls. The runner disables the build
+cache, compiles each input with and without Finch optimizations and launches
+each executable in a fresh process.
+A run must succeed, print one line beginning with `ok <file stem> ` and give
+the same answer in both builds. The programs use `precondition` so checks
+survive optimization. A timeout catches hangs. Timing does not decide whether
+a program passes. Compilation has a 120-second limit per build. Each normal
+run and leak scan has 30 seconds. Each heavy run has 120 seconds.
+
+## Replay one case
+
+Use the file name without `.finch`, or `call_shapes` for the generated case.
+A typo fails the test. The output identifies the suite, case, build mode
+and run number. The elapsed time covers one native run and excludes the
+compiler and leak scanner.
+
+```sh
+FINCH_STRESS_CASE=iterator_resume cargo test --locked -p finchc --test stress native_stress -- --exact --nocapture
+FINCH_STRESS_CASE=call_shapes cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
+```
+
+To investigate an intermittent failure, set `FINCH_STRESS_RUNS` to a
+positive integer. This replaces the default number of runs **per case and
+build mode**. Each run starts a fresh process and must match the first
+answer. The runner stops at the first failure. For example, this builds
+the socket handoff program twice and starts 200 processes.
+
+```sh
+FINCH_STRESS_CASE=socket_handoff FINCH_STRESS_RUNS=100 cargo test --locked -p finchc --test stress native_stress -- --exact --nocapture
+```
+
+## Run larger inputs and check for leaks
+
+For larger inputs, run the heavy suite. By default, each case runs three
+times per Finch build mode with `--heavy`. On macOS the separate leak suite
+also runs each ordinary workload under `leaks --atExit`. The scanner must find
+zero leaked bytes and the program must still print its expected answer.
+The scanner looks for unreachable allocations. The weak references and
+release counters in the programs also detect objects kept alive too long
+by a reachable reference.
+
+```sh
+cargo build --locked --release -p finchc -p finch-rt
+cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
+# macOS only
+cargo test --locked --release -p finchc --test stress native_leaks -- --ignored --exact --nocapture
+```
+
+To run all three suites against the same inputs in one test process, use
+`cargo test --locked --release -p finchc --test stress -- --include-ignored --nocapture --test-threads=1`.
+The defaults give 62 ordinary runs, 186 heavy runs and, on macOS,
+62 reference runs paired with 62 scans. Each suite builds 31 programs in two modes.
+The timeout regression also checks that a timed-out program leaves no worker
+process holding the test's output pipes open.
+
+## What each test catches
+
+| Workload | What must hold on a large run |
+| --- | --- |
+| [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |
+| [Independent actors](actor_independent.finch) | Eight actors make 640,000 increments. Each caller checks every result against its own sequence. |
+| [Crowded mailbox](actor_mailbox.finch) | 320 callers compete in each of 24 waves. Each issued ticket must point back to its unique owner, even after yielding in a turn. |
+| [Withdrawal](actor_withdraw.finch) | 1,536 cancelled callers leave no effects. A separate ledger checks that the 1,536 surviving callers get every ticket exactly once. The same actor can be used again. |
+| [Array appends](append_ownership.finch) | Build 196,608 rows through fields, closures and local variables. Keep saved arrays intact. Check 1,024 cancellations and 2,048 final releases. |
+| [Cancellation boundaries](cancellation_boundaries.finch) | Interrupt work before entry, during waits, and after producing a result. Include nested deadlines and race losers. Count 3,587 drops and zero resumed cancelled bodies. |
+| [Reusable closures](closure_reuse.finch) | Alternate 65,536 calls to two bound methods with distinct receivers. Check 65,536 spawns and 65,537 service requests. Reuse one factory after both successful and rejected service startup, then check that local updates leave the service state alone. |
+| [Interrupted codecs](codec_cancel.finch) | Cancel 512 encodes and 512 decodes while user code owns the record. All 1,024 cleanups must still run. |
+| [Shipping records](codec_records.finch) | Compare 32,768 shipments with literal JSON through synthesized and handwritten codecs and two writers. Distinguish an omitted field from an explicit null and reject bad nested records. |
+| [Collection snapshots](collection_snapshots.finch) | Revisit 256 versions after mutation. Deletion must differ from a stored optional with value `nil`. |
+| [Comparisons](comparisons.finch) | Rank 32,768 tickets by priority even when IDs differ. Verify equality, ordering and enum payloads across 524,288 comparison calls. |
+| [Indexed writes](indexed_writes.finch) | Write 65,536 keys while readers hold earlier versions and append 32,768 values using the same array as input. Watch 2,048 replacements from inside finalizers. |
+| [Iterator state](iterator_resume.finch) | Resume the same cursor through 20 generic adapters and a saved bookmark. Check early exits, exhaustion, an original UTF-8 snapshot and over two million pulls. |
+| [Ledger import](ledger_import.finch) | Import 131,072 sales and refunds from 32 tills with one worker and four. Recover a split varint at the first 16 KiB boundary of every file. Truncated and malformed UTF-8 logs must drain workers without publishing a partial report. Uses an in-memory filesystem. |
+| [Nested writes](nested_updates.finch) | Edit 16,384 spreadsheet pages. Evaluate the base and each index once, keep aliases intact, and preserve sibling cells when the right-hand side also edits the sheet. |
+| [Numeric conversions](numeric_conversions.finch) | Exercise 4,194,304 values. Compare checked and low-bit conversions with arithmetic on a wider integer and check that inputs are evaluated once. |
+| [Optional orders](optional_orders.finch) | Trace 163,840 checkouts. Verify which arguments run, whether the quote succeeds, how `?` propagates an error, and all 131,072 releases. |
+| [Parcel handoff](parcel_handoff.finch) | Move two parcels through 16,384 nested handoffs with one worker and four. Read each reply twice while a sibling checks the original labels. Verify both final releases and all 2,048 receipt drops, including the unread half. |
+| [Resource lifetimes](resource_lifetimes.finch) | 300,000 final releases invalidate weak references before `Drop`. Check 600,000 cleanup actions across success and early exits. |
+| [Scope fan-out](scope_fanout.finch) | Start 16,384 children in one scope with at most 64 jobs outstanding. Verify every job's identity and its own visit count after the scope drains. Use `--batches` to run the same jobs in 128 smaller scopes. |
+| [Lexical lifetimes](scope_exits.finch) | Issue 19 permits in each of 16,384 batches. A weak observer must see each permit expire before the next request. Check 311,296 releases across guards, loop exits, cursor aliases, closures and results. |
+| [Interrupted service calls](service_cancel.finch) | Interrupt 1,024 calls, including startup and work in progress. Check recovery and 256 orderly shutdowns. |
+| [Service lifetimes](service_lifecycle.finch) | Retry startup 256 times. Check 512 replies and 512 releases while aliases disappear before shutdown or outlive the serving scope. |
+| [Service mailbox](service_mailbox.finch) | Cancel 6,144 writers before their callbacks can run. In each of 32 rounds the surviving reader must still receive its reply. |
+| [Socket handoff](socket_handoff.finch) | Three tasks share a TCP socket. Cancel one, deliver two distinct bytes, then read a sentinel on the same connection. Rotate the cancellation across 768 rounds with a three-slot pool and an unlimited pool. Check all 2,304 cleanups. |
+| [Stable sorting](sorting.finch) | Bound comparisons on 131,072 reversed integers. Check 32,769 jobs against an independent bucket walk. Include NaNs, grapheme clusters and 256 releases when interrupted mid-sort. |
+| [Stream draining](stream_drain.finch) | Check 32,768 samples from eight stations and 8,192 from 128 stations. Each station must preserve order and stay within one pending read or item. Check cleanup and semaphore reuse after 256 early breaks and 256 propagated errors. |
+| [Trait dispatch](trait_dispatch.finch) | A million samples select the right methods on types with identical storage. Check bound methods and distinguish generic arguments on the receiver from those on the method. |
+| [Trait erasure](trait_erasure.finch) | Reorder and narrow trait bounds on 100,000 awards. Check results through optionals, errors and parallel calls. A weak observer must clear on every iteration. |
+| [Unicode](utf8_roundtrip.finch) | Independently reconstruct the bytes of every Unicode scalar. Check transcodings, JSON round trips and malformed inputs. |
+| Generated calls | Resolve two overloads with 128 defaults, follow 512 forwarding calls and terminate a 128-function recursion cycle at the right function. Check all 48 optional calls with a present receiver, no calls with a missing one, and exactly 11 calls if the chain ends early. |
+
+The service and stream programs check observable results across many
+schedules. Cancellation can arrive before a task joins a queue. The
+[service handoff test](../crates/finch-rt/src/sync/service/tests.rs) waits
+until two callers are queued, then cancels the first after its wake and
+before admission. The [semaphore tests](../crates/finch-rt/tests/sync_and_scopes.rs)
+also control when a waiter can resume. The stream test deliberately fills
+the current runtime's eager producers before pulling more data.
+
+[Actor cancellation tests](../crates/finchc/tests/actor_cancel_cycles.rs)
+run 34 scenarios per build mode. They run separately because some programs
+**should** trap. For example, a pending
+child can still return an error and release two nested turns. When that child
+succeeds, the same calls must produce an actor deadlock diagnostic. Each
+case runs in a bounded subprocess so a trap cannot terminate the test runner.
+
+[Conversion tests](../crates/finchc/tests/numeric_conversions.rs) compare
+1,292 native results for all 100 integer type pairs with an independent
+128-bit reference calculation. Run them with
+`cargo test --locked -p finchc --test numeric_conversions`.
+
+The [multi-module test](../crates/finchc/tests/multi_module_specialization.rs)
+builds a package with two sibling modules that each define a type called `Item`.
+It checks 8,192 prices in both modes. Run it with
+`cargo test --locked -p finchc --test multi_module_specialization`.
+
+## Run a standalone executable
+
+```sh
+cargo build --locked --release -p finchc -p finch-rt
+work=$(mktemp -d)
+target/release/finchc build stress/actor_independent.finch --release --no-cache \
+    --runtime-lib target/release/libfinch_rt.a -o "$work/counters"
+"$work/counters" --heavy --serial
+"$work/counters" --heavy
+```
+
+These two commands do the same number of increments. The first uses one
+task and one actor. The second splits the work over eight independent tasks
+and actors. Compare repeated runs on the same machine. For compiler timings,
+see the [compiler review](../docs/compiler-review.md).

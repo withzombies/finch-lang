@@ -1,0 +1,133 @@
+// A slow consumer must not cause speculative reads from independent feeds.
+import process
+import streams
+import sync
+import tasks
+
+class Station { let started: Atomic<Int> = Atomic(0) }
+
+class Window {
+    let connected: Atomic<Int> = Atomic(0)
+    let reading: Atomic<Int> = Atomic(0)
+}
+
+struct Sample {
+    let station: Int
+    let sequence: Int
+}
+
+func collect(_ limit: Int, stations count: Int) {
+    let window = Window()
+    var stations: [Int] = []
+    for i in 0..<count { stations = stations.appending(i) }
+    let sources = stations.map { _ in Station() }
+    let feeds = stations.map { station in
+        (0..<limit).stream().map { n in
+            _ = sources[station].started.add(1)
+            if n == 0 {
+                _ = window.connected.add(1)
+            } else {
+                // Merge may have one pending read or item per source.
+                precondition(window.reading.read() == 1)
+            }
+            return Sample(station: station, sequence: n)
+        }
+    }
+    streams.merge(feeds).withCursor { cursor in
+        // Exercise this runtime's eager producers. Waiting before the first
+        // pull makes a second speculative read observable at every station.
+        while window.connected.read() < stations.count { tasks.yieldNow() }
+        var next = stations.map { _ in 0 }
+        _ = window.reading.add(1)
+        for sample in cursor {
+            precondition(sample.sequence == next[sample.station])
+            next[sample.station] += 1
+            // Taking an item frees its slot. Check the other stations too,
+            // while their pending items are still waiting for a turn.
+            for station in stations {
+                precondition(sources[station].started.read() <= next[station] + 1)
+            }
+        }
+        for count in next { precondition(count == limit) }
+    }
+}
+
+class Subscription {
+    let connection: Semaphore = Semaphore(1)
+    let entered: Atomic<Int> = Atomic(0)
+    let closed: Atomic<Int> = Atomic(0)
+    let produced: Atomic<Int> = Atomic(0)
+}
+
+// One station waits for a connection that the caller holds throughout the
+// traversal. Only cancellation can run its cleanup before the loop exits.
+func read(_ sub: Subscription, through last: Int, fail: Bool) -> Result<Int, Int> {
+    let stalled = [-1].stream().map { n -> Result<Int, Int> in
+        let value = scoped {
+            _ = sub.entered.add(1)
+            return sub.connection.withPermit { n }
+        } onExit: {
+            _ = sub.closed.add(1)
+        }
+        return .ok(value)
+    }.buffer(capacity: 1)
+    let active = (0..<(last + 1024)).stream().map { n -> Result<Int, Int> in
+        _ = sub.produced.add(1)
+        if fail && n == last { return .err(n) }
+        return .ok(n)
+    }.buffer(capacity: 1)
+    var received = 0
+    for sample in streams.merge(stalled, active) {
+        precondition(sample.isErr == (fail && received == last))
+        if received == last {
+            // Let the merge slot and the buffer fill while we hold this item.
+            while sub.entered.read() == 0 || sub.produced.read() < last + 3 {
+                tasks.yieldNow()
+            }
+            precondition(sub.closed.read() == 0)
+        }
+        let value = sample?
+        precondition(value == received)
+        received += 1
+        if value == last { break }
+    }
+    precondition(sub.closed.read() == 1)
+    return .ok(received)
+}
+
+func checkExit(_ last: Int, fail: Bool) {
+    let sub = Subscription()
+    sub.connection.withPermit {
+        let result = read(sub, through: last, fail: fail)
+        match result {
+            case let .ok(n) => precondition(!fail && n == last + 1)
+            case let .err(n) => precondition(fail && n == last)
+        }
+        precondition(sub.entered.read() == 1 && sub.closed.read() == 1)
+        // Beyond the consumed prefix, allow a merge slot, a buffered item
+        // and a producer waiting to enqueue.
+        precondition(sub.produced.read() <= last + 4)
+    }
+    // Cancellation before or during the wait must leave the permit usable.
+    precondition(sub.connection.tryWithPermit { true } == .some(true))
+}
+
+func main() {
+    let args = process.args()
+    if args.contains("--wide") {
+        collect(64, stations: 128)
+        print("ok stream_drain samples=8192 stations=128")
+        return
+    }
+    let heavy = args.contains("--heavy")
+    let rounds = if heavy { 256 } else { 8 }
+    let samples = if heavy { 4096 } else { 128 }
+    for round in 0..<rounds {
+        checkExit(round % 32, fail: false)
+        checkExit(round % 32, fail: true)
+    }
+    collect(samples, stations: 8)
+    if heavy { collect(64, stations: 128) }
+    let wide = if heavy { 8192 } else { 0 }
+    print("ok stream_drain samples=\(samples * 8 + wide) breaks=\(rounds) errors=\(rounds)")
+}

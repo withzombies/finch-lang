@@ -1,0 +1,96 @@
+/// More requests than the actor's 64 admitted slots. No check depends on
+/// which task arrives first, which worker runs it, or the order of replies.
+import process
+import tasks
+
+class Wave {
+    let callers: Int
+    let ready: Atomic<Int>
+}
+
+struct Ticket {
+    let number: Int
+    let name: String
+}
+
+actor TicketDesk {
+    var owners: [String]
+    var sold: Int
+    var total: Int { self.sold }
+}
+
+impl TicketDesk {
+    func issue(_ name: String, wave: Wave) -> Ticket {
+        // Keep the first turn until every caller has reached the desk.
+        while wave.ready.read() < wave.callers {
+            tasks.sleep(milliseconds: 1)
+        }
+        let number = self.owners.count
+        tasks.yieldNow()
+        self.owners = self.owners.appending(name)
+        self.sold += 1
+        return Ticket(number: number, name: name)
+    }
+
+    func owner(of ticket: Ticket) -> String {
+        self.owners[ticket.number]
+    }
+
+    func closeWave() -> [String] {
+        let names = self.owners
+        self.owners = []
+        return names
+    }
+}
+
+func reserve(_ desk: TicketDesk, wave: Wave, name: String) -> Ticket {
+    _ = wave.ready.add(1)
+    return desk.issue(name, wave: wave)
+}
+
+func check(_ ticket: Ticket, from desk: TicketDesk, expected name: String) {
+    // Every name is unique, so two callers cannot both pass this round trip
+    // with the same ticket number. Check again after the issuing turn ends.
+    precondition(ticket.name == name)
+    precondition(desk.owner(of: ticket) == name)
+}
+
+func bookPair(_ desk: TicketDesk, wave: Wave, group: Int) {
+    let left = "group-\(group)-a"
+    let right = "group-\(group)-b"
+    par let a = reserve(desk, wave: wave, name: left)
+    par let b = reserve(desk, wave: wave, name: right)
+    check(a, from: desk, expected: left)
+    check(b, from: desk, expected: right)
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let pairs = if heavy { 160 } else { 80 }
+    let rounds = if heavy { 24 } else { 4 }
+    let desk = TicketDesk(owners: [], sold: 0)
+    for round in 0..<rounds {
+        let wave = Wave(callers: pairs * 2, ready: Atomic(0))
+        withScope { scope in
+            for pair in 0..<pairs {
+                let group = round * pairs + pair
+                scope.spawn {
+                    bookPair(desk, wave: wave, group: group)
+                }
+            }
+        }
+        precondition(wave.ready.read() == wave.callers)
+        // Reconstruct the whole manifest outside the spawned closures. A
+        // duplicated loop capture could otherwise pass the per-caller checks.
+        var expected: [String] = []
+        for group in (round * pairs)..<((round + 1) * pairs) {
+            expected = expected.appending("group-\(group)-a")
+            expected = expected.appending("group-\(group)-b")
+        }
+        let names = desk.closeWave()
+        precondition(names.count == wave.callers)
+        precondition(names.sorted() == expected.sorted())
+        precondition(desk.total == (round + 1) * wave.callers)
+    }
+    print("ok actor_mailbox rounds=\(rounds) callers=\(pairs * 2) tickets=\(desk.total)")
+}

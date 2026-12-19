@@ -1,0 +1,97 @@
+// Read a batch up to the first closed register. Each order goes through a
+// single checkout. A missing order skips the quote. A bad quote aborts
+// checkout, and only a large order needs an extra approval.
+import process
+
+class Audit {
+    var path: Int = 0
+    var closed: Int = 0
+    var drops: Int = 0
+}
+
+class Ticket {
+    let audit: Audit
+}
+
+impl Drop for Ticket {
+    func drop() {
+        precondition(self.audit.path % 10 == 5)
+        self.audit.drops += 1
+    }
+}
+
+struct Order {
+    let ticket: Ticket
+    let item: String
+    let total: Int
+}
+
+func open(_ audit: Audit, _ code: Int) -> Order? {
+    audit.path = 1
+    if code == 0 { return nil }
+    return .some(Order(ticket: Ticket(audit: audit), item: "apples", total: 0))
+}
+
+func quote(_ audit: Audit, _ code: Int) -> Result<Int, Int> {
+    audit.path = audit.path * 10 + 2
+    if code == 1 { return .err(code) }
+    return .ok(code * 10)
+}
+
+func missing(_ audit: Audit) -> Int {
+    audit.path = audit.path * 10 + 3
+    return 0
+}
+
+func approve(_ audit: Audit, _ amount: Int) -> Bool {
+    audit.path = audit.path * 10 + 4
+    return amount == 30
+}
+
+func checkout(_ audit: Audit, _ code: Int) -> Result<Int, Int> {
+    return scoped(acquire: { open(audit, code) }) { original in
+        let priced = original?.copy(total: quote(audit, code)?)
+        precondition(priced?.item == original?.item)
+        let amount = priced?.total ?? missing(audit)
+        if amount > 0 && (amount < 30 || approve(audit, amount)) {
+            return .ok(amount)
+        }
+        return .ok(0)
+    } onExit: { original in
+        precondition(original.isNone == (code == 0))
+        precondition((original?.total ?? 0) == 0)
+        audit.path = audit.path * 10 + 5
+        audit.closed += 1
+    }
+}
+
+func batch(_ audit: Audit) -> Int {
+    // Each digit records an event. Open (1), quote (2), missing (3),
+    // approve (4), close (5). Failed quotes must go straight to close.
+    let paths = [135, 125, 125, 1245, 1245]
+    let expected: [Result<Int, Int>] = [.ok(0), .err(1), .ok(20), .ok(30), .ok(0)]
+    var sum = 0
+    for code in [0, 1, 2, 3, 4, -1, 2] {
+        if code < 0 { break }
+        let priced = checkout(audit, code)
+        precondition(priced == expected[code])
+        precondition(audit.path == paths[code])
+        guard let amount = priced.ok() else {
+            precondition(priced.err() == .some(1) && code == 1)
+            continue
+        }
+        if amount == 0 { continue }
+        sum += amount
+    }
+    return sum
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 32_768 } else { 1_024 }
+    let audit = Audit()
+    for i in 0..<rounds {
+        precondition(batch(audit) == 50)
+        precondition(audit.closed == (i + 1) * 5 && audit.drops == (i + 1) * 4)
+    }
+    print("ok optional_orders checkouts=\(audit.closed) drops=\(audit.drops)")
+}

@@ -1,0 +1,133 @@
+// Erasing a concrete type keeps its value and the correct method for every
+// trait. Reordering the traits changes which method comes first.
+import process
+
+trait Scored {
+    func points() -> Int
+    func doubled() -> Int { self.points() * 2 }
+}
+trait Named {
+    func label(_ prefix: String) -> String
+}
+struct Medal {
+    let value: Int
+    let name: String
+}
+impl Scored for Medal { func points() -> Int { self.value } }
+impl Named for Medal { func label(_ prefix: String) -> String { prefix + self.name } }
+
+struct Award {
+    let prize: any Scored
+    var extra: any Scored { Medal(value: 2, name: "Extra") }
+}
+enum Event { case won(any Scored) }
+func implicit(_ n: Int) -> any Scored { Medal(value: n, name: "Gold") }
+func erase<T: Scored>(_ item: T) -> any Scored { item }
+func optional() -> (any Scored)? { .some(Medal(value: 4, name: "Optional")) }
+func explicit() -> any Scored { return Medal(value: 5, name: "Silver") }
+
+func checkValues() {
+    let prize = Medal(value: 3, name: "Bronze")
+    let a = Award(prize: prize)
+    let b = a.copy(prize: Medal(value: 8, name: "Blue"))
+    precondition(a.prize.points() == 3)
+    precondition(b.prize.doubled() == 16)
+    precondition(a.extra.points() == 2)
+    var item = implicit(7)
+    precondition(item.points() == 7)
+    item = prize
+    precondition(item.points() == 3)
+    let pair: (any Scored, Int) = (prize, 1)
+    precondition(pair.0.points() == 3)
+    let c: () -> any Scored = { prize }
+    precondition(c().points() == 3)
+    let e: Event = .won(prize)
+    match e { case let .won(winner) => precondition(winner.points() == 3) }
+    let f = optional() ?? prize
+    precondition(f.points() == 4)
+    var awards: [any Scored] = [prize, explicit()]
+    awards[0] = Medal(value: 6, name: "Six")
+    precondition(awards[0].points() + awards[1].points() == 11)
+    precondition(erase(prize).points() == 3)
+}
+
+func generic<T: Named>(_ x: T) -> String { x.label("g") }
+func reverse(_ item: any Named & Scored & Send) {
+    precondition(item.points() == 11)
+    precondition(item.doubled() == 22)
+    precondition(item.label("r") == "rBadge")
+}
+func project(_ item: any Scored & Named & Send) -> any Named { item }
+func checkBounds(_ item: any Scored & Named & Send) {
+    precondition(item.points() == 11)
+    precondition(item.doubled() == 22)
+    precondition(item.label("d") == "dBadge")
+    precondition(generic(item) == "gBadge")
+    precondition(project(item).label("p") == "pBadge")
+    reverse(item)
+}
+
+func unwrap(_ input: Medal?) -> Int {
+    guard let a: any Scored = input else { return 0 }
+    if let b: any Scored = input { return a.points() + b.points() }
+    return 0
+}
+func choose(_ good: Bool) -> Result<Medal, Medal> {
+    let medal = Medal(value: 17, name: "Winner")
+    if good { return .ok(medal) }
+    return .err(medal)
+}
+func serial() -> Result<Int, any Scored> {
+    let medal = choose(false)?
+    return .ok(medal.points())
+}
+func parallel(_ good: Bool) -> Result<Int, any Scored & Send> {
+    par let medal: any Scored & Send = choose(good)?
+    return .ok(medal.points())
+}
+
+class Card { let value: Int }
+impl Scored for Card { func points() -> Int { self.value } }
+class Observer { weak var current: Card? }
+func observe(_ observer: Observer) -> Int {
+    let card = Card(value: 23)
+    observer.current = .some(card)
+    var cards: [any Scored] = [Card(value: 9)]
+    cards[0] = card
+    let boxed = cards[0]
+    return boxed.points() + boxed.doubled()
+}
+func main() {
+    checkValues()
+    let badge = Medal(value: 11, name: "Badge")
+    precondition(unwrap(.some(badge)) == 22)
+    precondition(unwrap(nil) == 0)
+    match serial() {
+        case let .err(e) => precondition(e.points() == 17)
+        case .ok(_) => precondition(false)
+    }
+    match parallel(false) {
+        case let .err(e) => precondition(e.points() == 17)
+        case .ok(_) => precondition(false)
+    }
+    match parallel(true) {
+        case .err(_) => precondition(false)
+        case let .ok(n) => precondition(n == 17)
+    }
+    let observer = Observer(current: nil)
+    let count = if process.args().contains("--heavy") { 100_000 } else { 2_000 }
+    var total = 0
+    for n in 0..<count {
+        // Test projection of an existing box and direct boxing in reverse order.
+        checkBounds(badge)
+        reverse(badge)
+        let observed = observe(observer)
+        precondition(observed == 69)
+        precondition(observer.current == nil)
+        let points = implicit(n).points()
+        precondition(points == n)
+        total += observed + points
+    }
+    precondition(total == count * (count - 1) / 2 + 69 * count)
+    print("ok trait_erasure awards=\(count) total=\(total)")
+}

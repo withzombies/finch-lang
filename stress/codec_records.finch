@@ -1,0 +1,132 @@
+// A shipping manifest and an older client use the same wire format. Check
+// both against literal JSON so a shared codec bug cannot pass a round trip.
+import codec
+import json
+import process
+
+struct Bay: Equatable {
+    let number: Int?
+}
+
+impl Encode for Bay {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.number.encode(to: encoder)
+    }
+}
+
+impl Decode for Bay {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Bay, DecodeError> {
+        let number: Int? = decoder.optional()?
+        if let n = number {
+            if n < 1 { return .err(.invalidValue("bay")) }
+        }
+        return .ok(Bay(number: number))
+    }
+}
+
+struct Depot: Equatable, Encode, Decode {
+    let city: String = "Rome"
+    let bay: Bay
+}
+
+struct Shipment: Equatable, Encode, Decode {
+    let id: Int
+    let depot: Depot
+    let note: String? = .some("hold")
+}
+
+struct Manifest: Equatable {
+    let id: Int
+    let depot: Depot
+    let note: String?
+}
+
+impl Encode for Manifest {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("Shipment")?
+        encoder.field("id", value: self.id)?
+        encoder.field("depot", value: self.depot)?
+        encoder.field("note", value: self.note)?
+        return encoder.endRecord()
+    }
+}
+
+impl Decode for Manifest {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Manifest, DecodeError> {
+        let record = decoder.record("Shipment")?
+        let id: Int = record.required("id")?
+        let depot: Depot = record.required("depot")?
+        let note: Field<String?> = record.field("note")?
+        return .ok(Manifest(id: id, depot: depot, note: codec.applyField(.some("hold"), note)))
+    }
+}
+
+func check(_ shipment: Shipment, wire: String, canonical: String) {
+    let manifest = Manifest(id: shipment.id, depot: shipment.depot, note: shipment.note)
+    precondition(json.encode(shipment) == .ok(canonical))
+    precondition(json.encode(manifest) == .ok(canonical))
+    precondition(codec.encodeWithJsonWriter(shipment) == .ok(canonical))
+    precondition(codec.encodeWithJsonWriter(manifest) == .ok(canonical))
+    let a: Result<Shipment, JsonError> = json.decode(wire)
+    let b: Result<Manifest, JsonError> = json.decode(wire)
+    precondition(a == .ok(shipment))
+    precondition(b == .ok(manifest))
+}
+
+func check(_ shipment: Shipment, wire: String) {
+    check(shipment, wire: wire, canonical: wire)
+}
+
+func reject(_ wire: String, error: JsonError) {
+    let a: Result<Shipment, JsonError> = json.decode(wire)
+    let b: Result<Manifest, JsonError> = json.decode(wire)
+    precondition(a == .err(error))
+    precondition(b == .err(error))
+}
+
+// The second field keeps position 1 even though the first has a label.
+enum ShipmentEvent<T: Encode & Decode & Equatable>: Encode, Decode, Equatable {
+    case arrived(id: Int, T)
+}
+
+func checkArrival(_ depot: Depot) {
+    let arrival: ShipmentEvent<Depot> = .arrived(id: 7, depot)
+    let wire = #"{"case":"arrived","data":{"id":7,"_1":{"city":"Rome","bay":2}}}"#
+    precondition(json.encode(arrival) == .ok(wire))
+    let decoded: Result<ShipmentEvent<Depot>, JsonError> = json.decode(wire)
+    precondition(decoded == .ok(arrival))
+}
+
+func main() {
+    // A wrong key or wrong kind of error must fail the checks in reject.
+    let missing: JsonError = .missingKey("id")
+    precondition(missing != .unknownKey("id"))
+    precondition(missing != .missingKey("city"))
+    precondition(missing == .missingKey("id"))
+
+    let count = if process.args().contains("--heavy") { 16_384 } else { 256 }
+    for i in 0..<count {
+        let bay = i % 8 + 1
+        let depot = Depot(city: "Zürich", bay: Bay(number: .some(bay)))
+        check(Shipment(id: i, depot: depot, note: .some("ready")),
+            wire: "{\"id\":\(i),\"depot\":{\"city\":\"Zürich\",\"bay\":\(bay)},\"note\":\"ready\"}")
+        check(Shipment(id: i, depot: depot.copy(bay: Bay(number: nil)), note: nil),
+            wire: "{\"id\":\(i),\"depot\":{\"city\":\"Zürich\",\"bay\":null},\"note\":null}")
+    }
+
+    // Older manifests omitted the city and note. Explicit null clears the note.
+    let rome = Depot(city: "Rome", bay: Bay(number: .some(2)))
+    checkArrival(rome)
+    check(Shipment(id: 7, depot: rome, note: .some("hold")),
+        wire: #"{"id":7,"depot":{"bay":2}}"#,
+        canonical: #"{"id":7,"depot":{"city":"Rome","bay":2},"note":"hold"}"#)
+    check(Shipment(id: 7, depot: rome, note: nil),
+        wire: #"{"id":7,"depot":{"bay":2},"note":null}"#,
+        canonical: #"{"id":7,"depot":{"city":"Rome","bay":2},"note":null}"#)
+    reject(#"{"id":7}"#, error: .missingKey("depot"))
+    reject(#"{"id":7,"depot":{"city":"Rome"}}"#, error: .missingKey("bay"))
+    reject(#"{"id":7,"depot":{"city":"Rome","bay":0}}"#, error: .invalidValue("bay"))
+    reject(#"{"id":7,"depot":{"city":"Rome","bay":2,"bay":3}}"#, error: .duplicateKey("bay"))
+    reject(#"{"id":7,"depot":{"city":"Rome","bay":3,"gate":2}}"#, error: .unknownKey("gate"))
+    print("ok codec_records shipments=\(count * 2)")
+}
