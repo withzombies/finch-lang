@@ -182,4 +182,23 @@ finchc check examples/travel_quote.finch
 finchc test my_test.finch
 ```
 
+## A terminal app with a Rust dependency
+
+In `examples/finch_agent`, Finch owns the conversation, HTTP requests,
+JSON decoding and file edits. Its local `console` library selects a
+function from Crossterm and wraps a Ratatui screen. Follow the imports
+in [Designing a public Finch library around Rust](json-and-rust-interop.md#designing-a-public-finch-library-around-rust).
+
+```sh
+cd examples/finch_agent
+finch test
+finch run -- /path/to/a/disposable/project
+```
+
+Tests use an in-memory project. Running the app needs an interactive
+terminal and an exported `OPENROUTER_API_KEY`. Prompts and approved
+file contents go to OpenRouter and calls can incur charges. See
+`examples/finch_agent/README.md` for a first conversation and the
+review controls.
+
 With the toolchain running, compare Finch with your current language in [Coming from Swift, Go, Ruby, or Python](coming-from.md), dive into the language fundamentals in [Variables, Types, and Control Flow](basics.md), or jump straight into a real multi-module CLI in [Project: Building a Concurrent Website Archiver](projects/website-archiver.md).

@@ -1,0 +1,51 @@
+// Start here. Finch owns the session and reads configuration before the
+// terminal goes into raw mode. The Rust screen never receives the API key.
+
+import console
+import fs
+import http
+import json
+import path
+import process
+import strings
+
+func main() -> Result<Void, String> {
+    let args = process.args()
+    if args.count > 2 || (args.count == 2 && args[1] == "--help") {
+        print("Usage: finch_agent [directory]")
+        print("Set OPENROUTER_API_KEY. Optionally set OPENROUTER_MODEL to a tool-capable model ID.")
+        return .ok(())
+    }
+    let key = (process.envVar("OPENROUTER_API_KEY") ?? "").trimmed()
+    if key.isEmpty || key.contains("\n") || key.contains("\r") || key.contains(" ") {
+        return .err("Set OPENROUTER_API_KEY in your environment before starting Finch Agent.")
+    }
+    let model = (process.envVar("OPENROUTER_MODEL") ?? "openai/gpt-4.1-mini").trimmed()
+    if model.isEmpty { return .err("Choose a tool-capable OPENROUTER_MODEL or unset it for the default.") }
+    let directory = if args.count == 2 { args[1] } else { process.currentDir() }
+    let root = fs.openRoot(directory).mapError { _ in "Cannot open the requested project directory." }?
+    let view = console.open(model: model, project: directory)?
+    chat(view, root, model, key)
+    view.close()
+    return .ok(())
+}
+
+func chat(_ view: console.Terminal, _ root: Root, _ model: String, _ key: String) {
+    let client = OpenRouter(transport: NativeHttpTransport(), model: model, key: key)
+    let conversation = Conversation(project: Project(root: root))
+    view.show("Finch", "What would you like to work on? I’ll ask before sharing files or applying changes.")
+    while let input = view.nextInput() {
+        match input {
+            case .clear => {
+                conversation.clear()
+                view.show("Finch", "New conversation. Changes already on disk are preserved.")
+            }
+            case let .ask(prompt) => {
+                view.show("You", prompt)
+                if let error = conversation.answer(prompt, using: client, on: view).err() {
+                    view.show("Stopped", error)
+                }
+            }
+        }
+    }
+}

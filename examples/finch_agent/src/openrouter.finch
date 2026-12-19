@@ -1,0 +1,141 @@
+// Finch handles both sides of the wire. This client needs two ordinary
+// libraries, http for transport and json for typed messages. The same client
+// runs against MockHttpTransport in the tests, including the second request
+// that carries a tool result back to the model.
+
+let endpoint: String = "https://openrouter.ai/api/v1/chat/completions"
+
+struct OpenRouter<T: HttpTransport> {
+    let transport: T
+    let model: String
+    let key: String
+}
+
+impl<T: HttpTransport> OpenRouter<T> {
+    /// Each call sends a complete transcript. Keep credentials out of it.
+    func complete(_ messages: [Message]) -> Result<Message, String> {
+        let turn = Completion(model: self.model, messages: messages, tools: toolDefinitions())
+        let body = json.encode(turn).mapError { _ in "Could not encode the conversation." }?
+        if body.utf8.count > 196608 {
+            return .err("Conversation reached 192 KiB. Use /clear and start a shorter conversation.")
+        }
+        let request = Request.post(endpoint)
+            .followingRedirects(false)
+            .withTimeoutMs(60000)
+            .withBearerToken(self.key)
+            .withHeader("Content-Type", "application/json")
+            .withText(body)
+        let response = self.transport.send(request).mapError { _ in
+            "Could not reach OpenRouter. Check your connection or try again."
+        }?
+        if !response.isSuccess() {
+            return .err(statusMessage(response.status))
+        }
+        let text = response.text().mapError { _ in "OpenRouter returned invalid text." }?
+        return parseReply(text)
+    }
+}
+
+// The expected response is a projection. Ignore fields such as usage and
+// provider metadata while continuing to check the fields the agent uses.
+func parseReply(_ text: String) -> Result<Message, String> {
+    let decoded: Result<CompletionResponse, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    guard case let .ok(envelope) = decoded, !envelope.choices.isEmpty else {
+        return .err("Expected an OpenRouter response with a message.")
+    }
+    let choice = envelope.choices[0]
+    // A provider can return partial arguments with an interrupted reply.
+    // Reject the whole turn before presenting or executing any tool calls.
+    if let reason = choice.finish_reason {
+        if reason == "length" {
+            return .err("The response reached its token limit. Try asking for a smaller change.")
+        }
+        if reason != "stop" && reason != "tool_calls" {
+            return .err("OpenRouter reported an incomplete reply. No tools in this response ran.")
+        }
+    }
+    let message = choice.message
+    guard message.role == "assistant" && message.tool_call_id.isNone else {
+        return .err("Unexpected role or tool result in the response.")
+    }
+    let calls = message.tool_calls ?? []
+    if choice.finish_reason == .some("tool_calls") && calls.isEmpty {
+        return .err("Expected tool calls in the response.")
+    }
+    if calls.isEmpty && (message.content ?? "").trimmed().isEmpty {
+        return .err("The model returned neither a reply nor a tool request.")
+    }
+    if calls.count > 4 {
+        return .err("The model requested more than four tools at once. Try a smaller task.")
+    }
+    var seen: [String] = []
+    for call in calls {
+        if call.type != "function" || call.id.isEmpty || seen.contains(call.id) {
+            return .err("Invalid or repeated tool call ID. No tools in this response ran.")
+        }
+        seen = seen.appending(call.id)
+    }
+    return .ok(message)
+}
+
+func statusMessage(_ code: Int) -> String {
+    match code {
+        case 401 => "OpenRouter rejected the API key. Check OPENROUTER_API_KEY."
+        case 402 => "OpenRouter reports insufficient credits."
+        case 404 => "Check OPENROUTER_MODEL and choose a model that supports tools."
+        case 429 => "OpenRouter is rate limiting this session. Wait before retrying."
+        case _ => "OpenRouter returned HTTP \(code). Check the model and request size."
+    }
+}
+
+struct Completion: Encode {
+    let model: String
+    let messages: [Message]
+    let tools: [ToolDefinition]
+    let max_tokens: Int = 2048
+}
+
+struct CompletionResponse: Decode {
+    let choices: [Choice]
+}
+
+struct Choice: Decode {
+    let message: Message
+    let finish_reason: String? = nil
+}
+
+// A tool call can arrive with content omitted or explicitly null. A tool
+// result carries the same call ID, even when the user declined the request.
+struct Message: Decode {
+    let role: String
+    let content: String? = nil
+    let tool_calls: [ToolCall]? = nil
+    let tool_call_id: String? = nil
+}
+
+impl Encode for Message {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("Message")?
+        encoder.field("role", value: self.role)?
+        encoder.field("content", value: self.content)?
+        if let calls = self.tool_calls {
+            encoder.field("tool_calls", value: calls)?
+        }
+        if let id = self.tool_call_id {
+            encoder.field("tool_call_id", value: id)?
+        }
+        return encoder.endRecord()
+    }
+}
+
+struct ToolCall: Decode, Encode {
+    let id: String
+    let type: String
+    let function: Invocation
+}
+
+struct Invocation: Decode, Encode {
+    let name: String
+    // OpenRouter supplies the arguments as a JSON string inside the message.
+    let arguments: String
+}

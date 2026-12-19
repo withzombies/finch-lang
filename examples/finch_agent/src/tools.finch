@@ -1,0 +1,185 @@
+// The model supplies a name and JSON arguments, never a command. Validate
+// those arguments against a small, closed set of operations. The response
+// body decoder tolerates new API fields. Tool arguments deliberately do not.
+
+class Project {
+    let root: Root
+    var snapshots: [String: String] = [:]
+}
+
+impl Project {
+    func invoke<V: console.Console>(_ request: Invocation, on view: V) -> Result<String, String> {
+        match request.name {
+            case "list_files" => {
+                let input: PathInput = arguments(request)?
+                return self.list(input.path, on: view)
+            }
+            case "read_file" => {
+                let input: PathInput = arguments(request)?
+                return self.read(input.path, on: view)
+            }
+            case "edit_file" => {
+                let edit: Edit = arguments(request)?
+                return self.replace(edit, on: view)
+            }
+            case "create_file" => {
+                let file: NewFile = arguments(request)?
+                return self.create(file, on: view)
+            }
+            case _ => { return .err("Unknown tool. Use only the declared functions.") }
+        }
+    }
+
+    // Preview exactly what would leave this process. A refusal sends only
+    // the refusal, never the directory listing or file contents.
+    func list<V: console.Console>(_ name: String, on view: V) -> Result<String, String> {
+        guard name == "." || visiblePath(name) else { return .err(invalidPath) }
+        let entries = self.root.readDir(name).mapError { _ in "Cannot list that directory." }?
+        var names: [String] = []
+        for entry in entries {
+            if !visiblePath(entry.name) { continue }
+            if entry.isDir() {
+                names = names.appending(entry.name + "/")
+            } else if entry.isFile() && sourceName(entry.name) {
+                names = names.appending(entry.name)
+            }
+        }
+        let sorted = names.sorted()
+        var listing = sorted.prefix(120).join("\n")
+        if sorted.count > 120 { listing += "\n(list truncated)" }
+        if listing.isEmpty { listing = "(no visible source files or directories)" }
+        guard view.allow("Send listing to OpenRouter?", path: name, preview: listing) else {
+            return .err(declined)
+        }
+        return .ok(listing)
+    }
+
+    func read<V: console.Console>(_ name: String, on view: V) -> Result<String, String> {
+        guard sourceName(name) else { return .err(invalidPath) }
+        let text = self.loadText(name)?
+        guard view.allow("Send contents to OpenRouter?", path: name, preview: text) else {
+            return .err(declined)
+        }
+        self.snapshots[name] = text
+        return .ok(text)
+    }
+
+    func replace<V: console.Console>(_ edit: Edit, on view: V) -> Result<String, String> {
+        guard sourceName(edit.path) else { return .err(invalidPath) }
+        guard let original = self.snapshots[edit.path] else {
+            return .err("Read this file before proposing a change.")
+        }
+        let revised = tryReplacement(original, edit)?
+        let preview = "Remove\n\(edit.old_text)\n\nInsert\n\(edit.new_text)"
+        guard view.allow("Replace one excerpt?", path: edit.path, preview: preview) else {
+            return .err(declined)
+        }
+
+        // A user might have saved in their editor while reviewing the change.
+        // Recheck after approval. A write publishes the replacement in one step.
+        let current = self.loadText(edit.path)?
+        if current != original {
+            return .err("File changed since the last read. Read it again before editing.")
+        }
+        self.root.atomicWriteString(edit.path, revised).mapError { _ in "Could not publish the edit." }?
+        self.snapshots[edit.path] = revised
+        return .ok("Replaced one excerpt in \(edit.path).")
+    }
+
+    func create<V: console.Console>(_ file: NewFile, on view: V) -> Result<String, String> {
+        guard sourceName(file.path) else { return .err(invalidPath) }
+        if file.content.utf8.count > maxFileBytes { return .err(tooLarge) }
+        guard view.allow("Create a new file?", path: file.path, preview: file.content) else {
+            return .err(declined)
+        }
+        self.root.createNewBytes(file.path, file.content.utf8.toArray()).mapError { _ in
+            "Could not create file. Use an existing directory and a new file name."
+        }?
+        self.snapshots[file.path] = file.content
+        return .ok("Created \(file.path).")
+    }
+
+    // Bound memory at the file reader. Stop as soon as a chunk crosses
+    // the limit, even if the file has grown since it was listed.
+    func loadText(_ name: String) -> Result<String, String> {
+        var bytes: [UInt8] = []
+        let result = self.root.readChunks(name) { chunk in
+            if bytes.count + chunk.count > maxFileBytes {
+                return .err(.invalidInput(tooLarge))
+            }
+            bytes = bytes.appending(contentsOf: chunk)
+            return .ok(())
+        }
+        if let error = result.err() {
+            if error == .invalidInput(tooLarge) { return .err(tooLarge) }
+            return .err("Cannot open that project file.")
+        }
+        guard let text = String.fromUtf8(bytes) else { return .err("Expected UTF-8 source text.") }
+        return .ok(text)
+    }
+}
+
+struct PathInput: Decode {
+    let path: String
+}
+
+struct Edit: Decode {
+    let path: String
+    let old_text: String
+    let new_text: String
+}
+
+struct NewFile: Decode {
+    let path: String
+    let content: String
+}
+
+let maxFileBytes: Int = 32768
+let declined: String = "The user declined. Do not repeat this request."
+let tooLarge: String = "This example works on files up to 32 KiB."
+let invalidPath: String = "Choose a visible project directory or a supported source file."
+
+func arguments<T: Decode>(_ request: Invocation) -> Result<T, String> {
+    let decoded: Result<T, JsonError> = json.decode(request.arguments)
+    return decoded.mapError { _ in "Arguments must match the tool schema exactly." }
+}
+
+// Reject ambiguous edits, including overlapping occurrences such as "aa"
+// in "aaa". Comparing the first and last offsets catches both kinds.
+func tryReplacement(_ original: String, _ edit: Edit) -> Result<String, String> {
+    let old = edit.old_text
+    if old.isEmpty || old == edit.new_text {
+        return .err("Supply a nonempty original excerpt and a different replacement.")
+    }
+    guard let first = original.byteOffset(of: old) else {
+        return .err("The original excerpt was not found. Match whitespace exactly.")
+    }
+    if original.lastByteOffset(of: old) != .some(first) {
+        return .err("More than one match. Include surrounding text to identify a single location.")
+    }
+    let revised = original.replacing(old, with: edit.new_text)
+    if revised.utf8.count > maxFileBytes { return .err(tooLarge) }
+    return .ok(revised)
+}
+
+// Root enforces directory containment and rejects symlinks. These extra
+// filters keep hidden files and build products out of the example's scope.
+func visiblePath(_ name: String) -> Bool {
+    if name.isEmpty || name.utf8.count > 512 || path.isAbsolute(name) { return false }
+    if name.contains("//") || name.hasSuffix("/") || name.contains("\\") { return false }
+    for byte in name.utf8 {
+        if byte < 32 || byte == 127 { return false }
+    }
+    for part in path.split(name) {
+        if part.hasPrefix(".") || part == "target" || part == "node_modules" { return false }
+    }
+    return true
+}
+
+func sourceName(_ name: String) -> Bool {
+    guard visiblePath(name) else { return false }
+    for suffix in [".finch", ".rs", ".md", ".toml", ".py", ".ts", ".js", ".go", ".c", ".h"] {
+        if name.hasSuffix(suffix) { return true }
+    }
+    return false
+}

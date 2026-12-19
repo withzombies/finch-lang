@@ -1,0 +1,93 @@
+// These scenarios use the same rooted filesystem API as the terminal app.
+// MemFs makes the tests deterministic and keeps the checkout untouched.
+
+@Test
+func readReviewAndApplyAnExactEdit() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let project = Project(root: root)
+    let allow = TestView(approved: true)
+    let deny = TestView(approved: false)
+    let edit = Edit(path: "hello.finch", old_text: "🪶", new_text: "Finch")
+    #expect(project.replace(edit, on: allow).isErr)
+    #expect(allow.prompts.isEmpty)
+    let invocation = Invocation(name: "read_file", arguments: #"{"path":"hello.finch"}"#)
+    #expect(project.invoke(invocation, on: allow).isOk)
+    #expect(project.replace(edit, on: deny).err() == .some(declined))
+    #expect(root.readString("hello.finch").ok() == .some("print(\"🪶\")\n"))
+    let request = Invocation(
+        name: "edit_file",
+        arguments: #"{"path":"hello.finch","old_text":"🪶","new_text":"Finch"}"#
+    )
+    #expect(project.invoke(request, on: allow).isOk)
+    #expect(root.readString("hello.finch").ok() == .some("print(\"Finch\")\n"))
+    #expect(allow.prompts.count == 2)
+    #expect(allow.prompts[1].contains("🪶"))
+    #expect(allow.prompts[1].contains("Finch"))
+    #expect(project.invoke(request, on: allow).isErr)
+}
+
+@Test
+func changedFilesAndAmbiguousEditsAreRejected() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let project = Project(root: root)
+    let allow = TestView(approved: true)
+    let edit = Edit(path: "hello.finch", old_text: "print", new_text: "log")
+    #expect(project.read(edit.path, on: allow).isOk)
+    #expect(root.atomicWriteString(edit.path, "saved elsewhere").isOk)
+    #expect(project.replace(edit, on: allow).isErr)
+    #expect(root.readString(edit.path).ok() == .some("saved elsewhere"))
+    #expect(tryReplacement("print print", edit).isErr)
+    #expect(tryReplacement("aaa", edit.copy(old_text: "aa")).isErr)
+    #expect(tryReplacement("print", edit.copy(old_text: "")).isErr)
+    #expect(tryReplacement("print", edit.copy(new_text: "print")).isErr)
+}
+
+@Test
+func creationIsExclusiveAndListingFiltersHiddenFiles() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let project = Project(root: root)
+    let allow = TestView(approved: true)
+    let deny = TestView(approved: false)
+    let proposal = NewFile(path: "notes.md", content: "Review me.")
+    #expect(project.create(proposal, on: deny).isErr)
+    #expect(root.readString("notes.md").isErr)
+    #expect(project.create(proposal, on: allow).isOk)
+    #expect(project.create(proposal.copy(content: "overwrite"), on: allow).isErr)
+    #expect(root.readString("notes.md").ok() == .some("Review me."))
+    #expect(root.atomicWriteString(".hidden.md", "private").isOk)
+    #expect(root.createDirAll("src").isOk)
+    #expect(project.list(".", on: allow).ok() == .some("hello.finch\nnotes.md\nsrc/"))
+    #expect(project.list(".", on: deny).err() == .some(declined))
+}
+
+@Test
+func invalidArgumentsNeverReachTheApprovalPrompt() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let project = Project(root: root)
+    let allow = TestView(approved: true)
+    let hidden = ["", "/tmp/x.md", ".env", ".git/a.md", "src/../notes.md", "target/file.rs"]
+    let malformed = ["src//x.rs", "a\nb.finch", "file.bin", "x.md/"]
+    for name in hidden.appending(contentsOf: malformed) {
+        #expect(project.read(name, on: allow).isErr)
+        #expect(project.create(NewFile(path: name, content: "no"), on: allow).isErr)
+    }
+    let extra = Invocation(name: "read_file", arguments: #"{"path":"hello.finch","extra":1}"#)
+    #expect(project.invoke(extra, on: allow).isErr)
+    #expect(project.invoke(extra.copy(name: "unknown"), on: allow).isErr)
+    #expect(allow.prompts.isEmpty)
+}
+
+@Test
+func readsStopAtTheByteBudgetAndRejectNonText() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let project = Project(root: root)
+    let view = TestView(approved: true)
+    let full = "x".repeating(maxFileBytes)
+    #expect(root.atomicWriteString("large.rs", full + "y").isOk)
+    #expect(project.read("large.rs", on: view).err() == .some(tooLarge))
+    #expect(root.atomicWriteBytes("broken.md", [255]).isOk)
+    #expect(project.read("broken.md", on: view).isErr)
+    #expect(view.prompts.isEmpty)
+    #expect(root.atomicWriteString("large.rs", full).isOk)
+    #expect(project.read("large.rs", on: view).ok() == .some(full))
+}

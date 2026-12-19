@@ -1,0 +1,74 @@
+// Only this package imports the Rust screen. Clients receive a terminal
+// that speaks in terms of a conversation, a prompt and a review.
+
+import crossterm
+import native
+import strings
+
+/// A conversation can run with a terminal or with a test implementation.
+/// The caller must ask for consent before sharing a file or writing a change.
+pub trait Console {
+    func active() -> Bool
+    func show(_ speaker: String, _ content: String)
+    func status(_ text: String)
+    func allow(_ question: String, path: String, preview: String) -> Bool
+}
+
+/// Local commands have no place in the model's message history.
+pub enum Input {
+    case ask(String)
+    case clear
+}
+
+/// Open one interactive screen. Setup errors reach the caller before the
+/// agent begins a conversation. The screen never needs an API key.
+pub func open(model: String, project: String) -> Result<Terminal, String> {
+    // This is a direct call to crossterm::style::available_color_count.
+    // Use the terminal's basic ANSI palette unless it advertises RGB.
+    let colors = crossterm.availableColorCount()
+    let screen = native.Screen.open(model: model, project: project, trueColor: colors > 256)?
+    return .ok(Terminal(screen: screen))
+}
+
+/// A terminal owns one session. Aliases share the same input and history.
+pub class Terminal {
+    let screen: native.Screen
+}
+
+impl Terminal {
+    /// Read a prompt or a request to reset the conversation. Return nil on
+    /// exit. Commands handled entirely here never consume a model turn.
+    pub func nextInput() -> Input? {
+        while let line = self.screen.readLine() {
+            let text = line.trimmed()
+            if text == "/quit" { return nil }
+            if text == "/help" {
+                self.screen.append("Commands", text: "/clear   Forget conversation and snapshots\n/quit    Close the terminal\nPgUp / PgDn scroll, Esc clears input. Only Y approves a tool.")
+                continue
+            }
+            if text == "/clear" {
+                self.screen.reset()
+                return .some(.clear)
+            }
+            if !text.isEmpty { return .some(.ask(text)) }
+        }
+        return nil
+    }
+
+    /// Restore the normal terminal immediately. Final release also restores it.
+    pub func close() { self.screen.close() }
+}
+
+impl Console for Terminal {
+    func active() -> Bool { self.screen.ready() }
+
+    func show(_ speaker: String, _ content: String) {
+        self.screen.append(speaker, text: content)
+    }
+
+    func status(_ text: String) { self.screen.status(text) }
+
+    func allow(_ question: String, path: String, preview: String) -> Bool {
+        self.screen.confirm(question, preview: "\(path)\n\n\(preview)")
+    }
+}

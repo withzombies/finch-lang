@@ -1,0 +1,35 @@
+[package]
+name = "console"
+version = "0.1.0"
+
+# Bind this public crate directly. Cargo resolves the library and bindgen
+# translates the selected function to availableColorCount() -> UInt16.
+[rust.crossterm]
+crate = "crossterm"
+version = "=0.29.0"
+exports = ["style::available_color_count"]
+
+# Ratatui draws through a generic callback, so a small Rust adapter owns
+# the frame and the widgets. Only this package imports the generated API.
+[rust.native]
+crate = "agent_terminal"
+path = "../terminal"
+exports = [
+    "Screen::open",
+    "Screen::ready",
+    "Screen::append",
+    "Screen::reset",
+    "Screen::status",
+    "Screen::prompt",
+    "Screen::confirm",
+    "Screen::close",
+]
+
+# Use the binding for spelling changes. The .finch file adds behavior.
+[rust.native.renames]
+"Screen::prompt" = "readLine"
+
+[rust.native.labels]
+"Screen::open" = ["model", "project", "trueColor"]
+"Screen::append" = ["_", "text"]
+"Screen::confirm" = ["_", "preview"]
