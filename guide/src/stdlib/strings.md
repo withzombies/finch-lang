@@ -270,10 +270,29 @@ pub enum ParseIntError: Equatable, Debug {
 
 - **`Send`**: Derived `Send`.
 
+### Code points and text
+
+Use `ord` for exactly one Unicode scalar and `chr` for the reverse direction.
+A single displayed character can contain several scalars. When that happens,
+iterate over `.scalars` to see each code point.
+
+```finch
+import strings
+
+func main() {
+    precondition(strings.ord("x") == .some(120))
+    precondition(strings.chr(0x1F426) == .some("🐦"))
+    precondition(strings.ord("e\u{301}") == nil)
+    precondition(strings.chr(0xD800) == nil)
+}
+```
+
 ### Functions
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
+| `ord` | `pub func ord(_ text: String) -> Int?` | Code point of exactly one Unicode scalar. |
+| `chr` | `pub func chr(_ code: Int) -> String?` | One scalar as text, or `nil` for a surrogate or an out-of-range number. |
 | `parseInt` | `pub func parseInt(_ text: String) -> Result<Int, ParseIntError>` | Parses a base-10 signed integer with overflow checking. |
 | `parseInt` | `pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
 | `formatInt` | `pub func formatInt(_ value: Int, radix: Int) -> String` | Formats `value` in base `radix` (`2...36`). |
@@ -283,7 +302,7 @@ pub enum ParseIntError: Equatable, Debug {
 | `trimSuffix` | `pub func trimSuffix(_ text: String, suffix: String) -> String` | Removes a single trailing `suffix` if present; otherwise returns `text`. |
 | `splitOnce` | `pub func splitOnce(_ text: String, separator: String) -> (String, String)?` | Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `nil`. |
 | `splitLast` | `pub func splitLast(_ text: String, separator: String) -> (String, String)?` | Split on the last exact match. Both split helpers return `nil` for an empty or missing separator. Either side may be empty. |
-| `lines` | `pub func lines(_ text: String) -> [String]` | Splits `text` into lines. |
+| `lines` | `pub func lines(_ text: String) -> [String]` | Splits on LF or CRLF. A lone carriage return stays in the text. |
 | `words` | `pub func words(_ text: String) -> [String]` | Splits `text` on whitespace, omitting empty segments. |
 | `repeatString` | `pub func repeatString(_ text: String, count: Int) -> String` | Repeats `text` `count` times. |
 | `commonPrefix` | `pub func commonPrefix(_ lhs: String, _ rhs: String) -> String` | Returns the longest shared extended grapheme cluster prefix of `lhs` and `rhs`. |

@@ -461,3 +461,26 @@ func arraySearchAndSlicingPreserveValuesAndClampCounts() {
     #expect(maybe.last(where: { x in x == nil }) == .some(nil))
     #expect(maybe.last(where: { x in false }) == nil)
 }
+@Test
+func scalarConversionsDistinguishCodePointsFromGraphemes() {
+    #expect(ord("x") == .some(120))
+    #expect(ord("é") == .some(0xE9))
+    #expect(ord("🐦") == .some(0x1F426))
+    #expect(ord("") == nil)
+    #expect(ord("ab") == nil)
+    #expect(ord("e\u{301}") == nil)
+    for n in [0, 9, 0x41, 0xD7FF, 0xE000, 0x1F426, 0x10FFFF] {
+        #expect(ord(chr(n) ?? "") == .some(n))
+    }
+    for n in [Int.min, -1, 0xD800, 0xDFFF, 0x110000, Int.max] {
+        #expect(chr(n) == nil)
+    }
+}
+
+@Test
+func errorsAndLineEndingsPreserveOriginalText() {
+    #expect(parseInt("1é") == .err(.invalidDigit("é")))
+    #expect(parseInt("-🐦") == .err(.invalidDigit("🐦")))
+    #expect(lines("one\r\ntwo\r") == ["one", "two\r"])
+    #expect(lines("a\r\r\n") == ["a\r"])
+}

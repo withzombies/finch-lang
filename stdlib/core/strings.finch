@@ -30,16 +30,27 @@ pub func splitLast(_ text: String, separator: String) -> (String, String)? {
     splitAt(text, separator: separator, offset: text.lastByteOffset(of: separator))
 }
 
-/// Splits `text` into lines, normalizing `\r\n` endings and returning `[]` for empty input.
+/// Return the code point of exactly one Unicode scalar. Empty input and
+/// multi-scalar strings (including some single graphemes) return `nil`.
+pub func ord(_ text: String) -> Int? {
+    var code: Int? = nil
+    for scalar in text.scalars {
+        if code.isSome { return nil }
+        code = .some(scalar.value())
+    }
+    return code
+}
+
+/// Build a string from one Unicode scalar. Surrogate code points and
+/// numbers outside 0...0x10FFFF return `nil`.
+pub func chr(_ code: Int) -> String? {
+    guard let scalar = UnicodeScalar.fromInt(code) else { return nil }
+    return .some(String.fromScalars([scalar]))
+}
+
+/// Split at LF and CRLF, keeping a lone carriage return as data.
 pub func lines(_ text: String) -> [String] {
-    if text.isEmpty {
-        return []
-    }
-    var out: [String] = []
-    for raw in text.lines() {
-        out = out.appending(trimSuffix(raw, suffix: "\r"))
-    }
-    return out
+    text.lines()
 }
 
 /// Splits `text` on ASCII whitespace (` `, `\t`, `\n`, `\r`), omitting empty segments.
