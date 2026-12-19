@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId};
 use finch_sema::collect::{FuncSig, SemaContext};
-use finch_sema::{DefId, ModuleId, Ty, WellKnown};
+use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
     FINCH_KEYWORDS, STDLIB_MODULES, builtin_method_key, builtin_properties_for_ty,
@@ -679,7 +679,42 @@ fn complete_dot_member(
         }
     }
 
-    // 3. Resolve receiver expression `Ty` (current HIR -> patched-source HIR -> local/param lookup).
+    // 4. Type properties are constants, not methods on an integer value.
+    if !is_optional_chain
+        && let Some(ident) = simple_recv_ident.as_deref()
+        && let Some(kind) = IntKind::from_name(ident)
+        && preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len()).is_none()
+        && !dctx.file_id.is_some_and(|fid| {
+            lookup_ident_ty_in_snapshot(
+                dctx.snap,
+                fid,
+                dctx.mod_id,
+                BytePos::new(dot_offset.saturating_sub(1) as u32),
+                ident,
+            )
+            .is_some()
+        })
+    {
+        for (name, value) in kind.limits() {
+            collector.push_item(
+                format!("limit:{name}"),
+                CompletionItem {
+                    label: name.into(),
+                    kind: Some(CompletionItemKind::Property as u8),
+                    detail: Some(format!("{kind} = {value}")),
+                    documentation: None,
+                    sort_text: None,
+                    filter_text: None,
+                    insert_text: Some(name.into()),
+                    insert_text_format: None,
+                },
+            );
+        }
+        sort_completion_items(&mut collector.items);
+        return collector.items;
+    }
+
+    // 5. Resolve receiver expression `Ty` (current HIR -> patched-source HIR -> local/param lookup).
     if let Some(raw_ty) =
         resolve_receiver_ty(dctx, dot_offset, simple_recv_ident.as_deref(), prefix)
     {

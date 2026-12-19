@@ -3274,3 +3274,25 @@ func main() {
     let items = h.completion(&uri, find_pos_after(&plain, "numbers.")).items;
     assert!(!items.iter().any(|item| item.label == "view()"));
 }
+#[test]
+fn integer_type_completions_expose_typed_limits() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("limits.finch");
+    let good = "func main() { let n = UInt8.max }\n";
+    fs::write(&path, good).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, good);
+    let incomplete = "func main() { let n = UInt8.m";
+    h.change_full(&uri, 2, incomplete);
+    let comp = h.completion(&uri, find_pos_after(incomplete, "UInt8.m"));
+    for (label, detail) in [("max", "UInt8 = 255"), ("min", "UInt8 = 0")] {
+        assert!(
+            comp.items
+                .iter()
+                .any(|item| item.label == label && item.detail.as_deref() == Some(detail)),
+            "{:?}",
+            comp.items
+        );
+    }
+}

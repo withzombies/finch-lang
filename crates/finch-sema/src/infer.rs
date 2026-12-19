@@ -412,7 +412,12 @@ fn eval_all_module_lets_and_defaults(ctx: &mut SemaContext, bag: &mut Diagnostic
                     &mut HashSet::new(),
                     bag,
                 ) {
-                    Ok(cv) => new_consts.push((idx, Some(cv))),
+                    Ok(cv) => {
+                        // A constant can still have the wrong type. Check in the
+                        // declaring module, before a caller can shadow its names.
+                        check_standalone_expr(ctx, sig.module_id, expr, Some(&p.ty), bag);
+                        new_consts.push((idx, Some(cv)));
+                    }
                     Err(msg) => {
                         bag.emit(
                             Diagnostic::error(format!(
@@ -548,6 +553,32 @@ fn const_val_ty(cv: &ConstValue) -> Ty {
     }
 }
 
+/// Keep type-qualified integer bounds distinct from contextual integer literals.
+/// A local or module value called `Int` can still have an ordinary `max` field.
+fn integer_limit(
+    ctx: &SemaContext,
+    mid: ModuleId,
+    receiver: &Expr,
+    field: &ast::Ident,
+) -> Option<(IntKind, i128)> {
+    let ExprKind::Ident(ident) = &receiver.kind else {
+        return None;
+    };
+    let kind = IntKind::from_name(&ident.name)?;
+    let scope = ctx.modules.get(&mid)?;
+    if scope.values.contains_key(&ident.name)
+        || scope.imported_names.contains_key(&ident.name)
+        || scope.types.contains_key(&ident.name)
+    {
+        return None;
+    }
+    let (_, value) = kind
+        .limits()
+        .into_iter()
+        .find(|(name, _)| *name == field.name)?;
+    Some((kind, value))
+}
+
 /// Evaluates `expr` as a compile-time constant, diagnosing integer overflow or runtime calls.
 pub fn eval_const_expr(
     ctx: &mut SemaContext,
@@ -564,6 +595,11 @@ pub fn eval_const_expr(
 
     match &expr.kind {
         ExprKind::Grouped(inner) => eval_const_expr(ctx, mid, inner, expected, visiting, bag),
+        ExprKind::FieldAccess { receiver, field } => {
+            let (kind, value) = integer_limit(ctx, mid, receiver, field)
+                .ok_or_else(|| "expression is not a compile-time constant".to_string())?;
+            Ok(ConstValue::Int { kind, value })
+        }
         ExprKind::IntLit { value, .. } => {
             let v = *value as i128;
             if !target_int_kind.fits_i128(v) {
@@ -921,7 +957,11 @@ fn check_standalone_expr(
         in_loop: false,
         bag,
     };
-    checker.check_expr(expr, expected)
+    let value = checker.check_expr(expr, expected);
+    if let Some(ty) = expected {
+        checker.check_assignable(ty, &value.ty, expr.span, "initializer");
+    }
+    value
 }
 
 fn check_fields(
@@ -1805,6 +1845,17 @@ impl<'a> FnChecker<'a> {
                 (HirAssignTarget::Wildcard, Ty::Error)
             }
             ExprKind::FieldAccess { receiver, field } => {
+                if let Some((kind, _)) = self.integer_limit(receiver, field) {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "cannot assign to read-only property `{kind}.{}`",
+                            field.name
+                        ))
+                        .with_code("E0338")
+                        .with_primary_label(field.span, "integer limits are constants"),
+                    );
+                    return (HirAssignTarget::Wildcard, Ty::Error);
+                }
                 let rec_hir = self.check_expr(receiver, None);
                 let rec_ty = self.where_env.normalize(self.ctx, &rec_hir.ty);
                 match &rec_ty {
@@ -3317,6 +3368,12 @@ impl<'a> FnChecker<'a> {
         })
     }
 
+    fn integer_limit(&self, receiver: &Expr, field: &ast::Ident) -> Option<(IntKind, i128)> {
+        let (kind, value) = integer_limit(self.ctx, self.module_id, receiver, field)?;
+        (self.lookup_local(kind.as_str()).is_none() && !self.tp_scope.contains_key(kind.as_str()))
+            .then_some((kind, value))
+    }
+
     fn check_field_access(
         &mut self,
         receiver: &Expr,
@@ -3324,6 +3381,13 @@ impl<'a> FnChecker<'a> {
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
+        if let Some((kind, value)) = self.integer_limit(receiver, field) {
+            return HirExpr {
+                kind: HirExprKind::IntLit { value, kind },
+                ty: Ty::Int(kind),
+                span,
+            };
+        }
         // Check if receiver is a module qualifier (`scores.value`, `math.abs`) or enum qualifier (`Lookup.absent`)!
         if let ExprKind::Ident(ident) = &receiver.kind
             && self.lookup_local(&ident.name).is_none()
@@ -7114,10 +7178,10 @@ impl<'a> FnChecker<'a> {
                     let pty = self
                         .where_env
                         .normalize(self.ctx, &p.ty.substitute(&subst, self_ty));
-                    let default_hir = if let Some(dexpr) = &p.default_expr {
-                        self.check_value(dexpr, Some(&pty))
-                    } else if let Some(cv) = &p.default_const {
+                    let default_hir = if let Some(cv) = &p.default_const {
                         HirExpr::from_const(cv, pty, span)
+                    } else if let Some(dexpr) = &p.default_expr {
+                        self.check_value(dexpr, Some(&pty))
                     } else {
                         HirExpr {
                             kind: HirExprKind::Error,

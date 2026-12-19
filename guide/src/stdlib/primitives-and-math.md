@@ -20,16 +20,38 @@ Finch's primitive types are stack-allocated value types that conform to `Send`. 
 
 ### Numeric Ranges
 
+Use `.min` and `.max` on an integer type to get its lower and upper bounds.
+These read-only constants have the named type, even inside a default argument.
+All three supported targets use 64 bits for `Int` and `UInt`.
+
+```finch
+let lastPort = UInt16.max
+
+func fitsPort(_ n: Int) -> Bool {
+    n >= 0 && n <= Int(lastPort)
+}
+
+func main() {
+    precondition(fitsPort(65_535) && !fitsPort(65_536))
+    precondition(Int.max == 0x7FFF_FFFF_FFFF_FFFF)
+    precondition(UInt64.min == 0)
+    precondition(Int8.min == -128)
+}
+```
+
+**Reject** `let n: Int = UInt16.max`. The constant has type `UInt16`.
+Use `Int(UInt16.max)` to convert it explicitly.
+
 | Type | Minimum | Maximum |
 | :--- | :--- | :--- |
-| `Int8` | `-128` | `127` |
-| `Int16` | `-32_768` | `32_767` |
-| `Int32` | `-2_147_483_648` | `2_147_483_647` |
-| `Int` / `Int64` | `-9_223_372_036_854_775_808` | `9_223_372_036_854_775_807` |
-| `UInt8` | `0` | `255` |
-| `UInt16` | `0` | `65_535` |
-| `UInt32` | `0` | `4_294_967_295` |
-| `UInt` / `UInt64` | `0` | `18_446_744_073_709_551_615` |
+| `Int8` | `-0x80` | `0x7F` |
+| `Int16` | `-0x8000` | `0x7FFF` |
+| `Int32` | `-0x8000_0000` | `0x7FFF_FFFF` |
+| `Int` / `Int64` | `-0x8000_0000_0000_0000` | `0x7FFF_FFFF_FFFF_FFFF` |
+| `UInt8` | `0` | `0xFF` |
+| `UInt16` | `0` | `0xFFFF` |
+| `UInt32` | `0` | `0xFFFF_FFFF` |
+| `UInt` / `UInt64` | `0` | `0xFFFF_FFFF_FFFF_FFFF` |
 
 ---
 

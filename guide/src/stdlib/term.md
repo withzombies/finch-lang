@@ -206,7 +206,7 @@ func main() {
     assert(term.bar(startCol: 2, spanCols: 3, width: 8) == "··███···")
     assert(term.progressBar(completed: 5, total: 10, width: 10) == "█████░░░░░")
     assert(term.progressBar(completed: 1, total: 4, width: 8, useUnicode: false) == "##------")
-    let total = 9223372036854775807
+    let total = Int.max
     assert(term.progressBar(completed: total - 1, total: total, width: 5) == "████░")
 }
 ```

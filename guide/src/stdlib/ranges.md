@@ -35,7 +35,7 @@ large for `Int` gives `nil`.
 import ranges
 
 func main() {
-    let maximum = 9223372036854775807
+    let maximum = Int.max
     let last = maximum...maximum
     precondition(last.lowerBound == last.upperBound)
     precondition(last.contains(maximum))

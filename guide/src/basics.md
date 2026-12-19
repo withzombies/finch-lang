@@ -35,13 +35,18 @@ Finch provides fixed-width numeric types, booleans, and `Void` (written `()`):
 
 | Type | Meaning |
 | --- | --- |
-| `Int` | Default 64-bit signed integer (`Int64`) |
+| `Int` | Default 64-bit signed integer |
 | `Int8`, `Int16`, `Int32`, `Int64` | Explicit-width signed integers |
-| `UInt` | Default 64-bit unsigned integer (`UInt64`) |
+| `UInt` | Default 64-bit unsigned integer |
 | `UInt8`, `UInt16`, `UInt32`, `UInt64` | Explicit-width unsigned integers |
 | `Float64` | 64-bit IEEE 754 floating-point number |
 | `Bool` | `true` or `false` |
 | `Void` | Empty unit value `()` |
+
+Each integer type has [`.min` and `.max` constants](stdlib/primitives-and-math.md#numeric-ranges).
+Use `Int.max` for the largest `Int`, `UInt8.max` for the largest byte, and
+`Int(UInt8.max)` to express that byte limit as an `Int`. Types that have the same
+width, such as `Int` and `Int64`, still need an explicit conversion.
 
 Numeric literals support `_` separators for readability and `0x` (hex), `0b` (binary), and `0o` (octal) prefixes:
 

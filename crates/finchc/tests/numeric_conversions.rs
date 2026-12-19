@@ -176,3 +176,60 @@ fn checked_conversions_trap_before_losing_bits_in_both_profiles() {
         }
     }
 }
+#[test]
+fn integer_limits_are_typed_constants_in_both_profiles() {
+    let mut source = String::from(
+        "struct Window { let lo: Int = Int.min }\n\
+         struct Local { let max: Int }\n\
+         func limit(_ n: UInt8 = UInt8.max) -> UInt8 { n }\n",
+    );
+    let mut main = String::from("func main() {\n");
+    for (name, low, high) in kinds() {
+        writeln!(
+            source,
+            "let low{name} = {name}.min\nlet high{name}: {name} = {name}.max"
+        )
+        .expect("module constants");
+        writeln!(main, "    precondition({name}.min == {low})\n    precondition({name}.max == {high})\n    precondition(low{name} == {low})\n    precondition(high{name} == {high})")
+            .expect("checks");
+    }
+    main.push_str(
+        "    precondition(Window().lo == Int.min)\n\
+             let Int = Local(max: 4)\n\
+             precondition(Int.max == 4)\n\
+             let UInt8 = Local(max: 9)\n\
+             precondition(limit() == 255)\n\
+             precondition(UInt8.max == 9)\n}\n",
+    );
+    source.push_str(&main);
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("limits", &source, release);
+        let out = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(10),
+        );
+        assert!(out.status.success(), "release={release}, {out:?}");
+    }
+}
+
+#[test]
+fn integer_limits_are_read_only_and_require_explicit_conversions() {
+    for (source, message) in [
+        ("func f() { let n: UInt8 = Int.max }", "type mismatch"),
+        ("let n: Int = UInt8.max", "type mismatch"),
+        ("struct S { let n: Int8 = UInt8.max }", "type mismatch"),
+        ("func f(_ n: UInt8 = Int.min) {}", "type mismatch"),
+        ("func f() { UInt8.max = 0 }", "read-only"),
+    ] {
+        let checked = finch_sema::check_source("reject.finch", source);
+        assert!(
+            checked
+                .diagnostics
+                .diagnostics()
+                .iter()
+                .any(|d| d.is_error() && d.message.contains(message)),
+            "{source}: {:?}",
+            checked.diagnostics
+        );
+    }
+}

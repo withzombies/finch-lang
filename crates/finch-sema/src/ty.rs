@@ -102,6 +102,11 @@ impl IntKind {
         }
     }
 
+    /// Read-only type properties available to both constant folding and editors.
+    pub const fn limits(self) -> [(&'static str, i128); 2] {
+        [("min", self.min_i128()), ("max", self.max_i128())]
+    }
+
     /// Returns `true` if `value` fits in this integer type.
     pub const fn fits_i128(self, value: i128) -> bool {
         value >= self.min_i128() && value <= self.max_i128()
