@@ -2,8 +2,6 @@
 // for a decimal scale and rounding policy. `NumericRing` lets one algorithm operate
 // on several number types.
 
-@Test import json
-
 /// Errors returned by arbitrary-precision parsing and arithmetic operations.
 pub enum BigNumError: Equatable, Debug {
     /// Input text did not match valid numeric syntax.

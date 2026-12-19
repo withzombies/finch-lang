@@ -1,5 +1,7 @@
 // Check decimal scales, rounding and mixed numeric protocols.
 
+@Test import json
+
 struct LedgerEntry: Equatable, Debug, Encode, Decode {
     let account: String
     let nonce: BigInt
