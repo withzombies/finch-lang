@@ -19,6 +19,11 @@ fn polls_non_send_futures_on_the_owner_and_drops_before_unpinning() {
 }
 
 #[test]
+fn sdk_timers_and_owned_jobs_return_to_the_calling_worker() {
+    verify_native(&fixture("sdk"), "SDK drained: 1");
+}
+
+#[test]
 fn async_imports_obey_task_ownership_and_exit_rules() {
     let project = fixture("futures");
     for (body, reason) in [

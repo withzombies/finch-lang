@@ -28,6 +28,20 @@ fn fixture(name: &str) -> TempDir {
     ] {
         fs::copy(root.join(file), project.path().join(file)).unwrap();
     }
+    if name == "sdk" {
+        // The private fixture moved outside the source checkout. Resolve
+        // just its workspace path dependency relative to the original.
+        let path = project.path().join("callbacks/Cargo.toml");
+        let mut cargo: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let sdk = &mut cargo["dependencies"]["finch-runtime"]["path"];
+        let absolute = root
+            .join("callbacks")
+            .join(sdk.as_str().unwrap())
+            .canonicalize()
+            .unwrap();
+        *sdk = absolute.to_str().unwrap().into();
+        fs::write(&path, toml::to_string(&cargo).unwrap()).unwrap();
+    }
     project
 }
 
@@ -339,6 +353,7 @@ fn stress_callback_handoffs_and_final_release() {
         ("tickets", "callbacks drained: 1000"),
         ("feeds", "feeds drained: 1000"),
         ("futures", "futures drained: 1000"),
+        ("sdk", "SDK drained: 1000"),
     ] {
         let project = fixture(binary);
         for profile in ["debug", "release"] {

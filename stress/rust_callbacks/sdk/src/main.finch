@@ -1,0 +1,52 @@
+import callback
+import process
+import tasks
+
+func cancelTimer(_ round: Int) {
+    let stop = tasks.Cancellation()
+    let result = withScope { scope in
+        scope.spawn {
+            while !callback.entered() { tasks.yieldNow() }
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Int, String> in
+            return callback.suspend()
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(Int(callback.cancelled()) == round)
+}
+
+func cancelRunningJob() {
+    let stop = tasks.Cancellation()
+    let result = withScope { scope in
+        scope.spawn {
+            while !callback.started() { tasks.yieldNow() }
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Int, String> in
+            return callback.busy()
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(Int(callback.completed()) == 0)
+    callback.release()
+    while Int(callback.completed()) == 0 { tasks.yieldNow() }
+    precondition(Int(callback.completed()) == 1)
+}
+
+func main() {
+    precondition(callback.offWorker().unwrapOr(false))
+    precondition(callback.read("finch.toml").unwrapOr([]).count > 0)
+    precondition(callback.read("missing-file").isErr)
+    cancelRunningJob()
+    let rounds = if process.args().contains("--heavy") { 1000 } else { 1 }
+    for n in 1...rounds {
+        cancelTimer(n)
+        par let left = callback.timers("🐦", 72)
+        par let right = callback.timers("hi", 72)
+        precondition(Int(left.unwrapOr(0)) == 288)
+        precondition(Int(right.unwrapOr(0)) == 144)
+    }
+    print("SDK drained: \(rounds)")
+}

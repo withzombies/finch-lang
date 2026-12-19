@@ -1,0 +1,11 @@
+[package]
+name = "sdk"
+version = "0.1.0"
+
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+exports = [
+    "timers", "read", "off_worker", "suspend", "entered", "cancelled",
+    "busy", "started", "release", "completed",
+]
