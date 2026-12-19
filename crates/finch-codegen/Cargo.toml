@@ -20,6 +20,8 @@ cranelift-module.workspace = true
 cranelift-object.workspace = true
 cranelift-native.workspace = true
 target-lexicon.workspace = true
+gimli.workspace = true
+object.workspace = true
 tempfile.workspace = true
 
 [lints]

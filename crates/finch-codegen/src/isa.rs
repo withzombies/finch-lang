@@ -90,6 +90,11 @@ pub fn build_isa(
     flag_builder
         .set("is_pic", "true")
         .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
+    if opt_level == OptLevel::None {
+        flag_builder
+            .set("preserve_frame_pointers", "true")
+            .map_err(|e| CodegenError::IsaConfig(e.to_string()))?;
+    }
     // Keep verifier enabled during ISA compilation as an extra defense layer.
     flag_builder
         .set("enable_verifier", "true")

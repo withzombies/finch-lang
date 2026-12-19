@@ -41,7 +41,8 @@ pub(crate) fn define_checked(
     module
         .define_function(id, ctx)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
-    module.clear_context(ctx);
+    // The caller can inspect final machine locations until this local
+    // context is dropped. Each generated function has a fresh context.
     Ok(id)
 }
 

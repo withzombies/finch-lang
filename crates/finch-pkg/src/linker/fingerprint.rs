@@ -21,7 +21,11 @@ pub(super) fn compute(
     bindings: &[ResolvedRustBinding],
 ) -> String {
     let mut hash = Fingerprint::default();
-    hash.update_str("finch-build-v3-production");
+    hash.update_str(if config.release {
+        "finch-build-v3-production"
+    } else {
+        "finch-build-v4-dwarf"
+    });
     hash.update_str(COMPILER_VERSION);
     hash.update_u64(u64::from(ABI_VERSION));
     hash.update_str(target.canonical_triple());

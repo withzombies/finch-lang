@@ -470,6 +470,12 @@ impl<'a> BuildSession<'a> {
             .native
             .link_options(self.ws, self.config, output, bindings)?;
         let fingerprint = fingerprint::binary(source_key, &options)?;
+        let options = if self.ws.target == SupportedTarget::MacOsArm64 && !self.config.release {
+            let name = output.file_name().unwrap_or_default().to_string_lossy();
+            options.with_keep_object(self.deps_dir().join(format!("{name}.finch.o")))
+        } else {
+            options
+        };
         Ok(BinaryLink {
             options,
             fingerprint,
@@ -640,6 +646,11 @@ impl<'a> BuildSession<'a> {
         };
         if let Some(link) = &candidate
             && stored.as_ref() == Some(&link.fingerprint)
+            && link
+                .options
+                .keep_object
+                .as_ref()
+                .is_none_or(|path| path.is_file())
         {
             if self.config.verbose {
                 let line = format!(

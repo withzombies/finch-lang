@@ -172,6 +172,9 @@ pub fn link_objects(
             path: keep_path.clone(),
             source,
         })?;
+        // Darwin records this exact path in the executable's OSO map.
+        // Linking the temporary copy would break LLDB when work_dir drops.
+        obj_paths[0] = keep_path.clone();
         Some(keep_path.clone())
     } else {
         None

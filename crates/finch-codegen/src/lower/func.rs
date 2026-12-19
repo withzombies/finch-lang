@@ -123,6 +123,10 @@ pub(super) fn emit_function(
 
     let mut ctx = cg.object_module.make_context();
     ctx.func.signature = abi.signature.clone();
+    let mut locations = super::debug::Locations::default();
+    if cg.debug.is_some() {
+        ctx.func.collect_debug_info();
+    }
 
     let mut fb_ctx = FunctionBuilderContext::new();
     {
@@ -201,6 +205,7 @@ pub(super) fn emit_function(
                 LocalStorage::Var { var, .. } => {
                     debug_assert!(!is_indirect);
                     fb.def_var(var, incoming);
+                    super::debug::label(&mut fb, mir_fn, param_local, incoming);
                 }
                 LocalStorage::Slot { slot, size, align } => {
                     debug_assert!(is_indirect);
@@ -229,6 +234,9 @@ pub(super) fn emit_function(
             }
 
             for s in &mir_block.statements {
+                if fl.cg.debug.is_some() {
+                    locations.mark(&mut fb, s.span);
+                }
                 stmt::lower_statement(&mut fl, &mut fb, s)?;
             }
 
@@ -241,6 +249,9 @@ pub(super) fn emit_function(
                         message: format!("basic block bb{bb_idx} is missing a terminator"),
                         span: mir_fn.span,
                     })?;
+            if fl.cg.debug.is_some() {
+                locations.mark(&mut fb, mir_term.span);
+            }
             term::lower_terminator(&mut fl, &mut fb, mir_term)?;
         }
 
@@ -257,6 +268,9 @@ pub(super) fn emit_function(
         &mut ctx,
         output,
     )?;
+    if let Some(debug) = &mut cg.debug {
+        debug.record(mir_fn, clif_id, &ctx, &locations, cg.object_module.isa());
+    }
     Ok(())
 }
 
@@ -715,11 +729,13 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             (ResolvedPlace::ZeroSized, _) | (_, LoweredValue::ZeroSized) => Ok(()),
             (ResolvedPlace::Var { var, .. }, LoweredValue::Scalar(v)) => {
                 fb.def_var(var, v);
+                super::debug::label(fb, self.mir_fn, place.local, v);
                 Ok(())
             }
             (ResolvedPlace::Var { var, clif_ty }, LoweredValue::Addr { addr, .. }) => {
                 let loaded = fb.ins().load(clif_ty, MemFlagsData::trusted(), addr, 0);
                 fb.def_var(var, loaded);
+                super::debug::label(fb, self.mir_fn, place.local, loaded);
                 Ok(())
             }
             (ResolvedPlace::Addr { addr, size, .. }, LoweredValue::Scalar(v)) => {

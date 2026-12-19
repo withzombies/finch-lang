@@ -613,6 +613,8 @@ dependencies = [
  "finch-abi",
  "finch-diagnostics",
  "finch-mir",
+ "gimli",
+ "object",
  "target-lexicon",
  "tempfile",
 ]

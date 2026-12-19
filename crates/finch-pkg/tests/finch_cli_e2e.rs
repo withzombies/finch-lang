@@ -1063,3 +1063,68 @@ fn metadata_keeps_local_dependencies_out_of_members_and_reports_bad_input_on_std
         assert!(!out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty());
     }
 }
+#[test]
+#[ignore = "requires LLDB and permission to debug a child process"]
+fn native_debugger_steps_between_finch_sources_and_inspects_live_locals() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path().join("Finch project 🐦");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(
+        project.join("finch.toml"),
+        "[package]\nname = \"birds\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/main.finch"),
+        "func main() {\n    let count = score(19, 23)\n    print(count)\n}\n",
+    )
+    .unwrap();
+    fs::write(project.join("src/counter.finch"), "func score(_ a: Int, _ b: Int) -> Int {\n    let sum = a + b\n    let value = sum * 2\n    return value\n}\n").unwrap();
+    assert_ok(
+        &run_finch(&project, &["build"]),
+        "compile with source locations",
+    );
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin's executable maps back to the original object. A fresh
+        // build must repair a missing object even if the binary survived.
+        fs::remove_file(project.join("target/debug/deps/birds.finch.o")).unwrap();
+        assert_ok(&run_finch(&project, &["build"]), "restore debug companion");
+    }
+    let out = Command::new("lldb")
+        .current_dir(&project)
+        .args([
+            "--no-lldbinit",
+            "--batch",
+            "-o",
+            "breakpoint set -f counter.finch -l 2",
+            "-o",
+            "run",
+            "-o",
+            "bt 2",
+            "-o",
+            "frame variable",
+            "-o",
+            "next",
+            "-o",
+            "frame variable",
+            "-o",
+            "continue",
+            "target/debug/birds",
+        ])
+        .output()
+        .unwrap();
+    assert_ok(&out, "LLDB session");
+    let log = String::from_utf8_lossy(&out.stdout);
+    for message in [
+        "counter.finch:2",
+        "main.finch:2",
+        "a = 19",
+        "b = 23",
+        "counter.finch:3",
+        "sum = 42",
+        "exited with status = 0",
+    ] {
+        assert!(log.contains(message), "missing {message}: {log}");
+    }
+}
