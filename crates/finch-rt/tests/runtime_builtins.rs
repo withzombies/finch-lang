@@ -226,6 +226,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64, Borrow) -> Owned; rt_regex_captures);
     verify!((Borrow, i64, Borrow, Borrow, i64) -> Owned; rt_regex_replace);
     verify!((Owned) -> i64; rt_mem_wipe_handle);
+    verify!(() -> i64; rt_monotonic_micros);
     verify!((u64) -> f64; rt_endian_widen_f32);
     verify!((f64) -> u64; rt_endian_narrow_f32);
     verify!((Borrow, i64, u8, WordOut) -> u8; rt_endian_read_u16, rt_endian_read_u32, rt_endian_read_u64);

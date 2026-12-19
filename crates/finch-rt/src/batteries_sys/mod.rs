@@ -35,7 +35,9 @@ pub mod sqlite_rt;
 pub mod watch_rt;
 pub mod wire_sys;
 
-pub use datetime_rt::{rt_datetime_now_utc, rt_datetime_read_tzif, rt_datetime_system_tz};
+pub use datetime_rt::{
+    rt_datetime_now_utc, rt_datetime_read_tzif, rt_datetime_system_tz, rt_monotonic_micros,
+};
 pub use fs_rt::*;
 pub use http_rt::rt_http_exchange;
 pub use process_rt::*;

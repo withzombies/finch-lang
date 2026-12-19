@@ -18,6 +18,17 @@ use crate::batteries_sys::wire_sys::{
     encode_utc_timestamp, extract_zoneinfo_tz, validate_tz_name,
 };
 
+/// Log records and trace spans share one process-relative clock. A microsecond
+/// is the unit, not a promise that every pair of samples is distinct.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_monotonic_micros() -> i64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX)
+}
+
 /// Pure helper normalizing a POSIX `TZ` environment value (e.g. `":America/New_York"`,
 /// `"/usr/share/zoneinfo/Europe/London"`, or `"UTC"`) into a validated IANA name.
 pub(crate) fn normalize_tz_env_value(raw: &str) -> Option<&str> {
