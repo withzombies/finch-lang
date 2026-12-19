@@ -482,3 +482,43 @@ the Rust code transitively. **Reject** `import native` in the application
 when only `console/finch.toml` declares `[rust.native]`. Each package
 chooses its own direct Rust imports. Two declarations that use the same
 alias in one executable must describe the same binding.
+
+### When a Rust library calls back on another thread
+
+A Rust library can invoke a callback long after the original call has
+returned. The thread running that callback might have no Finch task.
+Keep the callback in Rust and let it send owned data to a handle. A Finch
+task reads the request, calls a regular Finch closure and hands back its
+answer. No pointer into a Finch stack or string needs to stay alive.
+
+For example, the native callback test uses a Rust `Ticket`. Its selected
+methods receive a request and deliver one reply. Dropping an unanswered
+ticket closes the reply channel, so the worker can exit.
+
+```finch,ignore
+import callback
+
+func answer(_ ticket: callback.Ticket) -> (callback.Ticket, String) {
+    guard let text = ticket.request() else { return (ticket, "closed") }
+    let result = ticket.respond("reply " + text)
+    return (ticket, result.unwrapOr("worker closed"))
+}
+
+func main() {
+    let ticket = callback.Ticket.start("finch")
+    par let response = answer(move ticket)
+    let (back, text) = response
+    precondition(back.completed())
+    precondition(text == "[reply finch]")
+}
+```
+
+The package lists `Ticket` in `send_types`, so Rust checks `Send + Sync`.
+The selected methods include a mutable borrow. Finch allows one task to
+own the ticket at a time. The parent can use `back` once the child returns.
+
+**Reject** `answer(ticket)` in the child or a read through an old alias
+after `move ticket`. **Reject** even the move when the Rust type has no
+thread-safety proof. Bindgen also rejects raw callback parameters such as
+`fn(i64) -> i64`. A generated wrapper cannot assume a third-party library
+will call back on the current task or finish before its caller returns.

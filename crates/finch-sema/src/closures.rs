@@ -699,13 +699,25 @@ impl<'a> ClosureEnforcer<'a> {
                             }
                             ValueShareProof::Unknown => {
                                 if !is_ty_send(self.ctx, &expr.ty, &self.where_env) {
+                                    let name = &self.locals[loc.index()].name;
+                                    let reason = match &expr.ty {
+                                        Ty::Opaque { def, .. } => self
+                                            .ctx
+                                            .opaques
+                                            .get(def)
+                                            .and_then(|o| o.facts.non_send_reason.as_deref()),
+                                        _ => None,
+                                    };
+                                    let reason = reason.unwrap_or("closure environment is unknown and cannot be proven shareable");
                                     self.bag.emit(
                                         Diagnostic::error(format!(
-                                            "cannot share `{}` across tasks: closure environment is unknown and cannot be proven shareable",
-                                            self.locals[loc.index()].name
+                                            "cannot share `{name}` across tasks: {reason}"
                                         ))
                                         .with_code("E0421")
-                                        .with_primary_label(span, "sharing requires a proven shareable environment"),
+                                        .with_primary_label(
+                                            span,
+                                            "shared across a task boundary here",
+                                        ),
                                     );
                                 }
                             }

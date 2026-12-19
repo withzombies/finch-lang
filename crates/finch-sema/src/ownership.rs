@@ -2302,6 +2302,13 @@ pub(crate) fn can_transfer(
             visiting.remove(def);
             ok
         }
+        // Imported Rust types use the opaque representation directly.
+        // A Send + Sync proof can permit an exclusive move even when a
+        // mutable method prevents sharing aliases between tasks.
+        Ty::Opaque { def, args } => {
+            ctx.opaques.get(def).is_some_and(|o| o.facts.can_transfer)
+                && args.iter().all(|arg| can_transfer(ctx, env, arg, visiting))
+        }
         Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
             can_transfer(ctx, env, inner, visiting)
         }
