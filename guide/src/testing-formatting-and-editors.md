@@ -254,6 +254,25 @@ finchc lint --deny-warnings src/main.finch
 | `L0011` | `prefer-guard-early-return` | Trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`. |
 | `L0012` | `single-line-if-else-statement` | Statement-level `if`/`else` written on a single line; format across multiple lines or bind a value with `let x = if ...`. |
 | `L0013` | `redundant-test-import` | Remove `@Test import` when the same module already has an ordinary import of that dependency. |
+| `L0014` | `file-too-long` | A source file exceeds 500 lines, including comments, blank lines and tests. |
+
+### Keeping a file easy to read
+
+`L0014` points to line 501 and reports the total length once per file.
+A final newline does not add an extra line. The warning is a prompt to
+find a useful boundary in the code. A reader should be able to understand
+one topic without holding the entire module in memory.
+
+For example, keep a client's documented entry points in `client.finch`,
+move response parsing to `response.finch` and put a large test fixture next
+to its tests in `client_tests.finch`. In a package, files in the same
+directory share a module, so helpers can stay private. Keep useful comments.
+Check the package or directory to include all the files. A standalone
+script still compiles as one file.
+
+Use `--allow file-too-long` or a file-header directive when a longer file
+is clearer. Like other warnings, this becomes a failing check only with
+`--deny-warnings` or `-D warnings`.
 
 ### Suppressing lints inline
 
