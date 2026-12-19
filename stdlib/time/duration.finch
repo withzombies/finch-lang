@@ -4,8 +4,8 @@
 @Test import json
 
 /// A non-negative span of time stored at millisecond resolution.
-pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
-    /// Total elapsed milliseconds (always `>= 0` for values created via factory methods).
+pub struct Duration: Equatable, Hashable, Debug, Encode {
+    /// Total elapsed milliseconds. Every duration is nonnegative.
     pub let millis: Int
 }
 
@@ -81,6 +81,21 @@ impl Duration {
             return Duration.zero()
         }
         return Duration(millis: self.millis * factor)
+    }
+
+    // Only this module can construct the stored representation. Callers use
+    // unit factories, and decoders must validate the wire value first.
+    init(millis: Int) {
+        self.millis = millis
+    }
+}
+
+impl Decode for Duration {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Duration, DecodeError> {
+        let record = decoder.record("Duration")?
+        let millis: Int = record.required("millis")?
+        if millis < 0 { return .err(.invalidValue("Duration.millis")) }
+        return .ok(Duration(millis: millis))
     }
 }
 
@@ -224,4 +239,20 @@ func durationJsonEncodeDecodeRoundTrip() {
         }
         case .err(_) => #expect(false)
     }
+}
+
+@Test
+func durationDecodeRejectsInvalidStoredValues() {
+    for input in [
+        "{\"millis\":-1}", "{}", "{\"millis\":null}", "{\"millis\":\"7\"}",
+        "{\"millis\":1,\"extra\":true}", "{\"millis\":3,\"millis\":4}",
+    ] {
+        let decoded: Result<Duration, JsonError> = json.decode(input)
+        #expect(decoded.isErr)
+    }
+    let zero: Result<Duration, JsonError> = json.decode("{\"millis\":0}")
+    #expect(zero == .ok(Duration.zero()))
+    let longest = Duration.milliseconds(Int.max)
+    let back: Result<Duration, JsonError> = json.decode(json.encode(longest).unwrapOr(""))
+    #expect(back == .ok(longest))
 }
