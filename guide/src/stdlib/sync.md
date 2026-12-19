@@ -393,3 +393,21 @@ Alongside the low-level primitives above, `import sync` also provides reusable c
   - `startActorCell<T: Send>(in scope: Scope, initial: T) -> Result<ActorCell<T>, StartupError<Never>>`
   - `actorCellGet<T: Send>(_ cell: ActorCell<T>) -> Result<T, ServiceError>`
   - `actorCellReplace<T: Send>(_ cell: ActorCell<T>, with next: T) -> Result<T, ServiceError>`
+
+### Refilling a token bucket
+
+`tryAcquire` takes the requested tokens only when enough are available.
+Your program decides when to call `refill`. It returns the new total,
+clamped to capacity even if the requested increase is `Int.max`.
+
+```finch
+import sync
+
+func main() {
+    let bucket = sync.TokenBucket.create(capacity: 10, initial: 3)
+    precondition(bucket.tryAcquire(2))
+    precondition(!bucket.tryAcquire(2))
+    precondition(bucket.available() == 1)
+    precondition(bucket.refill(Int.max) == 10)
+}
+```

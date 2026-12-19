@@ -41,6 +41,21 @@ func syncTokenBucketAcquireExhaustAndRefill() {
 }
 
 @Test
+func syncTokenBucketRefillClampsBeforeAdding() {
+    let small = TokenBucket.create(capacity: 10, initial: 1)
+    #expect(small.refill(Int.max) == 10)
+    #expect(small.refill(Int.max) == 10)
+    #expect(small.tryAcquire(3))
+    #expect(small.refill(Int.min) == 7)
+    #expect(small.refill(2) == 9)
+
+    let large = TokenBucket.create(capacity: Int.max, initial: Int.max - 2)
+    #expect(large.refill(2) == Int.max)
+    #expect(large.refill(1) == Int.max)
+    #expect(large.available() == Int.max)
+}
+
+@Test
 func syncTokenBucketConcurrentAdmissionControl() {
     let bucket = TokenBucket.create(capacity: 6, initial: 6)
     let granted = Atomic(0)

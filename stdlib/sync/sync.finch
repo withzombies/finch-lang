@@ -79,17 +79,16 @@ impl TokenBucket {
         }
     }
 
-    /// Adds up to `count` tokens without exceeding `capacity()`, returning the new token count.
+    /// Add up to `count` tokens and return the new total. Nonpositive counts leave
+    /// the bucket unchanged. Even `Int.max` fills it only to capacity.
     pub func refill(_ count: Int) -> Int {
         if count <= 0 {
             return self.tokens.read()
         }
         let cap = self.maxTokens
         return self.tokens.withLock { current in
-            var next = current + count
-            if next > cap {
-                next = cap
-            }
+            // Comparing the free space first keeps the addition in range.
+            let next = if count >= cap - current { cap } else { current + count }
             return (next, next)
         }
     }
