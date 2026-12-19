@@ -107,3 +107,19 @@ The tests compile against the selected SDK, verify extension class names,
 parse the repository's Finch sources with the platform's PSI and exercise
 lexer restart positions inside incomplete and interpolated strings. They
 use temporary directories and leave installed profiles untouched.
+To run the full workflow with a locally built toolchain, choose an IDE
+that supports headless startup with a fresh profile and install `lldb-dap`.
+
+```sh
+./editors/jetbrains/integration_test.py \
+  --ide "/Applications/IntelliJ IDEA.app" \
+  --finch "$PWD/target/release/finch"
+```
+
+The test launches the IDE with a temporary home, configuration, plugins,
+system directory and two-package workspace. It opens the manifest with
+the registered project opener, queries the IDE's LSP client, clicks the
+Finch tool window controls, starts the IDE's native debugger and checks
+the source position and value of a local after stepping. Some IDEs need
+an activated profile to start. The SDK tests above run without launching
+the product.
