@@ -2,7 +2,10 @@ package org.finchlang.jetbrains;
 
 import static org.finchlang.jetbrains.FinchSmoke.*;
 
+import com.intellij.execution.ExecutionException;
 import com.intellij.execution.RunnerAndConfigurationSettings;
+import com.intellij.openapi.progress.EmptyProgressIndicator;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
 import com.intellij.execution.runners.ProgramRunner;
@@ -21,6 +24,8 @@ import com.intellij.xdebugger.frame.XValueNode;
 import com.intellij.xdebugger.frame.XValuePlace;
 import com.intellij.xdebugger.frame.presentation.XValuePresentation;
 import com.intellij.xdebugger.impl.ui.tree.nodes.XValuePresentationUtil;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.swing.Icon;
@@ -68,6 +73,35 @@ final class DebugTest {
             if (!descriptor.getProcessHandler().isProcessTerminated()) onUi(session::stop);
         }
         System.out.println("Finch debugger hit counter.finch:2, stepped to line 3 and read sum = 42");
+        checkFailedBuild(manifest.toNioPath(), counter.toNioPath());
+    }
+
+    private static void checkFailedBuild(Path manifest, Path counter) throws Exception {
+        var finch = FinchTools.require(FinchTools.Tool.FINCH);
+        var command = new FinchCommand(FinchCommand.Operation.RUN, "finch.toml", "robin", "robin", "",
+                false, false, false);
+        var cancelled = new EmptyProgressIndicator();
+        cancelled.cancel();
+        try {
+            FinchDebugRunner.prepare(command, manifest, finch, cancelled);
+            throw new AssertionError("cancelled target selection proceeded");
+        } catch (ProcessCanceledException expected) {
+            // Cancellation must propagate without starting a debugger.
+        }
+
+        // A good binary exists from the previous launch. Do not debug it after a compiler error.
+        String valid = Files.readString(counter);
+        try {
+            Files.writeString(counter, valid.replace("a + b", "a + unknown"));
+            FinchDebugRunner.prepare(command, manifest, finch, new EmptyProgressIndicator());
+            throw new AssertionError("launched stale binary after compile failure");
+        } catch (ExecutionException error) {
+            boolean linked = error.getMessage().lines().map(line -> FinchProblemFilter.parse(manifest.getParent(), line))
+                    .anyMatch(at -> at != null && counter.equals(at.file()) && at.line() == 1);
+            check(linked, "missing compiler error link " + error.getMessage());
+        } finally {
+            Files.writeString(counter, valid);
+        }
     }
 
     private static boolean stoppedAt(XDebugSession session, VirtualFile file, int line) {

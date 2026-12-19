@@ -36,4 +36,11 @@
     <platform.dap.debugAdapterSupportProvider implementation="org.finchlang.jetbrains.FinchDebugger"/>
     <xdebugger.breakpointType implementation="org.finchlang.jetbrains.FinchLineBreakpoint"/>
   </extensions>
+  <actions>
+    <action id="Finch.Build" class="org.finchlang.jetbrains.FinchBuildAction"
+            text="Build Finch Project" description="Build all packages in this Finch workspace"
+            icon="/icons/finch.svg">
+      <add-to-group group-id="BuildMenu" anchor="last"/>
+    </action>
+  </actions>
 </idea-plugin>

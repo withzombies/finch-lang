@@ -6,6 +6,11 @@ import com.intellij.execution.ExecutionListener;
 import com.intellij.execution.ExecutionManager;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.runners.ExecutionEnvironment;
+import com.intellij.openapi.actionSystem.ActionManager;
+import com.intellij.openapi.actionSystem.ActionUiKind;
+import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindowAnchor;
 import com.intellij.openapi.wm.ToolWindowEP;
@@ -59,6 +64,14 @@ final class PanelTest {
             }
         });
         try {
+            var build = ActionManager.getInstance().getAction("Finch.Build");
+            check(build instanceof FinchBuildAction, "build menu entry");
+            var command = AnActionEvent.createEvent(build, SimpleDataContext.getProjectContext(project),
+                    build.getTemplatePresentation().clone(), "BuildMenu", ActionUiKind.MAIN_MENU, null);
+            ReadAction.run(() -> build.update(command));
+            check(command.getPresentation().isEnabledAndVisible(), "Build Finch Project availability");
+            onUi(() -> build.actionPerformed(command));
+            check("build all=0".equals(finished.poll(20, TimeUnit.SECONDS)), "Build Finch Project");
             for (String label : List.of("Check", "Build", "Test", "Lint", "Run")) {
                 if ("Run".equals(label)) {
                     onUi(() -> {
@@ -81,10 +94,14 @@ final class PanelTest {
                 String expected = label.equals("Run") ? "robin/tweet" : "all";
                 check((label.toLowerCase(Locale.ROOT) + " " + expected + "=0").equals(event), label + " result " + event);
             }
+            var terminal = new FinchCommand(FinchCommand.Operation.RUN, "finch.toml", "robin", "tweet",
+                    "", false, false, true);
+            onUi(() -> FinchLauncher.launch(project, terminal, false));
+            check("run robin/tweet=0".equals(finished.poll(20, TimeUnit.SECONDS)), "terminal mode");
         } finally {
             connection.disconnect();
         }
-        System.out.println("Finch project window passed Check, Build, Test, Lint and Run");
+        System.out.println("Finch Build menu, workspace actions, named binary and terminal Run passed");
     }
 
     private static boolean select(Container panel, Class<?> kind, String name) {

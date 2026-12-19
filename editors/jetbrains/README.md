@@ -47,13 +47,14 @@ changing toolchains.
 
 ## Build and run
 
-Open **View → Tool Windows → Finch**. The window asks `finch metadata`
-for the packages and binaries in the project. Use **Reload targets** after
-editing `finch.toml` or adding a new binary. Choose **Entire workspace**
-to check, lint, build or test all packages together. Choose a package to
-limit those commands to that package. **Build** and **Run** use the selected
-binary when one is present. Click a diagnostic location in the Run console
-to open the source.
+Use **Build → Build Finch Project** to build the whole package or workspace.
+Open **View → Tool Windows → Finch** to pick individual targets. The window
+asks `finch metadata` for the packages and binaries in the project. Use
+**Reload targets** after editing `finch.toml` or adding a new binary.
+Choose **Entire workspace** to check, lint, build or test all packages
+together. Choose a package to limit those commands to that package.
+**Build** and **Run** use the selected binary when one is present.
+Click a diagnostic location in the Run console to open the source.
 
 You can also run a binary from the green gutter icon at `func main` in
 `src/main.finch` or `src/bin/<name>.finch`. Open **Run → Edit Configurations**
@@ -61,8 +62,8 @@ to save the settings or create a new **Finch** configuration. Enter a
 project-relative or absolute manifest path. Quote arguments containing
 spaces. The plugin passes them after `--` with no shell expansion. Select
 **Emulate terminal in Run console** for an interactive program such as
-`finch_agent`. Build and run from the directory containing the specified
-manifest.
+`finch_agent`. The working directory is the directory containing the
+specified manifest.
 
 ## Debug native code
 
@@ -107,6 +108,7 @@ The tests compile against the selected SDK, verify extension class names,
 parse the repository's Finch sources with the platform's PSI and exercise
 lexer restart positions inside incomplete and interpolated strings. They
 use temporary directories and leave installed profiles untouched.
+
 To run the full workflow with a locally built toolchain, choose an IDE
 that supports headless startup with a fresh profile and install `lldb-dap`.
 
