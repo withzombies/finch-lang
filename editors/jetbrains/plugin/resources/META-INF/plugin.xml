@@ -6,7 +6,8 @@
   <description><![CDATA[
     Write Finch in RustRover and IntelliJ IDEA. Open a <code>finch.toml</code> package
     or workspace, edit Finch sources and follow definitions and usages with
-    <code>finch-lsp</code>.
+    <code>finch-lsp</code>. Choose binaries and packages in the Finch
+    tool window, then build, run, test, check or lint them.
   ]]></description>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
@@ -22,5 +23,10 @@
     <lang.quoteHandler language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing$Quotes"/>
     <lang.foldingBuilder language="Finch" implementationClass="org.finchlang.jetbrains.FinchEditing$Folding"/>
     <projectOpenProcessor implementation="org.finchlang.jetbrains.FinchProjectOpenProcessor" order="first"/>
+    <configurationType implementation="org.finchlang.jetbrains.FinchConfigurationType"/>
+    <runConfigurationProducer implementation="org.finchlang.jetbrains.FinchRunProducer"/>
+    <runLineMarkerContributor language="Finch" implementationClass="org.finchlang.jetbrains.FinchRunMarker"/>
+    <toolWindow id="Finch" anchor="right" icon="/icons/finch.svg"
+                factoryClass="org.finchlang.jetbrains.FinchToolWindow"/>
   </extensions>
 </idea-plugin>

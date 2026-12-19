@@ -28,6 +28,7 @@ public final class PluginTest {
             Project project = new CoreProjectEnvironment(owner, app).getProject();
             ApplicationManager.getApplication().runReadAction(() -> testSource(project));
             testToolSearch();
+            ProjectTest.run();
             int tokens = 0;
             for (String arg : args) {
                 String source = Files.readString(Path.of(arg));

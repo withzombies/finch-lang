@@ -45,6 +45,25 @@ starts the IDE to select absolute paths. If `FINCH_BIN` is set, its sibling
 `finch-lsp` is also checked. Rebuild both tools and restart the IDE after
 changing toolchains.
 
+## Build and run
+
+Open **View → Tool Windows → Finch**. The window asks `finch metadata`
+for the packages and binaries in the project. Use **Reload targets** after
+editing `finch.toml` or adding a new binary. Choose **Entire workspace**
+to check, lint, build or test all packages together. Choose a package to
+limit those commands to that package. **Build** and **Run** use the selected
+binary when one is present. Click a diagnostic location in the Run console
+to open the source.
+
+You can also run a binary from the green gutter icon at `func main` in
+`src/main.finch` or `src/bin/<name>.finch`. Open **Run → Edit Configurations**
+to save the settings or create a new **Finch** configuration. Enter a
+project-relative or absolute manifest path. Quote arguments containing
+spaces. The plugin passes them after `--` with no shell expansion. Select
+**Emulate terminal in Run console** for an interactive program such as
+`finch_agent`. Build and run from the directory containing the specified
+manifest.
+
 ## Syntax-only fallback
 
 The installer uses `finch.tmbundle` on older IDEs. `--no-plugin` selects

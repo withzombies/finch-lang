@@ -22,7 +22,7 @@ def run_sdk(ide):
         data = plugin_files(classes)
         for desc in ("META-INF/plugin.xml", "META-INF/finch-lsp.xml"):
             for entry in ElementTree.fromstring(data[desc]).iter():
-                for attr in ("implementation", "implementationClass"):
+                for attr in ("implementation", "implementationClass", "factoryClass"):
                     classname = entry.get(attr)
                     if classname:
                         name = classname.replace(".", "/") + ".class"
