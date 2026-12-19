@@ -1,7 +1,8 @@
 // Share a set or map across tasks. Operations on separate shards can proceed
 // independently.
 
-/// 32-shard concurrent set with one lock per shard.
+/// Concurrent set with one lock per shard. Copies share the same 32 shards.
+/// Operations across shards read or update one shard at a time.
 pub struct ConcurrentSet<T: Hashable & Send> {
     let shards: [SetShard<T>]
 }
@@ -127,7 +128,8 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
     }
 }
 
-/// 32-shard concurrent dictionary with one lock per shard.
+/// Concurrent dictionary with one lock per shard. Copies share the same 32
+/// shards. Operations across shards read or update one shard at a time.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
     let shards: [MapShard<K, V>]
 }
@@ -197,7 +199,9 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
         }
     }
 
-    /// Returns the existing value for `key`, or inserts and returns `make()` when absent.
+    /// Return the existing value or call `make` once to insert a missing key.
+    /// The key's shard stays locked during `make`. Read any other values from
+    /// this map beforehand. Reacquiring the same shard aborts the program.
     pub func getOrInsert(_ key: K, default make: () -> V) -> V {
         let idx = shardIndexFor(key)
         return self.shards[idx].entries.withLock { current in
@@ -209,8 +213,9 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
         }
     }
 
-    /// Updates the existing value for `key` with `update`, or inserts `make()` when absent,
-    /// returning the newly stored value.
+    /// Atomically update an existing value or insert `make()` for a missing key.
+    /// Return the new value. Both callbacks run under the key's shard lock.
+    /// Avoid calling this map from either callback, even for a different key.
     pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
         let idx = shardIndexFor(key)
         return self.shards[idx].entries.withLock { current in
@@ -289,7 +294,8 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
         return out
     }
 
-    /// Collects a snapshot of all entries across shards into a dictionary.
+    /// Copy entries one shard at a time. Concurrent writes can appear in some
+    /// shards while other shards still reflect earlier values.
     pub func snapshot() -> [K: V] {
         var out: [K: V] = [:]
         for shard in self.shards {

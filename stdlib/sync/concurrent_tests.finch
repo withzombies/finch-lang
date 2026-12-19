@@ -263,6 +263,27 @@ func syncConcurrentMapCrudAndAtomicOps() {
 }
 
 @Test
+func syncConcurrentMapRunsOneDefaultUnderContention() {
+    let limits: ConcurrentMap<String, Int> = ConcurrentMap.from([("default", 10)])
+    // Read dependencies before entering the shard's critical section.
+    let fallback = limits.get("default") ?? 0
+    let factoryCalls = Atomic(0)
+    withScope { scope in
+        for _ in 0..<16 {
+            scope.spawn {
+                let limit = limits.getOrInsert("west", default: {
+                    _ = factoryCalls.add(1)
+                    return fallback
+                })
+                #expect(limit == 10)
+            }
+        }
+    }
+    #expect(factoryCalls.read() == 1)
+    #expect(limits.get("west") == .some(10))
+}
+
+@Test
 func syncConcurrentMap32GreenThreadsUpsertAndInsertIfAbsent() {
     let map: ConcurrentMap<Int, Int> = makeConcurrentMap()
     let claims = Atomic(0)

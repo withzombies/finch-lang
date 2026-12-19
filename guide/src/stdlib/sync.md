@@ -313,7 +313,15 @@ func runServiceExample() -> Result<Int, ServiceError> {
 
 ## Sharded Concurrent Collections (`ConcurrentSet<T>` & `ConcurrentMap<K, V>`)
 
-When many green threads update a shared deduplication set or lookup cache concurrently, `ConcurrentSet` and `ConcurrentMap` reduce lock contention by striping entries across **32 independent `Mutex` shards** indexed via `Hasher` (`hasher.finish() & 31`). Each shard owns one lock. Copies of the collection refer to those same shards. Single-key operations lock only one shard. Whole-collection snapshots (`count`, `isEmpty`, `toArray`, `toSet`, `keys`, `values`, `snapshot`, `clear`) visit shards sequentially without locking all 32 simultaneously.
+`ConcurrentSet` and `ConcurrentMap` divide their entries among **32 shards**.
+Each shard owns a `Mutex`. A key's hash selects its shard with
+`hasher.finish() & 31`. Copies of the collection share the same shards.
+Tasks working on different shards can make progress independently.
+
+A single-key update holds one lock. Operations such as `count`, `snapshot`
+and `clear` visit one shard at a time. A snapshot can therefore include
+changes made while it was being collected. For a consistent snapshot, wait
+for writers to finish or keep the whole dictionary in one `Mutex`.
 
 ### `ConcurrentSet<T: Hashable & Send>`
 
@@ -375,6 +383,39 @@ func main() {
     assert(counts.get("ok") == .some(2) && counts.count() == 3)
 }
 ```
+
+### Working inside a map callback
+
+`getOrInsert` checks the key, calls `make` if needed and stores the result
+under one shard lock. If several tasks ask for the same missing key, the
+first one to insert it runs the factory. The others read its result as long
+as the key stays present. `upsert` holds the same lock while it runs the
+selected callback.
+
+**Avoid re-entering the map.** Calling `counts.count()` from a callback
+on `counts` would try to lock the same shard twice and abort the program.
+Even a different key can share that shard. A copy of the map also shares
+its locks.
+
+Read dependencies before starting the update. Here each region gets the
+default limit in effect when the caller read it.
+
+```finch
+import sync
+
+func main() {
+    let limits: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.from([("default", 10)])
+    let fallback = limits.get("default") ?? 0
+    let limit = limits.getOrInsert("west", default: { fallback })
+    precondition(limit == 10)
+}
+```
+
+Another task could change `"default"` between the read and the insertion.
+If both keys must change together, use a single `Mutex` around the dictionary
+and update both entries in one `withLock` call. For slow work such as a disk
+read, prepare the value outside the lock and use `insertIfAbsent` if several
+tasks can safely do that work.
 
 ---
 
